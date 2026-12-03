@@ -295,3 +295,11 @@ func summary(
 }
 
 func date(_ iso: String) -> Date { Wire.parseDate(iso)! }
+
+/// Lines a launcher logged through its `notice` sink.
+final class NoticeLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func append(_ line: String) { lock.withLock { stored.append(line) } }
+    var lines: [String] { lock.withLock { stored } }
+}

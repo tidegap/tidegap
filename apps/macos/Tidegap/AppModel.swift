@@ -236,9 +236,11 @@ final class AppModel {
         updateStream()
     }
 
-    /// One stream per (port, token); refetch on `tasks` and on `hello` after a drop.
+    /// One stream per (port, token) while a server is attached, offline
+    /// included, so the stream's own reconnect refetches once the server
+    /// answers again. The controller polls on its signals.
     private func updateStream() {
-        guard case .connected(let port, _) = state, let token = controller.token else {
+        guard let port = controller.port, let token = controller.token else {
             stream?.stop()
             stream = nil
             streamKey = nil
@@ -249,12 +251,7 @@ final class AppModel {
         stream?.stop()
         streamKey = key
         let stream = EventStream(port: port, token: token) { [weak self] signal in
-            switch signal {
-            case .hello(let reconnected):
-                if reconnected { await self?.controller.refresh() }
-            case .tasks, .unauthorized:
-                await self?.controller.refresh()
-            }
+            await self?.controller.handle(signal)
         }
         self.stream = stream
         stream.start()

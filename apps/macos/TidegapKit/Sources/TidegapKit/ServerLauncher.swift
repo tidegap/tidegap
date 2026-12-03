@@ -89,6 +89,7 @@ public final class ServerLauncher {
     private let now: () -> Date
     private let appExecutable: String?
     private let appPid: Int32
+    private let notice: @Sendable (String) -> Void
 
     /// Settings override: argv such as `["node", "/repo/packages/cli/dist/index.js"]`.
     public var commandOverride: [String]?
@@ -109,8 +110,8 @@ public final class ServerLauncher {
     private var pendingVersion: Task<CommandOutput?, Never>?
     /// When `adoptableServer` last sent SIGTERM to a server it replaced.
     private var lastReplaceAt: Date?
-    /// The held replace was logged since `lastReplaceAt`.
-    private var loggedHeldReplace = false
+    /// The servers kept under the hold since `lastReplaceAt`, each logged once.
+    private var loggedHeldPids: Set<Int32> = []
     public private(set) var child: RunningProcess?
     /// The argv `child` was started with; a Settings change makes it stale.
     private var childArgv: [String]?
@@ -132,7 +133,8 @@ public final class ServerLauncher {
         loginShellTimeout: TimeInterval = 10,
         now: @escaping () -> Date = Date.init,
         appExecutable: String? = Bundle.main.executablePath,
-        appPid: Int32 = getpid()
+        appPid: Int32 = getpid(),
+        notice: (@Sendable (String) -> Void)? = nil
     ) {
         self.runner = runner
         self.discovery = discovery
@@ -151,6 +153,7 @@ public final class ServerLauncher {
         self.now = now
         self.appExecutable = appExecutable
         self.appPid = appPid
+        self.notice = notice ?? { Self.log.notice("\($0, privacy: .public)") }
     }
 
     /// Login-shell `PATH` and `command -v tidegap`. An answer with both is
@@ -323,14 +326,12 @@ public final class ServerLauncher {
         // Without a command there is nothing to start in its place.
         guard await resolveCommand() != nil else { return found }
         let parent = inspector.parent(record.pid)
-        let parentIsOtherApp = parent.map(isOtherAppInstance) ?? false
         let verdict = ServerVetting.verdict(
             record: record,
             argv: argv,
             parent: parent,
-            parentIsOtherApp: parentIsOtherApp,
-            // The other instance's server is reused whatever its version.
-            currentVersion: parentIsOtherApp ? nil : await currentVersion(),
+            parentIsOtherApp: parent.map(isOwnedByOtherAppInstance) ?? false,
+            currentVersion: await currentVersion(),
             appStartedAt: startedAt
         )
         switch verdict {
@@ -339,9 +340,8 @@ public final class ServerLauncher {
         case .replace(let reason):
             // A clock set back makes the time since negative: that ends the hold.
             if let lastReplaceAt, (0..<Self.replaceHoldInterval).contains(now().timeIntervalSince(lastReplaceAt)) {
-                if !loggedHeldReplace {
-                    loggedHeldReplace = true
-                    Self.log.notice("Kept tidegap ui pid \(record.pid) (\(reason, privacy: .public)): a server was replaced less than 10 minutes ago")
+                if loggedHeldPids.insert(record.pid).inserted {
+                    notice("Kept tidegap ui pid \(record.pid) (\(reason)): a server was replaced less than 10 minutes ago")
                 }
                 return found
             }
@@ -349,7 +349,7 @@ public final class ServerLauncher {
             // is not waited for either.
             if await retire(record.pid, started: started) {
                 lastReplaceAt = now()
-                loggedHeldReplace = false
+                loggedHeldPids = []
                 await awaitPortRelease(record.port)
             }
             return nil
@@ -360,6 +360,14 @@ public final class ServerLauncher {
     private func isOtherAppInstance(_ pid: Int32) -> Bool {
         pid > 1 && pid != appPid
             && ServerVetting.isAppInstance(inspector.arguments(pid), appExecutable: appExecutable)
+    }
+
+    /// The server's `parent` is another app instance, or a process such as a
+    /// shell started without `exec` whose own parent is one.
+    private func isOwnedByOtherAppInstance(_ parent: Int32) -> Bool {
+        if isOtherAppInstance(parent) { return true }
+        guard parent > 1, parent != appPid, let grandparent = inspector.parent(parent) else { return false }
+        return isOtherAppInstance(grandparent)
     }
 
     /// On SIGTERM `tidegap ui` removes its ui.json and exits. Each signal

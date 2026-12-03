@@ -339,7 +339,7 @@ public struct JobLastRun: Codable, Equatable, Sendable {
 public struct Job: Codable, Equatable, Identifiable, Sendable {
     public var jobId: String
     public var title: String?
-    /// `active`, `paused` or `removed`.
+    /// `active`, `paused`, `ended` or `removed`.
     public var status: String?
     public var guarantee: String?
     public var nextRun: JobRun?
