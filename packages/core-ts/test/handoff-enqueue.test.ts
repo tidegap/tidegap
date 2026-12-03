@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   COMMAND_MAX_CHARS,
   defaultDbPath,
+  defaultLedgerShown,
   isDefaultLedger,
   mockGridFeed,
   Scheduler,
@@ -332,6 +333,51 @@ describe("handoff enqueue", () => {
     expect(isDefaultLedger(join(dir, "other.db"))).toBe(false);
     expect(isDefaultLedger(":memory:")).toBe(false);
     rmSync(dirname(db), { recursive: true, force: true });
+  });
+
+  /** Run `fn` with `process.platform` set to `platform`. */
+  function onPlatform(platform: NodeJS.Platform, fn: () => void): void {
+    const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...real, value: platform });
+    try {
+      fn();
+    } finally {
+      Object.defineProperty(process, "platform", real);
+    }
+  }
+
+  it("before the file exists, the default ledger's name matches in any case on macOS and Windows, and only in its own case on Linux", () => {
+    const db = defaultDbPath();
+    mkdirSync(dirname(db), { recursive: true });
+    try {
+      const upper = join(dirname(db), "QUEUE.DB");
+      expect(existsSync(db)).toBe(false);
+      onPlatform("darwin", () => expect(isDefaultLedger(upper)).toBe(true));
+      onPlatform("win32", () => expect(isDefaultLedger(upper)).toBe(true));
+      onPlatform("linux", () => expect(isDefaultLedger(upper)).toBe(false));
+      // Another name in the same folder is another ledger everywhere.
+      onPlatform("darwin", () => expect(isDefaultLedger(join(dirname(db), "queue2.db"))).toBe(false));
+    } finally {
+      rmSync(dirname(db), { recursive: true, force: true });
+    }
+  });
+
+  it("a refusal names the default ledger under ~", () => {
+    expect(defaultLedgerShown()).toBe(join("~", ".tidegap", "queue.db"));
+  });
+
+  it("a legacy-only home: the default ledger is ~/.ebb/queue.sqlite, and ~/.tidegap/queue.db is not it", () => {
+    const legacy = join(homedir(), ".ebb", "queue.sqlite");
+    mkdirSync(dirname(legacy), { recursive: true });
+    writeFileSync(legacy, "");
+    try {
+      expect(defaultDbPath()).toBe(legacy);
+      expect(isDefaultLedger(legacy)).toBe(true);
+      expect(isDefaultLedger(join(homedir(), ".tidegap", "queue.db"))).toBe(false);
+      expect(defaultLedgerShown()).toBe(join("~", ".ebb", "queue.sqlite"));
+    } finally {
+      rmSync(dirname(legacy), { recursive: true, force: true });
+    }
   });
 });
 

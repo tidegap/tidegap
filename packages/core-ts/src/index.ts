@@ -364,6 +364,7 @@ export {
   HANDOFF_PROFILES,
   PROFILE_TOOLS,
   defaultDbPath,
+  defaultLedgerShown,
   handoffCwdError,
   isDefaultLedger,
   latestResultFile,

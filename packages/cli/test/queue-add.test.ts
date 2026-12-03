@@ -283,6 +283,19 @@ describe("queue add", () => {
     }
   });
 
+  it("--wake on another ledger of a legacy-only home names the file the hooks read, ~/.ebb/queue.sqlite", async () => {
+    const legacy = join(homedir(), ".ebb", "queue.sqlite");
+    mkdirSync(join(homedir(), ".ebb"), { recursive: true });
+    new TaskStore({ dbPath: legacy }).close();
+    try {
+      expect(defaultDbPath()).toBe(legacy);
+      const err = await usageError(add("x", { by: "1h", wake: true, db: join(work, "other.db"), sessionSources: inside(work) }));
+      expect(err.message).toContain("--wake needs the default ledger (~/.ebb/queue.sqlite)");
+    } finally {
+      rmSync(join(homedir(), ".ebb"), { recursive: true, force: true });
+    }
+  });
+
   it("refuses a protected or existing result path with exit 2 and queues nothing", async () => {
     writeFileSync(join(work, "exists.txt"), "x");
     expect((await usageError(add("x", { by: "1h", resultPath: "exists.txt" }))).message).toMatch(/already exists/);

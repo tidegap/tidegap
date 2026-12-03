@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs";
 
 import {
   createJob,
+  defaultLedgerShown,
   durationSeconds,
   isDefaultLedger,
   jobWakeSession,
@@ -295,7 +296,7 @@ function wakeFlag(f: JobFlags): JobWakeInput | undefined {
   const session = currentSession(f.sessionSources);
   if (!session) return usage("--wake needs a Claude Code session: it wakes the session that set it");
   if (f.db !== undefined && !isDefaultLedger(f.db)) {
-    return usage("--wake needs the default ledger (~/.tidegap/queue.db): the plugin's Stop hook reads only that one, so the wake could never fire; drop --db or --wake");
+    return usage(`--wake needs the default ledger (${defaultLedgerShown()}): the plugin's Stop hook reads only that one, so the wake could never fire; drop --db or --wake`);
   }
   return { ...rule, sessionId: session.sessionId, agent: session.origin.agent };
 }

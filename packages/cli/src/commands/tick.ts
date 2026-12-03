@@ -14,6 +14,7 @@ import {
   buildDefaultGridFeed,
   carbonBudgetConfigPath,
   defaultDbPath,
+  defaultLedgerShown,
   GeminiAdapter,
   isDefaultLedger,
   eventTitle,
@@ -324,7 +325,7 @@ export interface TickRunResult {
 }
 
 // The default ledger and its rule live in the core, so the MCP server applies the same one.
-export { defaultDbPath, isDefaultLedger };
+export { defaultDbPath, defaultLedgerShown, isDefaultLedger };
 
 /**
  * Build the tick adapters from host-supplied credentials.
