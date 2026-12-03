@@ -12,7 +12,11 @@
 // usage case checks the answer, not the shim log.
 //
 // Before and after a stream it records the isolation proof: mtime and size of
-// the real ~/.tidegap/queue.db, ~/.config/tidegap/env, ~/.claude/settings.json;
+// the real ~/.tidegap/queue.db and the ~/.config/tidegap files; a hash of the
+// real ~/.claude/settings.json without the keys Claude Code itself rewrites
+// (CLAUDE_MANAGED_SETTINGS: plugin and marketplace state, survey state), so a
+// plugin update from another session during the run is no breach while a
+// hook, permission, env or statusLine edit still is;
 // a fingerprint of the harness-owned rows in the real ledger (read-only, WAL
 // included, because ledger writes land in queue.db-wal and leave queue.db
 // alone); and a fingerprint of the `launchctl print gui/$UID/com.tidegap.tick`
@@ -45,6 +49,15 @@ export const CLI_VERSION = JSON.parse(readFileSync(join(ROOT, "packages/cli/pack
 export const inHours = (h) => new Date(Date.now() + h * 3_600_000).toISOString();
 export const PROOF_FILES = [".tidegap/queue.db", ".config/tidegap/env", ".config/tidegap/channel-secrets.json", ".config/tidegap/job-secrets.json", ".claude/settings.json"];
 export const PROOF_LABELS = ["com.tidegap.tick", "com.tidegap.channels"];
+/** The proof file whose content, not its mtime, is compared, without CLAUDE_MANAGED_SETTINGS. */
+const CLAUDE_SETTINGS = ".claude/settings.json";
+/**
+ * Top-level keys of ~/.claude/settings.json that Claude Code writes on its own (plugin updates,
+ * marketplace refreshes, the feedback survey), which other sessions change at any time.
+ * Any other key name with "plugin", "marketplace" or "survey" in it counts too.
+ */
+export const CLAUDE_MANAGED_SETTINGS = ["enabledPlugins", "extraKnownMarketplaces", "feedbackSurveyState"];
+const CLAUDE_MANAGED_KEY = /plugin|marketplace|survey/i;
 const MUTATING_LAUNCHCTL = /^(load|unload|bootstrap|bootout|enable|disable|kickstart|kill|start|stop|submit|remove)$/;
 
 /** Throws when `home` is the real home or contains it (`/`, `/Users`). */
@@ -120,10 +133,47 @@ export function launchdFingerprint(status, stdout) {
   return `loaded:${createHash("sha256").update(keep.join("\n")).digest("hex").slice(0, 16)}`;
 }
 
+/** JSON text of `v` with object keys sorted at every depth, so key order is no change. */
+function canonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(",")}}`;
+  return JSON.stringify(v);
+}
+
+/**
+ * A hash of a Claude Code settings file without the keys Claude Code manages
+ * (CLAUDE_MANAGED_SETTINGS and any key that names a plugin, a marketplace or a
+ * survey): "json:<hash>" for a JSON object, "raw:<hash>" of the bytes for any
+ * other content, "absent" when there is no file, "unreadable:<code>" when it
+ * cannot be read. Never the content itself.
+ */
+export function settingsFingerprint(path) {
+  let bytes;
+  try {
+    bytes = readFileSync(path);
+  } catch (err) {
+    return err?.code === "ENOENT" ? "absent" : `unreadable:${err?.code ?? "error"}`;
+  }
+  const hash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+  let parsed;
+  try {
+    parsed = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    return `raw:${hash(bytes)}`;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return `raw:${hash(bytes)}`;
+  const kept = Object.fromEntries(Object.entries(parsed).filter(([k]) => !CLAUDE_MANAGED_SETTINGS.includes(k) && !CLAUDE_MANAGED_KEY.test(k)));
+  return `json:${hash(canonicalJson(kept))}`;
+}
+
 /** One snapshot of the real state. `launchctl` and `home` are injectable for tests. */
 export function snapshotRealState({ home = REAL_HOME, uid = process.getuid?.() ?? 0, launchctl = realLaunchctl } = {}) {
   const items = {};
   for (const rel of PROOF_FILES) {
+    if (rel === CLAUDE_SETTINGS) {
+      items[`~/${rel}`] = settingsFingerprint(join(home, rel));
+      continue;
+    }
     try {
       const st = statSync(join(home, rel));
       items[`~/${rel}`] = `${st.mtimeMs}:${st.size}`;
