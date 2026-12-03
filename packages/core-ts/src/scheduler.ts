@@ -3613,8 +3613,10 @@ function jobDispatchOptions(record: TaskRecord<unknown>, spec: ProviderCallSpec,
 
 /**
  * The usage limit a dispatch can hit: its provider and model. A command
- * job's limit is its summarize step's, so a limit hit there defers the
- * other calls to that provider this tick, not every command job.
+ * job's limit is its summarize step's: when an earlier call this tick hit
+ * that limit, the command job waits with it, not every command job. A
+ * limit its own summarize step hits completes the run with no summary and
+ * defers nothing.
  */
 function deferKeyOf(spec: ProviderCallSpec): string {
   if (spec.provider === "command" && spec.summarize) {

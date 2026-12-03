@@ -305,6 +305,24 @@ describe("tidegap tick with jobs", () => {
     expect(readFileSync(counter, "utf8")).toBe("run\n");
   });
 
+  it("a summarize step that hits the model's usage limit: the run completes once with the raw text and a No summary reason, not deferred", async () => {
+    const counter = join(root, "runs");
+    const { taskId } = await dueJob({
+      template: { runner: "command", command: `echo run >> ${counter}; echo disk 42%`, cwd: root, secrets: [], summarize: { prompt: "anything odd?", provider: "claude-code" } },
+    });
+    process.env.FAKE_CLAUDE_MODE = "limit";
+    const r = await runTickOnce(tickOpts());
+    expect(r.message).toContain("1 dispatched, 0 failed");
+    const done = ledger((s) => s.get(taskId)!);
+    expect(done.status).toBe("completed");
+    expect(taskResultText(done)).toBe("disk 42%");
+    expect(taskSummaryError(done)).toBe("the model's usage limit was reached");
+    expect(ledger((s) => s.listTaskEvents(taskId)).map((e) => e.kind)).not.toContain("deferred");
+    // A second tick does not run the command again.
+    await runTickOnce(tickOpts());
+    expect(readFileSync(counter, "utf8")).toBe("run\n");
+  });
+
   it("covers AE7: the secret reaches the command; the ledger stores [redacted] and never the value", async () => {
     setJobSecret("IMAP_PASSWORD", SECRET, secretsFile);
     const ok = await dueJob({ template: { runner: "command", command: `${JOB} --env IMAP_PASSWORD`, cwd: root, secrets: ["IMAP_PASSWORD"] } });

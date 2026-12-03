@@ -84,6 +84,18 @@ describe("taskNotificationContent", () => {
     expect(body.split("\n")).toHaveLength(2);
   });
 
+  it("completed with a summary: the preview is the summary, not the raw output", () => {
+    const { body } = taskNotificationContent({
+      taskId: "t-4",
+      status: "completed",
+      title: "Disk monitor",
+      result: { text: "visits|OK\nsignups|WARN", summary: "OK: nothing changed." },
+    });
+    expect(body.split("\n")[0]).toBe("OK: nothing changed.");
+    const blank = taskNotificationContent({ taskId: "t-5", status: "completed", result: { text: "raw out", summary: "  " } });
+    expect(blank.body.split("\n")[0]).toBe("raw out");
+  });
+
   it("failed: says failed and shows the first error line; falls back to the id", () => {
     const { title, body } = taskNotificationContent({
       taskId: "t-2",
