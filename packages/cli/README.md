@@ -33,7 +33,7 @@ Proof: one real GB run, 2026-09-30 (`tidegap tick` + `tidegap verify`). Forecast
 tidegap tick           — drain due tasks via provider adapters; one OS notification per finished task (--no-notify, or TIDEGAP_NO_NOTIFY=1)
 tidegap install        — write and load the daemon: launchd (macOS), systemd (Linux); print a schtasks template (Windows). --laptop | --server (default: by battery), --no-load
 tidegap status         — will queued tasks run? daemon, last tick, runners, pending tasks; exit 0 ready, 1 not (--json)
-tidegap queue list     — print tasks (--unread, --kind absolute|quota_reset, --session <id|current>, --json, --hook)
+tidegap queue list     — print tasks, newest first (--unread, --kind absolute|quota_reset, --session <id|current>, --json, --hook)
 tidegap queue add      — queue one task: a prompt (--runner claude-code|anthropic|openai|gemini|ollama) or a shell command (--runner command); --by <when|quota-reset> required; --cwd, --profile read|web|none, --model, --result-path, --not-before, --after-limit-reset, --command-timeout, --llm-timeout, --retries, --retry-delay, --wake, --json; prints the task id first, the time limit and the retry policy that apply
 tidegap queue show     — print one task's prompt (or command), runner, folder, profile, tools, time limits, retries and failed attempts, result file, result, attachments with their local paths and receipt; marks it read
 tidegap queue unread   — mark a task unread again

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`tidegap queue list` shows the newest task first.** The text table listed the oldest tasks first, so on a long queue the tasks just queued were at the bottom. `--series` still lists a job's runs in order, and `--json`, the page and Telegram's `/queue` keep their order.
+
 ### Fixed
 
 - **A bound job or wake task now wakes a session idle for more than 12 hours.** The plugin's Stop hook could wait only 12 hours, so a job bound with `--wake` (or a task queued with `--wake` or `wake_session`) that finished later reached the session only with its next prompt. The wait now lasts while the session runs, up to 23 days after its last turn, and the session's wake file no longer ages out while it waits.
