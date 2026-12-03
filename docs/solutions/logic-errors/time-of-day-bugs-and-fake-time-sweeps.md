@@ -6,7 +6,7 @@ module: packages/core-ts (scheduler.ts, grid.ts, quota.ts), packages/openclaw-pl
 problem_type: logic_error
 component: tooling
 severity: high
-last_updated: 2026-11-24
+last_updated: 2026-12-03
 applies_when:
   - "A test passes or fails depending on the hour or the time zone it runs in"
   - "Code infers a state (such as 'pinned') by comparing two timestamps"
@@ -16,7 +16,8 @@ applies_when:
   - "Code compares Date.now() elapsed time against the delay of the timer that just fired"
   - "Code parses a date or time the user typed"
   - "A test calls an action that is refused within some minutes of a planned run (run now)"
-tags: [flaky-test, time-of-day, dst, utc, fake-timers, pinned-rows, shared-ledger, fixtures, zone-offsets, ci-tz, run-now, freeze-midday]
+  - "A test reads a file time (mtimeMs) and compares it with a time the test set"
+tags: [flaky-test, time-of-day, dst, utc, fake-timers, pinned-rows, shared-ledger, fixtures, zone-offsets, ci-tz, run-now, freeze-midday, mtime, linux-ci]
 ---
 
 # Time-of-day bugs and fake-time sweeps
@@ -58,6 +59,14 @@ A Node `setTimeout(fn, d)` can run `fn` when `Date.now() - start` is still `d - 
 ## A refusal window on the real clock: freeze it at midday (#288, #290)
 
 Since #284, run now is refused while the job's planned run starts within 5 minutes (`RUN_NOW_SOON_MS`, `runNowRefusal` in `packages/core-ts/src/jobs.ts`). The run-now tests in `packages/cli/test/ui-jobs-api.test.ts` used the real clock, so each one failed only in some hours. The create test (a job with a 00:00-08:00 Berlin window, where the mock grid can plan the first run within 5 minutes) failed once at 00:01 Berlin, and an hourly sweep failed it from 04:00 to 07:00 Berlin. "pause, run now on a paused job (409), resume, run now, remove" failed in CI at 23:33Z with `expected 409 to be 200`. The four tests that call run now, or expect it to be offered, now call the shared helper `freezeMidday()` first: it fakes `Date` only (`toFake: ["Date"]`) at tomorrow 11:07:30Z, midday in Berlin and hours before the window, on the quarter-hour midpoint that the fixture rule above asks for, so the local day cannot change during the test. The proof was a sweep of the file: `TZ` Europe/Berlin, Pacific/Kiritimati and Asia/Kolkata, each with the fake `Date` at 00:01, 04:30, 23:33 and 23:58, gave 12 of 12 runs and 32 of 32 tests in each run. A new test that calls an action with a time-based refusal calls the helper too.
+
+## A file time read back is not the time you set on Linux (#300)
+
+A test in `packages/cli/test/handoff-wake.test.ts` ("covers AE3") compared a wake marker's age with the waiter's refresh period: `time.at() - statSync(marker).mtimeMs <= MARKER_REFRESH_MS`. It passed on macOS and failed in Linux CI: `expected 3600000.0009765625 to be less than or equal to 3600000`. Linux keeps file times in nanoseconds, and Node turns them into a float `mtimeMs`. A time with a millisecond part (here one built from the real `Date.now()`) reads back a fraction of a millisecond off. macOS gave the exact value, so no local run showed it.
+
+- **Round `mtimeMs` before an exact compare, or compare with a tolerance.** The fix: `Math.round(statSync(marker()).mtimeMs)`, with a comment that says why. A tolerance (`Math.abs(mtimeMs - expected) < 1_000`) is right when the test does not need the exact value. `stat.mtime` is no fix: a `Date` truncates the fraction, so 122.9999 ms becomes 122.
+- **Whole-second times read back exactly.** `T0` in that file is a whole hour, so `utimesSync(marker, old, old)` with `old = T0 - 3 days` and `toBe(old.getTime())` holds on Linux too. The same compare with a time from `Date.now()` does not.
+- Not a check yet: a test that flags `mtimeMs` in an exact `toBe` or `toBeLessThanOrEqual` without `Math.round` would also flag the safe whole-second compares above, so it would need an allow list. Until one exists, a reviewer looks for `mtimeMs` in a new test's assertions.
 
 ## Not repaired
 

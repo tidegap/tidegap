@@ -1,7 +1,7 @@
 ---
 title: "Wake an idle Claude Code session from a background Stop hook: keep the marker while a task is pending, claim only after the hook has the text, prove it in a real session"
 date: 2026-11-01
-last_updated: 2026-11-13
+last_updated: 2026-12-03
 category: best-practices
 module: packages/cli/src/handoff/waiter.ts (runWakeWaiter), packages/cli/src/handoff/notices.ts (wakeSweep), packages/core-ts/src/handoff.ts (sessionHasWaitWork, removeWakeMarkerUnlessPending), packages/core-ts/src/jobs.ts (recordJobNotice), packages/claude-code-plugin/hooks/session-wake.sh, packages/claude-code-plugin/hooks/hooks.json
 problem_type: best_practice
@@ -12,7 +12,9 @@ applies_when:
   - "A marker file decides whether a hook starts a process, and a sweep removes old markers"
   - "A process started by a hook claims a ledger row after it writes to the hook's pipe"
   - "A plugin hook change can only be proven in a real Claude Code session"
-tags: [claude-code, hooks, stop-hook, async-rewake, waiter, wake-marker, pid-file, session-notices, live-check, plugin-dir]
+  - "A long-lived process depends on a file that a periodic sweep removes by age"
+  - "A hook timeout or another host limit decides how long a feature works"
+tags: [claude-code, hooks, stop-hook, async-rewake, waiter, wake-marker, pid-file, session-notices, live-check, plugin-dir, hook-timeout, marker-refresh]
 ---
 
 # Wake an idle session from a Stop hook
@@ -69,6 +71,13 @@ Claude Code often starts its hooks without the login shell's `PATH`. Before batc
 - **A hook exits 0 on every path it does not mean to block.** `. file` on a missing file is a special-builtin error: `dash` (the macOS and Debian `/bin/sh`) ends the whole shell with exit 2, before any `|| exit 0` runs. For the Stop hook that exit 2 is a wake with the text "cannot open" (#269 review). Each hook first finds its own folder with `case "$0" in */*) hooks_dir=${0%/*} ;; *) hooks_dir=. ;; esac` (a `$0` with no slash has no folder part), then `[ -f "$hooks_dir/find-cli.sh" ] || exit 0`, then sources it. Tests: `scripts/plugin-hooks.test.mjs` "a hook whose find-cli.sh is missing exits 0", and a run where `HOME`, the runtime and the stubs all have a space in the path.
 - Proof: `scripts/plugin-hooks.test.mjs` (fake `tidegap`, fake `node` plus a stub runtime, a stub tick plist, neither) and `pnpm qa cli` S29.12 (a runtime file that imports the repo build, no `tidegap` on `PATH`).
 
+## Two rules from batch 43
+
+The 12 h limit was not a bug in one line. Two wrong beliefs made it:
+
+- **A host limit is a product decision; read the host's documented cap before you assume one.** The 43200 s timeout came from the belief that Claude Code would not let a hook run longer. It caps only SessionEnd (60 s). The real bound was the JavaScript timer that applies the value (2^31-1 ms). The cost of the wrong belief: a daily bound job could never wake a session whose last turn was the day before, and nothing said so. Before a timeout, a poll limit or a retention age sets how long a feature works, find the host's documented cap, write the number in one constant and say the limit in the user-facing text.
+- **A long-lived waiter keeps its own liveness evidence fresh against every sweep that can remove it.** Raising the timeout alone was not enough: the waiter's marker was older than 7 days on a long idle, so the sweep removed it while the waiter still ran, and the next Stop hook started no waiter. List every sweep or expiry rule that reads the file a long-lived process depends on (here `wakeSweep`'s 7-day rule), and make the process renew that evidence at a period well under the shortest rule (`MARKER_REFRESH_MS`, 1 h). Never write a missing marker back: a removal by the agent's own act must stay removed.
+
 ## Why This Matters
 
 Each failure above is silent. The ledger says "notified", or the marker is gone, and the session never hears. A happy-path test finds none of them. A test must kill the hook's shell, fail one `ps`, look between a bound job's run and the sweep, cancel the last wake task with the marker still there, or change the session under the waiter.
@@ -78,6 +87,7 @@ Each failure above is silent. The ledger says "notified", or the marker is gone,
 - A new background hook, or a new reason for the waiter to stop.
 - A change to the wake marker's writers or removers, to `wakeSweep`, or to the ledger a wake may use.
 - A hook change that only a real Claude Code session can prove: use the live check above.
+- A new limit on how long anything waits, or a new age-based sweep of a file a running process reads.
 
 ## Related
 
@@ -85,3 +95,4 @@ Each failure above is silent. The ledger says "notified", or the marker is gone,
 - `agent-hooks-for-scheduling-intents.md`: the hook script rules.
 - `vetting-a-process-by-pid-before-signalling.md`: process identity by more than the pid.
 - `../developer-experience/deterministic-process-kill-tests.md`: process tests without real sleeps.
+- `../developer-experience/inspecting-a-live-install.md`: how to check a missed wake on a real machine without reading secrets.
