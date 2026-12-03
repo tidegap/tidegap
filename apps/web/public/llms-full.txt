@@ -368,6 +368,8 @@ tidegap install --server   # launchd job only
 
 Without the daemon, tasks wait in the queue. Run one pass by hand with `tidegap tick --once`.
 
+The daemon writes its log to `~/.tidegap/logs/tick.log`, and the Telegram listener (`tidegap channels serve`) to `~/.tidegap/logs/channels.log`. Each line starts with its UTC time, for example `2026-12-03T13:01:00.123Z tick: 0 inspected, 0 dispatched, 0 failed`. A third log, `~/.tidegap/logs/ui-tick.log`, is written only by a tick that the **Start dispatcher** button of `tidegap ui` started, and the page offers that button only when no tick ran lately. With the daemon installed the file stays old or missing; that is expected. `tidegap tick --once` and other commands you run by hand print no time.
+
 ### Confirm it worked
 
 Run `tidegap status`. It says whether queued tasks will run: the daemon, the last tick, the runners and the pending tasks. It exits 1 when they will not.
@@ -424,7 +426,7 @@ In Claude Code, after `/plugin install tidegap`:
 | `tidegap tick` | Send due tasks to their provider. `--once` (default) or `--daemon --interval <sec>`. |
 | `tidegap install` | Add the OS tick job. `--laptop` adds wake events, `--server` does not. |
 | `tidegap status` | Will queued tasks run? Daemon, last tick, runners and pending tasks; exit 1 when not. `--json` prints the readiness object. |
-| `tidegap queue list` | List tasks. Filter with `--status`, `--unread`, `--series <id>`, `--session <id\|current>` (the tasks one Claude Code session queued); `--json` for scripts. |
+| `tidegap queue list` | List tasks, newest first (`--series` lists its runs in order). Filter with `--status`, `--unread`, `--series <id>`, `--session <id\|current>` (the tasks one Claude Code session queued); `--json` for scripts, oldest first. |
 | `tidegap queue add <text>` | Queue one task and print its id on the first line: a prompt (`--runner claude-code\|anthropic\|openai\|gemini\|ollama`), or a shell command with `--runner command`. `--by <when>` is required (a duration, an ISO-8601 time or `quota-reset`). Also `--cwd`, `--profile read\|web\|none`, `--model`, `--result-path`, `--not-before`, `--after-limit-reset`, `--command-timeout`, `--llm-timeout` (the run's time limit, or `none`; see [Run limits](#limits)), `--retries` and `--retry-delay` (automatic retries of a failed run; `--retries 0` runs it once), `--wake` (wake this idle session when the task finishes; it needs the default ledger, so `--db` with another file exits 2), `--json`; `-` reads the text from stdin. Exit 2 on a usage error or a refused folder or path. See [Agent handoff](#handoff-queue). |
 | `tidegap queue show <task-id>` | Show the prompt (or a one-off's command), the runner, folder, profile, tools, result file, the result, the attachments with their local paths and the receipt. Marks a finished task read. |
 | `tidegap queue events <task-id>` | Print a task's events, oldest first, each with its id. `--after <event-id>` prints only newer ones; `--json` adds the task's status and timing. See [Agent handoff](#handoff-watch). |
