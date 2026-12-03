@@ -467,6 +467,14 @@ export function defaultDbPath(): string {
 }
 
 /**
+ * The default ledger as a refusal names it, under `~`: the file the hooks
+ * read, so `~/.ebb/queue.sqlite` on a home that has only that one.
+ */
+export function defaultLedgerShown(): string {
+  return join("~", relative(homedir(), defaultDbPath()));
+}
+
+/**
  * The `wake:` line of a task's work shape, or undefined when it does not
  * wake: a one-off wake task wakes when it finishes; a run of a bound job
  * says the job's rule, since most of its runs do not wake.
@@ -484,23 +492,32 @@ export function wakeShapeText(shape: Pick<TaskWorkShape, "wake" | "wakeRule">): 
  * read that ledger only, so a pass over another ledger must neither
  * create nor remove them, and a wake for a task in another ledger could
  * never fire. Compares real paths; a missing file compares by
- * its folder's real path and its name.
+ * its folder's real path and its name, the name in any case on macOS and
+ * Windows, whose file systems ignore case by default.
  */
 export function isDefaultLedger(dbPath: string): boolean {
   if (dbPath === ":memory:") return false;
   // A missing file resolves through its folder, so a linked home still matches.
-  const real = (path: string): string => {
+  const real = (path: string): { path: string; exists: boolean } => {
     try {
-      return realpathSync.native(path);
+      return { path: realpathSync.native(path), exists: true };
     } catch {
       try {
-        return join(realpathSync.native(dirname(path)), basename(path));
+        return { path: join(realpathSync.native(dirname(path)), basename(path)), exists: false };
       } catch {
-        return resolve(path);
+        return { path: resolve(path), exists: false };
       }
     }
   };
-  return real(dbPath) === real(defaultDbPath());
+  const given = real(dbPath);
+  const ledger = real(defaultDbPath());
+  if (given.path === ledger.path) return true;
+  // An existing file's real path has the case on disk, and on a file system
+  // that ignores case the other name then resolves to it too: only two
+  // missing files keep the case they were given.
+  if (given.exists || ledger.exists) return false;
+  if (process.platform !== "darwin" && process.platform !== "win32") return false;
+  return dirname(given.path) === dirname(ledger.path) && basename(given.path).toLowerCase() === basename(ledger.path).toLowerCase();
 }
 
 /** `~/.tidegap/sessions/wake`: one marker per session with a task to wake it for. */

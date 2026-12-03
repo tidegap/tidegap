@@ -22,7 +22,7 @@ import { runQueueCancel, runQueueShow } from "../src/commands/queue.js";
 import { defaultDbPath } from "../src/commands/tick.js";
 import { wakeSweep } from "../src/handoff/notices.js";
 import { UsageError, type SessionSources } from "../src/handoff/session.js";
-import { MARKER_REFRESH_MS, runWakeWaiter, WAITER_LIMIT_MS, WAITER_POLL_MS, WAKE_HOOK_TIMEOUT_S, type ProcIdentity, type WaiterProcess, type WakeWaiterOptions } from "../src/handoff/waiter.js";
+import { MARKER_REFRESH_MS, runWakeWaiter, WAITER_LIMIT_MS, WAITER_POLL_MS, WAKE_FLOOR_MS, WAKE_HOOK_TIMEOUT_S, type ProcIdentity, type WaiterProcess, type WakeWaiterOptions } from "../src/handoff/waiter.js";
 
 const S = "5e55a0b1-2222-4333-8444-955566667777";
 const CLAUDE = 4242;
@@ -179,13 +179,18 @@ function clock(onSleep: (n: number) => void | Promise<void> = () => {}, start = 
   };
 }
 
+/**
+ * Run a waiter on the test's ledger and sessions folder. The wake floor is
+ * off unless the test passes `minWakeMs`: the cases under "the wake floor"
+ * test it, the others test what comes after it.
+ */
 async function waiter(opts: Partial<WakeWaiterOptions> & { proc?: WaiterProcess } = {}) {
   const errs: string[] = [];
   const stderr = (t: string) => {
     errs.push(t);
     return true;
   };
-  const res = await runWakeWaiter({ db, dir: sessions, hookInput, stderr, proc: procs().proc, ...clock(), ...opts });
+  const res = await runWakeWaiter({ db, dir: sessions, hookInput, stderr, proc: procs().proc, ...clock(), minWakeMs: 0, ...opts });
   return { ...res, errs };
 }
 
@@ -390,8 +395,11 @@ describe("the wake waiter", () => {
   it("outside a Claude Code process it exits 0 without waiting", async () => {
     seed(task("t-w", "scheduled", { wake: true }));
     writeWakeMarker(S, wakeDir());
-    const r = await waiter({ proc: { pid: 1001, claudePid: () => undefined, identity: (pids) => pids.map(() => undefined) } });
+    const time = clock();
+    const r = await waiter({ proc: { pid: 1001, claudePid: () => undefined, identity: (pids) => pids.map(() => undefined) }, ...time });
     expect(r).toMatchObject({ exitCode: 0, outcome: "no-claude" });
+    // No claude ancestor is an answer, not an unreadable look: no second look.
+    expect(time.sleeps()).toBe(0);
     expect(existsSync(pidFile())).toBe(false);
   });
 
@@ -683,6 +691,89 @@ describe("the wake waiter", () => {
     expect(s.listTaskEvents("t-hg0-other").filter((e) => e.kind === "notified")).toEqual([]);
   });
 
+  it("a hook shell unreadable at the start look is not gone: the look is taken again after a poll; three unreadable start looks end it", async () => {
+    for (const fails of [1, 2, 3]) {
+      const id = `t-hs${fails}`;
+      seed(task(id, "scheduled", { wake: true }));
+      writeWakeMarker(S, wakeDir());
+      const p = procs();
+      let looks = 0;
+      const proc: WaiterProcess = {
+        ...p.proc,
+        identity: (pids) => {
+          const seen = p.proc.identity(pids);
+          // The first `fails` start looks: only the hook shell's row is unreadable.
+          return ++looks <= fails ? seen.map((v, i) => (pids[i] === HOOK ? null : v)) : seen;
+        },
+      };
+      const time = clock((n) => {
+        if (n === 4) finish(id, { wake: true });
+      });
+      const r = await waiter({ proc, hookPid: String(HOOK), ...time });
+      if (fails < 3) {
+        expect(r, `${fails} unreadable`).toMatchObject({ exitCode: 2, outcome: "woke", claimed: [id] });
+      } else {
+        expect(r, "3 unreadable").toMatchObject({ exitCode: 0, outcome: "hook-gone", claimed: [] });
+        // A poll between start looks; no pid file was written.
+        expect(time.sleeps()).toBe(2);
+        expect(existsSync(pidFile())).toBe(false);
+      }
+    }
+  });
+
+  it("a hook shell first read at a later start look is held to that look: when its pid then runs another program, the wait ends", async () => {
+    seed(task("t-hl", "scheduled", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const p = procs();
+    let looks = 0;
+    const proc: WaiterProcess = {
+      ...p.proc,
+      identity: (pids) => {
+        const seen = p.proc.identity(pids);
+        return ++looks === 1 ? seen.map((v, i) => (pids[i] === HOOK ? null : v)) : seen;
+      },
+    };
+    const time = clock((n) => {
+      if (n === 2) p.hookReuse();
+    });
+    const r = await waiter({ proc, hookPid: String(HOOK), ...time });
+    expect(r).toMatchObject({ exitCode: 0, outcome: "hook-gone", claimed: [] });
+    expect(time.sleeps()).toBe(2);
+  });
+
+  it("an unreadable start look at the claude process is taken again after a poll: the walk or its row unreadable twice keeps the wait, three times ends it", async () => {
+    for (const how of ["walk", "row"] as const) {
+      for (const fails of [1, 2, 3]) {
+        const id = `t-cs-${how}${fails}`;
+        seed(task(id, "scheduled", { wake: true }));
+        writeWakeMarker(S, wakeDir());
+        const p = procs();
+        let walks = 0;
+        let looks = 0;
+        const proc: WaiterProcess = {
+          ...p.proc,
+          // A `ps` that timed out under load: the walk throws, or the claude row reads as unknown.
+          claudePid: () => {
+            if (how === "walk" && ++walks <= fails) throw new Error("ps timed out");
+            return p.proc.claudePid();
+          },
+          identity: (pids) => (how === "row" && ++looks <= fails ? pids.map(() => null) : p.proc.identity(pids)),
+        };
+        const time = clock((n) => {
+          if (n === 4) finish(id, { wake: true });
+        });
+        const r = await waiter({ proc, ...time });
+        if (fails < 3) {
+          expect(r, `${how} ${fails}`).toMatchObject({ exitCode: 2, outcome: "woke", claimed: [id] });
+        } else {
+          expect(r, `${how} 3`).toMatchObject({ exitCode: 0, outcome: "no-claude", claimed: [] });
+          expect(time.sleeps(), `${how} 3`).toBe(2);
+          expect(existsSync(pidFile()), `${how} 3`).toBe(false);
+        }
+      }
+    }
+  });
+
   it("an unreadable look right before the write is not a gone hook: the notice is written and claimed", async () => {
     seed(task("t-pw", "scheduled", { wake: true }));
     writeWakeMarker(S, wakeDir());
@@ -778,6 +869,52 @@ describe("the wake waiter", () => {
     expect(refreshedAt).toBe(T0 + 60_000);
     expect(rewritten).toBe("1001\n");
     expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w"] });
+  });
+
+  it("three waiters of one session: the newest keeps the pid file, the two older ones exit 0 replaced", async () => {
+    seed(task("t-w", "scheduled", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    let second: Promise<Awaited<ReturnType<typeof waiter>>> | undefined;
+    let third: Promise<Awaited<ReturnType<typeof waiter>>> | undefined;
+    let named: string | undefined;
+    const c = clock((n) => {
+      if (n === 1) named = readFileSync(pidFile(), "utf8");
+      if (n === 2) finish("t-w", { wake: true });
+    });
+    // Each waiter's first sleep is the next Stop: a newer waiter starts and writes its pid.
+    const b = clock((n) => {
+      if (n === 1) third = waiter({ ...c, proc: procs(1003).proc });
+    });
+    const a = clock((n) => {
+      if (n === 1) second = waiter({ ...b, proc: procs(1002).proc });
+    });
+    const first = await waiter({ ...a, proc: procs(1001).proc });
+    expect(first).toMatchObject({ exitCode: 0, outcome: "replaced", claimed: [] });
+    expect(await second!).toMatchObject({ exitCode: 0, outcome: "replaced", claimed: [] });
+    expect(await third!).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w"] });
+    expect(named).toBe("1003\n");
+    expect(existsSync(pidFile())).toBe(false);
+  });
+
+  it("a legacy-only home (only ~/.ebb/queue.sqlite): the waiter reads the file the hooks read and owns its markers", async () => {
+    const legacy = join(homedir(), ".ebb", "queue.sqlite");
+    mkdirSync(dirname(legacy), { recursive: true });
+    try {
+      rmSync(dirname(db), { recursive: true, force: true });
+      const s = new TaskStore({ dbPath: legacy });
+      open.push(s);
+      expect(defaultDbPath()).toBe(legacy);
+      s.setMeta(SESSION_NOTICES_SINCE_META_KEY, "2026-01-01T00:00:00.000Z");
+      s.upsert(task("t-legacy", "completed", { wake: true }), { kind: "created", actor: "cli" });
+      writeWakeMarker(S, wakeDir());
+      // No --db: the default ledger, as the hook starts it.
+      const r = await waiter({ db: undefined });
+      expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-legacy"] });
+      // Nothing left: as the default ledger's waiter it removes the marker.
+      expect(existsSync(marker())).toBe(false);
+    } finally {
+      rmSync(dirname(legacy), { recursive: true, force: true });
+    }
   });
 
   it("a wake task committed between the waiter's empty read and its removal of the marker keeps the marker; the waiter keeps waiting", async () => {
@@ -1006,6 +1143,103 @@ describe("the wake waiter", () => {
     rmSync(marker());
     expect(wakeSweep(undefined, wakeDir(), now)).toEqual([]);
     expect(existsSync(marker())).toBe(false);
+  });
+});
+
+describe("the wake floor: no wake before 61 s, so Claude Code's cap on quick wakes never holds it", () => {
+  /** A waiter with the real floor whose writes record the clock's time. */
+  async function floored(time: ReturnType<typeof clock>, opts: Partial<WakeWaiterOptions> = {}) {
+    const writes: number[] = [];
+    const r = await waiter({
+      ...time,
+      minWakeMs: WAKE_FLOOR_MS,
+      stderr: () => {
+        writes.push(time.at());
+        return true;
+      },
+      ...opts,
+    });
+    return { ...r, writes };
+  }
+
+  it("the floor is 61 s: Claude Code exempts a hook run of 60 s or more from the cap", () => {
+    expect(WAKE_FLOOR_MS).toBe(61_000);
+  });
+
+  it("a notice ready at the start is written at 61 s, not before, and wakes", async () => {
+    const s = seed(task("t-w", "completed", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const time = clock();
+    const r = await floored(time);
+    expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w"] });
+    expect(r.writes).toEqual([T0 + 61_000]);
+    // Twelve 5 s polls, then the second left to the floor.
+    expect(time.sleeps()).toBe(13);
+    expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified").map((e) => e.details.via)).toEqual(["rewake"]);
+  });
+
+  it("a notice that comes at 5 minutes wakes at that poll, with no extra wait", async () => {
+    seed(task("t-w", "scheduled", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const time = clock((n) => {
+      if (n === 60) finish("t-w", { wake: true });
+    });
+    const r = await floored(time);
+    expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w"] });
+    expect(r.writes).toEqual([T0 + 300_000]);
+  });
+
+  it("the prompt hook claims the notice at 30 s: the waiter writes nothing and exits 0", async () => {
+    const s = seed(task("t-w", "completed", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const time = clock(async (n) => {
+      // The user typed a prompt: the prompt hook prints and claims the notice.
+      if (n === 6) await runQueueNotices({ db, hook: true, hookInput, dir: join(sessions, "notices"), print: () => {} });
+    });
+    const r = await floored(time);
+    // The claimed notice is no longer pending, so the waiter finds nothing left and ends as at its first look.
+    expect(r).toMatchObject({ exitCode: 0, outcome: "nothing-pending", claimed: [] });
+    expect(r.writes).toEqual([]);
+    expect(time.at()).toBe(T0 + 30_000);
+    expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified").map((e) => e.details.via)).toEqual(["prompt"]);
+  });
+
+  it("the hook shell ends at 30 s with a notice waiting for the floor: exit 0 at that poll, nothing written or claimed", async () => {
+    const s = seed(task("t-w", "completed", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const p = procs();
+    const time = clock((n) => {
+      if (n === 6) p.hookExit();
+    });
+    const r = await floored(time, { proc: p.proc, hookPid: String(HOOK) });
+    expect(r).toMatchObject({ exitCode: 0, outcome: "hook-gone", claimed: [] });
+    expect(r.writes).toEqual([]);
+    expect(time.at()).toBe(T0 + 30_000);
+    expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified")).toEqual([]);
+  });
+
+  it("the claude process ends at 20 s with a notice ready: exit 0 at that poll, nothing claimed, the marker kept", async () => {
+    const s = seed(task("t-w", "completed", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const p = procs();
+    const time = clock((n) => {
+      if (n === 4) p.exit();
+    });
+    const r = await floored(time, { proc: p.proc });
+    expect(r).toMatchObject({ exitCode: 0, outcome: "claude-gone", claimed: [] });
+    expect(r.writes).toEqual([]);
+    expect(time.at()).toBe(T0 + 20_000);
+    expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified")).toEqual([]);
+    expect(existsSync(marker())).toBe(true);
+  });
+
+  it("nothing pending at the start: exit 0 at once, not at the floor", async () => {
+    seed();
+    writeWakeMarker(S, wakeDir());
+    const time = clock();
+    const r = await floored(time);
+    expect(r).toMatchObject({ exitCode: 0, outcome: "nothing-pending" });
+    expect(time.sleeps()).toBe(0);
   });
 });
 
@@ -1267,5 +1501,5 @@ describe("queue notices --wait --rewake through the built CLI", () => {
       expect(alone.status, flag).toBe(1);
       expect(alone.stdout, flag).toBe("");
     }
-  });
+  }, 30_000);
 });

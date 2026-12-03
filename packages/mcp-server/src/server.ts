@@ -110,6 +110,7 @@ import {
   toolsForHost,
   writeWakeMarker,
   isDefaultLedger,
+  defaultLedgerShown,
   type CanonicalToolDef,
   type ToolAnnotations,
   type CarbonBudgetConfig,
@@ -1931,7 +1932,7 @@ if (isDirectRun()) {
 function wakeLedgerError(dbPath: string | undefined, param: string): string | undefined {
   if (dbPath && isDefaultLedger(dbPath)) return undefined;
   return (
-    `${param} needs the default ledger (~/.tidegap/queue.db): the plugin's Stop hook reads only that one, ` +
+    `${param} needs the default ledger (${defaultLedgerShown()}): the plugin's Stop hook reads only that one, ` +
     (dbPath === undefined
       ? `and this server keeps its tasks in memory (it could not create its data folder); drop ${param}`
       : `so the wake could never fire; unset TIDEGAP_DB_PATH or drop ${param}`)

@@ -18,7 +18,9 @@
  *   ledger's `data_version` changed (another connection committed).
  * - It stops when its `claude` ancestor is gone (the pid no longer runs the
  *   same process: owner, start time and name are compared, not the pid
- *   alone; a process table it cannot read 3 times in a row counts as gone),
+ *   alone; a process table it cannot read 3 times in a row counts as gone,
+ *   the start look included: an unreadable start look, the walk up to the
+ *   `claude` process or its row, is taken again after a poll),
  *   when that process now runs another session (`/clear`, `/resume`: its
  *   capture file names another id) and at {@link WAITER_LIMIT_MS}, under
  *   the hook's timeout ({@link WAKE_HOOK_TIMEOUT_S}, 23 days).
@@ -30,6 +32,11 @@
  * - Only a completed or failed wake task wakes; a cancel never does. A run
  *   of a bound job wakes only when the job sweep's `session_notice` event
  *   says `wake` (a failure under `failures`, a match under `match`).
+ * - It never wakes before {@link WAKE_FLOOR_MS} after its start: a notice
+ *   ready sooner waits for that time, while every exit-0 way out stays
+ *   immediate. Claude Code holds a quick exit 2 for the next turn once
+ *   background hooks woke the session 8 times in a row, but never a hook
+ *   run of 60 s or more, and the hook's shell started before the waiter.
  * - The notice is written first, and claimed only once the write reached the
  *   hook's pipe, so a hook that is gone never gets a claimed notice it
  *   cannot pass on. The claim is insert-if-absent: a wake task the prompt
@@ -55,7 +62,7 @@ import type { SessionNotice } from "@tidegap/core";
 
 import { hookSessionId } from "../commands/queue.js";
 import { defaultDbPath, isDefaultLedger } from "../commands/tick.js";
-import { findAncestorPid, readCapture, sessionsDir } from "../session/capture.js";
+import { findAncestorPid, parsePsEntry, readCapture, sessionsDir, type PsEntry } from "../session/capture.js";
 import { removeNoticeMarker, renderNoticeBlock } from "./notices.js";
 
 /** How often the waiter checks the ledger, its pid file and its `claude` process. */
@@ -66,6 +73,17 @@ export const WAITER_POLL_MS = 5_000;
  * a longer timer delay fires at once.
  */
 export const WAKE_HOOK_TIMEOUT_S = 1_987_200;
+/**
+ * The earliest wake, counted from the waiter's start: 61 s. Claude Code
+ * (hooks reference, "Stop"; changelog 2.1.333) ends the turn instead of
+ * waking after Stop-hook wakes continued it 8 times in a row
+ * (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`), and holds the hook's output for the
+ * next turn. An `asyncRewake` hook that ran 60 s or more is exempt from
+ * that cap, whatever other hooks counted. The cap counts the hook's run
+ * from its shell's start, which comes before the waiter's, so 61 s of the
+ * waiter's own clock is past 60 s of the hook's.
+ */
+export const WAKE_FLOOR_MS = 61_000;
 /** The waiter gives up 10 minutes before the Stop hook's timeout. */
 export const WAITER_LIMIT_MS = WAKE_HOOK_TIMEOUT_S * 1_000 - 10 * 60_000;
 /** How often a waiter sets its wake marker's time to now. */
@@ -113,7 +131,10 @@ export interface ProcIdentity {
 export interface WaiterProcess {
   /** This process's pid. */
   pid: number;
-  /** The nearest ancestor `claude` process of this user, or undefined. */
+  /**
+   * The nearest ancestor `claude` process of this user, or undefined when
+   * there is none; throws when the process table could not be read.
+   */
   claudePid(): number | undefined;
   /**
    * One look at the process table for `pids`, an answer per pid in the same
@@ -140,10 +161,12 @@ function pidGone(pid: number): boolean {
  * One `ps -o pid=,ppid=,uid=,lstart=,comm= -p <pid> -p <pid>...` for all
  * pids, whitespace collapsed (macOS and Linux). A pid missing from a `ps`
  * that ran is gone. A failed `ps` (a timeout under load, a failed fork, or
- * a pid gone, for a `ps` that exits 1 then) keeps the rows it printed and is
- * null for a pid that still runs, so one bad poll does not end the wait.
+ * a pid gone, for a `ps` that exits 1 then) keeps the complete rows it
+ * printed (a row cut off by the timeout has no newline and is dropped, so a
+ * shortened identity never reads as another process) and is null for a pid
+ * that still runs, so one bad poll does not end the wait.
  */
-function psIdentity(pids: readonly number[]): (ProcIdentity | undefined | null)[] {
+export function psIdentity(pids: readonly number[]): (ProcIdentity | undefined | null)[] {
   let out: string;
   let ran = true;
   try {
@@ -158,7 +181,10 @@ function psIdentity(pids: readonly number[]): (ProcIdentity | undefined | null)[
     ran = false;
   }
   const rows = new Map<number, ProcIdentity>();
-  for (const line of out.split("\n")) {
+  const lines = out.split("\n");
+  // A failed `ps` keeps only complete lines: the text after the last newline is a row cut off.
+  if (!ran) lines.pop();
+  for (const line of lines) {
     const m = /^(\d+)\s+(\d+)\s+(\S.*)$/.exec(line.trim());
     if (m) rows.set(Number(m[1]), { ppid: Number(m[2]), id: m[3]!.replace(/\s+/g, " ") });
   }
@@ -205,9 +231,29 @@ function writeStderr(text: string): Promise<boolean> {
   });
 }
 
+/**
+ * One step of the walk up to the `claude` process (`ps -o uid=,ppid=,comm=
+ * -p <pid>`). A failed `ps` for a pid that still runs (a timeout under
+ * load) throws, so the waiter tells an unreadable look from no `claude`.
+ */
+function ancestorPs(pid: number): PsEntry | undefined {
+  let out: string;
+  try {
+    out = execFileSync("ps", ["-o", "uid=,ppid=,comm=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    if (pidGone(pid)) return undefined;
+    throw new Error(`ps could not read pid ${pid}`);
+  }
+  return parsePsEntry(out);
+}
+
 export const defaultWaiterProcess: WaiterProcess = {
   pid: process.pid,
-  claudePid: () => findAncestorPid("claude"),
+  claudePid: () => findAncestorPid("claude", { ps: ancestorPs }),
   identity: psIdentity,
 };
 
@@ -235,6 +281,8 @@ export interface WakeWaiterOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   pollMs?: number;
   limitMs?: number;
+  /** The earliest wake after the start; default {@link WAKE_FLOOR_MS}. */
+  minWakeMs?: number;
   openStore?: (dbPath: string) => TaskStore;
 }
 
@@ -311,6 +359,7 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   const sleep = opts.sleep ?? abortableSleep;
   const pollMs = opts.pollMs ?? WAITER_POLL_MS;
   const limitMs = opts.limitMs ?? WAITER_LIMIT_MS;
+  const minWakeMs = opts.minWakeMs ?? WAKE_FLOOR_MS;
   const stderr = opts.stderr ?? writeStderr;
   const root = opts.dir ?? sessionsDir();
   const wakeDir = join(root, "wake");
@@ -329,15 +378,26 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   const hookPid = parseHookPid(opts.hookPid);
   let claude: { pid: number; identity: string; session: string | undefined } | undefined;
   let hook: { pid: number; identity: ProcIdentity } | undefined;
-  try {
-    const pid = proc.claudePid();
-    if (pid !== undefined && pid > 1) {
-      const [seen, hookAt] = proc.identity(hookPid === undefined ? [pid] : [pid, hookPid]);
-      if (seen?.id) claude = { pid, identity: seen.id, session: sessionOf(pid) };
-      if (hookPid !== undefined && hookAt?.id) hook = { pid: hookPid, identity: hookAt };
-    }
-  } catch {
+  // The start look. One it cannot read (a slow `ps` under load) is taken
+  // again after a poll; 3 unreadable looks in a row end it, as in the wait.
+  for (let look = 1; ; look++) {
     claude = undefined;
+    hook = undefined;
+    let unread = false;
+    try {
+      const pid = proc.claudePid();
+      if (pid !== undefined && pid > 1) {
+        const [seen, hookAt] = proc.identity(hookPid === undefined ? [pid] : [pid, hookPid]);
+        if (seen?.id) claude = { pid, identity: seen.id, session: sessionOf(pid) };
+        if (hookPid !== undefined && hookAt?.id) hook = { pid: hookPid, identity: hookAt };
+        unread = seen === null || (claude !== undefined && hookPid !== undefined && hookAt === null);
+      }
+    } catch {
+      unread = true;
+    }
+    if (!unread || look >= UNKNOWN_IDENTITY_LIMIT) break;
+    await sleep(pollMs, opts.signal);
+    if (opts.signal?.aborted) return idle("stopped");
   }
   if (!claude) return idle("no-claude");
   if (hookPid !== undefined && !hook) return idle("hook-gone");
@@ -388,15 +448,19 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
       } catch {
         v = undefined;
       }
+      let nextMs = pollMs;
       if (v === undefined || v !== version) {
-        const done = await check(store);
-        // A failed read looks again at the next poll, also without a new commit.
-        if (done !== "read-failed") {
+        const done = await check(store, elapsed);
+        if (done === "too-early") {
+          // A notice before the floor: look again at the floor, or at the next poll if that comes first.
+          nextMs = Math.min(pollMs, minWakeMs - elapsed);
+        } else if (done !== "read-failed") {
+          // A failed read looks again at the next poll, also without a new commit.
           version = v;
           if (done) return done;
         }
       }
-      await sleep(Math.max(0, Math.min(pollMs, limitMs - elapsed)), opts.signal);
+      await sleep(Math.max(0, Math.min(nextMs, limitMs - elapsed)), opts.signal);
     }
   } catch {
     // An unreadable ledger or process table: the prompt hook keeps the notice.
@@ -417,10 +481,12 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   }
 
   /**
-   * One look at the ledger: the wake, a stop, undefined to keep waiting, or
-   * "read-failed" (a busy ledger) to look again at the next poll.
+   * One look at the ledger: the wake, a stop, undefined to keep waiting,
+   * "read-failed" (a busy ledger) to look again at the next poll, or
+   * "too-early" for a notice that waits for the floor (nothing written or
+   * claimed yet).
    */
-  async function check(s: TaskStore): Promise<WakeWaiterResult | undefined | "read-failed"> {
+  async function check(s: TaskStore, elapsed: number): Promise<WakeWaiterResult | undefined | "read-failed" | "too-early"> {
     let notices: SessionNotice[];
     try {
       notices = s.listSessionNotices({ sessionId: sessionId!, now: now() });
@@ -444,6 +510,7 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
       if (left === "removed") return idle("nothing-pending");
       return left === "unread" ? "read-failed" : undefined;
     }
+    if (elapsed < minWakeMs) return "too-early";
     // The wake tasks come first, so the notice names them even when it is cut.
     const ordered = [...woke, ...notices.filter((n) => !noticeWakes(n))];
     const { text, listed } = renderNoticeBlock(ordered);

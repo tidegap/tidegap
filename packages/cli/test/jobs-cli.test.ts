@@ -4,9 +4,9 @@
  * Hermetic HOME (test setup), temp ledger and secrets file, no network.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 import { AGENTS_BLOCK, DEFAULT_SUMMARIZE_PROMPT, mockGridFeed, renderAgentSnippet, TaskStore } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -473,6 +473,20 @@ describe("tidegap jobs add | edit --wake (KTD8)", () => {
     expect((await refusal(wakeAdd({ wake: "sometimes" }))).message).toBe("--wake must be never, failures or match=<pattern>");
     expect((await refusal(wakeAdd({ wake: "match=.*" }))).exitCode).toBe(2);
     expect(JSON.parse(await out(runJobsList({ json: true }))).jobs).toEqual([]);
+  });
+
+  it("--wake with another --db names the file the hooks read: ~/.tidegap/queue.db, or ~/.ebb/queue.sqlite on a legacy-only home", async () => {
+    expect((await refusal(wakeAdd({ wake: "failures", db }))).message).toBe(
+      "--wake needs the default ledger (~/.tidegap/queue.db): the plugin's Stop hook reads only that one, so the wake could never fire; drop --db or --wake",
+    );
+    const legacy = join(homedir(), ".ebb", "queue.sqlite");
+    mkdirSync(dirname(legacy), { recursive: true });
+    new TaskStore({ dbPath: legacy }).close();
+    try {
+      expect((await refusal(wakeAdd({ wake: "failures", db }))).message).toMatch(/^--wake needs the default ledger \(~\/\.ebb\/queue\.sqlite\): /);
+    } finally {
+      rmSync(dirname(legacy), { recursive: true, force: true });
+    }
   });
 
   it("edit --wake from a second session rebinds the job; --wake never unbinds it; edit with only --wake is a change", async () => {
