@@ -111,18 +111,16 @@ function nextPart(job, t, now) {
   if (!next) return null;
   if (next.status === "running") return next.started_at ? `running since ${t(next.started_at)}` : "running now";
   if (next.status === "submitted") return `in a provider batch, by ${t(next.deadline)}`;
+  const retry = RETRY_ID.test(next.task_id || "");
   // A usage limit holds the run: its planned hour may be past, the machine is not to blame.
-  if (next.deferred_until) return `deferred until ${t(next.deferred_until)}`;
+  if (next.deferred_until) return `${retry ? "retry " : ""}deferred until ${t(next.deferred_until)}`;
   const planned = parse(next.scheduled_for);
   const deadline = parse(next.deadline);
   if ((Number.isFinite(planned) && planned < now - OVERDUE_MS) || (Number.isFinite(deadline) && deadline < now)) {
     return "waiting to run - the machine was off or asleep";
   }
   if (next.via_batch) return `next: by ${t(next.deadline)} via Batch`;
-  // Core names the one retry after a failure `<job>~<seq>r` (its failure
-  // count stays unchanged until the retry fails too).
-  const retrying = job.last_run?.outcome === "failed" && /r$/.test(next.task_id || "");
-  if (retrying) {
+  if (retry) {
     const at = t(next.scheduled_for || next.earliest);
     return job.window ? `retry planned ${at}, before ${t(next.deadline)}` : `retry planned ${at}`;
   }
@@ -137,16 +135,19 @@ function nextPart(job, t, now) {
   return `next ${t(next.scheduled_for)}${typeof g === "number" && Number.isFinite(g) ? ` (${Math.round(g)} g)` : ""}`;
 }
 
+/** A retry's id: `~<seq>r`, `~<seq>r2`, ..., or an extra run's `~<seq>xr`. */
+const RETRY_ID = /~\d+x?r\d*$/;
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** A job's end date as the row shows it: "17 Nov" for a day, the job time for an instant. */
+/** A job's end date as the row shows it, in the CLI's words: "after 17 Nov" for a day (its last day runs), "before <job time>" for an instant. */
 function untilLabel(until, tz, now, viewerTz) {
   const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(until);
-  if (day) return `${Number(day[3])} ${MONTHS[Number(day[2]) - 1]}`;
-  return jobTime(until, tz, { now, viewerTz }) || until;
+  if (day) return `after ${Number(day[3])} ${MONTHS[Number(day[2]) - 1]}`;
+  return `before ${jobTime(until, tz, { now, viewerTz }) || until}`;
 }
 
-/** The end condition of a job's row line: "ends 17 Nov", "3 runs left", both, or null. */
+/** The end condition of a job's row line: "ends after 17 Nov", "3 runs left", both, or null. */
 export function jobEndsPart(job, { now = Date.now(), viewerTz = VIEWER_TZ } = {}) {
   const e = job.ends;
   if (!e) return null;
@@ -215,9 +216,10 @@ function sortKey(job) {
 /**
  * The Jobs view model: `banner` when no tick daemon runs (readiness), the
  * rows (active before paused, then by next run), `empty`, `canCreate`.
- * `ops` maps a job id to its in-flight action label.
+ * `ops` maps a job id to its in-flight action label; `secretsGuarded` is
+ * the server's reason the job secrets were not checked, or null.
  */
-export function jobsModel(jobs, readiness, { canAuthor = false, ops = new Map(), now = Date.now(), viewerTz = VIEWER_TZ } = {}) {
+export function jobsModel(jobs, readiness, { canAuthor = false, ops = new Map(), now = Date.now(), viewerTz = VIEWER_TZ, secretsGuarded = /** @type {string | null} */ (null) } = {}) {
   const daemonDown = !!readiness && readiness.ready === false && (readiness.problems || []).some((p) => TICKER_CODES.has(p.code));
   const rows = [...jobs]
     .filter((j) => j.status !== "removed")
@@ -232,6 +234,7 @@ export function jobsModel(jobs, readiness, { canAuthor = false, ops = new Map(),
       wake: job.status === "ended" ? null : jobWakeLine(job),
       preview: job.status === "paused" ? null : job.last_run?.preview || null,
       missingSecrets: job.missing_secrets || [],
+      secretsNote: secretsGuarded && job.secrets?.length ? `${job.secrets.join(", ")} not checked: ${secretsGuarded}` : null,
       buttons: jobButtons(job),
       op: ops.get(job.job_id) || null,
     }));
@@ -249,6 +252,8 @@ export const jobsState = {
   secretNames: [],
   /** runner -> the time limits a job that sets none gets now (`run_limits` of `GET /api/jobs`), for the form's placeholders. */
   runLimits: {},
+  /** Why the server could not read the job secrets file (`secrets_guarded` of `GET /api/jobs`), else null. */
+  secretsGuarded: null,
   /** job id -> label of its in-flight action ("Pausing…") */
   ops: new Map(),
 };
@@ -278,6 +283,7 @@ export async function loadJobs() {
     if (mine !== seq) return;
     jobsState.jobs = out.jobs;
     jobsState.runLimits = out.run_limits || {};
+    jobsState.secretsGuarded = out.secrets_guarded || null;
     jobsState.loaded = true;
     jobsState.error = null;
   } catch (err) {
@@ -433,6 +439,7 @@ function jobItem(row) {
     row.missingSecrets.length
       ? h("p", { class: "job-line job-warn" }, `${row.missingSecrets.join(", ")} not set; run: tidegap jobs secrets set ${row.missingSecrets[0]}`)
       : null,
+    row.secretsNote ? h("p", { class: "job-line job-warn" }, row.secretsNote) : null,
     h("div", { class: "job-actions" }, row.buttons.map((b) => rowButton(b, row))));
 }
 
@@ -446,6 +453,7 @@ export function renderJobs(root) {
   const m = jobsModel(jobsState.jobs, readiness && typeof readiness.ready === "boolean" ? readiness : null, {
     canAuthor: jobsState.canAuthor === true,
     ops: jobsState.ops,
+    secretsGuarded: jobsState.secretsGuarded,
   });
   root.append(h("div", { class: "view-head" },
     h("h1", { class: "view-title" }, "Jobs"),

@@ -72,9 +72,10 @@ function storedChoice(view) {
   return z ? z.zone : "auto";
 }
 
-/** The note block: an approximate guess, the GB fallback or an ignored stored value; with the request link. */
+/** The note block: an unread env file, an approximate guess, the GB fallback or an ignored stored value; with the request link. */
 function noteOf(v) {
   const lines = [];
+  if (v.env_guarded) lines.push(v.env_guarded);
   if (v.ignored) lines.push(`Stored region ${v.ignored} is not supported; ignored.`);
   if (v.approximate) lines.push(v.approximate.note);
   else if (v.source === "fallback") lines.push(v.timeZone ? `Your time zone (${v.timeZone}) is not mapped; using Great Britain (GB).` : "No time zone found; using Great Britain (GB).");

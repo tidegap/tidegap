@@ -11,7 +11,7 @@
 import { api } from "./api.js";
 import { copyChip } from "./copy.js";
 import { openDialog } from "./dialog.js";
-import { ago, h, hm, parse } from "./dom.js";
+import { ago, h, hm, parse, pollWhileShown } from "./dom.js";
 
 /** How often the pill refreshes; the server reuses a reading for 10 minutes. */
 const REFRESH_MS = 60_000;
@@ -354,5 +354,5 @@ export function initUsage() {
   if (!pill) return;
   pill.addEventListener("click", usageDialog);
   void load();
-  setInterval(() => void load(), REFRESH_MS);
+  pollWhileShown(() => void load(), REFRESH_MS);
 }

@@ -33,7 +33,7 @@ import { initClients } from "./clients.js";
 import { initSettings, mountSettings, settingsMounted, unmountSettings } from "./integrations.js";
 import { initUsage } from "./usage.js";
 import { dispatcherPill } from "./dispatcher.js";
-import { ago, agoAwake, h, isUnread, parse, relDay, swapChildren, taskHref, title, when } from "./dom.js";
+import { ago, agoAwake, h, isUnread, parse, pollWhileShown, relDay, swapChildren, taskHref, title, when } from "./dom.js";
 import { invalidateJournal, renderJournal, toggleExpand } from "./journal.js";
 import { closeHistory, findJob, historyOpen, jobAction, jobHref, jobRoute, jobsState, loadJobs, onHistoryEvent, openHistory, removeJob, renderJobs } from "./jobs.js";
 import { closeJobForm, jobFormHash, jobFormOpen, leaveJobForm, onJobFormEvent, openJobForm } from "./job-form.js";
@@ -804,9 +804,10 @@ function boot() {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => currentView === "timeline" && render(), 150);
   });
-  // Relative times ("ran 2 min ago", overdue) and the dispatcher state age.
-  setInterval(() => void refreshStatus(), 30_000);
-  setInterval(() => notify(), 60_000);
+  // Relative times ("ran 2 min ago", overdue) and the dispatcher state age;
+  // a hidden page skips them and catches up when shown.
+  pollWhileShown(() => void refreshStatus(), 30_000);
+  pollWhileShown(() => notify(), 60_000);
 
   onRoute();
   void refresh();

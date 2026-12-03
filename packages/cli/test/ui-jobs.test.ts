@@ -90,6 +90,17 @@ describe("row states", () => {
     );
   });
 
+  it("retry labels: a second retry, a retry of an extra run, a retry with no window, a deferred retry", () => {
+    const retry = (task_id: string) => ({ ...job().next_run, task_id, scheduled_for: at("2026-10-22T10:30:00Z"), deadline: at("2026-10-22T12:00:00Z") });
+    expect(line({ last_run: failed, next_run: retry("job-1~4r2") })).toBe("last: failed 02:00 · retry planned 12:30, before 14:00");
+    expect(line({ last_run: failed, next_run: retry("job-1~4xr") })).toBe("last: failed 02:00 · retry planned 12:30, before 14:00");
+    expect(line({ window: null, last_run: failed, next_run: retry("job-1~4r") })).toBe("last: failed 02:00 · retry planned 12:30");
+    // The extra run's retry is next while the planned run's last result was ok.
+    expect(line({ next_run: retry("job-1~4xr") })).toBe("last: ok, 03:12 · retry planned 12:30, before 14:00");
+    expect(line({ last_run: failed, next_run: { ...retry("job-1~4r"), deferred_until: at("2026-10-22T11:00:00Z") } })).toBe("last: failed 02:00 · retry deferred until 13:00");
+    expect(line({ next_run: { ...job().next_run, task_id: "job-1~4x" } })).toBe("last: ok, 03:12 · next tomorrow 02:00 (41 g)");
+  });
+
   it("failing while active after the retry failed too: the count of three, then a regular next run", () => {
     expect(line({ last_run: failed, consecutive_failures: 1, next_run: { ...job().next_run, task_id: "job-1~5" } })).toBe("last: failed 02:00 (1 of 3) · next tomorrow 02:00 (41 g)");
   });
@@ -139,10 +150,11 @@ describe("row states", () => {
     expect(line({ last_run: null, next_run: null })).toBe("waiting for its first run");
   });
 
-  it("a job with an end: a date bound, a count bound, both, and an ended job", () => {
-    expect(line({ ends: { until: "2026-11-17", runs_left: null } })).toBe("last: ok, 03:12 · next tomorrow 02:00 (41 g) · ends 17 Nov");
+  it("a job with an end: a date bound, an instant bound, a count bound, both, and an ended job", () => {
+    expect(line({ ends: { until: at("2026-10-30T09:00:00Z"), runs_left: null } })).toBe("last: ok, 03:12 · next tomorrow 02:00 (41 g) · ends before 30 Oct 10:00");
+    expect(line({ ends: { until: "2026-11-17", runs_left: null } })).toBe("last: ok, 03:12 · next tomorrow 02:00 (41 g) · ends after 17 Nov");
     expect(line({ ends: { until: null, runs_left: 3 } })).toBe("last: ok, 03:12 · next tomorrow 02:00 (41 g) · 3 runs left");
-    expect(line({ ends: { until: "2026-11-17", runs_left: 1 }, last_run: null, next_run: null })).toBe("waiting for its first run · ends 17 Nov · 1 run left");
+    expect(line({ ends: { until: "2026-11-17", runs_left: 1 }, last_run: null, next_run: null })).toBe("waiting for its first run · ends after 17 Nov · 1 run left");
     expect(line({ status: "ended", next_run: null, end_reason: "count", ended_at: at("2026-11-17T22:30:00Z"), ends: { until: null, runs_left: 0 } })).toBe(
       "ended 17 Nov: its runs are done",
     );
@@ -160,6 +172,16 @@ describe("jobsModel", () => {
     expect(m.rows[2]!.buttons).toEqual(["resume", "edit", "history", "remove"]);
     expect(m.rows[2]!.line).toBe("paused after 3 failures: boom");
     expect(m.rows[0]!.buttons).toEqual(["pause", "run-now", "edit", "history"]);
+  });
+
+  it("a secrets file the server could not read: the job's secrets are not checked, with the reason; none are missing", () => {
+    const reason = "~/.config/tidegap/job-secrets.json links into ~/Documents, a folder macOS guards with a privacy prompt, so Tidegap does not open it here.";
+    const rows = jobsModel([job({ secrets: ["IMAP_PASSWORD"] }), job({ job_id: "job-2" })], null, { ...opts, secretsGuarded: reason }).rows;
+    expect(rows.map((r) => [r.missingSecrets, r.secretsNote])).toEqual([
+      [[], `IMAP_PASSWORD not checked: ${reason}`],
+      [[], null],
+    ]);
+    expect(jobsModel([job({ secrets: ["IMAP_PASSWORD"] })], null, opts).rows[0]!.secretsNote).toBeNull();
   });
 
   it("a bound job shows which session it wakes and on what; an unbound or ended one shows no wake line", () => {

@@ -188,10 +188,13 @@ export function mountSettings(view, { onExpired } = {}) {
   view.replaceChildren(root);
   mountRegionCard(region, { onExpired, status });
   mountLimitsCard(limits, { onExpired, status });
-  const m = { root, grid, status, alert, digest, digestUi: {}, digestKey: "", data: null, slots: new Map(), order: null, ui: {}, editing: false, fieldError: "", timer: null, gen: 0, tick: null, offline: false, onExpired };
+  const m = { root, grid, status, alert, digest, digestUi: {}, digestKey: "", data: null, slots: new Map(), order: null, ui: {}, editing: false, fieldError: "", timer: null, gen: 0, tick: null, onShow: null, offline: false, onExpired };
   mounted = m;
   void poll(m);
   m.tick = setInterval(() => countdown(m), 1000);
+  // A hidden page skips its polls (see poll); shown again, it polls at once.
+  m.onShow = () => (document.hidden ? null : repoll(m));
+  document.addEventListener("visibilitychange", m.onShow);
   return root;
 }
 
@@ -199,6 +202,7 @@ export function unmountSettings() {
   if (!mounted) return;
   clearTimeout(mounted.timer);
   clearInterval(mounted.tick);
+  document.removeEventListener("visibilitychange", mounted.onShow);
   mounted = null;
 }
 
