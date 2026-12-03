@@ -20,11 +20,13 @@
  *   directory, fsyncs it, renames it over the target and fsyncs the
  *   directory, so a reader never sees half a file and the rename survives a
  *   power loss.
+ * - {@link sweepStaleTemps} removes a target's temp files that a killed
+ *   writer left behind; both atomic writers call it after their rename.
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, fstatSync, fsyncSync, futimesSync, linkSync, mkdirSync, openSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from "node:fs";
-import { dirname } from "node:path";
+import { chmodSync, closeSync, fstatSync, fsyncSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 /** A lock this old belongs to a writer that died; a real write takes milliseconds. */
 export const STALE_LOCK_MS = 3_000;
@@ -192,6 +194,54 @@ export function writeFileAtomic(target: string, content: string): void {
     throw err;
   }
   syncDir(dirname(target));
+  sweepStaleTemps(target);
+}
+
+/** A temp file older than this belongs to a writer that died; a write takes milliseconds. */
+export const STALE_TEMP_MS = 5 * 60_000;
+
+/** At most this many stale temp files are removed per write, so one write stays cheap. */
+export const STALE_TEMP_MAX = 32;
+
+/** The file operations {@link sweepStaleTemps} uses; tests inject failures. */
+export interface SweepFs {
+  readdir(dir: string): string[];
+  lstat(path: string): Stats;
+  unlink(path: string): void;
+}
+
+const NODE_SWEEP_FS: SweepFs = { readdir: (dir) => readdirSync(dir), lstat: (path) => lstatSync(path), unlink: (path) => unlinkSync(path) };
+
+/**
+ * Remove the temp files `<target>.<digits>.<alphanumerics>.tmp` that are
+ * regular files (a link is never followed or removed) and older than
+ * {@link STALE_TEMP_MS}, at most {@link STALE_TEMP_MAX} per call. A writer
+ * killed between its temp file's create and its rename leaves one behind
+ * (the statusline's `usage.json` writer, killed at Claude Code's timeout).
+ * Best effort: never throws.
+ */
+export function sweepStaleTemps(target: string, now: number = Date.now(), fs: SweepFs = NODE_SWEEP_FS): void {
+  try {
+    const dir = dirname(target);
+    const base = basename(target).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(`^${base}\\.\\d+\\.[A-Za-z0-9]+\\.tmp$`);
+    let removed = 0;
+    for (const name of fs.readdir(dir)) {
+      if (removed >= STALE_TEMP_MAX) break;
+      if (!pattern.test(name)) continue;
+      const path = join(dir, name);
+      try {
+        const st = fs.lstat(path);
+        if (!st.isFile() || now - st.mtimeMs <= STALE_TEMP_MS) continue;
+        fs.unlink(path);
+        removed++;
+      } catch {
+        // gone already, or not ours to remove
+      }
+    }
+  } catch {
+    // the folder cannot be read: nothing to sweep
+  }
 }
 
 /** Make a rename in `dir` durable. Best effort: some platforms cannot open or fsync a directory. */

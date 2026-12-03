@@ -8,6 +8,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { dirname, join } from "node:path";
 import { resolveTidegapHome } from "@tidegap/core";
 
+import { sweepStaleTemps } from "../atomic-file.js";
 import type { ClaudeLimits, LimitWindow, ScopedWindow } from "./types.js";
 
 export interface StatuslineEntry {
@@ -97,7 +98,7 @@ export function readUsageCache(path: string = usageCachePath()): UsageCacheFile 
   return empty;
 }
 
-/** Atomic write, mode 0600, directory 0700. */
+/** Atomic write, mode 0600, directory 0700; removes the stale temp files a killed writer left. */
 export function writeUsageCache(file: UsageCacheFile, path: string = usageCachePath()): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
@@ -109,6 +110,7 @@ export function writeUsageCache(file: UsageCacheFile, path: string = usageCacheP
     rmSync(tmp, { force: true });
     throw err;
   }
+  sweepStaleTemps(path);
 }
 
 /** Read, change one source's entry, write. */
