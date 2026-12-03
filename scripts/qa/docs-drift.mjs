@@ -4,7 +4,7 @@
 // must state the MCP count), K6 and S11.10
 // (test-count claims against tests.generated.ts), K7 (site CLI table), K11 and S7.4
 // (every documented `tidegap` flag exists; S7.4 also checks that each slash command and
-// tool name in the skill exists), S5.7 (Telegram /help vs the site
+// tool name in the skill exists and the skill names every slash command), S5.7 (Telegram /help vs the site
 // table), S7.3 (plugin commands name real tools and arguments), S8.4
 // (OpenClaw install text and version), S11.7 (K5 + K7 + K11), K12 (grid region
 // docs: source names, unknown-zone examples, approximate time zones, request template),

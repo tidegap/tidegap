@@ -7,11 +7,12 @@
 #
 # The CLI is `tidegap` on PATH, else the runtime CLI
 # ${TIDEGAP_RUNTIME_DIR:-$HOME/.tidegap/runtime}/cli/dist/index.js run with
-# the first node found: `node` on PATH, else (macOS) the node that
-# `tidegap install` pinned for the tick LaunchAgent, read-only from
-# ~/Library/LaunchAgents/com.tidegap.tick.plist and used only when it is an
-# executable file named node. Claude Code often starts without the login
-# shell's PATH, so the runtime is the usual fallback on a Mac app install.
+# a node: on macOS first the node that `tidegap install` pinned for the tick
+# LaunchAgent, read-only from ~/Library/LaunchAgents/com.tidegap.tick.plist
+# and used only when it is an executable file named node (the node the tick
+# itself runs the runtime with), else `node` on PATH. Claude Code often
+# starts without the login shell's PATH, so the runtime is the usual
+# fallback on a Mac app install.
 #
 # Rules: POSIX sh, no file writes, never writes or loads a LaunchAgent.
 
@@ -47,10 +48,9 @@ tidegap_cli_found() {
   [ -n "${HOME:-}" ] || [ -n "${TIDEGAP_RUNTIME_DIR:-}" ] || return 1
   _tidegap_cli_main="${TIDEGAP_RUNTIME_DIR:-$HOME/.tidegap/runtime}/cli/dist/index.js"
   [ -f "$_tidegap_cli_main" ] || return 1
-  if command -v node >/dev/null 2>&1; then
+  if ! _tidegap_cli_node=$(_tidegap_launchd_node); then
+    command -v node >/dev/null 2>&1 || return 1
     _tidegap_cli_node=node
-  else
-    _tidegap_cli_node=$(_tidegap_launchd_node) || return 1
   fi
   _tidegap_cli_state=runtime
   return 0

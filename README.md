@@ -250,7 +250,7 @@ right now."
 | `@tidegap/mcp` | Model Context Protocol server. Drop-in for Claude Desktop, Claude Code, OpenClaw, Cursor. `schedule_task` with `repeat` creates a recurring job that runs at the cleanest hour of each period. |
 | `tidegap` (Python) | Python 3.11+ port. `asyncio` scheduler, `aiosqlite` persistence, Anthropic + OpenAI + Gemini + Ollama adapters, mirrored `tidegap.energy` module. |
 | `apps/web` | Next.js 15 website at https://www.tidegap.com — install picker (12 hosts), live carbon-intensity map, best-window planner, docs. |
-| `packages/claude-code-plugin` | Claude Code plugin tree (10 `/tidegap:*` slash commands + auto-invocation skill + MCP wiring). |
+| `packages/claude-code-plugin` | Claude Code plugin tree (11 `/tidegap:*` slash commands + auto-invocation skill + MCP wiring). |
 | `packages/openclaw-plugin` | OpenClaw plugin (`@vitalini/tidegap-ai` on ClawHub). Native OpenClaw tools mirroring the MCP surface. |
 | `docs/spec` | Upstream MCP spec proposal for `priority`, `deadline`, `carbon_budget` fields. |
 
@@ -281,9 +281,9 @@ claude plugin marketplace add tidegap/tidegap
 claude plugin install tidegap
 ```
 
-That ships ten slash commands (`/tidegap:defer`, `/tidegap:plan`,
+That ships eleven slash commands (`/tidegap:defer`, `/tidegap:plan`,
 `/tidegap:check`, `/tidegap:cancel`, `/tidegap:expedite`, `/tidegap:reschedule`,
-`/tidegap:retry`, `/tidegap:grid`, `/tidegap:later`, `/tidegap:usage`), an `tidegap` skill, and auto-wires the
+`/tidegap:retry`, `/tidegap:reply`, `/tidegap:grid`, `/tidegap:later`, `/tidegap:usage`), an `tidegap` skill, and auto-wires the
 `@tidegap/mcp` MCP server. Full plugin reference: **[`packages/claude-code-plugin/README.md`](./packages/claude-code-plugin/README.md)**.
 
 ```

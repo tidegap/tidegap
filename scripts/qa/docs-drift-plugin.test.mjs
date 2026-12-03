@@ -19,7 +19,7 @@ const COMMANDS = new Map([
 ]);
 const SLASH = ["defer", "check"];
 const skill = (text, flags = []) => skillNameProblems({ text, core: CORE, commands: COMMANDS, unknownFlags: () => flags, slashCommands: SLASH });
-const GOOD_SKILL = "Use `/tidegap:defer`, `schedule_task` or `tidegap queue add --by 4h`; `tidegap status` says more.";
+const GOOD_SKILL = "Use `/tidegap:defer` or `/tidegap:check`, `schedule_task` or `tidegap queue add --by 4h`; `tidegap status` says more.";
 
 test("S7.4 passes a skill that names real commands, slash commands and tools", () => {
   assert.deepEqual(skill(GOOD_SKILL), []);
@@ -39,6 +39,10 @@ test("S7.4 fails an unknown tidegap command and the flags the CLI lacks", () => 
 
 test("S7.4 fails an unknown slash command", () => {
   assert.deepEqual(skill(`${GOOD_SKILL} Or \`/tidegap:teleport\`.`), ["unknown slash command /tidegap:teleport"]);
+});
+
+test("S7.4 fails a skill that leaves out a slash command of the plugin", () => {
+  assert.deepEqual(skillNameProblems({ text: GOOD_SKILL, core: CORE, commands: COMMANDS, unknownFlags: () => [], slashCommands: [...SLASH, "reply"] }), ["the skill does not name /tidegap:reply"]);
 });
 
 test("S7.4 fails a skill that names no tool or no slash command", () => {
