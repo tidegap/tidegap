@@ -1680,8 +1680,8 @@ A failed run whose retry is planned sends no message: the retry's result does, a
 | `days` | Days for `weekly`: `mon` to `sun`. |
 | `window` | Local hours, `HH:MM-HH:MM`. |
 | `time_zone` | IANA zone. Default: this computer's. |
-| `until` | End date: `YYYY-MM-DD` (the last local day a run may start) or an ISO instant. MCP hosts only. |
-| `count` | Runs before the job ends, 1 to 1000. MCP hosts only. |
+| `until` | End date: `YYYY-MM-DD` (the last local day a run may start) or an ISO instant. |
+| `count` | Runs before the job ends, 1 to 1000. |
 | `wake_session` | `true`: wake this session on a run that failed for good. MCP hosts only. |
 | `wake_match` | A pattern: wake this session on a run whose output matches. MCP hosts only. |
 
