@@ -12,12 +12,15 @@
  *
  * With `guard` set (the page server), a config file in or linked into a
  * folder macOS guards answers 409 `guarded_folder` before any read or write.
+ * An env file there is never read, so its grid keys and default region are
+ * not used; the region answer then carries the reason as `env_guarded`.
  */
 
 import { carbonBudgetConfigPath } from "@tidegap/core";
 
 import { limitsJson, LimitSettingError, storeLimitJson } from "../limits.js";
-import { guardedFolderResponse, guardedLinkError } from "../providers/macos-privacy.js";
+import { envFilePath } from "../commands/env-file.js";
+import { guardedFolderResponse, guardedLinkError, type GuardOptions } from "../providers/macos-privacy.js";
 import { regionCatalog, regionView, storeRegion, UnknownRegionError, type RegionViewInputs } from "../region.js";
 import type { ApiResponse } from "./api.js";
 import { rateLimited, SlidingWindowLimiter } from "./rate-limit.js";
@@ -31,8 +34,18 @@ const WINDOW_MS = 60_000;
 /** One limiter per server, keyed by the server's (shared) region inputs object. */
 const writes = new WeakMap<RegionViewInputs, SlidingWindowLimiter>();
 
+/**
+ * Why the page server does not read the env file (its grid keys and default
+ * region), or undefined when it does: the file lies in or links into a
+ * folder macOS guards.
+ */
+export function envGuardedReason(guard: GuardOptions | undefined): string | undefined {
+  return guard && guardedLinkError([envFilePath(guard.home)], guard)?.message;
+}
+
 function body(inputs: RegionViewInputs): unknown {
-  return { ...regionView(inputs), catalog: regionCatalog(inputs.credentials) };
+  const envGuarded = envGuardedReason(inputs.guard);
+  return { ...regionView(inputs), catalog: regionCatalog(inputs.credentials), ...(envGuarded ? { env_guarded: envGuarded } : {}) };
 }
 
 function invalid(error: string): ApiResponse {

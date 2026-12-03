@@ -56,6 +56,11 @@ describe("regionModel: source sentence per source", () => {
     expect(regionModel(view(), { choice: "auto" })).toMatchObject({ selected: "auto", target: "auto", canSave: true });
   });
 
+  it("an env file the server could not read: its reason is the note", () => {
+    const reason = "~/.config/tidegap/env links into ~/Documents, a folder macOS guards with a privacy prompt, so Tidegap does not open it here. Move the file back to ~/.config/tidegap, or remove the link.";
+    expect(regionModel({ ...view(), env_guarded: reason }).note).toEqual({ text: reason, link: "" });
+  });
+
   it("time zone, Kyiv: PL, approximate, the UA note with the request link, Auto selected", () => {
     const m = regionModel(kyiv);
     expect(m).toMatchObject({ pill: "From time zone", source: "From time zone Europe/Kyiv.", selected: "auto", canSave: false });

@@ -108,6 +108,34 @@ describe("the page server and a settings file linked into ~/Documents", () => {
     documentsUntouched();
   });
 
+  it("GET /api/jobs with a linked job secrets file marks no secret missing and carries the reason", async () => {
+    const job = await api("jobs", { title: "Logs", cadence: { kind: "daily" }, runner: "command", command: "echo x", secrets: ["IMAP_PASSWORD"] });
+    expect(job.status).toBe(201);
+    link(jobSecretsPath());
+    const list = await api("jobs");
+    expect(list.status).toBe(200);
+    expect(list.body.jobs[0]).toMatchObject({ secrets: ["IMAP_PASSWORD"], missing_secrets: [] });
+    expect(list.body.secrets_guarded).toMatch(/^~\/\.config\/tidegap\/job-secrets\.json /);
+    expect(list.body.secrets_guarded).toMatch(GUARDED);
+    rmSync(jobSecretsPath());
+    const plain = await api("jobs");
+    expect(plain.body.jobs[0].missing_secrets).toEqual(["IMAP_PASSWORD"]);
+    expect(plain.body).not.toHaveProperty("secrets_guarded");
+    documentsUntouched();
+  });
+
+  it("a linked env file: the region and status answers carry the reason its keys are not used", async () => {
+    expect((await api("settings/region")).body).not.toHaveProperty("env_guarded");
+    expect((await api("status")).body).not.toHaveProperty("env_guarded");
+    link(envFilePath());
+    const region = await api("settings/region");
+    expect(region.status).toBe(200);
+    expect(region.body.env_guarded).toMatch(/^~\/\.config\/tidegap\/env /);
+    expect(region.body.env_guarded).toMatch(GUARDED);
+    expect((await api("status")).body.env_guarded).toBe(region.body.env_guarded);
+    documentsUntouched();
+  });
+
   it("on Linux nothing is refused", async () => {
     await ui.close();
     ui = await start("linux");

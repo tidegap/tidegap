@@ -6,12 +6,12 @@ module: development workflow / worktrees
 problem_type: developer_experience
 component: development_workflow
 severity: medium
-last_updated: 2026-11-22
+last_updated: 2026-12-03
 applies_when:
   - "Installing the browser for pnpm qa ui (or any script that imports playwright-core) in a checkout or worktree"
   - "Setting up a new git worktree for this repo and running pytest, or pnpm typecheck / pnpm test, in it for the first time"
   - "Running pnpm install in a fresh worktree on a new Node major (the better-sqlite3 native build)"
-tags: [worktree, venv, editable-install, pnpm-build, false-green, playwright-core, chromium, better-sqlite3, native-module, node-sqlite]
+tags: [worktree, venv, editable-install, pnpm-build, false-green, playwright-core, chromium, webkit, better-sqlite3, native-module, node-sqlite]
 ---
 
 # A fresh worktree needs its own venv and a build before its test results are trustworthy
@@ -70,13 +70,15 @@ python3.11 -m venv .venv
 
 ## The browser for `pnpm qa ui`
 
-The repo depends on `playwright-core` only, pinned in the root `package.json` (exact version, no `playwright` package). Each `playwright-core` release expects one Chromium build. Install that build with the package's own CLI:
+The repo depends on `playwright-core` only, pinned in the root `package.json` (exact version, no `playwright` package). Each `playwright-core` release expects one Chromium build and one WebKit build. Install both with the package's own CLI:
 
 ```bash
-node node_modules/playwright-core/cli.js install chromium
+node node_modules/playwright-core/cli.js install chromium webkit
 ```
 
-Do not run `pnpm exec playwright install` or `npx playwright install`: no workspace package provides a `playwright` binary, so the command reaches another Playwright (a global one, or the latest from the registry), and it downloads the Chromium build of that version. `chromium.launch()` in `scripts/qa/ui-flows.mjs` then looks for its own build and fails in setup. The header of `ui-flows.mjs` names the same command. Browsers go to the user's Playwright cache, so one install serves every worktree.
+Chromium runs every case of `pnpm qa ui`. WebKit, the Mac app's engine, runs only the usage popover and the header room again (S2.32w, S2.34w). `--no-webkit` skips those two steps; so does a missing WebKit build, with a note on stderr and `SKIP` lines in the log, so a Chromium-only machine still passes.
+
+Do not run `pnpm exec playwright install` or `npx playwright install`: no workspace package provides a `playwright` binary, so the command reaches another Playwright (a global one, or the latest from the registry), and it downloads the browser builds of that version. `chromium.launch()` in `scripts/qa/ui-flows.mjs` then looks for its own build and fails in setup. The header of `ui-flows.mjs` names the same command. Browsers go to the user's Playwright cache, so one install serves every worktree.
 
 ## The better-sqlite3 native build
 

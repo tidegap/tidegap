@@ -352,12 +352,21 @@ export interface TaskAttachment extends StoredAttachment {
   expired?: boolean;
 }
 
-/** Zero-width characters: a name that holds them can pass for another. */
-const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+/** Zero-width characters: a name that holds them can pass for another. ZWNJ and ZWJ go by {@link JOINERS}. */
+const ZERO_WIDTH = /[\u200B\u2060\uFEFF]/g;
+/** ZWNJ and ZWJ: Persian and Indic words and emoji sequences need one between two characters, nowhere else. */
+const JOINERS = /[\u200C\u200D]+/g;
 
-/** A file name for people: one line, no control, bidirectional or zero-width characters, whitespace runs joined, at most 80 characters; "" when nothing is left. */
+/**
+ * A file name for people: one line, no control, bidirectional or zero-width
+ * characters (one ZWNJ or ZWJ between two characters stays), whitespace runs
+ * joined, at most 80 characters; "" when nothing is left.
+ */
 export function attachmentDisplayName(name: string): string {
-  return cutPreview(stripBidiControls(stripControlChars(name)).replace(ZERO_WIDTH, "").replace(/\s+/g, " ").trim(), TITLE_MAX_CHARS);
+  const text = stripBidiControls(stripControlChars(name))
+    .replace(ZERO_WIDTH, "")
+    .replace(JOINERS, (run: string, at: number, whole: string) => (/\S/.test(whole[at - 1] ?? " ") && /\S/.test(whole[at + run.length] ?? " ") ? run[0]! : ""));
+  return cutPreview(text.replace(/\s+/g, " ").trim(), TITLE_MAX_CHARS);
 }
 
 function attachmentName(value: unknown): string | undefined {

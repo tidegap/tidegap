@@ -4,6 +4,31 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+/**
+ * Run `fn` every `ms` while the page is shown. A hidden page (another tab,
+ * a minimized window) skips the timer; showing it again runs `fn` once at
+ * once. Returns a function that stops both.
+ */
+export function pollWhileShown(fn, ms, doc = document) {
+  const timer = setInterval(() => {
+    if (!doc.hidden) fn();
+  }, ms);
+  const onShow = () => {
+    if (!doc.hidden) fn();
+  };
+  doc.addEventListener("visibilitychange", onShow);
+  return () => {
+    clearInterval(timer);
+    doc.removeEventListener("visibilitychange", onShow);
+  };
+}
+
+/** `text` cut to at most `max` characters (code points), the last one "…" when cut. */
+export function cutText(text, max) {
+  const chars = Array.from(text);
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
+}
+
 /** Element builder: h("p", {class: "x"}, "text", child). */
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);

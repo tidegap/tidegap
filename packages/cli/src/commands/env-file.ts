@@ -179,6 +179,16 @@ export function loadEnvFileIntoProcess(path?: string): string[] {
   return applied;
 }
 
+/**
+ * Remove the keys the env file set from `process.env` (the real
+ * environment's keys stay): a host that stops reading the file stops using
+ * what it set.
+ */
+export function dropEnvFileKeys(): void {
+  for (const k of fileSourcedKeys()) delete process.env[k];
+  delete process.env[ENV_FILE_KEYS_VAR];
+}
+
 export interface EnsureEnvFileResult {
   path: string;
   created: boolean;

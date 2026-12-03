@@ -1,9 +1,16 @@
 /** The task detail's attempts and run limits (limits plan U12, R5, R9). */
 import { readFileSync } from "node:fs";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { attachmentItems, attemptLines, limitRows, sizeText, summaryView } from "../ui/detail.js";
+/** The attachment fetch: each call takes the next answer. */
+const answers: Response[] = [];
+vi.mock("../ui/api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ui/api.js")>()),
+  request: async () => answers.shift()!,
+}));
+
+import { attachmentItems, attemptLines, blobUrl, forgetFailedBlobs, limitRows, sizeText, summaryView } from "../ui/detail.js";
 import { eventLine } from "../ui/dom.js";
 
 const failed = (at: string, attempt: number, retryAt: string) => ({
@@ -18,6 +25,8 @@ describe("summary", () => {
       text: null,
       note: "No summary: summarize: stopped: budget",
     });
+    expect(summaryView({ status: "completed", summary_text: null, summary_error: "x".repeat(150) })?.note).toBe(`No summary: ${"x".repeat(119)}…`);
+    expect(summaryView({ status: "completed", summary_text: null, summary_error: "x".repeat(120) })?.note).toBe(`No summary: ${"x".repeat(120)}`);
     expect(summaryView({ status: "completed", summary_text: null, summary_error: null })).toBeNull();
     expect(summaryView({ status: "failed", summary_text: "x", summary_error: null })).toBeNull();
   });
@@ -119,5 +128,20 @@ describe("attachments", () => {
     expect(block).toContain('section("Attachments"');
     expect(block).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
     expect(block).toContain("URL.createObjectURL(blob)");
+  });
+});
+
+describe("an attachment image whose fetch failed", () => {
+  it("is fetched again on the next open of the same run, and loads", async () => {
+    const item = { key: "job-1~1/1", path: "/api/tasks/job-1~1/attachments/1", name: "funnel.png", image: true };
+    answers.push(new Response("gone", { status: 503 }));
+    await expect(blobUrl(item)).rejects.toThrow();
+    answers.push(new Response(new Blob(["png"], { type: "image/png" })));
+    forgetFailedBlobs();
+    const url = await blobUrl(item);
+    expect(url).toMatch(/^blob:/);
+    expect(answers).toEqual([]);
+    expect(await blobUrl(item)).toBe(url);
+    URL.revokeObjectURL(url);
   });
 });

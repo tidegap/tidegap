@@ -138,8 +138,16 @@ function walkToGuarded(path: string, opts: GuardOptions): { folder: string; link
   const home = opts.home ?? homedir();
   if (!home || home === "/") return undefined;
   const homes = [...new Set([home, realOr(home)])];
-  const guardedIn = (p: string) =>
-    MACOS_GUARDED_DIRS.find((d) => homes.some((h) => p === join(h, d) || p.startsWith(`${join(h, d)}/`)));
+  // The macOS default volume ignores case: ~/documents is ~/Documents.
+  const guardedIn = (p: string) => {
+    const lower = p.toLowerCase();
+    return MACOS_GUARDED_DIRS.find((d) =>
+      homes.some((h) => {
+        const dir = join(h, d).toLowerCase();
+        return lower === dir || lower.startsWith(`${dir}/`);
+      }),
+    );
+  };
   const pending = path.split("/").filter(Boolean);
   let cur = "/";
   let links = 0;

@@ -7,6 +7,7 @@ import { api, ApiError, request, SessionExpired } from "./api.js";
 import {
   bandChip,
   bandOf,
+  cutText,
   durationText,
   eventLine,
   grams,
@@ -39,15 +40,20 @@ const drawerState = {
 
 /**
  * The open task's attachment fetches, by `<task id>/<index>`: each one's
- * promise (fetched once, a failure included) and, once loaded, its object
- * URL. Revoked when another task opens or the drawer closes; a fetch that
- * ends after that keeps no URL.
+ * promise (fetched once; a failed one again on the next open of the task or
+ * a Download) and, once loaded, its object URL. Revoked when another task
+ * opens or the drawer closes; a fetch that ends after that keeps no URL.
  */
 let blobs = new Map();
 
 function dropBlobs() {
   for (const entry of blobs.values()) if (entry.url) URL.revokeObjectURL(entry.url);
   blobs = new Map();
+}
+
+/** Forget the failed fetches, so the next render tries them again. */
+export function forgetFailedBlobs() {
+  for (const [key, entry] of blobs) if (entry.failed) blobs.delete(key);
 }
 
 export function detailId() {
@@ -60,7 +66,8 @@ function el() {
 
 export async function openDetail(id) {
   const same = drawerState.id === id;
-  if (!same) {
+  if (same) forgetFailedBlobs();
+  else {
     dropBlobs();
     if (!drawerState.id) drawerState.returnFocus = document.activeElement;
     drawerState.id = id;
@@ -312,6 +319,9 @@ function detailBody(t, close) {
   return out;
 }
 
+/** Most characters of the "No summary" reason, as in the channel notice. */
+const SUMMARY_ERROR_CHARS = 120;
+
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 /** A size for people: `512 B`, `48 KB`, `1.5 MB` (the CLI's rule). */
@@ -339,12 +349,12 @@ export function attachmentItems(t) {
   return items;
 }
 
-/** Fetch a file with the bearer header into an object URL, once per open task. */
-function blobUrl(item) {
+/** Fetch a file with the bearer header into an object URL, once per open task; a failed fetch is tried again. */
+export function blobUrl(item) {
   const cached = blobs.get(item.key);
-  if (cached) return cached.promise;
+  if (cached && !cached.failed) return cached.promise;
   const owner = blobs;
-  const entry = { url: null, promise: null };
+  const entry = { url: null, promise: null, failed: false };
   entry.promise = (async () => {
     const res = await request(item.path);
     if (!res.ok) throw new ApiError(res.status, "attachment not found");
@@ -353,6 +363,7 @@ function blobUrl(item) {
     entry.url = URL.createObjectURL(blob);
     return entry.url;
   })();
+  entry.promise.catch(() => (entry.failed = true));
   blobs.set(item.key, entry);
   return entry.promise;
 }
@@ -399,7 +410,7 @@ export function summaryView(t) {
   if (t.status !== "completed") return null;
   if (typeof t.summary_text === "string") return { text: t.summary_text, note: null };
   if (typeof t.summary_error === "string" && t.summary_error) {
-    return { text: null, note: `No summary: ${t.summary_error.split("\n")[0].slice(0, 120)}` };
+    return { text: null, note: `No summary: ${cutText(t.summary_error.split("\n")[0], SUMMARY_ERROR_CHARS)}` };
   }
   return null;
 }

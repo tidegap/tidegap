@@ -122,6 +122,12 @@ describe("a settings file linked into a guarded folder", () => {
     expect(guardedFolder(join(linkedHome, ".tidegap", "config"), { home: linkedHome, platform: "darwin" })).toBe("Documents");
   });
 
+  it("the folder match ignores case, as the macOS volume does: ~/documents is guarded", () => {
+    expect(guardedFolder(join(home, "documents", "x"), darwin())).toBe("Documents");
+    expect(guardedFolder(join(home, "DESKTOP"), darwin())).toBe("Desktop");
+    expect(guardedFolder(join(home, "documentsx", "x"), darwin())).toBeUndefined();
+  });
+
   it("only on macOS", () => {
     symlinkSync(join(home, "Documents", "tg", "config"), config);
     expect(guardedFolder(config, { home, platform: "linux" })).toBeUndefined();

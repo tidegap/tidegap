@@ -73,7 +73,7 @@ import { buildSummary, type ForecastPoint } from "./summary.js";
 import type { DispatcherControl } from "./dispatcher.js";
 import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./integrations.js";
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
-import { handleSettings } from "./settings.js";
+import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary } from "./jobs-api.js";
 import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
 import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
@@ -923,6 +923,7 @@ async function status(ctx: ApiContext): Promise<ApiResponse> {
   const region = regionNow(ctx);
   // Readiness first: the dispatcher state follows its awake-time rule for the last tick.
   const readiness = ctx.readiness ? await ctx.readiness() : undefined;
+  const envGuarded = envGuardedReason(ctx.guard);
   return {
     status: 200,
     body: {
@@ -933,6 +934,7 @@ async function status(ctx: ApiContext): Promise<ApiResponse> {
       last_tick_at: ctx.store.getMeta(LAST_TICK_META_KEY) ?? null,
       dispatcher: ctx.dispatcher?.state(readiness?.ticker) ?? null,
       ...(readiness ? { readiness } : {}),
+      ...(envGuarded ? { env_guarded: envGuarded } : {}),
       quota: Object.entries(quota).map(([label, s]) => ({
         label,
         next_reset: nextQuotaReset(s, now).toISOString(),

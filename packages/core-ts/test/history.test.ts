@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  attachmentDisplayName,
   capHistory,
   isValidSessionId,
   resumeCommand,
@@ -337,6 +338,16 @@ describe("session resume helpers (ui v2)", () => {
     expect(resumeCommand({ originCwd: "/w\u001b[2Jx", originSessionId: "sess-12345678" })).toBe(
       "cd '/w[2Jx' && claude --resume sess-12345678",
     );
+  });
+});
+
+describe("attachmentDisplayName", () => {
+  it("keeps one ZWNJ or ZWJ between two characters and drops the rest of the zero-width characters", () => {
+    expect(attachmentDisplayName("\u0646\u0627\u0645\u0647\u200C\u0647\u0627.pdf")).toBe("\u0646\u0627\u0645\u0647\u200C\u0647\u0627.pdf");
+    expect(attachmentDisplayName("\u200Dreport.pdf")).toBe("report.pdf");
+    expect(attachmentDisplayName("report\u200C.pdf \u200C")).toBe("report\u200C.pdf");
+    expect(attachmentDisplayName("a\u200C\u200D\u200Cb")).toBe("a\u200Cb");
+    expect(attachmentDisplayName("in\u200Bvoice\u2060.pdf")).toBe("invoice.pdf");
   });
 });
 
