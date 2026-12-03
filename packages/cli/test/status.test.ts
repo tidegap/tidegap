@@ -69,6 +69,22 @@ describe("tidegap status", () => {
     expect(res.rendered).toContain("Tasks will run.");
     const json = JSON.parse((await runStatus(opts({ db: join(home, "q.db"), sleepNow, json: true }))).rendered) as { ticker: { slept_s: number } };
     expect(json.ticker.slept_s).toBe(19 * 60);
+    // The age counts awake time only, as on the page: 21 minutes minus 19 asleep.
+    expect(res.rendered).toContain(`Last tick:  2 min ago (${new Date(at).toISOString()})`);
+  });
+
+  it("Last tick reads like the page: just now, N min ago, N h ago, N days ago", async () => {
+    const lastTick = async (msAgo: number) => {
+      const store = new TaskStore({ dbPath: join(home, "q.db") });
+      store.setMeta(LAST_TICK_META_KEY, new Date(NOW.getTime() - msAgo).toISOString());
+      store.close();
+      return /^Last tick: {2}(.*) \(/m.exec((await runStatus(opts({ db: join(home, "q.db") }))).rendered)?.[1];
+    };
+    expect(await lastTick(20_000)).toBe("just now");
+    expect(await lastTick(59 * 60_000)).toBe("59 min ago");
+    expect(await lastTick(90 * 60_000)).toBe("2 h ago");
+    expect(await lastTick(47 * 3_600_000)).toBe("47 h ago");
+    expect(await lastTick(72 * 3_600_000)).toBe("3 days ago");
   });
 
   it("--json prints the readiness object", async () => {

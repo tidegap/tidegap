@@ -506,6 +506,16 @@ function sweepResultFiles(dbPath: string): void {
 }
 
 /**
+ * The attachment store after a tick pass: a run's files go 30 days after
+ * their folder was last written. Also on the no-adapter return, so a
+ * machine with no LLM and no command work still ages them out.
+ */
+function sweepAttachmentStore(dbPath: string): void {
+  const root = attachmentsRoot(dbPath);
+  if (root) sweepAttachments(root, new Date());
+}
+
+/**
  * The session notice markers after a tick pass: one per session with a
  * finished task it was not told about yet (`handoff/notices.ts`). Also on
  * the no-adapter return, so tasks another writer finished get theirs. Wake
@@ -775,6 +785,7 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
     const warnings = await emit([]);
     sweepResultFiles(dbPath);
     sweepNoticeMarkers(dbPath);
+    sweepAttachmentStore(dbPath);
     return {
       exitCode: 0,
       message:
@@ -840,8 +851,7 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
     const channelWarnings = await emit(result.results);
     sweepResultFiles(dbPath);
     sweepNoticeMarkers(dbPath);
-    const store = attachmentsRoot(dbPath);
-    if (store) sweepAttachments(store, new Date());
+    sweepAttachmentStore(dbPath);
     let msg = `tick: ${result.inspected} inspected, ${result.dispatched} dispatched, ${result.failed} failed`;
     if (result.deferred > 0) {
       const first = Math.min(

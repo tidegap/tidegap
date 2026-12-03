@@ -25,7 +25,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { AGENT_HOSTS, stripControlChars } from "@tidegap/core";
-import { Command } from "commander";
+import { Command, Help } from "commander";
 import {
   EXIT,
   kindFieldOptions,
@@ -910,6 +910,15 @@ async function jobsOut(fn: () => Promise<string> | string): Promise<void> {
   }
 }
 
+/** The refusal of `jobs edit` with no job id: says when `--summarize` took the id as its prompt. */
+function missingEditId(opts: JobFlags): string {
+  const taken = opts.summarize;
+  if (typeof taken === "string" && /^job-[0-9a-f]{8}$/.test(taken)) {
+    return `--summarize took ${taken} as its prompt and no job id is left: put the job id first (tidegap jobs edit ${taken} --summarize) or write the prompt as --summarize=<prompt>`;
+  }
+  return "missing the job id: tidegap jobs edit <job-id> [flags]";
+}
+
 /** The `add` and `edit` flags (the plan's usage text, jobs U7). */
 function jobFlags(cmd: Command, collect: (v: string, prev?: string[]) => string[]): Command {
   return cmd
@@ -980,8 +989,15 @@ function registerJobs(program: Command, collect: (v: string, prev?: string[]) =>
   jobFlags(jobs.command("add").description("Create a job; its first run is planned at once"), collect).action((opts: JobFlags) =>
     jobsOut(() => runJobsAdd(opts)),
   );
-  jobFlags(jobs.command("edit <job-id>").description("Change a job: only the fields the flags give"), collect).action(
-    (id: string, opts: JobFlags) => jobsOut(() => runJobsEdit(id, opts)),
+  // The id is optional to commander so a missing one gets our own usage error: `--summarize [prompt]` can swallow it.
+  // The help still writes it as required, as the other job commands do.
+  jobs.configureHelp({ subcommandTerm: (sub) => (sub.name() === "edit" ? "edit [options] <job-id>" : new Help().subcommandTerm(sub)) });
+  jobFlags(jobs.command("edit [job-id]").usage("[options] <job-id>").description("Change a job: only the fields the flags give"), collect).action(
+    (id: string | undefined, opts: JobFlags) =>
+      jobsOut(() => {
+        if (id === undefined) throw new JobsCommandError(missingEditId(opts), EXIT.usage);
+        return runJobsEdit(id, opts);
+      }),
   );
   for (const [action, name, help] of [
     ["pause", "pause", "Stop running; cancels the pending run"],

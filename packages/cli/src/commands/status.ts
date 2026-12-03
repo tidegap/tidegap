@@ -47,11 +47,17 @@ function pendingByProvider(dbPath: string): Record<string, number> {
   }
 }
 
-function ago(iso: string, now: Date): string {
-  const min = Math.round((now.getTime() - Date.parse(iso)) / 60_000);
+/**
+ * The age of the last tick as the page says it (`agoAwake` in `ui/dom.js`):
+ * awake time only, so the time the machine slept since that tick does not
+ * count; "just now", "N min ago", "N h ago" under 48 hours, then "N days ago".
+ */
+function tickAge(lastTickAt: string, sleptS: number, now: Date): string {
+  const min = Math.round(Math.max(0, now.getTime() - Date.parse(lastTickAt) - sleptS * 1000) / 60_000);
   if (min < 1) return "just now";
-  if (min < 120) return `${min} minute${min === 1 ? "" : "s"} ago`;
-  return `${Math.round(min / 60)} hours ago`;
+  if (min < 60) return `${min} min ago`;
+  const hr = Math.round(min / 60);
+  return hr < 48 ? `${hr} h ago` : `${Math.round(hr / 24)} days ago`;
 }
 
 /** The paired telegram channels; 0 when the ledger does not exist. */
@@ -79,7 +85,7 @@ export function channelsLine(paired: number, unit: DaemonStatus): string | null 
 export function renderStatus(r: Readiness, pending: Record<string, number>, now: Date, channels: string | null = null): string {
   const lines: string[] = [];
   lines.push(`Daemon:     ${DAEMON_TEXT[r.ticker.daemon]}`);
-  lines.push(`Last tick:  ${r.ticker.last_tick_at ? `${ago(r.ticker.last_tick_at, now)} (${r.ticker.last_tick_at})` : "never"}`);
+  lines.push(`Last tick:  ${r.ticker.last_tick_at ? `${tickAge(r.ticker.last_tick_at, r.ticker.slept_s, now)} (${r.ticker.last_tick_at})` : "never"}`);
   const source = r.runners.source === "snapshot" ? " (from the last tick)" : r.runners.source === "probe" ? " (checked now)" : "";
   const known = r.runners.providers.length > 0 ? r.runners.providers.join(", ") : "none";
   const unknown = r.runners.unknown.length > 0 ? `; unknown: ${r.runners.unknown.join(", ")}` : "";

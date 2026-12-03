@@ -148,18 +148,42 @@ describe("tidegap install (windows = template only)", () => {
 });
 
 describe("tidegap install laptop helper script", () => {
-  it("skips the header AND the separator row (tail -n +3, not +2)", async () => {
-    const r = await runInstall({
-      mode: "laptop",
-      platform: "macos",
-      launcher: LAUNCHER,
-      dbPath: "/Users/test/.tidegap/queue.sqlite",
-      dryRun: true,
-    });
-    // Regression: the old script used `tail -n +2`, feeding the table
-    // separator row in as a bogus task id.
-    expect(r.helperContent).toContain("tail -n +3");
-    expect(r.helperContent).not.toContain("tail -n +2");
+  it("registers each scheduled id from queue list --json; nothing else (no table header, separator or last tick line)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tidegap-helper-"));
+    try {
+      const db = join(dir, "queue.db");
+      const store = new TaskStore({ dbPath: db });
+      for (const taskId of ["t-one", "job-1a2b3c4d~3r"]) {
+        store.upsert({ taskId, status: "scheduled", enqueuedAt: "2026-10-15T10:00:00.000Z", scheduledFor: "2026-10-18T03:00:00.000Z", region: "DE" } as never);
+      }
+      store.setMeta("last_tick_at", "2026-10-15T10:05:00.000Z");
+      store.close();
+      // A stand-in CLI: `queue list` prints what the real one prints, `register-wake` logs its task id.
+      const { runQueueList } = await import("../src/commands/queue.js");
+      const list = join(dir, "list.json");
+      writeFileSync(list, (await runQueueList({ db, status: "scheduled", json: true })).rendered);
+      const calls = join(dir, "calls.log");
+      const fake = join(dir, "tidegap");
+      writeFileSync(
+        fake,
+        `#!/usr/bin/env bash\nif [ "$1" = queue ]; then case " $* " in *" --json "*) cat '${list}';; *) echo 'ID STATUS'; echo '--- ---'; echo 't-one scheduled'; echo; echo 'last tick: never';; esac; else echo "$@" >> '${calls}'; fi\n`,
+        { mode: 0o755 },
+      );
+      const r = await runInstall({ mode: "laptop", platform: "macos", launcher: [fake], dbPath: db, dryRun: true });
+      const helper = join(dir, "laptop-wake.sh");
+      writeFileSync(helper, r.helperContent, { mode: 0o755 });
+      const { spawnSync } = await import("node:child_process");
+      expect(spawnSync("bash", [helper], { encoding: "utf8" }).status).toBe(0);
+      const { readFileSync } = await import("node:fs");
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([`register-wake --db ${db} t-one`, `register-wake --db ${db} job-1a2b3c4d~3r`]);
+      // No scheduled task: the helper registers nothing and still exits 0.
+      writeFileSync(list, (await runQueueList({ db, status: "running", json: true })).rendered);
+      rmSync(calls);
+      expect(spawnSync("bash", [helper], { encoding: "utf8" }).status).toBe(0);
+      expect(existsSync(calls)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("passes --db to BOTH queue list and register-wake", async () => {

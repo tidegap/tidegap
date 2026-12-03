@@ -237,15 +237,15 @@ set -euo pipefail
 DB=${db}
 TIDEGAP=(${tidegap})
 
-# List scheduled tasks and extract their task ids. The queue table has a
-# header row + a separator row, so we skip the first two lines (\`tail -n
-# +3\`); the id is the first whitespace-delimited column. \`--db "$DB"\` is
-# passed to BOTH invocations so a custom queue path is honoured.
+# List scheduled tasks as JSON and take each "task_id" value (none is
+# fine); the text table also has a header, a separator and a "last tick"
+# line. \`--db "$DB"\`
+# is passed to BOTH invocations so a custom queue path is honoured.
 # register-wake needs a sudoers entry for pmset/rtcwake; it prints the
 # exact command if not authorized.
-"\${TIDEGAP[@]}" queue list --db "$DB" --status scheduled \\
-  | tail -n +3 \\
-  | awk 'NF { print $1 }' \\
+"\${TIDEGAP[@]}" queue list --db "$DB" --status scheduled --json \\
+  | { grep -o '"task_id": *"[^"]*"' || true; } \\
+  | sed 's/.*"\\([^"]*\\)"$/\\1/' \\
   | while read -r TASK_ID; do
       [ -n "$TASK_ID" ] || continue
       "\${TIDEGAP[@]}" register-wake --db "$DB" "$TASK_ID" || true
