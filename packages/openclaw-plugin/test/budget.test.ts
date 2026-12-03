@@ -13,15 +13,19 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { TaskStore, windowBounds, type CarbonAlert } from "@tidegap/core";
 
-import tidegapPlugin, { runDispatchTick } from "../src/index.js";
+import pluginEntry, { runDispatchTick } from "../src/index.js";
 import {
   deliverCarbonAlert,
   formatCarbonAlertMessage,
 } from "../src/delivery.js";
-import type { StubResolvedTool } from "./stub-tool-plugin.js";
+import type { StubResolvedTool, StubToolPlugin } from "./stub-tool-plugin.js";
+
+// The plugin entry imports the runtime-provided SDK without types, so its
+// default export is `any`; pin it to the stub's shape.
+const tidegapPlugin: StubToolPlugin = pluginEntry;
 
 function tool(name: string): StubResolvedTool {
-  const found = tidegapPlugin.tools.find((t: StubResolvedTool) => t.name === name);
+  const found = tidegapPlugin.tools.find((t) => t.name === name);
   if (!found) throw new Error(`tool ${name} is not registered`);
   return found;
 }

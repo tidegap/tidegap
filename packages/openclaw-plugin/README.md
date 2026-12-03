@@ -21,6 +21,7 @@ Tool names match the `@tidegap/mcp` MCP-server surface (no prefix).
 |-----------------------|---------------------------------------------------------------|
 | `schedule_task`       | Queue a task at the cleanest hour. The deferral trigger.      |
 | `schedule_task` `repeat` | With `daily`, `weekdays`, `weekly` or `every_n_hours`, creates a recurring job that runs at the cleanest hour of each period. |
+| `schedule_task` `until`, `count` | End a job by itself: `until` is the last local day a run may start (`YYYY-MM-DD`) or an ISO instant, `count` the number of runs, 1 to 1000. With both, the first end reached wins. Only with `repeat`. |
 | `schedule_task` `llm_timeout` | The run's time limit, or each job run's: `45m`, `2h` (up to `7d`) or `none`. Without it the user's [run limits](https://www.tidegap.com/docs#limits) setting or the built-in default applies. The runtime and direct-key calls stop at the limit. A direct-key, Gemini or Ollama call also stops when its response headers take over 300 seconds (Node's own `fetch` wait; the plugin bundle carries no HTTP client that lifts it). |
 | `schedule_task` `retries`, `retry_delay` | How a failed run is tried again: `retries` 0 to 10, `retry_delay` a duration that doubles for each later retry; without them the user's setting or one retry after 30 minutes. Only the final outcome is delivered. See [Retries](https://www.tidegap.com/docs#retries). |
 | `recommend_window`    | Preview the cleanest hour without queueing. Read-only.        |
@@ -230,9 +231,9 @@ export these variables, keep exporting them and reference them as shown above.
 | `TIDEGAP_CARBON_BUDGET_G` | `carbonBudgetG` (a number, not a string) |
 | `TIDEGAP_CARBON_BUDGET_WINDOW` | `carbonBudgetWindow` |
 | `TIDEGAP_DEFAULT_REGION` | `defaultRegion` |
-| `EBB_DELIVERY_FILE` | `deliveryStorePath` |
+| `EBB_DELIVERY_FILE` | `deliveryStorePath` (a task that finishes before the first tool call keeps its delivery record in memory until the config is read, then the record is written to this store. At most 100 wait; past that the oldest is written to the default store with a log line, and a gateway that stops first loses them, while the results stay in the queue) |
 | `EBB_DISABLE_STARTUP_DISPATCH=1` | `disableStartupDispatch: true` |
-| `TIDEGAP_NO_NOTIFY=1` (read by the CLI) | `disableOsNotifications: true` (a task that finishes before the first tool call holds its desktop notification until the config is read, then posts it or skips it; `check_queue_status` shows it as held meanwhile. At most 100 wait, the oldest past that is dropped with a log line, and a gateway that stops first leaves them held) |
+| `TIDEGAP_NO_NOTIFY=1` (read by the CLI) | `disableOsNotifications: true` (a task that finishes before the first tool call holds its desktop notification until the config is read, then posts the held ones one after another, oldest first, or skips them; `check_queue_status` shows it as held meanwhile. At most 100 wait, the oldest past that is dropped with a log line, and a gateway that stops first leaves them held) |
 
 Provider credentials are usually unnecessary: with the OpenClaw runtime LLM
 bridge captured (on the first tool call), deferred tasks dispatch through the

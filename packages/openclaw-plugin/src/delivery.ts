@@ -201,6 +201,8 @@ async function openStore(): Promise<SqliteDb> {
 }
 
 async function readRecord(taskId: string): Promise<DeliveryRecord | undefined> {
+  const held = heldRecords.get(taskId);
+  if (held) return held;
   try {
     const db = await openStore();
     const row = db
@@ -214,15 +216,21 @@ async function readRecord(taskId: string): Promise<DeliveryRecord | undefined> {
   }
 }
 
+function putRecord(db: SqliteDb, taskId: string, record: DeliveryRecord): void {
+  db.prepare(
+    `INSERT INTO delivery (task_id, record_json) VALUES (?, ?)
+       ON CONFLICT(task_id) DO UPDATE SET record_json = excluded.record_json`,
+  ).run(taskId, JSON.stringify(record));
+}
+
+/** A direct write replaces the task's held record, which then is not released. */
 async function writeRecord(
   taskId: string,
   record: DeliveryRecord,
 ): Promise<void> {
   const db = await openStore();
-  db.prepare(
-    `INSERT INTO delivery (task_id, record_json) VALUES (?, ?)
-       ON CONFLICT(task_id) DO UPDATE SET record_json = excluded.record_json`,
-  ).run(taskId, JSON.stringify(record));
+  heldRecords.delete(taskId);
+  putRecord(db, taskId, record);
 }
 
 /** Persist the delivery preference for one task (keeps recorded outcomes). */
@@ -240,11 +248,16 @@ export async function recordDeliveryOutcomes(
   config: DeliveryConfig,
   outcomes: DeliveryOutcome[],
 ): Promise<void> {
-  await writeRecord(taskId, {
+  const record: DeliveryRecord = {
     ...config,
     deliveredAt: new Date().toISOString(),
     outcomes,
-  });
+  };
+  if (configRead) {
+    await writeRecord(taskId, record);
+    return;
+  }
+  holdRecord(taskId, record);
 }
 
 /** Read the delivery preference for one task; defaults to chat-or-queue. */
@@ -412,25 +425,79 @@ let spawnImpl: SpawnFn = spawn;
 let osNotificationsDisabled = false;
 
 // Plugin config reaches this module only once a tool call (or the captured
-// gateway config) supplies it. Until then `disableOsNotifications` is unknown,
-// so a task the startup dispatcher finishes is HELD: its outcome says so at
-// once, and the first config posts it or records that notifications are off.
-// At most MAX_HELD_OS tasks wait in memory; past that the oldest is dropped
-// with a log line, and its outcome keeps saying held.
+// gateway config) supplies it. Until then neither `deliveryStorePath` nor
+// `disableOsNotifications` is known, so a task the startup dispatcher finishes
+// is HELD: its delivery record waits in memory (reads see it), and its `os`
+// outcome says held. The first config writes each held record to the
+// configured store, then posts each held notification, one after another, or
+// records that notifications are off. At most MAX_HELD tasks of each kind wait;
+// past that the oldest is let go with a log line: a record is written to the
+// store in use now, a notification is dropped and its outcome keeps saying held.
 const OS_HELD_DETAIL = "held: the plugin has not read its config yet";
-const MAX_HELD_OS = 100;
-let osConfigRead = false;
+const MAX_HELD = 100;
+let configRead = false;
+const heldRecords = new Map<string, DeliveryRecord>();
 const heldOsTasks = new Map<string, CompletedTask>();
+// Every write and post of held work runs on this chain, in order.
+let releaseChain: Promise<void> = Promise.resolve();
+
+function enqueueRelease(step: () => Promise<void>): void {
+  releaseChain = releaseChain.then(step).catch((err: unknown) => warn(`held delivery: ${errorText(err)}`));
+}
+
+function warn(message: string): void {
+  // eslint-disable-next-line no-console
+  console.warn(`[tidegap] ${message}`);
+}
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /**
  * Apply the plugin config's `disableOsNotifications`. The first call also
- * marks the config as read and releases every held notification.
+ * marks the config as read and releases the held records and notifications.
  */
 export function setOsNotificationsDisabled(disabled: boolean): void {
   osNotificationsDisabled = disabled;
-  osConfigRead = true;
-  for (const task of heldOsTasks.values()) void releaseHeldOs(task);
+  if (configRead) return;
+  configRead = true;
+  for (const [taskId, record] of heldRecords) enqueueRelease(() => releaseHeldRecord(taskId, record));
+  for (const task of heldOsTasks.values()) enqueueRelease(() => releaseHeldOs(task));
   heldOsTasks.clear();
+}
+
+/** Test hook: forget the config, as a freshly loaded plugin has not read it. */
+export function __resetConfigReadForTest(): void {
+  configRead = false;
+  heldRecords.clear();
+  heldOsTasks.clear();
+  releaseChain = Promise.resolve();
+}
+
+function holdRecord(taskId: string, record: DeliveryRecord): void {
+  heldRecords.delete(taskId);
+  heldRecords.set(taskId, record);
+  if (heldRecords.size <= MAX_HELD) return;
+  const [oldest, oldestRecord] = heldRecords.entries().next().value as [string, DeliveryRecord];
+  heldRecords.delete(oldest);
+  warn(`task ${oldest}: delivery record written to the default store, ${MAX_HELD} newer ones wait for the plugin config`);
+  enqueueRelease(() => releaseHeldRecord(oldest, oldestRecord, true));
+}
+
+/**
+ * Write a held record to the store in use now. A record still held is written
+ * only while it is the task's held record: a direct write since then replaced
+ * it. An evicted one has already left the map.
+ */
+async function releaseHeldRecord(taskId: string, record: DeliveryRecord, evicted = false): Promise<void> {
+  try {
+    const db = await openStore();
+    if (!evicted && heldRecords.get(taskId) !== record) return;
+    putRecord(db, taskId, record);
+  } catch (err) {
+    warn(`task ${taskId}: held delivery record: ${errorText(err)}`);
+  } finally {
+    if (heldRecords.get(taskId) === record) heldRecords.delete(taskId);
+  }
 }
 
 const isHeldOs = (o: DeliveryOutcome): boolean => o.mode === "os" && o.detail === OS_HELD_DETAIL;
@@ -441,19 +508,16 @@ const isHeldOs = (o: DeliveryOutcome): boolean => o.mode === "os" && o.detail ==
  */
 export function holdOsNotification(task: CompletedTask, outcomes: DeliveryOutcome[]): void {
   if (!outcomes.some(isHeldOs)) return;
-  if (osConfigRead) {
-    void releaseHeldOs(task);
+  if (configRead) {
+    enqueueRelease(() => releaseHeldOs(task));
     return;
   }
   heldOsTasks.delete(task.taskId);
   heldOsTasks.set(task.taskId, task);
-  if (heldOsTasks.size <= MAX_HELD_OS) return;
+  if (heldOsTasks.size <= MAX_HELD) return;
   const oldest = heldOsTasks.keys().next().value as string;
   heldOsTasks.delete(oldest);
-  // eslint-disable-next-line no-console
-  console.warn(
-    `[tidegap] task ${oldest}: desktop notification dropped, ${MAX_HELD_OS} newer ones wait for the plugin config`,
-  );
+  warn(`task ${oldest}: desktop notification dropped, ${MAX_HELD} newer ones wait for the plugin config`);
 }
 
 async function releaseHeldOs(task: CompletedTask): Promise<void> {
@@ -467,8 +531,7 @@ async function releaseHeldOs(task: CompletedTask): Promise<void> {
     });
   } catch (err) {
     // best-effort: the result stays in the queue
-    // eslint-disable-next-line no-console
-    console.warn(`[tidegap] task ${task.taskId}: held desktop notification: ${err instanceof Error ? err.message : String(err)}`);
+    warn(`task ${task.taskId}: held desktop notification: ${errorText(err)}`);
   }
 }
 
@@ -583,7 +646,7 @@ function runNotifyCommand(
 }
 
 async function deliverOs(task: CompletedTask): Promise<DeliveryOutcome> {
-  if (!osConfigRead) return { mode: "os", ok: false, detail: OS_HELD_DETAIL };
+  if (!configRead) return { mode: "os", ok: false, detail: OS_HELD_DETAIL };
   if (osNotificationsDisabled) {
     return { mode: "os", ok: false, detail: "os notifications are off (disableOsNotifications)" };
   }

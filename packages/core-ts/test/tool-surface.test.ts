@@ -345,12 +345,13 @@ describe("tool surface — schedule_task job repeats (KTD16)", () => {
     }
   });
 
-  it("until and count are optional job parameters on the MCP host only", () => {
-    expect(param("mcp", "until")).toMatchObject({ kind: "string" });
-    expect(param("mcp", "count")).toMatchObject({ kind: "number", integer: true, min: 1, max: 1000 });
-    for (const name of ["until", "count"]) {
-      expect(paramOptionalForHost(param("mcp", name)!, "mcp")).toBe(true);
-      expect(param("openclaw", name), `${name}@openclaw`).toBeUndefined();
+  it("until and count are optional job parameters on both hosts", () => {
+    for (const host of ["mcp", "openclaw"] as const) {
+      expect(param(host, "until")).toMatchObject({ kind: "string" });
+      expect(param(host, "count")).toMatchObject({ kind: "number", integer: true, min: 1, max: 1000 });
+      for (const name of ["until", "count"]) {
+        expect(paramOptionalForHost(param(host, name)!, host), `${name}@${host}`).toBe(true);
+      }
     }
   });
 

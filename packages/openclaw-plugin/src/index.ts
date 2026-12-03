@@ -754,6 +754,8 @@ export default defineToolPlugin({
           days?: string[];
           window?: string;
           time_zone?: string;
+          until?: string;
+          count?: number;
           llm_timeout?: string;
           retries?: number;
           retry_delay?: string;
@@ -840,6 +842,8 @@ export default defineToolPlugin({
               window: params.window,
               timeZone: params.time_zone,
               deadline: params.deadline,
+              until: params.until,
+              count: params.count,
               provider,
               model,
               tools: "none",
