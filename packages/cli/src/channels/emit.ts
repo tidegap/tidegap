@@ -20,8 +20,11 @@ import {
   eventMessage,
   foldIntoDigest,
   headWithin,
+  JOB_FINAL_FAILURES_META_KEY,
   jobAutoPauseReason,
+  jobFinalFailureIds,
   jobLastRun,
+  queueJobFinalFailure,
   KIND_DESCRIPTORS,
   payloadFor,
   planNotifications,
@@ -88,7 +91,7 @@ export const RUNNER_CODES: readonly ReadinessCode[] = ["no_runner"];
  */
 export interface EmitJobStore {
   getJob?(jobId: string): JobRecord | undefined;
-  listJobs?(filter?: { status?: JobStatus | readonly JobStatus[] }): JobRecord[];
+  listJobs?(filter?: { status?: JobStatus | readonly JobStatus[]; updatedSince?: string }): JobRecord[];
   updateJobIf?(next: JobRecord, expectedRevision: number): boolean;
   /** A job's runs, for the last finished run of an ended job. */
   list?(filter?: { jobId?: string; status?: TaskStatus | readonly TaskStatus[]; newestFirst?: boolean; limit?: number }): TaskRecord<unknown>[];
@@ -383,10 +386,17 @@ function retryOrdinal(id: string): number {
   return m ? Number(m[1] || 1) : 0;
 }
 
-/** A job paused by its third failed slot whose notice has not gone out (`pause_notified_at` unset). */
+/** A job paused by its third failed slot (and maybe removed since) whose notice has not gone out (`pause_notified_at` unset). */
 function needsPauseNotice(job: JobRecord): boolean {
-  return job.status === "paused" && jobAutoPauseReason(job.pauseReason) !== undefined && job.pauseNotifiedAt === undefined;
+  return (job.status === "paused" || job.status === "removed") && jobAutoPauseReason(job.pauseReason) !== undefined && job.pauseNotifiedAt === undefined;
 }
+
+/**
+ * How long after its last write a removed job is still read for its final
+ * notice. A removed job never changes again, so the list stays short; a
+ * notice no channel could take for a week is not sent.
+ */
+const REMOVED_JOB_NOTICE_MS = 7 * 86_400_000;
 
 /** The final notice of a job, and its mark field: the pause notice, the end notice, or none. */
 function finalNotice(
@@ -415,10 +425,13 @@ function finalNotice(
 /**
  * The final notices of jobs: one event per job that paused
  * itself (`task_failed`) or ended (`task_done` or `task_failed`, as its last
- * run went, also when it was removed since), whatever its notify level,
+ * run went), also when it was removed since, whatever its notify level,
  * whoever paused or ended it. The
  * notice is claimed with a compare-and-set on the job's `pause_notified_at`
- * or `end_notified_at`, so two emitters never both send it. `when` says
+ * or `end_notified_at`, so two emitters never both send it. Also the
+ * failure of each run whose planned retry was cancelled (the job sweep
+ * queues it under {@link JOB_FINAL_FAILURES_META_KEY}): a `task_failed` that
+ * follows the job's notify level, claimed by taking it off that list. `when` says
  * whether a notice can reach a channel in this run: `later` (every
  * subscribed channel is in quiet hours or backing off) leaves the job
  * untouched for a later run, `never` (no channel subscribes) marks it
@@ -427,7 +440,7 @@ function finalNotice(
  * mark back.
  */
 export function jobFinalEvents(
-  store: Pick<EmitStore, "get" | "list" | "listJobs" | "updateJobIf">,
+  store: Pick<EmitStore, "get" | "getJob" | "list" | "listJobs" | "updateJobIf" | "getMeta" | "setMetaIf">,
   now: Date,
   when: (event: ChannelEvent) => "now" | "later" | "never" = () => "now",
 ): { events: ChannelEvent[]; claims: Array<{ event: ChannelEvent; undo: () => void }>; undo: () => void } {
@@ -437,7 +450,8 @@ export function jobFinalEvents(
   };
   if (!store.listJobs || !store.updateJobIf) return { events: [], claims, undo: all };
   try {
-    for (const job of store.listJobs({ status: ["paused", "ended", "removed"] })) {
+    const removed = store.listJobs({ status: "removed", updatedSince: new Date(now.getTime() - REMOVED_JOB_NOTICE_MS).toISOString() });
+    for (const job of [...store.listJobs({ status: ["paused", "ended"] }), ...removed]) {
       const notice = finalNotice(store, job);
       if (!notice) continue;
       const reach = notice.event ? when(notice.event) : "never";
@@ -447,6 +461,9 @@ export function jobFinalEvents(
       const unmarked: JobRecord = { ...marked, [notice.mark]: undefined, revision: marked.revision + 1 };
       claims.push({ event: notice.event, undo: () => void store.updateJobIf!(unmarked, marked.revision) });
     }
+    // The end notice of a job names its last run: a queued failure of that run goes with it, not beside it.
+    const named = new Set(claims.map((c) => (c.event.kind === "task_done" || c.event.kind === "task_failed" ? c.event.task.taskId : "")));
+    claims.push(...finalFailureClaims(store, when, named));
   } catch (err) {
     // A ledger error midway: the notices already claimed go out on a later run.
     all();
@@ -454,6 +471,39 @@ export function jobFinalEvents(
   }
   return { events: claims.map((c) => c.event), claims, undo: all };
 }
+
+/**
+ * The queued final failures that can reach a channel now, each taken off the
+ * list with one compare-and-set; the undo of each puts its id back. An id
+ * whose row is gone or not failed, whose job's notify level is `summary`,
+ * that a job notice of this run already names (`named`), or that no channel
+ * subscribes to, is taken off with no event; one every subscribed channel
+ * holds (quiet hours, backoff) stays for a later run.
+ */
+function finalFailureClaims(
+  store: Pick<EmitStore, "get" | "getJob" | "getMeta" | "setMetaIf">,
+  when: (event: ChannelEvent) => "now" | "later" | "never",
+  named: ReadonlySet<string>,
+): Array<{ event: ChannelEvent; undo: () => void }> {
+  const raw = store.getMeta(JOB_FINAL_FAILURES_META_KEY);
+  const queued = jobFinalFailureIds(raw);
+  const kept: string[] = [];
+  const out: Array<{ event: ChannelEvent; undo: () => void }> = [];
+  for (const id of queued) {
+    const task = store.get(id);
+    const job = task?.jobId ? store.getJob?.(task.jobId) : undefined;
+    if (!task || task.status !== "failed" || job?.notify === "summary" || named.has(id)) continue;
+    const event: ChannelEvent = { kind: "task_failed", task, ...(job ? { jobTitle: job.title } : {}) };
+    const reach = when(event);
+    if (reach === "later") kept.push(id);
+    else if (reach === "now") out.push({ event, undo: () => void queueJobFinalFailure(store, id) });
+  }
+  if (kept.length === queued.length) return [];
+  // Another process changed the list meanwhile: it is read again on the next run.
+  if (!store.setMetaIf(JOB_FINAL_FAILURES_META_KEY, raw, kept.length > 0 ? JSON.stringify(kept) : undefined)) return [];
+  return out;
+}
+
 
 function problemKey(p: ReadinessProblem): string {
   return p.provider ? `${p.code}:${p.provider}` : p.code;

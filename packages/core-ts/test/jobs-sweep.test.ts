@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  JOB_FINAL_FAILURES_META_KEY,
   JOB_INTERRUPTED_ERROR,
   JobActionError,
   mockGridFeed,
@@ -14,6 +15,7 @@ import {
   NonRetryableError,
   pauseJob,
   prepareTick,
+  removeJob,
   resumeJob,
   runJobNow,
   Scheduler,
@@ -1123,7 +1125,7 @@ describe("wake for jobs: the decision after the run (KTD9)", () => {
     expect(run.status).toBe("failed");
   });
 
-  it("the last run of a --count 1 bound job that matched: {matched, ended} wake, written before the job row says ended", async () => {
+  it("the last run of a --count 1 bound job that matched: {matched, ended} wake, written after the job row says ended", async () => {
     const j = await job(h.s, { wake: MATCH, count: 1 });
     const run = await runPending(j.jobId, says("ALERT"));
     const write = h.store.updateJobIf.bind(h.store);
@@ -1133,8 +1135,93 @@ describe("wake for jobs: the decision after the run (KTD9)", () => {
       return write(next, rev);
     }) as typeof h.store.updateJobIf;
     await sweepJobs(h.s);
-    expect(seenAtEnd).toEqual({ reasons: ["matched", "ended"], wake: true });
+    expect(seenAtEnd).toBeUndefined();
+    expect(h.store.sessionNoticeOf(h.store.get(run.taskId)!)).toEqual({ reasons: ["matched", "ended"], wake: true });
     expect(h.store.getJob(j.jobId)!.status).toBe("ended");
+  });
+
+  it("a sweep whose job write keeps losing to another writer writes no notice", async () => {
+    const j = await job(h.s, { wake: MATCH, count: 1 });
+    const run = await runPending(j.jobId, says("ALERT"));
+    const write = h.store.updateJobIf.bind(h.store);
+    h.store.updateJobIf = (() => false) as typeof h.store.updateJobIf;
+    const result = await sweepJobs(h.s);
+    expect(result.messages.join("\n")).toContain("kept changing");
+    expect(events(run.taskId)).toEqual([]);
+    h.store.updateJobIf = write;
+    await sweepJobs(h.s);
+    expect(events(run.taskId).map((e) => e.details)).toEqual([{ reasons: ["matched", "ended"], wake: true, completed_at: run.completedAt }]);
+  });
+
+  it("a paused bound job that ends by its date: one {ended} notice, no wake, seen once", async () => {
+    const j = await job(h.s, { wake: MATCH, until: "2026-10-22" });
+    const ran = await runPending(j.jobId, says("ok"));
+    await sweepJobs(h.s);
+    at(T0 + H);
+    await pauseJob(h.s, j.jobId);
+    at(Date.parse("2026-10-23T00:30:00.000Z"));
+    expect((await sweepJobs(h.s)).ended).toEqual([j.jobId]);
+    expect(notices().map((n) => n.jobNotice)).toEqual([{ reasons: ["ended"], wake: false }]);
+    // Keyed to the newest finished row of the job: the occurrence the pause cancelled.
+    expect(notices()[0]!.record.taskId).not.toBe(ran.taskId);
+    expect(notices()[0]!.record.status).toBe("cancelled");
+    await sweepJobs(h.s);
+    expect(notices()).toHaveLength(1);
+  });
+
+  it("a paused bound job that never ran and ends by its date still gets its {ended} notice", async () => {
+    const j = await job(h.s, { wake: MATCH, until: "2026-10-22" });
+    await pauseJob(h.s, j.jobId);
+    at(Date.parse("2026-10-23T00:30:00.000Z"));
+    await sweepJobs(h.s);
+    expect(h.store.getJob(j.jobId)!.status).toBe("ended");
+    expect(notices().map((n) => [n.record.taskId, n.jobNotice])).toEqual([[`${j.jobId}~1`, { reasons: ["ended"], wake: false }]]);
+  });
+
+  it("a job paused during its last run: the run completes, the date passes, the job ends with one notice", async () => {
+    const j = await job(h.s, { wake: MATCH, until: "2026-10-22" });
+    const pausing: ProviderAdapter = {
+      provider: "anthropic",
+      ready: true,
+      async dispatch(model) {
+        await pauseJob(h.s, j.jobId);
+        return { text: "ok", model, provider: "anthropic", raw: null };
+      },
+    };
+    const run = await runPending(j.jobId, pausing);
+    expect(run.status).toBe("completed");
+    await sweepJobs(h.s);
+    expect(h.store.getJob(j.jobId)).toMatchObject({ status: "paused", lastTaskId: run.taskId });
+    at(Date.parse("2026-10-23T00:30:00.000Z"));
+    await sweepJobs(h.s);
+    await sweepJobs(h.s);
+    expect(h.store.getJob(j.jobId)).toMatchObject({ status: "ended", endReason: "until" });
+    expect(notices().map((n) => [n.record.taskId, n.jobNotice])).toEqual([[run.taskId, { reasons: ["ended"], wake: false }]]);
+  });
+
+  it("a paused job whose newest run already has its notice: {ended} goes on the newest row with none", async () => {
+    const j = await job(h.s, { wake: MATCH, until: "2026-10-22" });
+    const first = await runPending(j.jobId, says("ok"));
+    await sweepJobs(h.s);
+    at(T0 + H);
+    const pausing: ProviderAdapter = {
+      provider: "anthropic",
+      ready: true,
+      async dispatch(model) {
+        await pauseJob(h.s, j.jobId);
+        return { text: "ALERT disk 91%", model, provider: "anthropic", raw: null };
+      },
+    };
+    const second = await runPending(j.jobId, pausing);
+    await sweepJobs(h.s);
+    expect(notices().map((n) => [n.record.taskId, n.jobNotice])).toEqual([[second.taskId, { reasons: ["matched"], wake: false }]]);
+    at(Date.parse("2026-10-23T00:30:00.000Z"));
+    await sweepJobs(h.s);
+    expect(h.store.getJob(j.jobId)!.status).toBe("ended");
+    expect(notices().map((n) => [n.record.taskId, n.jobNotice])).toEqual([
+      [first.taskId, { reasons: ["ended"], wake: false }],
+      [second.taskId, { reasons: ["matched"], wake: false }],
+    ]);
   });
 
   it("a non-matching last run: {ended}, no wake", async () => {
@@ -1203,5 +1290,89 @@ describe("wake for jobs: the decision after the run (KTD9)", () => {
     const edited = await updateJob(h.s, j.jobId, { title: "Deploy monitor" });
     expect(edited).toMatchObject({ originSessionId: S, wake: { on: "match" } });
     expect(h.store.get(edited.pendingTaskId!)!.originSessionId).toBe(S);
+  });
+});
+
+describe("a failed run whose planned retry is cancelled: its failure is final then", () => {
+  const S = "5e55a0b1-2222-4333-8444-955566667777";
+  const FAILURES = { on: "failures" as const, sessionId: S, agent: "claude-code" };
+  let h: Harness;
+  beforeEach(() => {
+    h = harness();
+    h.store.setMeta("session_notices_since", "2026-01-01T00:00:00.000Z");
+  });
+  afterEach(() => h.done());
+
+  const queued = () => JSON.parse(h.store.getMeta(JOB_FINAL_FAILURES_META_KEY) ?? "[]") as string[];
+  const notices = () => h.store.listSessionNotices({ sessionId: S }).map((n) => [n.record.taskId, n.jobNotice]);
+
+  /** A bound job whose first run failed and whose retry is planned. */
+  async function failedWithRetry(): Promise<{ jobId: string; failed: string }> {
+    const j = await job(h.s, { wake: FAILURES });
+    const failed = j.pendingTaskId!;
+    h.s.runNow(failed);
+    await h.s.tick({ anthropic: llm({ fail: "boom" }) });
+    await sweepJobs(h.s);
+    expect(h.store.getJob(j.jobId)!.pendingTaskId).toBe(`${failed}r`);
+    expect(queued()).toEqual([]);
+    expect(notices()).toEqual([]);
+    return { jobId: j.jobId, failed };
+  }
+
+  for (const [name, act] of [
+    ["pause", (id: string) => pauseJob(h.s, id)],
+    ["edit", (id: string) => updateJob(h.s, id, { title: "Mail digest 2" })],
+    ["remove", (id: string) => removeJob(h.s, id)],
+  ] as const) {
+    it(`${name}: the failed run is queued for its channel notice once and is a {failed} session notice`, async () => {
+      const { jobId, failed } = await failedWithRetry();
+      await act(jobId);
+      expect(h.store.get(`${failed}r`)!.status).toBe("cancelled");
+      expect(queued()).toEqual([failed]);
+      expect(notices()).toEqual([[failed, { reasons: ["failed"], wake: name === "edit" }]]);
+      await sweepJobs(h.s);
+      expect(queued()).toEqual([failed]);
+    });
+  }
+
+  it("an edit that cancels the retry, then the job ends by its date: {failed} on the failed run, then {ended} on the cancelled retry", async () => {
+    const { jobId, failed } = await failedWithRetry();
+    await updateJob(h.s, jobId, { until: new Date(Date.now() + MIN).toISOString() });
+    at(Date.now() + 2 * MIN);
+    await sweepJobs(h.s);
+    expect(h.store.getJob(jobId)!.status).toBe("ended");
+    expect(queued()).toEqual([failed]);
+    expect(notices()).toEqual([
+      [failed, { reasons: ["failed"], wake: true }],
+      [`${failed}r`, { reasons: ["ended"], wake: false }],
+    ]);
+  });
+
+  it("a skipped retry (a plain cancel) leaves the failure final too", async () => {
+    const { failed } = await failedWithRetry();
+    h.s.cancelTask(`${failed}r`);
+    await sweepJobs(h.s);
+    expect(queued()).toEqual([failed]);
+  });
+
+  it("an extra run's retry cancelled by a pause queues the extra run's failure", async () => {
+    const j = await job(h.s);
+    const extra = (await runJobNow(h.s, j.jobId)).taskId;
+    await h.s.tick({ anthropic: llm({ fail: "boom" }) });
+    await sweepJobs(h.s);
+    expect(h.store.getJob(j.jobId)!.extraTaskId).toBe(`${extra}r`);
+    await pauseJob(h.s, j.jobId);
+    expect(queued()).toEqual([extra]);
+  });
+
+  it("a retry that ran is not a cancelled one: nothing is queued", async () => {
+    const { jobId, failed } = await failedWithRetry();
+    at(Date.parse(h.store.get(`${failed}r`)!.notBefore!) + MIN);
+    h.s.runNow(`${failed}r`);
+    await h.s.tick({ anthropic: llm({ fail: "boom" }) });
+    await sweepJobs(h.s);
+    await pauseJob(h.s, jobId);
+    expect(queued()).toEqual([]);
+    expect(notices()).toEqual([[`${failed}r`, { reasons: ["failed"], wake: true }]]);
   });
 });

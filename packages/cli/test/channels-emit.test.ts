@@ -10,12 +10,16 @@ import {
   assessReadiness,
   createJob,
   DEFAULT_JOB_CAPS,
+  JOB_FINAL_FAILURES_META_KEY,
   mockGridFeed,
   osChannel,
+  pauseJob,
+  removeJob,
   Scheduler,
   sweepJobs,
   TaskStore,
   TelegramClient,
+  updateJob,
   type JobRecord,
   type ProviderAdapter,
   type Readiness,
@@ -165,6 +169,145 @@ describe("emitEvents", () => {
     expect(texts[0]).toMatch(/^🏁 Job ended: "Weekly export"/);
     expect(store.getJob("job-9")!.endNotifiedAt).toBeDefined();
     expect(store.getJob("job-8")!.endNotifiedAt).toBeUndefined();
+  });
+
+  describe("a failed job run whose planned retry is cancelled", () => {
+    let sch: Scheduler;
+    beforeEach(() => {
+      sch = new Scheduler({ dbPath: join(dir, "q.db"), feed: mockGridFeed(), signing: false, defaultRegion: "DE" });
+    });
+    afterEach(() => sch.shutdown());
+
+    /** A job whose first run failed with its retry planned, after the tick's emit (which sends nothing for it). */
+    async function failedWithRetry(notify: JobRecord["notify"] = "every_run"): Promise<{ jobId: string; failed: string }> {
+      const job = await createJob(
+        sch,
+        { title: "Nightly export", cadence: { kind: "daily" }, timeZone: "UTC", template: { runner: "prompt", prompt: "export", provider: "anthropic", tools: "none" }, notify },
+        { actor: "cli" },
+      );
+      const failed = job.pendingTaskId!;
+      sch.runNow(failed);
+      await sch.tick({ anthropic: { provider: "anthropic", ready: true, dispatch: async () => Promise.reject(new Error("boom")) } });
+      await sweepJobs(sch);
+      await emit({ results: [{ taskId: failed, status: "failed", error: "boom" }] });
+      expect(tg.sent(PAIRED)).toHaveLength(0);
+      return { jobId: job.jobId, failed };
+    }
+
+    for (const [name, act] of [
+      ["paused", (id: string) => pauseJob(sch, id)],
+      ["edited", (id: string) => updateJob(sch, id, { title: "Nightly export 2" })],
+      ["removed", (id: string) => removeJob(sch, id)],
+    ] as const) {
+      it(`${name}: the next emit sends the run's failure once`, async () => {
+        const { jobId, failed } = await failedWithRetry();
+        await act(jobId);
+        await emit();
+        await emit();
+        const texts = tg.sent(PAIRED);
+        expect(texts).toHaveLength(1);
+        expect(texts[0]).toContain("boom");
+        expect(texts[0]).toContain(failed);
+      });
+    }
+
+    it("a job that then ends with that run as its last: one message, the end notice, and the queue is cleared", async () => {
+      const { jobId, failed } = await failedWithRetry();
+      await pauseJob(sch, jobId);
+      expect(JSON.parse(store.getMeta(JOB_FINAL_FAILURES_META_KEY) ?? "[]")).toEqual([failed]);
+      const paused = store.getJob(jobId)!;
+      const at = new Date().toISOString();
+      expect(store.updateJobIf({ ...paused, status: "ended", endReason: "until", endedAt: at, updatedAt: at, lastTaskId: failed, revision: paused.revision + 1 }, paused.revision)).toBe(true);
+      await emit();
+      await emit();
+      const texts = tg.sent(PAIRED);
+      expect(texts).toHaveLength(1);
+      expect(texts[0]).toContain("Nightly export");
+      expect(store.getMeta(JOB_FINAL_FAILURES_META_KEY)).toBeUndefined();
+    });
+
+    it("notify summary: the failure stays in the daily summary only; the queue is cleared", async () => {
+      const { jobId } = await failedWithRetry("summary");
+      await pauseJob(sch, jobId);
+      await emit();
+      expect(tg.sent(PAIRED)).toHaveLength(0);
+      expect(store.getMeta(JOB_FINAL_FAILURES_META_KEY)).toBeUndefined();
+    });
+
+    it("a send that reaches no channel puts the failure back for the next emit", async () => {
+      const { jobId } = await failedWithRetry();
+      await pauseJob(sch, jobId);
+      await emitEvents({ store, send: async () => Promise.reject(new Error("down")), log: (l) => logs.push(l) });
+      expect(tg.sent(PAIRED)).toHaveLength(0);
+      expect(logs).toEqual(["tidegap: telegram-77: task_failed not sent: down"]);
+      expect(JSON.parse(store.getMeta(JOB_FINAL_FAILURES_META_KEY) ?? "[]")).toHaveLength(1);
+      // The channel backs off after the failure: the failure waits on the list.
+      await emit();
+      expect(tg.sent(PAIRED)).toHaveLength(0);
+      expect(JSON.parse(store.getMeta(JOB_FINAL_FAILURES_META_KEY) ?? "[]")).toHaveLength(1);
+      await emit({ now: new Date(Date.now() + 86_400_000) });
+      expect(tg.sent(PAIRED)).toHaveLength(1);
+      expect(store.getMeta(JOB_FINAL_FAILURES_META_KEY)).toBeUndefined();
+    });
+  });
+
+  it("a job that paused itself and was removed before the next emit still sends its pause notice, once", async () => {
+    store.upsert({ taskId: "job-7~5", status: "failed", enqueuedAt: now(), completedAt: now(), region: "DE", jobId: "job-7", error: "exit 1" });
+    store.insertJob({
+      jobId: "job-7",
+      title: "Disk monitor",
+      status: "removed",
+      cadence: { kind: "daily" },
+      timeZone: "UTC",
+      template: { runner: "command", command: "/bin/false" },
+      caps: { ...DEFAULT_JOB_CAPS },
+      notify: "every_run",
+      createdAt: now(),
+      updatedAt: now(),
+      revision: 3,
+      nextSeq: 6,
+      consecutiveFailures: 3,
+      retryUsed: 0,
+      pauseReason: "auto: exit 1",
+      pausedAt: now(),
+      lastTaskId: "job-7~5",
+      lastOutcome: "failed",
+    } as JobRecord);
+    await emit();
+    await emit();
+    const texts = tg.sent(PAIRED);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain("Disk monitor");
+    expect(store.getJob("job-7")!.pauseNotifiedAt).toBeDefined();
+  });
+
+  it("a removed job is read only within a week of its last write: an older one sends nothing", async () => {
+    const old = new Date(Date.now() - 8 * 86_400_000).toISOString();
+    store.upsert({ taskId: "job-6~3", status: "completed", enqueuedAt: old, completedAt: old, region: "DE", jobId: "job-6", result: { text: "3 rows" } });
+    store.insertJob({
+      jobId: "job-6",
+      title: "Old export",
+      status: "removed",
+      cadence: { kind: "daily" },
+      timeZone: "UTC",
+      template: { runner: "command", command: "/bin/true" },
+      caps: { ...DEFAULT_JOB_CAPS },
+      notify: "every_run",
+      createdAt: old,
+      updatedAt: old,
+      revision: 3,
+      nextSeq: 4,
+      consecutiveFailures: 0,
+      retryUsed: 0,
+      runsLeft: 0,
+      endedAt: old,
+      endReason: "count",
+      lastTaskId: "job-6~3",
+      lastOutcome: "ok",
+    } as JobRecord);
+    await emit();
+    expect(tg.sent(PAIRED)).toHaveLength(0);
+    expect(store.getJob("job-6")!.endNotifiedAt).toBeUndefined();
   });
 
   it("a registry kind without secrets and driver context fails its job with a log line and does not count as sent", async () => {
