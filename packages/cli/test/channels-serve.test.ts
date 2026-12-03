@@ -1,8 +1,9 @@
 /** The channel listener (coherence U14, KTD11) against the fake Telegram server. */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -33,6 +34,7 @@ import { heldFirstMail, heldFirstSend, HTTP_KINDS } from "./channel-kinds-helper
 import { startFakeSink } from "./fixtures/fake-sink.js";
 
 const TOKEN = "666:serve-token";
+const FAKE_COMMAND = fileURLToPath(new URL("./fixtures/fake-command/notify", import.meta.url));
 const PAIRED = 77;
 const SPEC = { type: "provider_call" as const, provider: "anthropic" as const, model: "claude-sonnet-4-6", prompt: "Summarize the changelog" };
 const READY: Readiness = assessReadiness({ daemon: "loaded", lastTickAt: new Date(), runners: null, pendingByProvider: {} });
@@ -455,6 +457,39 @@ describe("ChannelListener", () => {
         await smtp.close();
       }
     });
+
+    it("a not-running alert whose command ran into its time limit is not sent again; one 'running again' follows", async () => {
+      const log = join(dir, "command-runs.log");
+      const fields = { path: FAKE_COMMAND, args: `${log}\n--sleep` };
+      const send = channelSender({ secrets: () => fields, driver: { http: { uiPorts: [1] }, env: { pushoverApiBaseRejected: false, shortcutsBin: "/nonexistent", childEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir } }, execTimeoutMs: 2000 } });
+      const runs = () => readFileSync(log, "utf8").trim().split("\n").map((l) => (JSON.parse(l) as { input: string }).input);
+      store.removeChannel("telegram-77");
+      store.insertChannel({ id: "command", kind: "command", enabled: true, events: ["not_ready"], config: {}, createdAt: new Date().toISOString() });
+      const l = new ChannelListener({
+        store,
+        client: new TelegramClient({ token: TOKEN, baseUrl: tg.baseUrl }),
+        commands: commandContextFor(scheduler, store),
+        readiness: () => tickerReadiness(store, { platform: "darwin", home, exec: launchctl, sleepNow: () => ({ boot_at: BOOT, slept_ms: 0 }) }),
+        log: (line) => logs.push(line),
+        send,
+      });
+      lastTick(21);
+      await l.checkTicker();
+      expect(runs()).toHaveLength(1);
+      expect(JSON.parse(store.getMeta(`${CHANNEL_LAST_META_PREFIX}command`)!)).toMatchObject({ ok: false, code: "timeout", fails: 1 });
+      // The program answers in time from now on; the same outage, after the backoff, sends no second alert.
+      fields.args = log;
+      vi.setSystemTime(Date.now() + 2 * 60_000);
+      lastTick(23.5);
+      await l.checkTicker();
+      expect(runs()).toHaveLength(1);
+      expect(store.getMeta("notified:not_ready")).toBe(JSON.stringify(["daemon_stale"]));
+      expect(logs).toEqual(["tidegap: command: not_ready may have arrived, not sent again: delivery failed: timeout"]);
+      lastTick(0);
+      await l.checkTicker();
+      await l.checkTicker();
+      expect(runs().map((input) => (JSON.parse(input) as { text: string }).text)).toEqual([expect.stringMatching(/not running/), expect.stringMatching(/running again/)]);
+    }, 15_000);
 
     it("a manual tick --once after an alert sends no 'running again' and no second alert; the next unit tick does", async () => {
       lastTick(21);

@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ChannelSetup } from "../src/channels/channel-setup.js";
+import { shortcuts as shortcutsDriver } from "../src/channels/drivers/shortcuts.js";
+import { DeliveryError } from "../src/channels/http.js";
 import { kindEnv, refused } from "./channel-kinds-helpers.js";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-shortcuts/shortcuts", import.meta.url));
@@ -52,6 +54,20 @@ describe("shortcuts", () => {
     expect([err.delivery, err.field]).toEqual(["timeout", "name"]);
     expect(Date.now() - t0).toBeLessThan(5000);
     expect(existsSync(runs(dir)[0]!.argv[3]!)).toBe(false);
+  });
+
+  it("a send whose shortcut ran into the limit may have arrived; a missing tool or a failing shortcut did not", async () => {
+    const { dir } = env();
+    const childEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir };
+    const send = (name: string, shortcutsBin = FAKE) =>
+      shortcutsDriver.send({ type: "shortcut", name, input: "hello" }, { http: { uiPorts: [1] }, env: { pushoverApiBaseRejected: false, shortcutsBin, childEnv }, execTimeoutMs: 2000 }).then(
+        () => "ok",
+        (e: unknown) => (e instanceof DeliveryError ? [e.code, e.maybeDelivered] : e),
+      );
+    expect(await send("Slow")).toEqual(["timeout", true]);
+    expect(await send("Missing")).toEqual(["not_found", false]);
+    expect(await send("Broken")).toEqual(["shortcut_failed", false]);
+    expect(await send("Tidegap", join(dir, "no-such-shortcuts"))).toEqual(["no_shortcuts", false]);
   });
 
   it("a name with a newline or starting with - is invalid and never runs", async () => {

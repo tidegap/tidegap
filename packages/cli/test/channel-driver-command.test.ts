@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import { command as commandDriver } from "../src/channels/drivers/command.js";
 import { checkProgram } from "../src/channels/drivers/program.js";
+import { DeliveryError } from "../src/channels/http.js";
 import { kindEnv, refused } from "./channel-kinds-helpers.js";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-command/notify", import.meta.url));
@@ -51,6 +52,20 @@ describe("command", () => {
     expect(Date.now() - t0).toBeLessThan(5000);
     const rel = await refused(setup.connect("command", { path: "bin/notify" }));
     expect([rel.code, rel.field]).toEqual(["invalid", "path"]);
+  });
+
+  it("a send whose program ran into the limit may have arrived; a failing exit or a missing program did not", async () => {
+    const { dir } = env();
+    const log = join(dir, "runs.log");
+    const ctx = { http: { uiPorts: [1] }, env: { pushoverApiBaseRejected: false, shortcutsBin: "", childEnv }, execTimeoutMs: 2000 };
+    const send = (path: string, args: string[]) =>
+      commandDriver.send({ type: "command", path, args, input: "{}" }, ctx).then(
+        () => "ok",
+        (e: unknown) => (e instanceof DeliveryError ? [e.code, e.maybeDelivered] : e),
+      );
+    expect(await send(FAKE, [log, "--sleep"])).toEqual(["timeout", true]);
+    expect(await send(FAKE, [log, "--fail"])).toEqual(["command_failed", false]);
+    expect(await send(join(dir, "nope"), [])).toEqual(["not_found", false]);
   });
 
   it("output over 64 KiB does not fail a program that exits 0, and none of it reaches the answer", async () => {
