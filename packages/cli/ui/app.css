@@ -330,6 +330,8 @@ body.dragging .day-head[data-drop-day] { outline: 1px dashed var(--fg-muted); ou
   border: 1px solid var(--line); border-radius: var(--r-pill);
   color: var(--fg-muted); font-size: var(--fs-xs); line-height: 18px; white-space: nowrap;
 }
+/* In a row the badges shrink with the title and end in an ellipsis, so they never draw over the provider column. */
+.row-line1 .badge { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .badge-repeat { border-color: transparent; background: var(--accent-soft); color: var(--accent); font-weight: var(--w-medium); }
 .badge-quota { border-color: transparent; background: var(--surface-2); }
 

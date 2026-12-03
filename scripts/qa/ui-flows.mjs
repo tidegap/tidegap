@@ -4,10 +4,13 @@
 // A browser suite: never run it in parallel with another stream.
 // Prints `PASS` or the failed case ids + log path; screenshots go next to the log.
 //
-//   node scripts/qa/ui-flows.mjs [--stream ui] [--port-base 47901] [--log-dir <dir>] [--keep] [--headed]
+//   node scripts/qa/ui-flows.mjs [--stream ui] [--port-base 47901] [--log-dir <dir>] [--keep] [--headed] [--no-webkit]
 //
-// Needs `pnpm build` and Chromium for playwright-core
-// (`node node_modules/playwright-core/cli.js install chromium`).
+// Every case runs in Chromium. The usage popover (S2.32) and the header room (S2.34) run again in
+// WebKit, the Mac app's engine, as S2.32w and S2.34w; `--no-webkit`, or no WebKit build installed,
+// skips them (SKIP lines in the log and a note on stderr).
+// Needs `pnpm build` and the browsers for playwright-core
+// (`node node_modules/playwright-core/cli.js install chromium webkit`; WebKit is optional).
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,7 +21,10 @@ import { CLI, connectMcp, CORE, expect, FAKE_TG_TOKEN, ROOT, startFakeSink, star
 
 const s = startStream("ui-flows", { portBase: 47901 });
 const { cli, step, home, args } = s;
-const shot = (name) => join(args.logDir, `${args.stream}-${name}.png`);
+const webkitSteps = !process.argv.includes("--no-webkit");
+/** The engine of the pages `newPage` opens; a WebKit screenshot ends in `-webkit`. */
+let engine = "chromium";
+const shot = (name) => join(args.logDir, `${args.stream}-${name}${engine === "chromium" ? "" : `-${engine}`}.png`);
 const seed = join(home, "seed.db");
 const empty = join(home, "empty.db");
 const port = args.portBase;
@@ -70,9 +76,9 @@ let server = await startUi(seed);
 let api = apiAs(server.token);
 const mac = JSON.parse(cli(["clients", "add", "--name", "qa mac", "--kind", "macos", "--json"]).stdout);
 
-const { chromium } = await import("playwright-core");
+const { chromium, webkit } = await import("playwright-core");
 const browser = await chromium.launch({ channel: "chromium", headless: !args.headed });
-const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+let context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 const pageErrors = [];
 const newPage = async (link) => {
   const p = await context.newPage();
@@ -396,6 +402,17 @@ try {
     await page.screenshot({ path: shot("pairing") });
     await tg.message(CHAT, `/pair ${code}`);
     await page.waitForSelector('[data-action="test"]', { timeout: 20_000 });
+    // Change token on a paired bot asks first; Keep leaves the token, the pairing and the card as they were.
+    const hintBefore = (await api("GET", "/api/integrations")).body.telegram?.token_hint;
+    await page.click('[data-action="change-token"]');
+    await page.waitForSelector("#dialog[open]", { timeout: 5_000 });
+    const ask = await page.textContent("#dialog");
+    expect(ask.includes("Change the bot token?"), `Change token asks nothing first: ${ask}`);
+    await page.locator("#dialog button", { hasText: "Keep" }).click();
+    await page.waitForSelector("#dialog[open]", { state: "detached", timeout: 5_000 });
+    expect((await page.locator("#telegram-token").count()) === 0, "Keep opened the token field");
+    const kept = (await api("GET", "/api/integrations")).body.telegram;
+    expect(kept?.state === "paired" && kept.token_hint === hintBefore, `after Keep: ${kept?.state}, token ends in ${kept?.token_hint}`);
     const sentBefore = (await tg.sent(CHAT)).length;
     await page.click('[data-action="test"]');
     expect(await waitFor(async () => (await tg.sent(CHAT)).length > sentBefore, 10_000, 300), "Send test sent nothing");
@@ -553,7 +570,7 @@ try {
     expect(cols === 1, `${cols} columns at 390 px`);
   });
 
-  await step("S2.32", "Usage popover: the spend grid keeps one line per row under one header at 1280 and 390 px, light and dark; a 162-day Codex reading is one line", async () => {
+  const usagePopoverCase = async () => {
     // This server runs with usage off and the page reads /api/usage only at load: a fresh page
     // gets both answers from a fixture (the 2026-10-30 report's Total) before it loads the link.
     const H = 3_600_000;
@@ -652,7 +669,8 @@ try {
     } finally {
       await p.close();
     }
-  });
+  };
+  await step("S2.32", "Usage popover: the spend grid keeps one line per row under one header at 1280 and 390 px, light and dark; a 162-day Codex reading is one line", usagePopoverCase);
 
   await step("S2.33", "Usage with no Claude reading: amber pill, setup sentence, Connect wraps the sandbox statusLine; the stored command prints the marker and records usage.json", async () => {
     // The sandbox ~/.claude only; the server under test reads and writes it. Only /api/usage comes from
@@ -865,7 +883,7 @@ try {
     return bad;
   };
 
-  await step("S2.34", "the header from 360 to 1,440 px with usage on, a blocked dispatcher, Apps, Settings and 3 unread: nothing past the window edge; short pill texts under 1,100 px, long ones from it, each in full on one line inside its pill and named by it; compact controls under 960 px; the brand mark alone under 480 px; with 12 unread at 720 and 1,100 px too", async () => {
+  const headerRoomCase = async () => {
     const bad = [];
     /** One width: the S2.34 checks, the controls each tier shows, and a screenshot named `header-<width>-<scheme><suffix>`. */
     const check = async (p, width, scheme, { unread, shotIt, suffix = "" }) => {
@@ -915,7 +933,8 @@ try {
       await p12.close();
     }
     expect(bad.length === 0, bad.join("; "));
-  });
+  };
+  await step("S2.34", "the header from 360 to 1,440 px with usage on, a blocked dispatcher, Apps, Settings and 3 unread: nothing past the window edge; short pill texts under 1,100 px, long ones from it, each in full on one line inside its pill and named by it; compact controls under 960 px; the brand mark alone under 480 px; with 12 unread at 720 and 1,100 px too", headerRoomCase);
 
   await step("S2.35", "every view at 390 px in dark mode with the S2.34 header: no horizontal scroll, no element past the window edge", async () => {
     const p = await narrowHeaderPage();
@@ -1055,6 +1074,88 @@ try {
     }
     expect(bad.length === 0, bad.join("; "));
   });
+
+  await step("S2.40", "Agenda rows at 720 to 960 px with a long job badge, a repeat and a quota badge: every badge stays inside the title column, clear of the provider text", async () => {
+    // Every scheduled task gets all three badges and a long job name (fixtures; the ledger stays as it is).
+    const p = await newPage();
+    await p.route((url) => url.pathname === "/api/tasks", async (route) => {
+      const real = await (await route.fetch()).json();
+      const tasks = real.tasks.map((t) =>
+        t.status === "scheduled" ? { ...t, job_id: "job-qa720", job_title: "Weekly carbon report for the whole board", repeat: "daily", deadline_kind: "quota_reset", quota_provider: "claude" } : t,
+      );
+      await route.fulfill({ json: { ...real, tasks } });
+    });
+    try {
+      await p.goto(server.link);
+      await p.locator("#view .row .badge-job").first().waitFor({ state: "visible", timeout: 15_000 });
+      const bad = [];
+      for (const width of [720, 721, 800, 959, 960]) {
+        await p.setViewportSize({ width, height: 900 });
+        await p.waitForTimeout(300);
+        const m = await p.evaluate(() =>
+          [...document.querySelectorAll("#view .row")].flatMap((row) => {
+            const pm = row.querySelector(".row-pm");
+            const main = row.querySelector(".row-main")?.getBoundingClientRect();
+            if (!pm || !main || !pm.getClientRects().length) return [];
+            const pmBox = pm.getBoundingClientRect();
+            return [...row.querySelectorAll(".row-line1 .badge")]
+              .filter((b) => b.getClientRects().length)
+              .map((b) => ({ text: b.textContent, box: b.getBoundingClientRect(), main, pmBox }))
+              .filter(({ box, main, pmBox }) => box.right > main.right + 0.5 || (box.right > pmBox.left + 0.5 && box.left < pmBox.right))
+              .map(({ text, box, pmBox }) => `${text} ${Math.round(box.left)}..${Math.round(box.right)} (provider from ${Math.round(pmBox.left)})`);
+          }),
+        );
+        if (m.length) bad.push(`${width}: ${m.slice(0, 3).join(", ")}${m.length > 3 ? ` (+${m.length - 3})` : ""}`);
+        if (width === 720) await p.screenshot({ path: shot("agenda-badges-720") });
+      }
+      expect(bad.length === 0, bad.join("; "));
+    } finally {
+      await p.close();
+    }
+  });
+
+  // The Mac app draws the page in WebKit: the usage popover and the header room again there.
+  // A missing WebKit build skips its steps rather than failing the run: Chromium is the suite's engine.
+  const webkitInstalled = () => {
+    try {
+      return existsSync(webkit.executablePath());
+    } catch {
+      return false;
+    }
+  };
+  const webkitMissing = webkitSteps && !webkitInstalled();
+  if (webkitSteps && !webkitMissing) {
+    let wk;
+    let wkContext;
+    const inWebkit = (fn) => async () => {
+      if (!wk) {
+        wk = await webkit.launch({ headless: !args.headed });
+        wkContext = await wk.newContext({ viewport: { width: 1280, height: 900 } });
+      }
+      const chromiumContext = context;
+      context = wkContext;
+      engine = "webkit";
+      try {
+        await fn();
+      } finally {
+        context = chromiumContext;
+        engine = "chromium";
+      }
+    };
+    try {
+      await step("S2.32w", "S2.32 in WebKit: the usage popover's spend grid at 1280 and 390 px, light and dark", inWebkit(usagePopoverCase));
+      await step("S2.34w", "S2.34 in WebKit: the header room from 360 to 1,440 px", inWebkit(headerRoomCase));
+    } finally {
+      await wk?.close().catch(() => {});
+    }
+  } else {
+    const why = webkitMissing
+      ? "no WebKit build for this playwright-core (node node_modules/playwright-core/cli.js install webkit)"
+      : "--no-webkit";
+    s.skip("S2.32w", `${why}: the usage popover ran in Chromium only (S2.32)`);
+    s.skip("S2.34w", `${why}: the header room ran in Chromium only (S2.34)`);
+    if (webkitMissing) console.error(`ui-flows: S2.32w and S2.34w skipped: ${why}`);
+  }
 
   await step("S2.26", "a title with markup renders as text everywhere", async () => {
     const t = pickTask((x) => x.title === xssTitle, "markup task");

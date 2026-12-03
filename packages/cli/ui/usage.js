@@ -243,7 +243,7 @@ export function setupBlock(st, deps = { connect: () => api.connectStatusline(), 
  * working hook under an old reading needs nothing; a failed read says so,
  * with no command (the answer carries it).
  */
-async function fillSetup(slot, setup) {
+export async function fillSetup(slot, setup) {
   slot.replaceChildren(h("p", { class: "dialog-sub" }, "Checking Claude Code's status line…"));
   try {
     const st = await api.statusline();
