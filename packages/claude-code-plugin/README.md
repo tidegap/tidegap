@@ -112,14 +112,14 @@ task through Tidegap instead of dispatching synchronously.
   without that file the script exits without starting `tidegap`. With an
   older `tidegap` it prints nothing.
 - **When a turn ends, for a task queued with a wake:** `hooks/session-wake.sh`
-  (a `Stop` hook that runs in the background, `asyncRewake`, timeout 12
-  hours) wakes this session when such a task finishes while the session
+  (a `Stop` hook that runs in the background, `asyncRewake`, timeout 23
+  days) wakes this session when such a task finishes while the session
   sits idle. A task gets a wake from `tidegap queue add --wake` or
   `schedule_task` with `wake_session: true`, which also writes
   `~/.tidegap/sessions/wake/<session_id>`. Without that file the script
   exits at once without starting `tidegap`. With it, it runs
   `tidegap queue notices --wait --rewake`, which waits (while this
-  session's `claude` process runs, at most 11 h 50 min) and, when a wake
+  session's `claude` process runs, up to 23 days after its last turn) and, when a wake
   task finished, prints the notice to stderr, records it (`via: "rewake"`)
   and exits 2, so the session starts a turn with the notice. Every other
   outcome exits 0 without output, and the notice comes with the next

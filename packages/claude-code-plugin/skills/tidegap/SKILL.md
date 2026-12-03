@@ -111,7 +111,7 @@ Automatic:
 - At session start, a block lists this session's finished tasks nobody has
   read, and one line counts the unread tasks of other sessions.
 - With `--wake` on `tidegap queue add` (or `wake_session: true` on `schedule_task`), an idle session wakes when
-  the task finishes, within 12 hours after its last turn; after that, the notice comes with the next prompt.
+  the task finishes, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt.
   A wake spends a model turn, so use it only when the user wants the result acted on at once.
 
 You do:

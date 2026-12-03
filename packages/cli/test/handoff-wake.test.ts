@@ -206,7 +206,7 @@ describe("queue add --wake", () => {
   it("inside a session it stores the wake, writes the wake marker and says so; --json has wake true", async () => {
     const home = join(homedir(), ".tidegap", "sessions", "wake", S);
     const res = await add(inside);
-    expect(res.rendered.split("\n")).toContain("wake: on (this session wakes when the task finishes, if it is idle, within 12 hours after its last turn)");
+    expect(res.rendered.split("\n")).toContain("wake: on (this session wakes when the task finishes, if it is idle, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt)");
     expect(JSON.parse(store().get(res.record.taskId)!.bodyJson!).handoff).toEqual({ wake: true });
     expect(statSync(home).mode & 0o777).toBe(0o600);
     expect(statSync(dirname(home)).mode & 0o777).toBe(0o700);

@@ -351,7 +351,7 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
       ? [
           wakeProblem
             ? `wake: not armed (${stripControlChars(wakeProblem)}); the notice comes with the next prompt`
-            : "wake: on (this session wakes when the task finishes, if it is idle, within 12 hours after its last turn)",
+            : "wake: on (this session wakes when the task finishes, if it is idle, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt)",
         ]
       : []),
     session
