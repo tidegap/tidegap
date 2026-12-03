@@ -1615,7 +1615,7 @@ tidegap jobs secrets set IMAP_PASSWORD
 
 The value is read from standard input (a hidden prompt in a terminal). It is never an argument and never printed. The page and the CLI list names only. A job names the secrets it needs with `--secret <NAME>`. Names start with an upper-case letter, then upper-case letters, digits and `_`.
 
-Tidegap replaces the job's secrets, every channel secret (the values in `channel-secrets.json` and the Telegram bot token) and the token shapes of the default pattern list (Anthropic and OpenAI keys, bearer tokens, AWS access key ids, GitHub tokens, Google API keys, Slack tokens, JWTs, Telegram bot tokens and the token of a Discord webhook URL) in the output, the errors, the files, the receipt and the messages. The scrub matches exact values (at least 4 characters; a channel secret needs 8). A command that prints a changed form of a secret, such as its base64 or URL-encoded text, is not scrubbed. Do not print secrets.
+Tidegap replaces the job's secrets, every channel secret (the values in `channel-secrets.json` and the Telegram bot token) and the token shapes of the default pattern list (Anthropic and OpenAI keys, bearer tokens, AWS access key ids, GitHub tokens, Google API keys, Slack tokens, JWTs, Telegram bot tokens and the token of a Discord webhook URL) in the output, the errors, the files, the receipt and the messages. The scrub matches exact values (at least 4 characters; a channel secret needs 8). For a value of 8 characters or more it also matches its base64 (standard and URL-safe) and its percent-encoded (URL-encoded) text. Any other changed form of a secret, such as a part of it or its hex, is not scrubbed. Do not print secrets.
 
 ### Caps and auto-pause
 
