@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-12-03
+
 ### Changed
 
 - **`tidegap queue list` shows the newest task first.** The text table listed the oldest tasks first, so on a long queue the tasks just queued were at the bottom. `--series` still lists a job's runs in order, and `--json`, the page and Telegram's `/queue` keep their order.
@@ -2105,7 +2107,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/tidegap/tidegap/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/tidegap/tidegap/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/tidegap/tidegap/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/tidegap/tidegap/compare/v0.23.0...v0.24.0
