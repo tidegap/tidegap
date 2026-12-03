@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`CONCEPTS.md`, the project's vocabulary.** One glossary at the repo root names the terms the code and docs use (task, runner, job, clean window, receipt, tick, notice, wake and others), each with one definition and a link to its docs page. `AGENTS.md` and `CLAUDE.md` point to it.
 - **`/tidegap:reply` in the Claude Code plugin.** A follow-up to a completed task's result was possible through the MCP tool `reply_task` only. `/tidegap:reply <id> <text> [--by <when>]` now queues it as a new task with the earlier turns as history, as the tool does. The skill names every slash command of the plugin, and the docs check fails when one is left out.
 
 ### Fixed
