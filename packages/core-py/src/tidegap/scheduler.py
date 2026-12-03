@@ -1774,6 +1774,31 @@ _BATCH_SUBMIT_INTERRUPTED_ERROR = (
 )
 
 
+#: How long after its deadline a Batch row whose poll still fails counts as
+#: lost (TS ``BATCH_LOST_AFTER_MS``, batch 44 KTD2). A row goes to a Batch API
+#: only with a deadline over a day ahead, and the providers end every batch
+#: within 24 hours, so by then no live batch answers the poll.
+_BATCH_LOST_AFTER = timedelta(hours=24)
+_BATCH_LOST_PREFIX = "batch lost: "
+
+
+def _batch_lost_error(batch_id: str) -> str:
+    """The error of a lost Batch row (TS ``batchLostError``). The batch may
+    have completed and been billed, so :meth:`Scheduler.retry_task` refuses
+    the row. ``packages/core-ts/test/fixtures/lost-batch-polls.json`` holds
+    the shared text."""
+    return (
+        f"{_BATCH_LOST_PREFIX}the provider did not answer for {batch_id}; "
+        "check the provider's batch list"
+    )
+
+
+def _is_batch_lost_error(error: str | None) -> bool:
+    """True for the error :func:`_batch_lost_error` writes, an ``(after N
+    attempts)`` suffix included (TS ``isBatchLostError``)."""
+    return error is not None and error.startswith(_BATCH_LOST_PREFIX)
+
+
 def _body_dict(body_json: str | None) -> dict[str, Any]:
     """A persisted provider-call body as a dict, or ``{}``."""
     try:
@@ -3246,10 +3271,10 @@ class Scheduler:
         overwrites the old, and the retry starts a new attempt count (a
         ``rescheduled`` event with reason ``retry``). A job run is refused
         and stays ``failed``: only the Node daemon runs jobs. So is a row a
-        Node forced stop failed during its Batch submit: the provider may
-        hold its batch. A ``command`` or ``claude-code`` task is refused too:
-        only the Node tick runs it, and ``tidegap queue retry <id>`` queues
-        it there.
+        Node forced stop failed during its Batch submit, and a lost Batch
+        row: the provider may hold or have billed its batch. A ``command``
+        or ``claude-code`` task is refused too: only the Node tick runs it,
+        and ``tidegap queue retry <id>`` queues it there.
         """
         self._refuse_closed("retry_task")
         record = await self._lookup_record(task_id)
@@ -3266,6 +3291,14 @@ class Scheduler:
                 "the provider may have accepted the batch; a retry could run and "
                 "bill it twice, so check the provider's batch list and enqueue the "
                 "task again only if no batch exists"
+            )
+        if _is_batch_lost_error(record.error):
+            raise RuntimeError(
+                f"retry_task: task {task_id!r} lost its batch: its poll still failed "
+                "a day after the deadline, and the batch may have run and been "
+                "billed; a retry could run and bill it twice, so check the "
+                "provider's batch list and enqueue the task again only if the "
+                "batch has no result"
             )
         if not record.body_json:
             raise RuntimeError(
@@ -4508,7 +4541,9 @@ class Scheduler:
         ``completed`` build the full receipt exactly like the sync path
         (real usage tokens + provenance + signing + output file) and mark
         completed; on ``failed`` / ``expired`` mark failed with the
-        provider error (retry_task re-dispatches sync).
+        provider error (retry_task re-dispatches sync). A poll error sends
+        the row back to ``submitted``; a day past its deadline it fails for
+        good as lost (:func:`_batch_lost_error`).
         """
         task_id = record.task_id
         try:
@@ -4556,6 +4591,19 @@ class Scheduler:
         except asyncio.CancelledError:
             raise
         except Exception as err:
+            # A day past the deadline no live batch answers (KTD2): the row
+            # fails for good with the lost marker, and no path runs it again.
+            deadline = _parse_iso(record.deadline) if record.deadline else None
+            if deadline is not None and _now_utc() - deadline > _BATCH_LOST_AFTER:
+                _log.warning(
+                    "[tidegap/scheduler] tick: retrieve_batch failed for %s a day "
+                    "past its deadline (%s); failing it as lost",
+                    task_id,
+                    err,
+                )
+                return await self._fail_running(
+                    record, _batch_lost_error(batch_id), {"permanent": True}
+                )
             # A transient poll error must not fail a genuinely in-flight
             # batch: return it to "submitted" and let a later tick retry.
             record.status = "submitted"

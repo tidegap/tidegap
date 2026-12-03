@@ -51,7 +51,7 @@ import {
   type RoutingPreview,
 } from "./routing.js";
 import { capHistory, deriveTitle, displayTitle, isRepeating, taskActions, taskHistory } from "./history.js";
-import { BATCH_SUBMIT_INTERRUPTED_ERROR, JOB_CAPS_KEYS, JOB_INTERRUPTED_ERROR } from "./jobs.js";
+import { BATCH_LOST_AFTER_MS, BATCH_SUBMIT_INTERRUPTED_ERROR, batchLostError, isBatchLostError, JOB_CAPS_KEYS, JOB_INTERRUPTED_ERROR } from "./jobs.js";
 import {
   attemptNumber,
   CAPS_VERSION,
@@ -3353,6 +3353,8 @@ export class Scheduler {
    *                  file) and mark completed.
    *   - failed/expired: mark failed with the provider error (retryTask
    *                  re-dispatches sync via the expedite path).
+   *   - a poll error: back to "submitted"; a day past the deadline, failed
+   *                  for good as lost (`batchLostError`).
    */
   private async pollBatch(
     record: TaskRecord<unknown>,
@@ -3386,6 +3388,14 @@ export class Scheduler {
     try {
       poll = await retryWithBackoff(() => adapter.retrieveBatch!(batchId));
     } catch (err) {
+      // A day past the deadline no live batch answers (KTD2): the row fails
+      // for good with the lost marker, and no path runs it again.
+      const deadline = Date.parse(record.deadline ?? "");
+      if (Number.isFinite(deadline) && Date.now() - deadline > BATCH_LOST_AFTER_MS) {
+        // eslint-disable-next-line no-console
+        console.warn(`[tidegap/scheduler] tick: retrieveBatch failed for ${record.taskId} a day past its deadline (${describeErr(err)}); failing it as lost`);
+        return this.failRun(record, { error: batchLostError(batchId), facts: { permanent: true } });
+      }
       // A transient poll error must not fail a genuinely in-flight batch:
       // return it to "submitted" and let a later tick retry.
       this.writeIf(record, { ...record, status: "submitted" }, ["running"]);
@@ -3934,6 +3944,12 @@ function retryRefusal(action: string, record: TaskRecord<unknown>): void {
   }
   if (!record.bodyJson) {
     throw new TaskActionError(`${action}: task ${taskId} is closure-based; only provider-call tasks can be retried`);
+  }
+  if (isBatchLostError(record.error)) {
+    throw new TaskActionError(
+      `${action}: task ${taskId} lost its batch: its poll still failed a day after the deadline, and the batch may have run and been billed; ` +
+        "a retry could run and bill it twice, so check the provider's batch list and enqueue the task again only if the batch has no result",
+    );
   }
   if (record.jobId) {
     // The job sweep already recorded this failure and queued a retry or

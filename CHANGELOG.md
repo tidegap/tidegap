@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Secrets printed in base64 or URL-encoded form are scrubbed too.** A job's secrets and the channel secrets were replaced only as exact text, so a command or an attachment text file that held a secret's base64 or percent-encoded form kept it. For a value of 8 characters or more, the scrub now also replaces its standard and URL-safe base64 and its percent-encoded text, in the output, the errors and the files. The Python package now redacts the same strings as Node, for example a key glued to a non-ASCII letter (`éAKIA…`), which it kept before.
+- **A Batch task whose poll keeps failing no longer holds its job forever.** When the provider still did not answer a day after the task's deadline, the task stayed `submitted`, and a job waited on it with no end. Now the task fails with "batch lost: the provider did not answer for <batch id>; check the provider's batch list", and the job's next run can start. `tidegap queue retry`, the page and the job do not run it again, because the batch may have run and been billed. Python's `retry_task` refuses it too.
 
 ## [0.27.0] — 2026-12-03
 
