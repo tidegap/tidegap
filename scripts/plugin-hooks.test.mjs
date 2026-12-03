@@ -781,6 +781,38 @@ test("no node on PATH: the node pinned in the tick LaunchAgent runs the runtime;
   }
 });
 
+test("the node pinned in the tick LaunchAgent wins over an older node on PATH; node on PATH runs when the pinned one is unusable", { skip: !existsSync("/usr/bin/plutil") && "needs macOS plutil" }, () => {
+  const box = finderSandbox();
+  try {
+    box.marker("notices");
+    box.stub("node");
+    const main = box.runtime();
+    const plist = (program) => {
+      mkdirSync(join(box.home, "Library", "LaunchAgents"), { recursive: true });
+      writeFileSync(
+        join(box.home, "Library", "LaunchAgents", "com.tidegap.tick.plist"),
+        `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>ProgramArguments</key><array><string>${program}</string><string>${main}</string><string>tick</string></array></dict></plist>
+`,
+      );
+    };
+    const pinned = box.stub("pinned-node", join(box.root, "pinned", "bin", "node"));
+    plist(pinned);
+    assert.equal(box.run(NOTICE, noticeInput()).stdout, `${STUB_OUT}\n`);
+    assert.deepEqual(box.calls(), [`pinned-node ${main} queue notices --hook --hook-input -`]);
+    // Fallbacks to node on PATH: a pinned node that is not executable, one that is gone, a program not named node.
+    chmodSync(pinned, 0o644);
+    assert.equal(box.run(NOTICE, noticeInput()).stdout, `${STUB_OUT}\n`);
+    rmSync(pinned);
+    assert.equal(box.run(NOTICE, noticeInput()).stdout, `${STUB_OUT}\n`);
+    plist(box.stub("pinned-node", join(box.root, "pinned", "bin", "tidegap-tick")));
+    assert.equal(box.run(NOTICE, noticeInput()).stdout, `${STUB_OUT}\n`);
+    assert.deepEqual(box.calls().slice(1), Array(3).fill(`node ${main} queue notices --hook --hook-input -`));
+  } finally {
+    box.dispose();
+  }
+});
+
 test("neither tidegap nor a runtime with a node: the notice and wake hooks exit 0 with no output", () => {
   const box = finderSandbox();
   try {
@@ -871,6 +903,19 @@ test("session-start.sh with no CLI prints the one line on startup or without a s
     }
     // Malformed input is a new session as far as the hook can tell, and still exits 0.
     assert.equal(box.run(START, "not json").code, 0);
+  } finally {
+    box.dispose();
+  }
+});
+
+test("session-start.sh with no CLI names the TIDEGAP_RUNTIME_DIR folder it looked in", () => {
+  const box = finderSandbox();
+  try {
+    // A space, a printf directive, quotes and a backslash: the folder is printed as it is.
+    const dir = join(box.root, "other runtime %s 'q' \"d\" \\n");
+    const r = box.run(START, startInput("startup"), { TIDEGAP_RUNTIME_DIR: dir });
+    assert.equal(r.code, 0);
+    assert.equal(r.stdout, `${NO_CLI_LINE.replace("~/.tidegap/runtime", dir)}\n`);
   } finally {
     box.dispose();
   }

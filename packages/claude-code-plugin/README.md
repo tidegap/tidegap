@@ -50,6 +50,7 @@ on first invocation, so no separate `claude mcp add` step is needed.
 | `/tidegap:expedite <id>`              | Dispatch immediately, bypass the chosen window.        |
 | `/tidegap:reschedule <id> --by <new>` | Change the deadline and re-score the window.           |
 | `/tidegap:retry <id>`                 | Run a failed task again, as attempt 1 of a new count.  |
+| `/tidegap:reply <id> <text>`          | Follow up on a completed task's result, as a new queued task. |
 | `/tidegap:grid <zone>`                | Show current intensity + 24-hour forecast, no task.    |
 | `/tidegap:later <id> <preset\|time>`  | Run a queued task later: 1h, tonight, tomorrow_morning, after_limit_reset, or a time. |
 | `/tidegap:usage [--spend]`            | Show Claude Code 5-hour and weekly limit use.          |
@@ -150,12 +151,13 @@ that run the CLI (`session-start.sh`, `session-notice.sh`,
 `session-wake.sh`) find it through `hooks/find-cli.sh`: `tidegap` on
 `PATH`, else the runtime CLI
 `~/.tidegap/runtime/cli/dist/index.js` (the Mac app's install;
-`TIDEGAP_RUNTIME_DIR` names another runtime folder) run with `node` on
-`PATH`, or on macOS with the `node` that `tidegap install` pinned in
-`~/Library/LaunchAgents/com.tidegap.tick.plist` (read only). With neither,
+`TIDEGAP_RUNTIME_DIR` names another runtime folder) run on macOS with the
+`node` that `tidegap install` pinned in
+`~/Library/LaunchAgents/com.tidegap.tick.plist` (read only; the node the
+tick runs), else with `node` on `PATH`. With neither,
 notices and wakes are off, and a new session starts with one line:
 ``Tidegap: no tidegap CLI found (...), so task notices and wakes are off.``
-followed by the fix: `npm install -g @tidegap/cli`, or add the folders of
+(it names the runtime folder it looked in) followed by the fix: `npm install -g @tidegap/cli`, or add the folders of
 `tidegap` and `node` to the `PATH` that starts `claude`. Resume, clear and
 compact do not repeat it.
 
@@ -270,7 +272,7 @@ the slash-command shortcuts or the `tidegap` auto-invocation skill.
 - `.claude-plugin/plugin.json` — plugin manifest (name, description,
   version, auto-invocation trigger language)
 - `.mcp.json` — MCP server wiring (runs `npx -y @tidegap/mcp`)
-- `commands/*.md` — the ten slash commands
+- `commands/*.md` — the eleven slash commands
 - `skills/tidegap/SKILL.md` — the agent contract and when-to-auto-invoke skill
 - `hooks/find-cli.sh` — the CLI finder the hooks share (`PATH`, else the
   runtime)

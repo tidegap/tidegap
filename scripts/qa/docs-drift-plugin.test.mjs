@@ -3,7 +3,7 @@
 // and a fake core.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commandToolProblems, examplePathProblems, sentences, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
+import { commandToolProblems, examplePathProblems, listProblems, sentences, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
 
 // TOOL_SURFACE cut down to what S7.3 and S7.4 read.
 const CORE = {
@@ -19,7 +19,7 @@ const COMMANDS = new Map([
 ]);
 const SLASH = ["defer", "check"];
 const skill = (text, flags = []) => skillNameProblems({ text, core: CORE, commands: COMMANDS, unknownFlags: () => flags, slashCommands: SLASH });
-const GOOD_SKILL = "Use `/tidegap:defer`, `schedule_task` or `tidegap queue add --by 4h`; `tidegap status` says more.";
+const GOOD_SKILL = "Use `/tidegap:defer` or `/tidegap:check`, `schedule_task` or `tidegap queue add --by 4h`; `tidegap status` says more.";
 
 test("S7.4 passes a skill that names real commands, slash commands and tools", () => {
   assert.deepEqual(skill(GOOD_SKILL), []);
@@ -39,6 +39,10 @@ test("S7.4 fails an unknown tidegap command and the flags the CLI lacks", () => 
 
 test("S7.4 fails an unknown slash command", () => {
   assert.deepEqual(skill(`${GOOD_SKILL} Or \`/tidegap:teleport\`.`), ["unknown slash command /tidegap:teleport"]);
+});
+
+test("S7.4 fails a skill that leaves out a slash command of the plugin", () => {
+  assert.deepEqual(skillNameProblems({ text: GOOD_SKILL, core: CORE, commands: COMMANDS, unknownFlags: () => [], slashCommands: [...SLASH, "reply"] }), ["the skill does not name /tidegap:reply"]);
 });
 
 test("S7.4 fails a skill that names no tool or no slash command", () => {
@@ -150,4 +154,11 @@ test("K25 passes the cap and fails one line over it", () => {
   const lines = (n) => `${Array.from({ length: n }, (_, i) => `line ${i}`).join("\n")}\n`;
   assert.deepEqual(skillLengthProblems({ text: lines(SKILL_MAX_LINES), file: "SKILL.md" }), []);
   assert.deepEqual(skillLengthProblems({ text: lines(261), file: "SKILL.md" }), ["SKILL.md has 261 lines, the cap is 260"]);
+});
+
+test("K20 and K21 lists: the same items in another order fail only when the order counts", () => {
+  assert.deepEqual(listProblems("page", ["b", "a"], ["a", "b"], "CODE"), []);
+  assert.deepEqual(listProblems("page", ["b", "a"], ["a", "b"], "CODE", { ordered: true }), ["page: not in the order of CODE: a b"]);
+  assert.deepEqual(listProblems("page", ["a", "b"], ["a", "b"], "CODE", { ordered: true }), []);
+  assert.deepEqual(listProblems("page", ["a"], ["a", "b"], "CODE", { ordered: true }), ["page: in CODE but not on the page: b"]);
 });

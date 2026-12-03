@@ -163,6 +163,9 @@ export async function findClaudeBinary(
  * session variables of a Claude Code session that started this tick are
  * dropped too (KTD15), so the run is not that session's child.
  * `CLAUDE_CONFIG_DIR` stays: it names where the user's sessions live.
+ * The service manager's markers (`XPC_SERVICE_NAME` of launchd,
+ * `INVOCATION_ID` of systemd) are dropped, so a `tidegap tick --once` the
+ * run starts is not taken for the installed unit (`tickStartedBy`).
  */
 const DROPPED_FOR_CHILD = new Set([
   "ANTHROPIC_API_KEY",
@@ -182,6 +185,8 @@ const DROPPED_FOR_CHILD = new Set([
   "GOOGLE_API_KEY",
   "WATTTIME_USERNAME",
   "WATTTIME_PASSWORD",
+  "XPC_SERVICE_NAME",
+  "INVOCATION_ID",
 ]);
 
 /** A copy of `source` for the `claude` child process, without the dropped variables. */

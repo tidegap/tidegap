@@ -19,6 +19,7 @@ In Claude Code, after `/plugin install tidegap`:
 | `/tidegap:expedite` | `<task_id>` | Send a scheduled task now, skipping its window. |
 | `/tidegap:reschedule` | `<task_id> <new_deadline>` | Score a task again against a new deadline. |
 | `/tidegap:retry` | `<task_id>` | Run a failed task again, a command task included, as attempt 1 of a new count. |
+| `/tidegap:reply` | `<task_id> <text> [--by <when>]` | Follow up on a completed task's result, as a new queued task with the earlier turns as history. |
 | `/tidegap:grid` | `<zone> [--hours N]` | Show the carbon intensity now and the forecast for a region. |
 | `/tidegap:later` | `<task_id> <preset or time>` | Run a queued task later: `1h`, `tonight`, `tomorrow_morning`, `after_limit_reset`, or an exact time. |
 | `/tidegap:usage` | `[--spend]` | Show the Claude Code 5-hour and weekly limit use. |

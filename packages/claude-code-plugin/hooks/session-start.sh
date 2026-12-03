@@ -10,7 +10,8 @@
 # The CLI is `tidegap` on PATH, else node with the runtime CLI under
 # ~/.tidegap/runtime (find-cli.sh). When neither nor `ebb` is found and the
 # session is new ("source" is "startup" or absent), it prints one line that
-# says task notices and wakes are off and how to fix it; resume, clear and
+# says task notices and wakes are off and how to fix it, naming the runtime
+# folder it looked in ($TIDEGAP_RUNTIME_DIR when set); resume, clear and
 # compact print nothing, so the line comes once per session.
 #
 # Rules: POSIX sh, no jq, no network, no file writes, always exit 0. Reads
@@ -38,7 +39,8 @@ else
     sed -n 's/.*"source"[[:space:]]*:[[:space:]]*"\([A-Za-z_-]*\)".*/\1/p')
   case "$src" in
     "" | startup)
-      echo 'Tidegap: no tidegap CLI found (not on this session'"'"'s PATH, and no runtime at ~/.tidegap/runtime with a node to run it), so task notices and wakes are off. Install it (npm install -g @tidegap/cli) or add the folders of tidegap and node to the PATH that starts claude.'
+      runtime=${TIDEGAP_RUNTIME_DIR:-'~/.tidegap/runtime'}
+      printf 'Tidegap: no tidegap CLI found (not on this session'"'"'s PATH, and no runtime at %s with a node to run it), so task notices and wakes are off. Install it (npm install -g @tidegap/cli) or add the folders of tidegap and node to the PATH that starts claude.\n' "$runtime"
       ;;
   esac
 fi

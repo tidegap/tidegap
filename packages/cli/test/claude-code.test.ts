@@ -28,7 +28,8 @@ import {
   queryLoginShell,
   type ClaudeLookup,
 } from "../src/claude-code.js";
-import { buildAdapters, runTickOnce } from "../src/commands/tick.js";
+import { buildAdapters, runTickOnce, tickStartedBy } from "../src/commands/tick.js";
+import { childEnv } from "../src/jobs/run-shell.js";
 import { readEnvCredentials } from "../src/env.js";
 import { ClaudeCodeAdapter } from "../src/providers/claude-code.js";
 
@@ -309,6 +310,24 @@ describe("claudeChildEnv", () => {
       HOME: "/Users/me",
     });
     expect(env).toEqual({ CLAUDE_CONFIG_DIR: "/Users/me/.claude-alt", HOME: "/Users/me" });
+  });
+});
+
+describe("child environments of the tick drop the service manager markers", () => {
+  // A `tidegap tick --once` started by a job would otherwise count as the installed unit.
+  const service = { XPC_SERVICE_NAME: "com.tidegap.tick", INVOCATION_ID: "0123abcd", HOME: "/Users/me", PATH: "/usr/bin" };
+
+  it("claudeChildEnv drops XPC_SERVICE_NAME and INVOCATION_ID, and a tick it starts is manual", () => {
+    const env = claudeChildEnv(service);
+    expect(env).toEqual({ HOME: "/Users/me", PATH: "/usr/bin" });
+    expect(tickStartedBy(service)).toBe("unit");
+    expect(tickStartedBy(env)).toBe("manual");
+  });
+
+  it("a command run's environment (childEnv) has neither", () => {
+    const env = childEnv(service, {});
+    expect(env).toEqual({ HOME: "/Users/me", PATH: "/usr/bin" });
+    expect(tickStartedBy(env)).toBe("manual");
   });
 });
 

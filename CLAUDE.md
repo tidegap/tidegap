@@ -48,6 +48,7 @@ Merge conflict in a generated file: take main's version, run the generator, comm
 
 ## Look here first
 
+- `CONCEPTS.md`: the project's terms (task, runner, job, clean window, receipt, tick, notice, wake), one line each with its docs page.
 - `docs/solutions/` has five topic folders: `best-practices`, `developer-experience`, `logic-errors`, `tooling-decisions`, `workflow-issues`. Grep it before investigating.
 - UI or desktop client work: `docs/spec/ui-client-api.md`, then `docs/solutions/best-practices/loopback-web-ui-hardening.md`.
 - Current programs: `docs/plans/` (latest dates).

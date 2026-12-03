@@ -1,6 +1,6 @@
 // The plugin drift rules of docs-drift.mjs, as pure functions: S7.3 (the plugin commands name
 // only real tools and arguments), S7.4 (the tidegap skill names only real commands, flags,
-// slash commands and tools), K22 (the skill states four facts in their sections), K24 (no
+// slash commands and tools, and every slash command), K22 (the skill states four facts in their sections), K24 (no
 // example output path under a protected home folder) and K25 (the skill's line cap). Each takes file texts and code values and returns the list of
 // problems; docs-drift.mjs reads the files and the built modules. Tests:
 // docs-drift-plugin.test.mjs (node --test).
@@ -16,7 +16,7 @@ const isParam = (tools, name) => [...tools.values()].some((ps) => ps.has(name));
 
 /**
  * S7.4: every `tidegap <command>` and its flags, every /tidegap:<name> and every tool-shaped name
- * in the skill exist. `commands` is the CLI's command map (keys like "queue add"), `unknownFlags`
+ * in the skill exist, and the skill names every slash command. `commands` is the CLI's command map (keys like "queue add"), `unknownFlags`
  * returns the `{ cmd, flag }` entries of the skill that the CLI lacks, and `slashCommands` lists
  * the file names (without `.md`) in the plugin's commands folder. A skill that names no slash
  * command or no tool fails, so the rule never passes on nothing.
@@ -28,6 +28,7 @@ export function skillNameProblems({ text, core, commands, unknownFlags, slashCom
   const slash = [...new Set([...text.matchAll(/\/tidegap:([a-z][a-z-]*)/g)].map((m) => m[1]))];
   if (slash.length === 0) bad.push("the skill names no /tidegap: slash command");
   for (const name of slash) if (!slashCommands.includes(name)) bad.push(`unknown slash command /tidegap:${name}`);
+  if (slash.length > 0) for (const name of slashCommands) if (!slash.includes(name)) bad.push(`the skill does not name /tidegap:${name}`);
   const tools = toolParams(core);
   const named = [...new Set([...text.matchAll(TOOL_NAME_RE)].map((m) => m[1]))].filter((n) => !FIELD_SUFFIX_RE.test(n) && !isParam(tools, n));
   if (named.length === 0) bad.push("the skill names no tool");
@@ -57,8 +58,11 @@ export function commandToolProblems({ files, core }) {
   return bad;
 }
 
-/** Both-way difference of a documented list and the code's; an empty side is a problem too. */
-export function listProblems(where, got, want, codeName) {
+/**
+ * Both-way difference of a documented list and the code's; an empty side is a problem too. With
+ * `ordered`, the same items in another order are a problem as well.
+ */
+export function listProblems(where, got, want, codeName, { ordered = false } = {}) {
   if (got.length === 0) return [`${where}: the list is empty`];
   if (want.length === 0) return [`no ${codeName} found in the code`];
   const bad = [];
@@ -68,6 +72,7 @@ export function listProblems(where, got, want, codeName) {
   if (missing.length > 0) bad.push(`${where}: in ${codeName} but not on the page: ${missing.join(" ")}`);
   const extra = got.filter((x) => !want.includes(x));
   if (extra.length > 0) bad.push(`${where}: on the page but not in ${codeName}: ${extra.join(" ")}`);
+  if (ordered && bad.length === 0 && got.join(" ") !== want.join(" ")) bad.push(`${where}: not in the order of ${codeName}: ${want.join(" ")}`);
   return bad;
 }
 

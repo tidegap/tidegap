@@ -3,13 +3,13 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { assertNotRealHome, compareProof, createQaEnv, launchdFingerprint, ledgerFingerprint, REAL_HOME, snapshotRealState } from "./env.mjs";
+import { assertNotRealHome, compareProof, createQaEnv, settingsFingerprint, launchdFingerprint, ledgerFingerprint, REAL_HOME, snapshotRealState } from "./env.mjs";
 
 test("refuses the real home, its parents and the root", () => {
   assert.throws(() => assertNotRealHome(REAL_HOME), /refusing/);
@@ -129,6 +129,47 @@ test("proof: a touched file, a new file and an unloaded job are changed", () => 
     "launchd com.tidegap.tick": "changed",
     "launchd com.tidegap.channels": "unchanged",
   });
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("proof: Claude Code's own settings writes are no change; a hook, permission or env edit is", () => {
+  const home = fakeHome();
+  const launchctl = () => ({ status: 113, stdout: "" });
+  mkdirSync(join(home, ".claude"));
+  const file = join(home, ".claude", "settings.json");
+  const write = (v) => writeFileSync(file, JSON.stringify(v, null, 2));
+  const base = { hooks: { Stop: [{ hooks: [{ type: "command", command: "x.sh" }] }] }, permissions: { allow: ["Bash(ls)"] }, env: { A: "1" }, enabledPlugins: { "a@m": true }, feedbackSurveyState: { n: 1 } };
+  write(base);
+  const settingsStatus = (edit) => {
+    write(base);
+    const before = snapshotRealState({ home, launchctl });
+    edit();
+    const after = snapshotRealState({ home, launchctl });
+    return compareProof(before, after).find((p) => p.item === "~/.claude/settings.json").status;
+  };
+  // Claude Code rewrites: plugins, marketplaces, survey state, a new plugin key, key order and spacing.
+  assert.equal(settingsStatus(() => write({ ...base, enabledPlugins: { "a@m": false, "b@m": true } })), "unchanged");
+  assert.equal(settingsStatus(() => write({ ...base, extraKnownMarketplaces: { m: { source: { source: "github", repo: "o/r" } } }, pluginUpdatedAt: 5 })), "unchanged");
+  assert.equal(settingsStatus(() => write({ feedbackSurveyState: { n: 2 }, env: base.env, permissions: base.permissions, hooks: base.hooks, enabledPlugins: base.enabledPlugins })), "unchanged");
+  assert.equal(settingsStatus(() => writeFileSync(file, JSON.stringify(base))), "unchanged");
+  // A product or harness edit: a hook, a permission, an env value, a statusLine, the file gone or broken.
+  assert.equal(settingsStatus(() => write({ ...base, hooks: {} })), "changed");
+  assert.equal(settingsStatus(() => write({ ...base, permissions: { allow: [] } })), "changed");
+  assert.equal(settingsStatus(() => write({ ...base, env: { A: "2" } })), "changed");
+  assert.equal(settingsStatus(() => write({ ...base, statusLine: { type: "command", command: "tidegap usage" } })), "changed");
+  assert.equal(settingsStatus(() => rmSync(file)), "changed");
+  assert.equal(settingsStatus(() => writeFileSync(file, "{not json")), "changed");
+  // A file that cannot be read is not taken for a removed one.
+  write(base);
+  chmodSync(file, 0o000);
+  if (process.getuid?.() !== 0) assert.equal(settingsFingerprint(file), "unreadable:EACCES");
+  chmodSync(file, 0o600);
+  assert.equal(settingsFingerprint(join(home, "none.json")), "absent");
+  // The fingerprint never carries the content.
+  write({ ...base, env: { SECRET_VALUE: "do-not-print" } });
+  assert.match(settingsFingerprint(file), /^json:[0-9a-f]{16}$/);
+  writeFileSync(file, "do-not-print");
+  assert.match(settingsFingerprint(file), /^raw:[0-9a-f]{16}$/);
   rmSync(home, { recursive: true, force: true });
 });
 

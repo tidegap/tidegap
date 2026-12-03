@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useIsClient } from "@/lib/use-is-client";
 
 /**
  * Deadline picker that resolves the visitor's timezone in the browser.
@@ -22,24 +23,14 @@ export function DeadlineField({
   initialIso?: string;
   className?: string;
 }) {
-  // Start empty and fill in an effect: both the "echo the submitted
-  // deadline back" and the "default to ~12h from now" branches need the
-  // visitor's timezone, which only exists client-side. Rendering the
-  // value during SSR would bake in the server's UTC wall clock.
-  const [local, setLocal] = useState("");
-
-  useEffect(() => {
-    if (initialIso) {
-      const d = new Date(initialIso);
-      if (!Number.isNaN(d.getTime())) {
-        setLocal(toDatetimeLocal(d));
-        return;
-      }
-    }
-    const d = new Date(Date.now() + 12 * 60 * 60 * 1000);
-    d.setMinutes(0, 0, 0);
-    setLocal(toDatetimeLocal(d));
-  }, [initialIso]);
+  // Empty on the server and in the hydration render, then filled on the
+  // client: both the "echo the submitted deadline back" and the "default
+  // to ~12h from now" values need the visitor's timezone, which only
+  // exists client-side. Rendering the value during SSR would bake in the
+  // server's UTC wall clock.
+  const onClient = useIsClient();
+  const [typed, setTyped] = useState<string | null>(null);
+  const local = typed ?? (onClient ? initialLocal(initialIso) : "");
 
   // `new Date("YYYY-MM-DDTHH:MM")` in the browser parses in the
   // visitor's local timezone; toISOString() converts to UTC.
@@ -53,12 +44,23 @@ export function DeadlineField({
         type="datetime-local"
         required
         value={local}
-        onChange={(e) => setLocal(e.target.value)}
+        onChange={(e) => setTyped(e.target.value)}
         className={className}
       />
       <input type="hidden" name="deadline" value={iso} />
     </>
   );
+}
+
+/** The submitted deadline in the visitor's wall clock, else the next whole hour about 12 h ahead. */
+function initialLocal(initialIso: string | undefined): string {
+  if (initialIso) {
+    const d = new Date(initialIso);
+    if (!Number.isNaN(d.getTime())) return toDatetimeLocal(d);
+  }
+  const d = new Date(Date.now() + 12 * 60 * 60 * 1000);
+  d.setMinutes(0, 0, 0);
+  return toDatetimeLocal(d);
 }
 
 function toDatetimeLocal(d: Date): string {

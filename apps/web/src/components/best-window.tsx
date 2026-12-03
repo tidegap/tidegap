@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { CarbonBandBadge } from "./carbon-band";
 import type { BestWindow } from "@/lib/grid";
+import { useIsClient } from "@/lib/use-is-client";
 import type { Region } from "@/lib/regions";
 
 interface Props {
@@ -25,9 +26,9 @@ export function BestWindowResult({
   // rendering `toLocaleString` output during SSR caused hydration text
   // mismatches (React #418). Until mounted we render a deterministic UTC
   // fallback that the server and the client's first render produce
-  // identically; the effect then swaps in the visitor's local rendering.
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  // identically; after hydration the client snapshot swaps in the
+  // visitor's local rendering.
+  const mounted = useIsClient();
 
   if (!best) {
     return (

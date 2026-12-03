@@ -204,11 +204,11 @@ or block with `tidegap queue wait`.
 
 ### Slash commands
 
-`/tidegap:defer`, `/tidegap:plan`, `/tidegap:expedite`, `/tidegap:later` and
-`/tidegap:reschedule` (above), `/tidegap:check` (the list, or one task's status,
-result and receipt), `/tidegap:cancel` (one task, or `--all` pending),
-`/tidegap:retry` (a failed task, as attempt 1 of a new count), `/tidegap:grid`
-(the grid now; no task) and `/tidegap:usage` (Claude Code limit use).
+`/tidegap:defer`, `/tidegap:plan`, `/tidegap:expedite`, `/tidegap:later`, `/tidegap:reschedule`
+(above), `/tidegap:check` (the list, or one task's status, result and receipt),
+`/tidegap:cancel` (one task, or `--all` pending), `/tidegap:retry` (a failed task, as
+attempt 1 of a new count), `/tidegap:reply` (a follow-up to a completed task, as a new
+task), `/tidegap:grid` (the grid now; no task), `/tidegap:usage` (Claude Code limits).
 
 ### MCP tools
 
