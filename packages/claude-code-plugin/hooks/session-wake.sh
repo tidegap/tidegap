@@ -7,7 +7,7 @@
 # that marker this script exits 0 at once and starts no tidegap. With it,
 # `tidegap queue notices --wait --rewake` waits for a wake task of this
 # session to finish (while this session's claude process and this shell
-# run, at most 11 h 50 min; TIDEGAP_HOOK_PID names this shell). Then the
+# run, at most 23 days less 10 min; TIDEGAP_HOOK_PID names this shell). Then the
 # notice goes to stderr and the exit code is 2, so the
 # idle session starts a turn with the notice. Every other outcome, an older
 # tidegap without the command included, exits 0 without output, and the

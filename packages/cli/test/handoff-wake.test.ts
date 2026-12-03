@@ -22,7 +22,7 @@ import { runQueueCancel, runQueueShow } from "../src/commands/queue.js";
 import { defaultDbPath } from "../src/commands/tick.js";
 import { wakeSweep } from "../src/handoff/notices.js";
 import { UsageError, type SessionSources } from "../src/handoff/session.js";
-import { runWakeWaiter, WAITER_LIMIT_MS, WAITER_POLL_MS, type ProcIdentity, type WaiterProcess, type WakeWaiterOptions } from "../src/handoff/waiter.js";
+import { MARKER_REFRESH_MS, runWakeWaiter, WAITER_LIMIT_MS, WAITER_POLL_MS, WAKE_HOOK_TIMEOUT_S, type ProcIdentity, type WaiterProcess, type WakeWaiterOptions } from "../src/handoff/waiter.js";
 
 const S = "5e55a0b1-2222-4333-8444-955566667777";
 const CLAUDE = 4242;
@@ -395,14 +395,20 @@ describe("the wake waiter", () => {
     expect(existsSync(pidFile())).toBe(false);
   });
 
+  it("the waiter's limit is 10 minutes under the Stop hook's 23-day timeout", () => {
+    expect(WAKE_HOOK_TIMEOUT_S).toBe(1_987_200);
+    expect(WAITER_LIMIT_MS).toBe(WAKE_HOOK_TIMEOUT_S * 1_000 - 10 * 60_000);
+  });
+
   it("the waiter exits 0 at its limit and leaves the notice unclaimed for the prompt hook", async () => {
     const s = seed(task("t-w", "scheduled", { wake: true }));
     writeWakeMarker(S, wakeDir());
     const time = clock();
-    const r = await waiter(time);
+    // The real limit is 23 days of 5 s polls: the same rule on a 1-hour limit with 5-minute polls.
+    const r = await waiter({ ...time, limitMs: 3_600_000, pollMs: 300_000 });
     expect(r).toMatchObject({ exitCode: 0, outcome: "limit", claimed: [] });
-    expect(time.at() - T0).toBe(WAITER_LIMIT_MS);
-    expect(time.sleeps()).toBe(Math.ceil(WAITER_LIMIT_MS / WAITER_POLL_MS));
+    expect(time.at() - T0).toBe(3_600_000);
+    expect(time.sleeps()).toBe(12);
     expect(existsSync(pidFile())).toBe(false);
     // The task finishes later: its notice goes to the next prompt.
     finish("t-w", { wake: true });
@@ -879,6 +885,48 @@ describe("the wake waiter", () => {
     expect(existsSync(join(wakeDir(), stale))).toBe(false);
   });
 
+  it("a waiter on another ledger never touches the marker's time", async () => {
+    const other = join(dir, "other.db");
+    const o = new TaskStore({ dbPath: other });
+    open.push(o);
+    o.setMeta(SESSION_NOTICES_SINCE_META_KEY, "2026-01-01T00:00:00.000Z");
+    o.upsert(task("t-w", "scheduled", { wake: true }), { kind: "created", actor: "cli" });
+    writeWakeMarker(S, wakeDir());
+    const old = new Date(T0 - 3 * 86_400_000);
+    utimesSync(marker(), old, old);
+    const r = await waiter({ db: other, ...clock(), pollMs: MARKER_REFRESH_MS, limitMs: 5 * MARKER_REFRESH_MS });
+    expect(r).toMatchObject({ exitCode: 0, outcome: "limit" });
+    expect(statSync(marker()).mtimeMs).toBe(old.getTime());
+  });
+
+  it("a waiter sets its marker's time once an hour, not at every poll", async () => {
+    seed(task("t-w", "scheduled", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const seen: number[] = [];
+    const time = clock(() => {
+      seen.push(Math.round(statSync(marker()).mtimeMs));
+    });
+    const r = await waiter({ ...time, pollMs: 300_000, limitMs: 90 * 60_000 });
+    expect(r).toMatchObject({ exitCode: 0, outcome: "limit" });
+    // The start sets it to T0; the poll at 60 minutes, seen after the 13th sleep, sets it once more.
+    expect([...new Set(seen)]).toEqual([T0, T0 + MARKER_REFRESH_MS]);
+    expect(seen.indexOf(T0 + MARKER_REFRESH_MS)).toBe(12);
+  });
+
+  it("a marker removed by another process during the wait is not written back; the waiter keeps waiting while work is left", async () => {
+    seed(task("t-w", "scheduled", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const stop = new AbortController();
+    const time = clock((n) => {
+      if (n === 2) rmSync(marker());
+      if (n === 6) stop.abort();
+    });
+    const r = await waiter({ ...time, signal: stop.signal, pollMs: MARKER_REFRESH_MS, limitMs: 10 * MARKER_REFRESH_MS });
+    expect(r).toMatchObject({ exitCode: 0, outcome: "stopped", claimed: [] });
+    expect(time.sleeps()).toBe(6);
+    expect(existsSync(marker())).toBe(false);
+  });
+
   it("the sweep keeps an old marker while its session has a wake task to come, and removes any marker older than 7 days", () => {
     const now = new Date();
     const at = (msAgo: number) => new Date(now.getTime() - msAgo);
@@ -1171,6 +1219,23 @@ describe("marker hygiene (KTD11, KTD12)", () => {
     const later = new Date(Date.now() + 8 * 86_400_000);
     expect(wakeSweep(store(), wakeDir(), later)).toEqual([S]);
     expect(existsSync(marker())).toBe(false);
+  });
+
+  it("covers AE3: a waiter that runs 8 days keeps its marker fresh; the sweep 10 days after the bind keeps it", async () => {
+    await boundJob();
+    // The last turn ended 2 days after the bind; the waiter then waits 8 days, polling hourly.
+    const stop = new AbortController();
+    const time = clock((n) => {
+      if (n === 8 * 24) stop.abort();
+    }, Date.now() + 2 * 86_400_000);
+    const r = await waiter({ ...time, signal: stop.signal, pollMs: MARKER_REFRESH_MS, limitMs: WAITER_LIMIT_MS });
+    expect(r).toMatchObject({ exitCode: 0, outcome: "stopped" });
+    // Linux stores mtime in ns: `mtimeMs` can be a fraction of a ms off the time set.
+    const age = time.at() - Math.round(statSync(marker()).mtimeMs);
+    expect(age).toBeGreaterThanOrEqual(0);
+    expect(age).toBeLessThanOrEqual(MARKER_REFRESH_MS);
+    expect(wakeSweep(store(), wakeDir(), new Date(time.at()))).toEqual([]);
+    expect(existsSync(marker())).toBe(true);
   });
 
   it("the 7-day rule still holds when the job made a fresh run after the marker's last touch", async () => {
