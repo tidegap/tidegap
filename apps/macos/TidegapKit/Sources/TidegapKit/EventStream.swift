@@ -58,10 +58,14 @@ public enum StreamSignal: Equatable, Sendable {
     case hello(reconnected: Bool)
     case tasks([String])
     case unauthorized
+    /// A stream that had said hello ended. Sent once per drop, before the
+    /// back-off; the stream then connects again by itself.
+    case dropped
 }
 
 /// `GET /api/events` over `URLSession.bytes`, with backoff on drops. The
-/// app also polls every 60 s, so a dead stream only delays updates.
+/// app also polls every 60 s, and at once on `.dropped`, so a dead stream
+/// only delays updates.
 public final class EventStream: @unchecked Sendable {
     private let url: URL
     private let token: String
@@ -80,6 +84,7 @@ public final class EventStream: @unchecked Sendable {
             var attempt = 0
             var connectedBefore = false
             while !Task.isCancelled {
+                var helloAt: Date?
                 var req = URLRequest(url: url, timeoutInterval: 3600)
                 req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -98,7 +103,7 @@ public final class EventStream: @unchecked Sendable {
                             guard byte == 0x0A else { continue }
                             for event in parser.feed(String(decoding: line, as: UTF8.self)) {
                                 if event.event == "hello" {
-                                    attempt = 0
+                                    helloAt = Date()
                                     await onSignal(.hello(reconnected: connectedBefore))
                                     connectedBefore = true
                                 } else if let ids = event.taskIds {
@@ -111,9 +116,9 @@ public final class EventStream: @unchecked Sendable {
                 } catch {
                     // dropped or refused; back off and retry
                 }
-                attempt += 1
-                let delay = min(30.0, pow(2.0, Double(min(attempt, 5))))
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                if helloAt != nil, !Task.isCancelled { await onSignal(.dropped) }
+                attempt = Self.nextAttempt(attempt, upFor: helloAt.map { Date().timeIntervalSince($0) })
+                try? await Task.sleep(nanoseconds: UInt64(Self.backOff(attempt) * 1_000_000_000))
             }
         }
     }
@@ -121,5 +126,22 @@ public final class EventStream: @unchecked Sendable {
     public func stop() {
         task?.cancel()
         task = nil
+    }
+
+    /// A stream must stay up this long before its drop resets the back-off.
+    static let stableAfter: TimeInterval = 10
+
+    /// The attempt after a connect that ended. `upFor` is how long the stream
+    /// had been up after its hello, nil without one. Only a stream that stayed
+    /// up starts the back-off again, so a server that says hello and drops at
+    /// once is retried less and less often, up to every 30 s.
+    static func nextAttempt(_ attempt: Int, upFor: TimeInterval?) -> Int {
+        if let upFor, upFor >= stableAfter { return 1 }
+        return attempt + 1
+    }
+
+    /// Seconds before connect attempt `attempt`: 2, 4, 8, 16, then 30.
+    static func backOff(_ attempt: Int) -> Double {
+        min(30.0, pow(2.0, Double(min(attempt, 5))))
     }
 }

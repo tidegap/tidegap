@@ -194,6 +194,15 @@ public final class ConnectionController {
         if launcher.liveServer()?.pid != before.pid { lastVersionRestart = (time, current) }
     }
 
+    /// What an `EventStream` signal asks for: a poll, except for the first
+    /// hello. A drop polls at once, so a server that went away shows as
+    /// offline, and counts toward attaching again, without waiting for the
+    /// 60 s poll.
+    public func handle(_ signal: StreamSignal) async {
+        if case .hello(reconnected: false) = signal { return }
+        await refresh()
+    }
+
     /// Stops the child this app started, and nothing else (AE5).
     public func shutdown() {
         launcher.stop()

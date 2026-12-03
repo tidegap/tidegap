@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { carbonBudgetConfigPath, mockGridFeed, Scheduler, TaskStore } from "@tidegap/core";
 
-import tidegapPlugin, {
+import pluginEntry, {
   bootstrapDispatcherOnStartup,
   runDispatchTick,
 } from "../src/index.js";
@@ -33,7 +34,11 @@ import {
   setDeliveryStorePath,
   validateDeliveryConfig,
 } from "../src/delivery.js";
-import type { StubResolvedTool } from "./stub-tool-plugin.js";
+import type { StubResolvedTool, StubToolPlugin } from "./stub-tool-plugin.js";
+
+// The plugin entry imports the runtime-provided SDK without types, so its
+// default export is `any`; pin it to the stub's shape.
+const tidegapPlugin: StubToolPlugin = pluginEntry;
 
 const TOOL_NAMES = [
   "schedule_task",
@@ -50,7 +55,7 @@ const TOOL_NAMES = [
 ];
 
 function tool(name: string): StubResolvedTool {
-  const found = tidegapPlugin.tools.find((t: StubResolvedTool) => t.name === name);
+  const found = tidegapPlugin.tools.find((t) => t.name === name);
   if (!found) throw new Error(`tool ${name} is not registered`);
   return found;
 }
@@ -67,7 +72,7 @@ describe("Tidegap OpenClaw plugin — registration", () => {
   });
 
   it("registers the eleven tools, MCP-style names with no tidegap_ or ebb_ prefix", () => {
-    const names = tidegapPlugin.tools.map((t: StubResolvedTool) => t.name).sort();
+    const names = tidegapPlugin.tools.map((t) => t.name).sort();
     expect(names).toEqual([...TOOL_NAMES].sort());
     for (const t of tidegapPlugin.tools) {
       expect(t.name).not.toMatch(/^(tidegap|ebb)_/);
@@ -1608,6 +1613,24 @@ describe("Tidegap OpenClaw plugin — jobs (schedule_task repeat)", () => {
     store.close();
   });
 
+  it("until and count reach the job, as on the MCP host", async () => {
+    const res = (await tool("schedule_task").execute(
+      { prompt: "five-day digest", deadline: deadlineISO(30), repeat: "daily", until: "2099-01-05", count: 5, time_zone: "UTC" },
+      { dbPath },
+    )) as JobReply;
+    const store = new TaskStore({ dbPath });
+    const job = store.getJob(res.job_id)!;
+    store.close();
+    expect(job.until).toBe("2099-01-05");
+    expect(job.runsLeft).toBe(5);
+  });
+
+  it("until and count without a job repeat are refused", async () => {
+    await expect(
+      tool("schedule_task").execute({ prompt: "once", deadline: deadlineISO(), count: 3 }, { dbPath }),
+    ).rejects.toThrow(/count need a job repeat/);
+  });
+
   it.each(["command", "cmd", "shell", "script"])(
     "a %s argument is rejected with the tidegap jobs add sentence",
     async (key) => {
@@ -1709,7 +1732,8 @@ describe("Tidegap OpenClaw plugin — desktop notifications wait for the config"
       return child;
     }) as never);
     const run = (name: string, params: unknown, config: unknown) => {
-      const found = index.default.tools.find((t: StubResolvedTool) => t.name === name);
+      const plugin: StubToolPlugin = index.default;
+      const found = plugin.tools.find((t) => t.name === name);
       if (!found) throw new Error(`tool ${name} is not registered`);
       return found.execute(params, config);
     };
@@ -1819,6 +1843,105 @@ describe("Tidegap OpenClaw plugin — desktop notifications wait for the config"
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("writes a record made before the first config to the configured delivery store", async () => {
+    const { index, delivery, run } = await freshPlugin();
+    seedOverdueTask("early-record");
+
+    // The startup dispatcher knows only the queue path, not the store path.
+    await index.runDispatchTick({ dbPath: config.dbPath }, { anthropic: stub });
+    expect((await delivery.readDeliveryRecord("early-record"))?.outcomes).toEqual([
+      expect.objectContaining({ mode: "queue", ok: true }),
+    ]);
+
+    await run("check_queue_status", {}, config);
+    await vi.waitFor(() => {
+      const db = new DatabaseSync(config.deliveryStorePath);
+      try {
+        const row = db.prepare("SELECT record_json FROM delivery WHERE task_id = ?").get("early-record") as
+          | { record_json: string }
+          | undefined;
+        expect(row && JSON.parse(row.record_json).outcomes).toEqual([
+          expect.objectContaining({ mode: "queue", ok: true }),
+        ]);
+      } finally {
+        db.close();
+      }
+    });
+  });
+
+  it("releases held notifications one after another, in the order they were held", async () => {
+    const { delivery } = await freshPlugin();
+    const children: EventEmitter[] = [];
+    const spawnedFor: string[] = [];
+    delivery.__setSpawnForTest(((_cmd: string, args: string[]) => {
+      spawnedFor.push(args.join(" "));
+      const child = new EventEmitter();
+      children.push(child);
+      return child;
+    }) as never);
+    const held = [{ mode: "os" as const, ok: false, detail: "held: the plugin has not read its config yet" }];
+    for (const id of ["first", "second", "third"]) {
+      await delivery.recordDeliveryOutcomes(id, { modes: ["os"] }, held);
+      delivery.holdOsNotification({ taskId: id, status: "completed", prompt: id, result: { text: id } } as never, held);
+    }
+    delivery.setDeliveryStorePath(config.deliveryStorePath);
+    delivery.setOsNotificationsDisabled(false);
+
+    for (let i = 0; i < 3; i++) {
+      await vi.waitFor(() => expect(children).toHaveLength(i + 1));
+      await new Promise((r) => setTimeout(r, 20));
+      // The next one waits until this one has answered.
+      expect(children).toHaveLength(i + 1);
+      children[i].emit("close", 0);
+    }
+    expect(spawnedFor[0]).toContain("first");
+    expect(spawnedFor[1]).toContain("second");
+    expect(spawnedFor[2]).toContain("third");
+    await vi.waitFor(async () => {
+      expect((await delivery.readDeliveryRecord("third"))?.outcomes?.[0]).toMatchObject({ ok: true });
+    });
+  });
+
+  it("a direct write made while held records wait is not overwritten by the release", async () => {
+    const { delivery } = await freshPlugin();
+    const queued = [{ mode: "queue" as const, ok: true, detail: "kept in the queue" }];
+    const ids = [...Array.from({ length: 20 }, (_, i) => `ahead-${i}`), "updated", "last"];
+    for (const id of ids) await delivery.recordDeliveryOutcomes(id, { modes: ["queue"] }, queued);
+    delivery.setDeliveryStorePath(config.deliveryStorePath);
+    // Open the store now, so the releases below take microtasks only.
+    await delivery.readDeliveryRecord("none");
+    delivery.setOsNotificationsDisabled(false);
+
+    // The release of "updated" waits behind twenty others; this write lands first.
+    await delivery.setDeliveryConfig("updated", { modes: ["chat"] });
+    const stored = (taskId: string) => {
+      const db = new DatabaseSync(config.deliveryStorePath);
+      try {
+        const row = db.prepare("SELECT record_json FROM delivery WHERE task_id = ?").get(taskId) as
+          | { record_json: string }
+          | undefined;
+        return row && JSON.parse(row.record_json);
+      } finally {
+        db.close();
+      }
+    };
+    // "last" is released after "updated", so the chain has passed it.
+    await vi.waitFor(() => expect(stored("last")).toBeTruthy());
+    expect(stored("updated")).toMatchObject({ modes: ["chat"], outcomes: queued });
+  });
+
+  it("the reset helper makes the module hold again, as before the first config", async () => {
+    const { delivery, spawned } = await freshPlugin();
+    delivery.setDeliveryStorePath(config.deliveryStorePath);
+    delivery.setOsNotificationsDisabled(false);
+    delivery.__resetConfigReadForTest();
+    const task = { taskId: "after-reset", status: "completed", result: { text: "ok" } } as never;
+    expect(await delivery.deliverResult(task, { modes: ["os"] }, undefined)).toEqual([
+      { mode: "os", ok: false, detail: "held: the plugin has not read its config yet" },
+    ]);
+    expect(spawned).toEqual([]);
   });
 
   it("delivers at once a task that finishes after the first config", async () => {

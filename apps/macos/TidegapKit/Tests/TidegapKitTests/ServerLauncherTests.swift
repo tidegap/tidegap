@@ -249,10 +249,22 @@ import Testing
         #expect(verdict(undated, parent: 1) == .replace("orphan of an earlier run"))
         #expect(ServerVetting.isTidegapUI(["node", "/opt/homebrew/bin/tidegap", "ui"]))
         #expect(!ServerVetting.isTidegapUI(["node", "/x/index.js"]))
-        // Another app instance owns the server: reused whatever its version.
+        // Another app instance owns the server: reused unless it is older.
         #expect(verdict(record("0.18.0")) != .reuse)
-        #expect(ServerVetting.verdict(record: record("0.18.0"), argv: ui, parent: 9002, parentIsOtherApp: true,
+        #expect(ServerVetting.verdict(record: record("0.20.0"), argv: ui, parent: 9002, parentIsOtherApp: true,
                                       currentVersion: "0.19.0", appStartedAt: start) == .reuse)
+        #expect(ServerVetting.verdict(record: record("0.19.0"), argv: ui, parent: 9002, parentIsOtherApp: true,
+                                      currentVersion: "0.19.0", appStartedAt: start) == .reuse)
+        #expect(ServerVetting.verdict(record: record("0.18.0"), argv: ui, parent: 9002, parentIsOtherApp: true,
+                                      currentVersion: "0.19.0", appStartedAt: start) == .replace("version 0.18.0, expected 0.19.0"))
+        #expect(ServerVetting.verdict(record: record(nil), argv: ui, parent: 9002, parentIsOtherApp: true,
+                                      currentVersion: "0.19.0", appStartedAt: start) == .replace("version unknown, expected 0.19.0"))
+        #expect(ServerVetting.isNewer("0.19.10", than: "0.19.9"))
+        #expect(ServerVetting.isNewer("0.20.0", than: "0.20.0-rc.1"))
+        #expect(!ServerVetting.isNewer("0.20.0-rc.1", than: "0.20.0"))
+        #expect(ServerVetting.isNewer("0.20.0-rc.2", than: "0.20.0-rc.1"))
+        #expect(!ServerVetting.isNewer("0.20.0", than: "0.20.0"))
+        #expect(!ServerVetting.isNewer(nil, than: "0.20.0"))
         #expect(ServerVetting.verdict(record: record("0.18.0"), argv: ["node", "/x/index.js", "tick"], parent: 9002,
                                       parentIsOtherApp: true, currentVersion: "0.19.0", appStartedAt: start) == .foreign)
         let exe = Self.appExecutable
@@ -260,6 +272,9 @@ import Testing
         #expect(ServerVetting.isAppInstance(["/Users/dev/Build/Tidegap.app/Contents/MacOS/Tidegap", "-NSDocumentRevisionsDebugMode"], appExecutable: exe))
         #expect(!ServerVetting.isAppInstance(["/opt/homebrew/bin/node", "/opt/homebrew/bin/tidegap", "ui"], appExecutable: exe))
         #expect(!ServerVetting.isAppInstance(["/usr/local/bin/Tidegap"], appExecutable: exe))
+        // Another executable name inside the same bundle is the same app.
+        #expect(ServerVetting.isAppInstance(["/Applications/Tidegap.app/Contents/MacOS/TidegapNext"], appExecutable: exe))
+        #expect(!ServerVetting.isAppInstance(["/Applications/Other.app/Contents/MacOS/TidegapNext"], appExecutable: exe))
         #expect(!ServerVetting.isAppInstance(nil, appExecutable: exe))
         #expect(!ServerVetting.isAppInstance([exe], appExecutable: nil))
     }
@@ -270,7 +285,8 @@ import Testing
     /// A launcher as one app instance builds it, on a shared ui.json and process table.
     func appLauncher(
         runner: FakeRunner, home: URL, processes: FakeProcesses, clock: FakeClock,
-        appPid: Int32, appExecutable: String = ServerLauncherTests.appExecutable
+        appPid: Int32, appExecutable: String = ServerLauncherTests.appExecutable,
+        notices: NoticeLog? = nil
     ) -> ServerLauncher {
         let live = runner.live
         return ServerLauncher(
@@ -287,7 +303,8 @@ import Testing
             portIsFree: { _ in true },
             now: { clock.now },
             appExecutable: appExecutable,
-            appPid: appPid
+            appPid: appPid,
+            notice: { notices?.append($0) }
         )
     }
 
@@ -340,12 +357,15 @@ import Testing
 
     /// R9: two app builds on different runtimes, polling for 30 minutes, settle on
     /// one server and send at most one SIGTERM in all, whichever starts first.
+    /// The server they settle on is the newer runtime's: the newer app replaces
+    /// the older app's server once, the older app reuses the newer one.
     @Test(arguments: [false, true])
     func twoAppInstancesSettleOnOneServer(bFirst: Bool) async throws {
         let run = try await runTwoInstances(bFirst: bFirst)
-        #expect(run.sigterms <= 1)
+        #expect(run.sigterms == (bFirst ? 0 : 1))
         #expect(run.pids[0] == run.pids[1])
-        #expect(run.spawns == 1)
+        #expect(run.pids[0] >= 80001)
+        #expect(run.spawns == (bFirst ? 1 : 2))
     }
 
     /// The backstop alone: instances whose executables do not match each other
@@ -358,7 +378,7 @@ import Testing
     }
 
     /// A launcher on version 0.19.0 and a ui.json server `pid` on `version` under `parent`.
-    func vettingWorld(pid: Int32 = 4242, version: String = "0.18.0", parent: Int32 = 501)
+    func vettingWorld(pid: Int32 = 4242, version: String = "0.18.0", parent: Int32 = 501, notices: NoticeLog? = nil)
         -> (launcher: ServerLauncher, processes: FakeProcesses, clock: FakeClock, home: URL, live: LivePids) {
         let home = tempDir()
         let runner = FakeRunner(home: home)
@@ -370,14 +390,58 @@ import Testing
         processes.set(pid, argv: Self.uiArgv, parent: parent)
         runner.live.add(pid)
         writeDiscovery(home: home, pid: pid, port: 47999, cliVersion: version)
-        let l = appLauncher(runner: runner, home: home, processes: processes, clock: clock, appPid: 9001)
+        let l = appLauncher(runner: runner, home: home, processes: processes, clock: clock, appPid: 9001, notices: notices)
         return (l, processes, clock, home, runner.live)
     }
 
-    @Test func aServerOfAnotherAppInstanceIsReusedOnAVersionMismatch() async {
-        let w = vettingWorld(parent: 9002)
+    @Test func aNewerServerOfAnotherAppInstanceIsReused() async {
+        let w = vettingWorld(version: "0.20.0", parent: 9002)
         #expect(await w.launcher.adoptableServer()?.pid == 4242)
         #expect(w.processes.signals.isEmpty)
+    }
+
+    /// An older runtime may lack the API this app calls, so the other
+    /// instance's older server is replaced, under the same hold as any replace.
+    @Test func anOlderServerOfAnotherAppInstanceIsReplaced() async {
+        let w = vettingWorld(version: "0.18.0", parent: 9002)
+        #expect(await w.launcher.adoptableServer() == nil)
+        #expect(w.processes.signals.map(\.pid) == [4242])
+        w.processes.set(4343, argv: Self.uiArgv, parent: 9002)
+        w.live.add(4343)
+        writeDiscovery(home: w.home, pid: 4343, port: 47999, cliVersion: "0.18.0")
+        #expect(await w.launcher.adoptableServer()?.pid == 4343)
+        #expect(w.processes.signals.map(\.pid) == [4242])
+    }
+
+    /// `sh -c 'tidegap ui'` without `exec`: the shell is the server's parent,
+    /// and the app above the shell owns the server.
+    @Test func aServerUnderAShimOfAnotherAppInstanceIsReused() async {
+        let w = vettingWorld(version: "0.20.0", parent: 7000)
+        w.processes.set(7000, argv: ["/bin/sh", "-c", "tidegap ui"], parent: 9002)
+        #expect(await w.launcher.adoptableServer()?.pid == 4242)
+        #expect(w.processes.signals.isEmpty)
+        let plain = vettingWorld(version: "0.20.0", parent: 7000)
+        plain.processes.set(7000, argv: ["/bin/sh", "-c", "tidegap ui"], parent: 501)
+        #expect(await plain.launcher.adoptableServer() == nil)
+        #expect(plain.processes.signals.map(\.pid) == [4242])
+    }
+
+    /// Each server kept under the hold is logged once, not once per replace.
+    @Test func eachHeldServerIsLoggedOnce() async {
+        let notices = NoticeLog()
+        let w = vettingWorld(notices: notices)
+        #expect(await w.launcher.adoptableServer() == nil)
+        for pid: Int32 in [4343, 4444] {
+            w.processes.set(pid, argv: Self.uiArgv)
+            w.live.add(pid)
+            writeDiscovery(home: w.home, pid: pid, port: 47999, cliVersion: "0.18.0")
+            #expect(await w.launcher.adoptableServer()?.pid == pid)
+            #expect(await w.launcher.adoptableServer()?.pid == pid)
+        }
+        let lines = notices.lines
+        #expect(lines.count == 2)
+        #expect(lines.first?.contains("pid 4343") == true)
+        #expect(lines.last?.contains("pid 4444") == true)
     }
 
     /// The parent rule needs a live app: a gone parent, or this app itself, falls

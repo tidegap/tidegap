@@ -575,7 +575,6 @@ export const TOOL_SURFACE: readonly CanonicalToolDef[] = [
         name: "until",
         kind: "string",
         optional: true,
-        hosts: ["mcp"],
         description:
           "When a job ends: a day 'YYYY-MM-DD' (the last local day in time_zone a run may start, e.g. '2026-11-17' for \"for 5 days\") or an ISO instant with Z or an offset (a run must start before it). The job then ends by itself and sends one final notice. Only with a job repeat; omit for a job that runs until it is removed.",
       },
@@ -586,7 +585,6 @@ export const TOOL_SURFACE: readonly CanonicalToolDef[] = [
         min: 1,
         max: 1000,
         optional: true,
-        hosts: ["mcp"],
         description:
           "How many runs a job makes before it ends by itself, 1 to 1000, e.g. 5 for \"five times\". A retry is part of its run; a skipped run does not count. Only with a job repeat; with until too, the job ends at whichever comes first. Omit for a job that runs until it is removed.",
       },

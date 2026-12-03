@@ -61,6 +61,25 @@ import Testing
         #expect(TokenStore(directory: support).read() == "tgc_minted")
     }
 
+    /// The stream's signals poll the server: a drop, a task change and a
+    /// reconnect at once; the first hello does not.
+    @Test func streamSignalsPollTheServer() async {
+        runner.live.add(4242)
+        writeDiscovery(home: home, pid: 4242, port: 47999)
+        server.set(port: 47999, status: 200)
+        let c = controller()
+        await c.connect()
+        var polls: Int { server.paths.filter { $0 == "/api/summary" }.count }
+        let before = polls
+        await c.handle(.hello(reconnected: false))
+        #expect(polls == before)
+        await c.handle(.dropped)
+        #expect(polls == before + 1)
+        await c.handle(.hello(reconnected: true))
+        await c.handle(.tasks(["t-1"]))
+        #expect(polls == before + 3)
+    }
+
     @Test func spawnsWhenNoDiscoveryAndStopsOnlyThatChild() async {
         // AE5, second half.
         server.set(port: 47931, status: 200)
