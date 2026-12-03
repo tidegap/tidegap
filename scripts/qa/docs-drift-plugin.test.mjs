@@ -3,7 +3,7 @@
 // and a fake core.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commandToolProblems, examplePathProblems, sentences, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
+import { commandToolProblems, examplePathProblems, listProblems, sentences, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
 
 // TOOL_SURFACE cut down to what S7.3 and S7.4 read.
 const CORE = {
@@ -154,4 +154,11 @@ test("K25 passes the cap and fails one line over it", () => {
   const lines = (n) => `${Array.from({ length: n }, (_, i) => `line ${i}`).join("\n")}\n`;
   assert.deepEqual(skillLengthProblems({ text: lines(SKILL_MAX_LINES), file: "SKILL.md" }), []);
   assert.deepEqual(skillLengthProblems({ text: lines(261), file: "SKILL.md" }), ["SKILL.md has 261 lines, the cap is 260"]);
+});
+
+test("K20 and K21 lists: the same items in another order fail only when the order counts", () => {
+  assert.deepEqual(listProblems("page", ["b", "a"], ["a", "b"], "CODE"), []);
+  assert.deepEqual(listProblems("page", ["b", "a"], ["a", "b"], "CODE", { ordered: true }), ["page: not in the order of CODE: a b"]);
+  assert.deepEqual(listProblems("page", ["a", "b"], ["a", "b"], "CODE", { ordered: true }), []);
+  assert.deepEqual(listProblems("page", ["a"], ["a", "b"], "CODE", { ordered: true }), ["page: in CODE but not on the page: b"]);
 });

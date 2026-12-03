@@ -34,6 +34,11 @@ async function loadForecast(zone: string, hours: number): Promise<GridForecast> 
   return getGridForecast(zone, hours);
 }
 
+/** Whole hours from now to the deadline, plus one, at least one. Read per request (the page is dynamic). */
+function hoursUntil(deadline: Date): number {
+  return Math.max(1, Math.ceil((deadline.getTime() - Date.now()) / (60 * 60 * 1000)) + 1);
+}
+
 export default async function PlanPage({
   searchParams,
 }: {
@@ -52,10 +57,7 @@ export default async function PlanPage({
   let chartSection: React.ReactNode = null;
 
   if (submitted && deadline) {
-    const hoursAhead = Math.max(
-      1,
-      Math.ceil((deadline.getTime() - Date.now()) / (60 * 60 * 1000)) + 1,
-    );
+    const hoursAhead = hoursUntil(deadline);
     const horizon = Math.min(Math.max(hoursAhead, DEFAULT_HORIZON_HOURS), 72);
     const forecast = await loadForecast(region.zone, horizon);
 

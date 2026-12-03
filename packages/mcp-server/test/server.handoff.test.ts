@@ -187,6 +187,18 @@ describe("schedule_task handoff parameters", () => {
     expect(rows()).toEqual([]);
   });
 
+  it("schedule_task with result_path or output_path in a folder outside every allowed folder is refused with the folders named", async () => {
+    const { call } = await connect();
+    // The test home sits under the temp folder, an allowed folder; the file system root is in none.
+    for (const key of ["result_path", "output_path"]) {
+      const path = "/tidegap-handoff-test-out.md";
+      const r = await call("schedule_task", { prompt: "x", deadline: deadline(), [key]: path });
+      expect(r.isError, key).toBe(true);
+      expect(text(r), key).toMatch(new RegExp(`path ${path} must be inside one of these folders: ${app}(, |$)`));
+    }
+    expect(rows()).toEqual([]);
+  });
+
   it("output_path inside the project folder still works and keeps its JSON", async () => {
     const { call } = await connect();
     const r = await call("schedule_task", { prompt: "x", deadline: deadline(), output_path: join(app, "digest.json") });

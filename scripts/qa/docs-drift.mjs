@@ -20,8 +20,8 @@
 // sentence names exactly core-py's _TS_ONLY_PROVIDERS, and only real TickResult fields),
 // K19 (the handoff page's ledger contract: every listed tasks column exists in the store's schema,
 // and the task_events columns, the status values and the event kinds equal the code's), K20 (the
-// protected-folder list on the handoff page and the tools page equals the core's PROTECTED_HOME_DIRS),
-// K21 (the `queue add --json` keys on the handoff page equal the command's QUEUE_ADD_JSON_KEYS),
+// protected-folder list on the handoff page and the tools page equals the core's PROTECTED_HOME_DIRS, in order),
+// K21 (the `queue add --json` keys on the handoff page equal the command's QUEUE_ADD_JSON_KEYS, in order),
 // K22 (the tidegap skill states four facts in their sections: one task is one run of one runner,
 // with QUEUE_ADD_RUNNERS; `--not-before` is not a run time; the notice line renderNoticeBlock prints
 // and the wake, wait and events commands, in the Claude Code sub-section; recurring work through
@@ -29,7 +29,9 @@
 // package READMEs is under a protected home folder), K25 (the skill has at most 260 lines),
 // K23 (the config page's {#limits} reference table states the run-limits registry: keys, flags,
 // per-runner defaults, the <RUNNER> suffixes and the duration range), K26 (the jobs page's
-// {#jobs-summary} prompt block equals DEFAULT_SUMMARIZE_PROMPT and its emoji table NOTICE_EMOJI).
+// {#jobs-summary} prompt block equals DEFAULT_SUMMARIZE_PROMPT and its emoji table NOTICE_EMOJI), K27 (the
+// receipts page's {#receipt-models} section states the entry fields, the typical count, the order and the
+// rounding of billModelUsage).
 // Prints `PASS` or the failed case ids + log path.
 //
 //   node scripts/qa/docs-drift.mjs [--stream docs] [--log-dir <dir>] [--keep]
@@ -41,6 +43,7 @@ import { pathToFileURL } from "node:url";
 
 import { channelsDocsProblems } from "./docs-drift-channels.mjs";
 import { commandToolProblems, examplePathProblems, listProblems, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
+import { receiptModelsProblems } from "./docs-drift-receipts.mjs";
 import { agentTimeLimitProblems, jobLimitProblems, jobsSurfaceProblems, nightWindowProblems, noticeDocsProblems, pythonTickerProblems, runLimitsReferenceProblems } from "./docs-drift-jobs.mjs";
 import { CORE, discoverCommands, docPage, expect, missingFromSiteTable, ROOT, startStream } from "./env.mjs";
 
@@ -57,6 +60,7 @@ const CONFIG = docPage("config");
 const JOBS = docPage("jobs");
 const TOOLS_PAGE = docPage("tools");
 const HANDOFF = docPage("handoff");
+const RECEIPTS = docPage("receipts");
 
 /** Files under `dir` (repo-relative) whose name matches `re`, skipping build output. */
 function walk(dir, re, out = []) {
@@ -387,7 +391,7 @@ function oneBullet(where, lines, match) {
 
 // K20: the `~/<name>` code spans of the bullet that holds `~/.tidegap` in {#handoff-results} on the
 // handoff page, and of the bullet that starts with `result_path` on the tools page, equal the
-// core's PROTECTED_HOME_DIRS both ways.
+// core's PROTECTED_HOME_DIRS both ways and in its order.
 await track("K20", "the protected-folder lists on the handoff and tools pages equal the core's PROTECTED_HOME_DIRS", () => {
   const want = [...(core.PROTECTED_HOME_DIRS ?? [])];
   const pages = [
@@ -402,13 +406,13 @@ await track("K20", "the protected-folder lists on the handoff and tools pages eq
       continue;
     }
     const got = [...hit.line.matchAll(/`~\/([^`\s]+)`/g)].map((m) => m[1]);
-    bad.push(...listProblems(where, got, want, "PROTECTED_HOME_DIRS"));
+    bad.push(...listProblems(where, got, want, "PROTECTED_HOME_DIRS", { ordered: true }));
   }
   expect(bad.length === 0, bad.slice(0, 8).join("; "));
 });
 
 // K21: the code spans after "prints one object:" in the one {#handoff-queue} bullet that starts with
-// "`--json` prints one object:" equal QUEUE_ADD_JSON_KEYS of the built CLI, both ways.
+// "`--json` prints one object:" equal QUEUE_ADD_JSON_KEYS of the built CLI, both ways and in its order.
 await track("K21", "the queue add --json keys on the handoff page equal the command's QUEUE_ADD_JSON_KEYS", async () => {
   const add = await import(pathToFileURL(join(ROOT, "packages/cli/dist/commands/queue-add.js")).href);
   const want = [...(add.QUEUE_ADD_JSON_KEYS ?? [])];
@@ -417,7 +421,7 @@ await track("K21", "the queue add --json keys on the handoff page equal the comm
   const hit = oneBullet(where, pageSection(read(HANDOFF.path), "handoff-queue").split("\n"), (l) => l.startsWith(lead));
   const bad = [];
   if (hit.problem) bad.push(hit.problem);
-  else bad.push(...listProblems(where, [...hit.line.slice(lead.length).matchAll(/`([^`]+)`/g)].map((m) => m[1]), want, "QUEUE_ADD_JSON_KEYS"));
+  else bad.push(...listProblems(where, [...hit.line.slice(lead.length).matchAll(/`([^`]+)`/g)].map((m) => m[1]), want, "QUEUE_ADD_JSON_KEYS", { ordered: true }));
   expect(bad.length === 0, bad.slice(0, 8).join("; "));
 });
 
@@ -449,6 +453,20 @@ await track("K23", "the run-limits reference on the config page states the regis
 // K26 lives in docs-drift-jobs.mjs as a pure function (tests beside it); here it gets the jobs page and the built core.
 await track("K26", "the jobs page's readable-notice section states the default summarize prompt and the status emoji map", () => {
   const bad = noticeDocsProblems({ page: read(JOBS.path), pageName: JOBS.name, core });
+  expect(bad.length === 0, bad.slice(0, 8).join("; "));
+});
+
+// K27 lives in docs-drift-receipts.mjs as a pure function (tests beside it); here it gets the receipts page and the built core.
+await track("K27", "the receipts page's several-model section states the entry fields, typical count, order and rounding of billModelUsage", async () => {
+  const energy = await import(pathToFileURL(join(ROOT, "packages/core-ts/dist/energy.js")).href);
+  const tables = await import(pathToFileURL(join(ROOT, "packages/core-ts/dist/data/tables.generated.js")).href);
+  const text = read(RECEIPTS.path);
+  const bad = receiptModelsProblems({
+    section: text.includes("{#receipt-models}") ? pageSection(text, "receipt-models") : undefined,
+    where: `${RECEIPTS.name} {#receipt-models}`,
+    billModelUsage: energy.billModelUsage,
+    typicalTokens: { input: tables.TYPICAL_INPUT_TOKENS, output: tables.TYPICAL_OUTPUT_TOKENS },
+  });
   expect(bad.length === 0, bad.slice(0, 8).join("; "));
 });
 
