@@ -39,6 +39,11 @@ const PAIRED = 77;
 const SPEC = { type: "provider_call" as const, provider: "anthropic" as const, model: "claude-sonnet-4-6", prompt: "Summarize the changelog" };
 const READY: Readiness = assessReadiness({ daemon: "loaded", lastTickAt: new Date(), runners: null, pendingByProvider: {} });
 
+/** The problems the not-ready mark says were sent, without the write stamps. */
+function sentMark(store: TaskStore): string[] {
+  return (JSON.parse(store.getMeta("notified:not_ready") ?? "[]") as string[]).filter((k) => !k.startsWith("@"));
+}
+
 function hhmm(iso: string | undefined): string {
   const d = new Date(iso!);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -366,7 +371,7 @@ describe("ChannelListener", () => {
       lastTick(23.5);
       await l.checkTicker();
       expect(texts).toEqual([expect.stringMatching(/^Tidegap: the tick daemon is not running\.\nTasks may not run: the tick daemon last ran 21 minutes ago/)]);
-      expect(store.getMeta("notified:not_ready")).toBe(JSON.stringify(["daemon_stale"]));
+      expect(sentMark(store)).toEqual(["daemon_stale"]);
       expect(logs).toEqual(["tidegap: telegram-77: not_ready may have arrived, not sent again: Telegram sendMessage: timed out"]);
       lastTick(0);
       await l.checkTicker();
@@ -413,7 +418,7 @@ describe("ChannelListener", () => {
         lastTick(23.5);
         await l.checkTicker();
         expect(sink.requests(kind.path)).toHaveLength(1);
-        expect(store.getMeta("notified:not_ready")).toBe(JSON.stringify(["daemon_stale"]));
+        expect(sentMark(store)).toEqual(["daemon_stale"]);
         expect(logs).toEqual([`tidegap: ${kind.kind}: not_ready may have arrived, not sent again: delivery failed: timeout`]);
         lastTick(0);
         await l.checkTicker();
@@ -447,7 +452,7 @@ describe("ChannelListener", () => {
         lastTick(23.5);
         await l.checkTicker();
         expect(smtp.messages()).toHaveLength(1);
-        expect(store.getMeta("notified:not_ready")).toBe(JSON.stringify(["daemon_stale"]));
+        expect(sentMark(store)).toEqual(["daemon_stale"]);
         expect(logs).toEqual(["tidegap: email: not_ready may have arrived, not sent again: delivery failed: timeout"]);
         lastTick(0);
         await l.checkTicker();
@@ -483,7 +488,7 @@ describe("ChannelListener", () => {
       lastTick(23.5);
       await l.checkTicker();
       expect(runs()).toHaveLength(1);
-      expect(store.getMeta("notified:not_ready")).toBe(JSON.stringify(["daemon_stale"]));
+      expect(sentMark(store)).toEqual(["daemon_stale"]);
       expect(logs).toEqual(["tidegap: command: not_ready may have arrived, not sent again: delivery failed: timeout"]);
       lastTick(0);
       await l.checkTicker();
@@ -499,7 +504,7 @@ describe("ChannelListener", () => {
       lastTick(0, 0, "manual");
       await check(l);
       expect(tg.sent(PAIRED)).toHaveLength(1);
-      expect(store.getMeta("notified:not_ready")).toBe(JSON.stringify(["daemon_stale"]));
+      expect(sentMark(store)).toEqual(["daemon_stale"]);
       // The unit is still down: stale again after the manual tick, but the alert was already sent.
       lastTick(21, 0, "manual");
       await check(l);
@@ -589,7 +594,7 @@ describe("ChannelListener", () => {
       store.setMeta(LAST_TICK_META_KEY, new Date(Date.now() - 60_000).toISOString());
       await make().checkTicker();
       expect(sink.requests("/alert")).toHaveLength(2);
-      expect(store.getMeta("notified:not_ready")).toBe(JSON.stringify(["daemon_stale"]));
+      expect(sentMark(store)).toEqual(["daemon_stale"]);
       // After 09:00 it arrives once.
       vi.setSystemTime(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 2, 9, 10));
       store.setMeta(LAST_TICK_META_KEY, new Date(Date.now() - 60_000).toISOString());
