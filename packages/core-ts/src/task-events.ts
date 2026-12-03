@@ -322,8 +322,9 @@ export interface ProgressRecorder {
  * cleaned by {@link progressLine}. A line that comes before its slot waits
  * for it, and a newer line takes its place, so the event shows the newest
  * line. `write` gets the details of each event (`line`, `seq`); `seq`
- * counts the task's progress events from 1, after the `existing` ones (read
- * once, when the first event is due). The caller scrubs secrets from each
+ * counts the task's progress events from 1, after `existing`, the highest
+ * `seq` the task already holds (read once, when the first event is due), so
+ * a restarted run never repeats one. The cap counts from it too. The caller scrubs secrets from each
  * line first. Never throws.
  */
 export function createProgressRecorder(

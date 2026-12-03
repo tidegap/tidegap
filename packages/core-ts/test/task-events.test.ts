@@ -9,10 +9,11 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   commandContextFor,
+  createProgressRecorder,
   formatTaskEvent,
   mockGridFeed,
   normalizeActor,
@@ -266,6 +267,50 @@ describe("task events", () => {
       } finally {
         lock.release();
       }
+    });
+
+    it("a bounded write whose restore fails throws the write's SQLITE_BUSY, not the restore error", async () => {
+      const rec = await enqueue(sched());
+      const st = store();
+      const raw = (st as unknown as { db: { exec(sql: string): void } }).db;
+      const exec = raw.exec.bind(raw);
+      raw.exec = (sql: string) => {
+        if (sql === "PRAGMA busy_timeout = 5000") throw new Error("restore failed");
+        exec(sql);
+      };
+      const lock = holdWriteLock();
+      let err: unknown;
+      try {
+        st.recordEvent(rec.taskId, { kind: "progress", actor: "tick", details: { line: "a", seq: 1 } }, { busyMs: 50 });
+      } catch (e) {
+        err = e;
+      } finally {
+        lock.release();
+        raw.exec = exec;
+      }
+      expect(String(err)).toMatch(/SQLITE_BUSY|locked/i);
+      expect(String(err)).not.toContain("restore failed");
+    });
+
+    it("a recorder restarted after a dropped line continues above the highest stored seq", async () => {
+      const rec = await enqueue(sched());
+      const st = store();
+      // Lines 1 to 3 of the first tick; line 2 was dropped (a busy ledger).
+      for (const seq of [1, 3]) st.recordEvent(rec.taskId, { kind: "progress", actor: "tick", details: { line: `l${seq}`, seq } });
+      expect(st.countTaskEvents(rec.taskId, "progress")).toBe(2);
+      expect(st.lastProgressSeq(rec.taskId)).toBe(3);
+      vi.useFakeTimers();
+      try {
+        const written: number[] = [];
+        const recorder = createProgressRecorder((d) => written.push(d.seq), { existing: () => st.lastProgressSeq(rec.taskId) });
+        recorder.onLine("after the restart");
+        vi.advanceTimersByTime(60_000);
+        recorder.close();
+        expect(written).toEqual([4]);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(st.lastProgressSeq("no-such-task")).toBe(0);
     });
 
     it("countTaskEvents counts one kind of one task", async () => {

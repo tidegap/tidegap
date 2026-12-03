@@ -194,6 +194,20 @@ async def test_python_ledger_has_ui_v2_columns_and_series_index(tmp_path: Path) 
     assert "tasks_series_idx" in indexes
 
 
+async def test_python_ledger_has_the_session_notice_index_of_the_node_schema(tmp_path: Path) -> None:
+    """The index of the Node session-notice query (``listSessionNotices``),
+    on the same columns, so both cores build one schema (KTD9)."""
+    path = tmp_path / "queue.db"
+    store = _TaskStore(str(path))
+    await store.connect()
+    await store.close()
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        columns = [
+            r[2] for r in conn.execute("PRAGMA index_info('tasks_session_notice_idx')")
+        ]
+    assert columns == ["origin_session_id", "completed_at"]
+
+
 async def test_ts_series_fields_survive_python_transition_and_upsert(tmp_path: Path) -> None:
     path = tmp_path / "queue.db"
     store = _TaskStore(str(path))

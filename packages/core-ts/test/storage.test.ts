@@ -488,6 +488,30 @@ describe("TaskStore series, repeat, session and CAS writes (ui v2)", () => {
     again.close();
   });
 
+  it("the session-notice query uses tasks_session_notice_idx, also on a migrated v0.17 ledger", () => {
+    const raw = openRawDb(dbPath);
+    raw.exec(V017_SCHEMA);
+    raw.close();
+    const store = new TaskStore({ dbPath });
+    const db = (store as unknown as {
+      db: { prepare: (s: string) => { all(...p: unknown[]): Array<{ detail: string }> } };
+    }).db;
+    // Capture the SQL listSessionNotices runs, then ask SQLite for its plan.
+    const seen: string[] = [];
+    const prepare = db.prepare.bind(db);
+    db.prepare = (sql: string) => {
+      seen.push(sql);
+      return prepare(sql);
+    };
+    store.listSessionNotices({ sessionId: "sess-0001", now: new Date("2026-10-10T00:00:00.000Z") });
+    db.prepare = prepare;
+    const sql = seen.find((q) => q.includes("FROM tasks t"))!;
+    expect(sql).toBeDefined();
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("sess-0001", "2026-10-01T00:00:00.000Z", "2026-10-01T00:00:00.000Z");
+    expect(plan.map((r) => r.detail).join("\n")).toMatch(/SEARCH t USING INDEX tasks_session_notice_idx/);
+    store.close();
+  });
+
   it("upsert never overwrites series_id, origin_session_id or repeat; writes not_before", () => {
     const store = new TaskStore({ dbPath });
     store.upsert(

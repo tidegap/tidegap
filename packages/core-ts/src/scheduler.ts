@@ -1374,7 +1374,7 @@ export class Scheduler {
           console.warn(`[tidegap/scheduler] task ${taskId}: could not record a progress event (this and later failed lines are dropped): ${describeErr(err)}`);
         }
       },
-      { existing: () => store.countTaskEvents(taskId, "progress") },
+      { existing: () => store.lastProgressSeq(taskId) },
     );
   }
 
