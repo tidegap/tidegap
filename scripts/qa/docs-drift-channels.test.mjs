@@ -169,6 +169,14 @@ const FAILURES = [
     want: ["kind sections webhook,slack vs registry slack,webhook"],
   },
   {
+    name: "a kind section that appears twice",
+    input: () => {
+      const slack = PAGE.slice(PAGE.indexOf("### Slack"), PAGE.indexOf("### Webhook"));
+      return { page: edit(PAGE, slack, `${slack}${slack}`) };
+    },
+    want: ["kind sections slack,slack,webhook vs registry slack,webhook"],
+  },
+  {
     name: "a docsAnchor that differs",
     input: () => ({ core: coreWithKind("slack", (d) => ({ ...d, docsAnchor: "notify-slack-app" })) }),
     want: ["slack: docsAnchor notify-slack-app"],

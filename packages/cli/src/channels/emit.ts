@@ -6,6 +6,7 @@
  * the listener calls {@link notReadyEvent} for the ticker codes.
  */
 
+import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -339,9 +340,11 @@ export async function deliverPayload(
  * Done and failed events for the tasks this tick finished (KTD12: only
  * those). A job occurrence carries the job's current title and follows the
  * job's notify level (jobs KTD10): `failures` drops the done event,
- * `summary` drops both; the daily summary still lists the run. A done event
- * of a job carries its next run: the tick sweeps the jobs first, so the
- * job's pending occurrence is already the next one.
+ * `summary` drops both; the daily summary still lists the run. A failed
+ * job run whose retry is planned sends nothing: the retry's final outcome
+ * notifies. A done event of a job carries its next run: the tick sweeps the
+ * jobs first, so the job's pending occurrence (or the retry) is already
+ * the next one.
  */
 export function tickResultEvents(store: Pick<EmitStore, "get" | "getJob">, results: readonly TickResultEntry[], now: Date): ChannelEvent[] {
   const out: ChannelEvent[] = [];
@@ -353,6 +356,7 @@ export function tickResultEvents(store: Pick<EmitStore, "get" | "getJob">, resul
     if (job?.notify === "summary" || (job?.notify === "failures" && task.status === "completed")) continue;
     const jobTitle = job ? { jobTitle: job.title } : {};
     if (task.status === "failed") {
+      if (job && (isRetryOf(job.pendingTaskId, task.taskId) || isRetryOf(job.extraTaskId, task.taskId))) continue;
       out.push({ kind: "task_failed", task, ...jobTitle });
       continue;
     }
@@ -360,6 +364,23 @@ export function tickResultEvents(store: Pick<EmitStore, "get" | "getJob">, resul
     out.push({ kind: "task_done", task, ...jobTitle, ...(jobNext ? { jobNext } : {}) });
   }
   return out;
+}
+
+/**
+ * True when occurrence `next` is a later retry of the slot or extra run of
+ * `failed`: ids `<job>~<seq>` or `<job>~<seq>x`, then `r`, `r2`, `r3`, ...
+ */
+function isRetryOf(next: string | undefined, failed: string): boolean {
+  return next !== undefined && retryBase(next) === retryBase(failed) && retryOrdinal(next) > retryOrdinal(failed);
+}
+
+/** An occurrence id without its retry suffix. */
+const retryBase = (id: string) => id.replace(/r\d*$/, "");
+
+/** Which retry an occurrence id is: 0 for none, 1 for `r`, k for `rk`. */
+function retryOrdinal(id: string): number {
+  const m = /r(\d*)$/.exec(id);
+  return m ? Number(m[1] || 1) : 0;
 }
 
 /** A job paused by its third failed slot whose notice has not gone out (`pause_notified_at` unset). */
@@ -378,7 +399,8 @@ function finalNotice(
     const reason = jobAutoPauseReason(job.pauseReason) ?? "";
     return { mark: "pauseNotifiedAt", event: { kind: "task_failed", task, jobTitle: job.title, jobPaused: { jobId: job.jobId, title: job.title, reason } } };
   }
-  if (job.status !== "ended" || job.endNotifiedAt !== undefined) return undefined;
+  const ended = job.status === "ended" || (job.status === "removed" && job.endReason !== undefined);
+  if (!ended || job.endNotifiedAt !== undefined) return undefined;
   // A job that ended before its first run has no run to name: it is marked with no event.
   const task = jobLastRun(store, job);
   if (!task) return { mark: "endNotifiedAt" };
@@ -393,7 +415,8 @@ function finalNotice(
 /**
  * The final notices of jobs: one event per job that paused
  * itself (`task_failed`) or ended (`task_done` or `task_failed`, as its last
- * run went), whatever its notify level, whoever paused or ended it. The
+ * run went, also when it was removed since), whatever its notify level,
+ * whoever paused or ended it. The
  * notice is claimed with a compare-and-set on the job's `pause_notified_at`
  * or `end_notified_at`, so two emitters never both send it. `when` says
  * whether a notice can reach a channel in this run: `later` (every
@@ -414,7 +437,7 @@ export function jobFinalEvents(
   };
   if (!store.listJobs || !store.updateJobIf) return { events: [], claims, undo: all };
   try {
-    for (const job of store.listJobs({ status: ["paused", "ended"] })) {
+    for (const job of store.listJobs({ status: ["paused", "ended", "removed"] })) {
       const notice = finalNotice(store, job);
       if (!notice) continue;
       const reach = notice.event ? when(notice.event) : "never";
@@ -463,7 +486,10 @@ function readKeys(raw: string | undefined): string[] {
  * this one returns null; a change only this scope sees is still sent. `undo`
  * puts this scope's part of the mark back for a send that reached no
  * channel, and keeps the other scope's part as it is now; when another
- * process changed this scope's part since, it leaves the mark alone.
+ * process changed this scope's part since, it leaves the mark alone. Each
+ * write of a scope's problems adds a stamp (`@<code>=<time><random>`), so a
+ * mark another process wrote later with the same problems still counts as
+ * changed: the undo never takes back an alert that process delivered.
  */
 export function notReadyEvent(
   store: Pick<EmitStore, "getMeta" | "setMetaIf">,
@@ -480,18 +506,22 @@ export function notReadyEvent(
 /** Compare-and-set tries before a not-ready check or its undo gives up for this run. */
 const CAS_ATTEMPTS = 3;
 
+/** The write stamp of a scope in the not-ready mark, `@<code>=<time><random>`; an older reader keeps it as another scope's key. */
+const STAMP = /^@([a-z_]+)=/;
+
 function notReadyAttempt(
   store: Pick<EmitStore, "getMeta" | "setMetaIf">,
   readiness: Readiness,
   scope: readonly ReadinessCode[],
 ): { event: ChannelEvent; undo: () => void } | null | "lost" {
-  const inScope = (key: string) => scope.includes(key.split(":")[0] as ReadinessCode);
+  const inScope = (key: string) => scope.includes((STAMP.exec(key)?.[1] ?? key.split(":")[0]) as ReadinessCode);
   const raw = store.getMeta(NOT_READY_META_KEY);
   const stored = readKeys(raw);
   const others = stored.filter((k) => !inScope(k));
   const problems = readiness.problems.filter((p) => scope.includes(p.code));
   const current = [...new Set(problems.map(problemKey))].sort();
-  const before = stored.filter(inScope).sort();
+  const beforeScope = stored.filter(inScope);
+  const before = beforeScope.filter((k) => !STAMP.test(k)).sort();
   const ticker = (key: string) => TICKER_CODES.includes(key.split(":")[0] as ReadinessCode);
   const sentTicker = before.filter(ticker);
   const tickerFine = sentTicker.length > 0 && !current.some(ticker);
@@ -499,14 +529,16 @@ function notReadyAttempt(
   const recovered = tickerFine && !manual;
   const keys = manual ? [...current, ...sentTicker].sort() : current;
   const encode = (list: string[]) => (list.length > 0 ? JSON.stringify(list) : undefined);
+  const written = keys.length > 0 ? [...keys, `@${scope[0]}=${Date.now().toString(36)}${randomBytes(4).toString("hex")}`] : [];
+  const writtenSorted = [...written].sort().join("\n");
   const undo = () => {
     for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
       const now = store.getMeta(NOT_READY_META_KEY);
       const nowKeys = readKeys(now);
       // Another process changed this scope's part: the mark is its own now.
-      if (nowKeys.filter(inScope).sort().join("\n") !== keys.join("\n")) return;
+      if (nowKeys.filter(inScope).sort().join("\n") !== writtenSorted) return;
       const nowOthers = nowKeys.filter((k) => !inScope(k));
-      const back = nowOthers.join("\n") === others.join("\n") ? raw : encode([...nowOthers, ...before]);
+      const back = nowOthers.join("\n") === others.join("\n") ? raw : encode([...nowOthers, ...beforeScope]);
       if (store.setMetaIf(NOT_READY_META_KEY, now, back)) return;
     }
   };
@@ -519,7 +551,7 @@ function notReadyAttempt(
     return recovered ? event([]) : null;
   }
   if (keys.join("\n") === before.join("\n")) return null;
-  if (!store.setMetaIf(NOT_READY_META_KEY, raw, encode([...others, ...keys]))) return "lost";
+  if (!store.setMetaIf(NOT_READY_META_KEY, raw, encode([...others, ...written]))) return "lost";
   return event(problems);
 }
 

@@ -44,7 +44,8 @@ export const shortcuts: ChannelDriver = {
       writeFileSync(file, input, { mode: 0o600 });
       const res = await runChild(bin, ["run", name, "--input-path", file], { cwd: homedir(), env: env.childEnv, timeoutMs: ctx.execTimeoutMs });
       if (res.ok) return;
-      if (res.reason === "timeout") throw new DeliveryError("timeout");
+      // The shortcut ran: it may have sent the message before the limit ended it.
+      if (res.reason === "timeout") throw new DeliveryError("timeout", undefined, false, true);
       if (res.reason === "not_found" || res.reason === "not_executable") throw new DeliveryError("no_shortcuts");
       throw new DeliveryError(NOT_FOUND.test(res.stderr) ? "not_found" : "shortcut_failed");
     } finally {

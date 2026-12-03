@@ -196,7 +196,7 @@ A job's `--notify` level has three values:
 - `failures`: only a failed run sends a message.
 - `summary`: results appear only in the [daily summary](#notifications).
 
-Channels get the same events as for any task. Telegram also lists jobs with `/jobs`.
+A failed run whose retry is planned sends no message: the retry's result does, as a success or as the failure after the last retry. If you pause, edit or remove the job before the retry runs, the retry does not run and no message is sent for that run. The daily summary still lists the failed run. Channels get the same events as for any task. Telegram also lists jobs with `/jobs`.
 
 ### Agents and schedule_task {#jobs-agents}
 

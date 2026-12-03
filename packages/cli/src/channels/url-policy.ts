@@ -18,6 +18,8 @@
 
 import { BlockList, isIP } from "node:net";
 
+import { resolveTidegapHome } from "@tidegap/core";
+
 import { DEFAULT_UI_PORT, readDiscovery } from "../ui/discovery.js";
 
 export type UrlPolicyCode = "invalid_url" | "scheme" | "userinfo" | "blocked_address" | "ui_port";
@@ -116,11 +118,13 @@ export function checkUrl(raw: string, opts: UrlPolicyOptions): UrlPolicyResult {
 }
 
 /**
- * The `tidegap ui` ports the policy refuses: the running server's port from
- * the discovery file in `stateDir` (when one is written) and the default
- * port, so the CLI applies the rule with no server running.
+ * The `tidegap ui` ports the policy refuses: the running servers' ports from
+ * the discovery files in `stateDir` (the ledger's folder) and in the default
+ * Tidegap folder, where `tidegap ui` writes its file whatever ledger it
+ * serves, plus the default port, so the CLI applies the rule with no server
+ * running.
  */
 export function uiPortsFor(stateDir: string): number[] {
-  const running = readDiscovery(stateDir)?.port;
-  return running !== undefined && running !== DEFAULT_UI_PORT ? [running, DEFAULT_UI_PORT] : [DEFAULT_UI_PORT];
+  const running = [...new Set([stateDir, resolveTidegapHome()])].map((dir) => readDiscovery(dir)?.port);
+  return [...new Set([...running.filter((p): p is number => p !== undefined), DEFAULT_UI_PORT])];
 }

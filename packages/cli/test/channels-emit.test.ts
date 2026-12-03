@@ -6,7 +6,21 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { assessReadiness, osChannel, TaskStore, TelegramClient, type JobRecord, type Readiness, type TaskRecord } from "@tidegap/core";
+import {
+  assessReadiness,
+  createJob,
+  DEFAULT_JOB_CAPS,
+  mockGridFeed,
+  osChannel,
+  Scheduler,
+  sweepJobs,
+  TaskStore,
+  TelegramClient,
+  type JobRecord,
+  type ProviderAdapter,
+  type Readiness,
+  type TaskRecord,
+} from "@tidegap/core";
 
 import {
   capPayload,
@@ -117,6 +131,40 @@ describe("emitEvents", () => {
     const sent = tg.calls("sendMessage");
     expect(sent).toHaveLength(1);
     expect(String(sent[0]!.body.text)).toContain("(after 2 attempts)");
+  });
+
+  it("a job that ended and was removed before the next emit still sends its end notice, once", async () => {
+    store.upsert({ taskId: "job-9~3", status: "completed", enqueuedAt: now(), completedAt: now(), region: "DE", jobId: "job-9", result: { text: "3 rows" } });
+    store.insertJob({
+      jobId: "job-9",
+      title: "Weekly export",
+      status: "removed",
+      cadence: { kind: "daily" },
+      timeZone: "UTC",
+      template: { runner: "command", command: "/bin/true" },
+      caps: { ...DEFAULT_JOB_CAPS },
+      notify: "every_run",
+      createdAt: now(),
+      updatedAt: now(),
+      revision: 3,
+      nextSeq: 4,
+      consecutiveFailures: 0,
+      retryUsed: 0,
+      runsLeft: 0,
+      endedAt: now(),
+      endReason: "count",
+      lastTaskId: "job-9~3",
+      lastOutcome: "ok",
+    } as JobRecord);
+    // Removed with no end: nothing to send.
+    store.insertJob({ ...store.getJob("job-9")!, jobId: "job-8", endedAt: undefined, endReason: undefined, lastTaskId: undefined, lastOutcome: undefined });
+    await emit();
+    await emit();
+    const texts = tg.sent(PAIRED);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toMatch(/^🏁 Job ended: "Weekly export"/);
+    expect(store.getJob("job-9")!.endNotifiedAt).toBeDefined();
+    expect(store.getJob("job-8")!.endNotifiedAt).toBeUndefined();
   });
 
   it("a registry kind without secrets and driver context fails its job with a log line and does not count as sent", async () => {
@@ -400,6 +448,9 @@ describe("notReadyEvent from two processes", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  /** The problem keys of a not-ready mark, without the write stamps. */
+  const problemKeys = (raw: string | undefined) => (JSON.parse(raw ?? "[]") as string[]).filter((k) => !k.startsWith("@"));
+
   /** `store` as a process that read the not-ready mark before the other wrote it. */
   function readEarlier(store: TaskStore): Pick<TaskStore, "getMeta" | "setMetaIf"> {
     const seen = store.getMeta(NOT_READY_META_KEY);
@@ -436,6 +487,17 @@ describe("notReadyEvent from two processes", () => {
     expect(one.getMeta(NOT_READY_META_KEY)).toBe(theirs);
   });
 
+  it("the undo leaves an equal mark the other process wrote after it, so a delivered alert is not sent twice", () => {
+    const nr = notReadyEvent(one, notReady(["openai"]), RUNNER_CODES)!;
+    // The other process sees the problem clear, then return, and sends it itself; this send is still failing.
+    expect(notReadyEvent(two, notReady([]), RUNNER_CODES)).toBeNull();
+    expect(notReadyEvent(two, notReady(["openai"]), RUNNER_CODES)?.event.kind).toBe("not_ready");
+    const theirs = two.getMeta(NOT_READY_META_KEY);
+    nr.undo();
+    expect(one.getMeta(NOT_READY_META_KEY)).toBe(theirs);
+    expect(notReadyEvent(one, notReady(["openai"]), RUNNER_CODES)).toBeNull();
+  });
+
   /** The tick daemon is installed but not loaded: a ticker problem. */
   const tickerDown = (): Readiness =>
     assessReadiness({ daemon: "installed_not_loaded", lastTickAt: null, runners: { providers: [], unknown: [], source: "probe" }, pendingByProvider: {} });
@@ -452,7 +514,7 @@ describe("notReadyEvent from two processes", () => {
     const runner = one.getMeta(NOT_READY_META_KEY);
     const nr = notReadyEvent(listener, tickerDown(), TICKER_CODES);
     expect(nr?.event).toMatchObject({ kind: "not_ready", problems: [{ code: "daemon_not_loaded" }] });
-    expect(JSON.parse(one.getMeta(NOT_READY_META_KEY)!)).toEqual([...JSON.parse(runner!), "daemon_not_loaded"]);
+    expect(problemKeys(one.getMeta(NOT_READY_META_KEY))).toEqual([...problemKeys(runner), "daemon_not_loaded"]);
   });
 
   it("the undo puts back only its own scope and keeps what the other process wrote since", () => {
@@ -460,7 +522,7 @@ describe("notReadyEvent from two processes", () => {
     // The tick sends a runner problem while the listener's send is still failing.
     expect(notReadyEvent(one, notReady(["openai"]), RUNNER_CODES)?.event.kind).toBe("not_ready");
     nr.undo();
-    const left = JSON.parse(one.getMeta(NOT_READY_META_KEY)!) as string[];
+    const left = problemKeys(one.getMeta(NOT_READY_META_KEY));
     expect(left).not.toContain("daemon_not_loaded");
     expect(left.length).toBe(1);
     // So the next check sends the ticker alert again.
@@ -500,6 +562,63 @@ describe("tickResultEvents: a job's done event carries its next run", () => {
     for (const notify of ["failures", "summary"] as const) {
       expect(tickResultEvents(store(job({ notify })), [{ taskId: "job-1~1", status: "completed" }], now)).toEqual([]);
     }
+  });
+});
+
+describe("tickResultEvents: a failed job run notifies only when no retry follows", () => {
+  const now = new Date("2026-11-14T10:06:00Z");
+  const row = (taskId: string, status: "completed" | "failed" | "scheduled") =>
+    ({ taskId, status, enqueuedAt: now.toISOString(), completedAt: now.toISOString(), region: "DE", jobId: "job-1", ...(status === "failed" ? { error: "exit 1" } : {}) }) as TaskRecord<unknown>;
+  const kinds = (notify: JobRecord["notify"], finished: TaskRecord<unknown>, tracked: Partial<JobRecord>) => {
+    const job = { jobId: "job-1", title: "Nightly export", status: "active", timeZone: "UTC", notify, ...tracked } as JobRecord;
+    const rows = [finished, ...[tracked.pendingTaskId, tracked.extraTaskId].filter((id): id is string => !!id).map((id) => row(id, "scheduled"))];
+    const store = { get: (id: string) => rows.find((r) => r.taskId === id), getJob: () => job };
+    return tickResultEvents(store, [{ taskId: finished.taskId, status: finished.status as "completed" | "failed" }], now).map((e) => e.kind);
+  };
+
+  it.each(["every_run", "failures"] as const)("notify %s: a run whose retry is planned sends nothing; the retry's final outcome sends one notice", (notify) => {
+    expect(kinds(notify, row("job-1~1", "failed"), { pendingTaskId: "job-1~1r" })).toEqual([]);
+    expect(kinds(notify, row("job-1~1r", "failed"), { pendingTaskId: "job-1~1r2" })).toEqual([]);
+    expect(kinds(notify, row("job-1~1r2", "failed"), { pendingTaskId: "job-1~2" })).toEqual(["task_failed"]);
+    expect(kinds(notify, row("job-1~1r", "completed"), { pendingTaskId: "job-1~2" })).toEqual(notify === "every_run" ? ["task_done"] : []);
+  });
+
+  it("an extra run whose retry is planned sends nothing; with no retry it sends its failure", () => {
+    expect(kinds("every_run", row("job-1~4x", "failed"), { pendingTaskId: "job-1~2", extraTaskId: "job-1~4xr" })).toEqual([]);
+    expect(kinds("every_run", row("job-1~4xr", "failed"), { pendingTaskId: "job-1~2" })).toEqual(["task_failed"]);
+  });
+
+  it("with a real job sweep: the first failure plans a retry and sends nothing; the failed retry sends one failure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tidegap-emit-retry-"));
+    const sch = new Scheduler({ dbPath: join(dir, "q.db"), feed: mockGridFeed(), signing: false, defaultRegion: "DE" });
+    try {
+      const failing: ProviderAdapter = { provider: "anthropic", ready: true, dispatch: async () => Promise.reject(new Error("boom")) };
+      const job = await createJob(
+        sch,
+        { title: "Nightly export", cadence: { kind: "daily" }, timeZone: "UTC", template: { runner: "prompt", prompt: "export", provider: "anthropic", tools: "none" }, caps: { retries: 1 } },
+        { actor: "cli" },
+      );
+      const store = sch.ledger()!;
+      const runOnce = async () => {
+        const id = store.getJob(job.jobId)!.pendingTaskId!;
+        sch.runNow(id);
+        await sch.tick({ anthropic: failing });
+        await sweepJobs(sch);
+        return tickResultEvents(store, [{ taskId: id, status: "failed" }], new Date()).map((e) => e.kind);
+      };
+      expect(await runOnce()).toEqual([]);
+      expect(store.getJob(job.jobId)!.pendingTaskId).toMatch(/r$/);
+      expect(await runOnce()).toEqual(["task_failed"]);
+    } finally {
+      sch.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a failed run whose job has another slot pending, or no pending run, sends its failure", () => {
+    expect(kinds("every_run", row("job-1~1", "failed"), { pendingTaskId: "job-1~2" })).toEqual(["task_failed"]);
+    expect(kinds("every_run", row("job-1~1", "failed"), {})).toEqual(["task_failed"]);
+    expect(kinds("every_run", row("job-1~1", "failed"), { pendingTaskId: "job-1~12r" })).toEqual(["task_failed"]);
   });
 });
 

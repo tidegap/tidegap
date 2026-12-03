@@ -1,10 +1,10 @@
 /** URL policy of the HTTP channel kinds (integrations plan U2, KTD8). */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { checkAddress, checkUrl, uiPortsFor } from "../src/channels/url-policy.js";
 import { DEFAULT_UI_PORT, writeDiscovery } from "../src/ui/discovery.js";
@@ -83,6 +83,29 @@ describe("uiPortsFor", () => {
       expect(uiPortsFor(dir)).toEqual([UI, DEFAULT_UI_PORT]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("a ledger in another folder: the port of the page server in the default folder is refused too", () => {
+    const home = mkdtempSync(join(tmpdir(), "tidegap-policy-home-"));
+    const ledgerDir = mkdtempSync(join(tmpdir(), "tidegap-policy-ledger-"));
+    vi.stubEnv("HOME", home);
+    try {
+      const stateDir = join(home, ".tidegap");
+      mkdirSync(stateDir);
+      writeDiscovery(stateDir, { pid: 1, port: UI, url: `http://127.0.0.1:${UI}`, started_at: new Date().toISOString(), cli_version: "0" });
+      const uiPorts = uiPortsFor(ledgerDir);
+      expect(uiPorts).toEqual([UI, DEFAULT_UI_PORT]);
+      expect(checkUrl(`http://127.0.0.1:${UI}/hook`, { uiPorts })).toEqual({ ok: false, code: "ui_port" });
+      // Both folders name a server: every port is refused, each once.
+      writeDiscovery(ledgerDir, { pid: 2, port: UI + 1, url: `http://127.0.0.1:${UI + 1}`, started_at: new Date().toISOString(), cli_version: "0" });
+      expect(uiPortsFor(ledgerDir).sort()).toEqual([UI, UI + 1, DEFAULT_UI_PORT].sort());
+      expect(uiPortsFor(stateDir)).toEqual([UI, DEFAULT_UI_PORT]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(ledgerDir, { recursive: true, force: true });
     }
   });
 });
