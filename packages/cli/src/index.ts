@@ -402,7 +402,7 @@ export function buildProgram(): Command {
       "--retry-delay <duration>",
       `Wait before the first retry, 1s to 7d; each later retry waits twice as long (default: the setting, else ${limitDefaultsText("retry-delay")})`,
     )
-    .option("--wake", "Wake this Claude Code session when the task finishes, if it is idle (within 12 h after its last turn); needs a session")
+    .option("--wake", "Wake this Claude Code session when the task finishes, if it is idle, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt; needs a session")
     .option("--json", "Emit one JSON object: task_id, status, runner, scheduled_for, deadline, origin_session_id, result_path, wake, wake_armed")
     .action(async (text: string, opts: {
       db?: string;

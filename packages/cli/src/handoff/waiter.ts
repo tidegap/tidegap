@@ -21,7 +21,7 @@
  *   alone; a process table it cannot read 3 times in a row counts as gone),
  *   when that process now runs another session (`/clear`, `/resume`: its
  *   capture file names another id) and at {@link WAITER_LIMIT_MS}, under
- *   the hook's 12 h timeout.
+ *   the hook's timeout ({@link WAKE_HOOK_TIMEOUT_S}, 23 days).
  * - Started by the hook (`TIDEGAP_HOOK_PID` names the hook's shell), it also
  *   stops when that shell ends: the pid is gone, runs another process, or
  *   has a new parent (the shell's own parent ended). The same `ps` reads
@@ -40,6 +40,10 @@
  *   reads once more and puts it back for work added meanwhile. The tick
  *   sweep removes such a marker at its next pass. The markers belong to the
  *   default ledger: a waiter on another ledger (`--db`) removes none.
+ * - While it waits, it sets its marker's time to now about once per
+ *   {@link MARKER_REFRESH_MS}, so the tick sweep's 7-day rule never removes
+ *   the marker of a session it still serves. It never writes a missing
+ *   marker back: the one that removed it decided.
  */
 
 import { execFileSync } from "node:child_process";
@@ -56,8 +60,16 @@ import { removeNoticeMarker, renderNoticeBlock } from "./notices.js";
 
 /** How often the waiter checks the ledger, its pid file and its `claude` process. */
 export const WAITER_POLL_MS = 5_000;
-/** The waiter gives up after 11 h 50 min, under the Stop hook's 12 h timeout. */
-export const WAITER_LIMIT_MS = 11 * 3_600_000 + 50 * 60_000;
+/**
+ * The Stop hook's `timeout` in seconds: 23 days. `hooks/hooks.json` holds
+ * the same number (a test pins it). It stays under 2^31-1 ms (24.85 days):
+ * a longer timer delay fires at once.
+ */
+export const WAKE_HOOK_TIMEOUT_S = 1_987_200;
+/** The waiter gives up 10 minutes before the Stop hook's timeout. */
+export const WAITER_LIMIT_MS = WAKE_HOOK_TIMEOUT_S * 1_000 - 10 * 60_000;
+/** How often a waiter sets its wake marker's time to now. */
+export const MARKER_REFRESH_MS = 3_600_000;
 /** Exit codes: 2 wakes the session (asyncRewake); 0 leaves the notice to the prompt hook. */
 export const WAKE_EXIT = { idle: 0, wake: 2 } as const;
 /** Polls in a row with an unreadable process table that count as the `claude` process gone. */
@@ -278,6 +290,16 @@ function isFile(path: string | undefined): path is string {
   }
 }
 
+/** Set the marker's time to `at`; a missing marker or a link is left alone. */
+function touchMarker(path: string, at: Date): void {
+  if (!isFile(path)) return;
+  try {
+    utimesSync(path, at, at);
+  } catch {
+    // a read-only folder, or removed meanwhile: the marker keeps its age
+  }
+}
+
 /**
  * Run the waiter of the session named in `hookInput`. Never throws: every
  * failure is a `0` exit, so the prompt hook keeps the notice.
@@ -322,11 +344,8 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
 
   const start = now().getTime();
   // The session's turn just ended: the marker's age (for the tick sweep) counts from here.
-  try {
-    if (ownsMarkers) utimesSync(marker, now(), now());
-  } catch {
-    // a read-only folder: the marker keeps its age
-  }
+  if (ownsMarkers) touchMarker(marker, now());
+  let refreshedAt = start;
   const pidPath = join(waitersDir, `${sessionId}.pid`);
   if (!writePid(waitersDir, pidPath, proc.pid)) return idle("no-pid-file");
 
@@ -356,8 +375,13 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
       }
       const runs = sessionOf(claude.pid);
       if (runs !== undefined && runs !== sessionId && runs !== claude.session) return idle("session-changed");
-      const elapsed = now().getTime() - start;
+      const at = now().getTime();
+      const elapsed = at - start;
       if (elapsed >= limitMs) return idle("limit");
+      if (ownsMarkers && at - refreshedAt >= MARKER_REFRESH_MS) {
+        refreshedAt = at;
+        touchMarker(marker, new Date(at));
+      }
       let v: number | undefined;
       try {
         v = store.dataVersion();

@@ -293,7 +293,15 @@ test("hooks.json parses, registers both hooks, and every script path exists", ()
   }
 });
 
-test("hooks.json has exactly one asyncRewake entry, on Stop: session-wake.sh with a 12 h timeout, exit code passed through", () => {
+/** `WAKE_HOOK_TIMEOUT_S` as the waiter's source states it: hooks.json cannot import it. */
+function waiterHookTimeout() {
+  const src = readFileSync(join(ROOT, "packages/cli/src/handoff/waiter.ts"), "utf8");
+  const m = /export const WAKE_HOOK_TIMEOUT_S = ([\d_]+);/.exec(src);
+  assert.ok(m, "WAKE_HOOK_TIMEOUT_S not found in waiter.ts");
+  return Number(m[1].replaceAll("_", ""));
+}
+
+test("hooks.json has exactly one asyncRewake entry, on Stop: session-wake.sh with the waiter's timeout, exit code passed through", () => {
   const hooks = JSON.parse(readFileSync(join(PLUGIN, "hooks/hooks.json"), "utf8")).hooks;
   const all = Object.entries(hooks).flatMap(([event, entries]) => entries.flatMap((e) => e.hooks.map((h) => ({ event, h }))));
   const rewake = all.filter(({ h }) => h.asyncRewake === true || h.async === true);
@@ -303,8 +311,10 @@ test("hooks.json has exactly one asyncRewake entry, on Stop: session-wake.sh wit
   assert.equal(h.asyncRewake, true);
   assert.equal(h.type, "command");
   assert.equal(h.command, 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/session-wake.sh"');
-  assert.equal(h.timeout, 43200);
-  assert.ok(h.timeout >= 3600);
+  // One number in two files: the waiter's constant. Under 2^31-1 ms, or Claude Code's timer fires at once.
+  assert.equal(h.timeout, waiterHookTimeout());
+  assert.equal(h.timeout, 1_987_200);
+  assert.ok(h.timeout < 2_147_483);
   // Exit code 2 must reach Claude Code: no trailing `exit 0`.
   assert.doesNotMatch(h.command, /exit 0/);
 });
