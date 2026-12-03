@@ -1,6 +1,7 @@
 ---
 title: Hardening a hand-written markdown-to-HTML docs generator (escape, origins, backslashes, regen check)
 date: 2026-10-17
+last_updated: 2026-12-03
 category: best-practices
 module: scripts/build-docs.mjs, scripts/build-docs.test.mjs, scripts/check-agent-files.mjs, apps/web/src/components/docs/docs-nav.tsx
 problem_type: best_practice
@@ -21,7 +22,7 @@ PR #78 (`pnpm gen:docs`). The site renders `/docs` and `/llms-full.txt` from rep
 - **Links: allow-list the scheme and compare the origin.** `SAFE_HREF` allows `http(s)`, `mailto` and scheme-less paths. A control character or `javascript:`/`data:` fails the build, not the page. "External" is `new URL(url).origin !== SITE`. A `startsWith("https://www.tidegap.com")` check passes `https://www.tidegap.com.evil.example`.
 - **Emphasis never touches an href.** Finished links are parked behind placeholders before `*`/`_` rules run.
 - **Backslashes first.** In table cells escape `\` before `|` (`mdCell`), so `\\` and `\|` round-trip. The reverse order turns a trailing backslash into an escaped pipe and breaks the row. Unescape on the way in: `\\([|*_\`\\[\]])`.
-- **No regex with nested quantifiers on input** (CodeQL `js/polynomial-redos`, also the Telegram base URL). Trim with a loop.
+- **No quantified trim regex on input** (CodeQL `js/polynomial-redos`, also the Telegram base URL). A nested quantifier is not needed: a plain `/=+$/` on a string of many `=` is polynomial too (#304, base64 padding), because the engine retries the run from each start position. Trim with a loop or cut by a length you can compute (`user-regex-in-a-bounded-vm.md`, Related).
 - **Fail on duplicate heading ids** (`duplicate id "x": a and b`) instead of renaming silently: anchors are links other people saved.
 - **Byte-identical regeneration is a CI gate.** `pnpm gen:docs:check` regenerates and runs `git diff --exit-code` on `docs.generated.ts` and `public/llms-full.txt`. Generated tables (MCP tools, energy rows) come from built `dist` of core, so build core first in CI. After merging a branch that changes `install.md` or a source doc, regenerate in the merge commit (U14 did).
 - **Agent files are checked on a running site.** `scripts/check-agent-files.mjs --base <url> --only install,llms,head,crawl,docs` proves an agent can find and follow `/install.md`, `/llms.txt`, `Link` header, JSON-LD `installUrl`, sitemap and `/llms-full.txt`. It needs `next start`, not source greps. Host count has one source (`lib/hosts.ts` `HOST_COUNT`); the check compares claims row 18 to it.

@@ -1,6 +1,7 @@
 ---
 title: "A user's regular expression compiles and runs only inside one bounded vm call"
 date: 2026-11-13
+last_updated: 2026-12-03
 category: best-practices
 module: packages/core-ts/src/job-wake.ts (wakePatternError, matchWake, boundedTest)
 problem_type: best_practice
@@ -35,4 +36,5 @@ The first version ran the match inside `vm` with a timeout, but checked the patt
 ## Related
 
 - `telegram-channel-security.md` and `channels-url-policy-and-child-process-rules.md`: CodeQL `js/polynomial-redos` on our own patterns, fixed by not using a regex.
+- #304: CodeQL flagged `js/polynomial-redos` (high) on a regex that stripped the `=` padding from a base64 string built from library input; one quantifier over `=` anchored at the end was enough. `secretForms` (`packages/core-ts/src/redact.ts`) now cuts the padding by length: unpadded base64 is the first `ceil(4n/3)` characters of the padded form for `n` bytes. Any regex that quantifies over a character the input can repeat, on a string the code did not write itself, gets the same alert; compute the cut instead.
 - `wake-an-idle-session-from-a-stop-hook.md`: what a wake does after the match.
