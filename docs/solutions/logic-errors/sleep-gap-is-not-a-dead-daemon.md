@@ -45,6 +45,8 @@ The sleep counter is read only for a gap over 2 intervals (`sleepReadNeeded` in 
 
 A manual `tidegap tick --once` proves nothing about the unit. `tickStartedBy` (`commands/tick.ts`) stores `last_tick_by`: `unit` for `--daemon`, a launchd job (`XPC_SERVICE_NAME` is the job label) or systemd (`INVOCATION_ID`); else `manual`.
 
+The runs a tick starts never inherit those two markers: `claudeChildEnv` drops them, and a command run gets only the `childEnv` allowlist. A `tick --once` that a job runs is then `manual`. A shell under a systemd service (a CI runner, an SSH session in a unit) has `INVOCATION_ID` too, so a tick typed there counts as `unit`. Only the log stamps of `tick --once` also check the terminal (`stampsOnceLog`): a tick whose output is a terminal prints no stamps.
+
 ## Recovery message rules (`notReadyEvent`, `channels/emit.ts`)
 
 - Sent once ("the tick daemon is running again"), only after a ticker alert was actually sent. No alert sent, no recovery.
