@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A job removed right after it ended still sends its end notice.** When `tidegap jobs remove` (or **Remove** on the Jobs page) ran before the next tick, the "Job ended" notice was never sent. It is now sent once at the next tick.
 - **Channel URLs on the page server's port are refused when the ledger is in another folder.** With `--db` pointing outside `~/.tidegap`, a webhook or other HTTP channel could point at the running `tidegap ui` server, because only the ledger's folder was checked for its port. The port of a page server in `~/.tidegap` is now refused too.
 - **A "tasks cannot run" alert another process delivered is not sent again.** When the tick and the channel listener both wrote the same alert mark in turn, the first one's failed send could take back the mark of the second one's delivered alert, so the alert was sent twice. Each write of the mark now carries its own stamp.
+- **The installed tick's log lines now start with their UTC time.** 0.27.0 stamped the lines of `tick --daemon` and `channels serve`, but the LaunchAgent and the systemd timer run `tidegap tick --once`, so `~/.tidegap/logs/tick.log` still had no times. A one-shot tick now stamps its lines when launchd or systemd started it and its output is not a terminal. Existing installs get the stamps without `tidegap install`. A tick you run by hand and `--json` output are unchanged.
 
 ## [0.27.0] — 2026-12-03
 

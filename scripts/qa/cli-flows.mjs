@@ -105,7 +105,7 @@ await step("S1.19", "run-now records event expedited, actor cli, and the tick ru
   expect(ev.some((e) => e.kind === "completed"), "no completed event");
 });
 
-await step("S1.12", "tick --daemon --interval 2: three cycles with UTC-stamped lines, SIGTERM exits 0", async () => {
+await step("S1.12", "tick --daemon --interval 2: three cycles with UTC-stamped lines, SIGTERM exits 0; a unit-run tick --once is stamped, a manual one is not", async () => {
   const d = s.spawnChild(process.execPath, [CLI, "tick", "--daemon", "--interval", "2", "--no-notify"]);
   const STAMP = "\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z ";
   const ticks = () => (d.output.match(new RegExp(`^${STAMP}tick: `, "gm")) ?? []).length;
@@ -117,6 +117,11 @@ await step("S1.12", "tick --daemon --interval 2: three cycles with UTC-stamped l
   d.kill("SIGTERM");
   const { code, sig } = await exited;
   expect(code === 0, `exit ${code} signal ${sig}`);
+  // The LaunchAgent runs `tick --once` (launchd sets XPC_SERVICE_NAME to the label): stamped too.
+  const unit = cli(["tick", "--once", "--no-notify"], { env: { XPC_SERVICE_NAME: "com.tidegap.tick" } });
+  expect(new RegExp(`^${STAMP}tick: `, "m").test(unit.stdout), `unit tick --once not stamped: ${unit.stdout.trim()}`);
+  const manual = cli(["tick", "--once", "--no-notify"], { env: { XPC_SERVICE_NAME: "0", INVOCATION_ID: "" } });
+  expect(/^tick: /m.test(manual.stdout), `manual tick --once stamped: ${manual.stdout.trim()}`);
 });
 
 const seed = join(home, "seed.db");

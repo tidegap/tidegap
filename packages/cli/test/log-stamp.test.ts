@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { runListener } from "../src/channels/listener.js";
+import { stampsOnceLog } from "../src/commands/tick.js";
 import { installLogStamps, removeLogStamps, stampLines } from "../src/log-stamp.js";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
@@ -78,7 +79,7 @@ describe("installLogStamps / removeLogStamps", () => {
   });
 });
 
-describe("daemon mode only", () => {
+describe("daemon mode and unit-started ticks only", () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "tidegap-log-stamp-"));
@@ -110,6 +111,51 @@ describe("daemon mode only", () => {
     expect(once.stdout).toMatch(/^tick: /m);
     expect(once.stdout).not.toMatch(STAMPED);
   }, 30_000);
+
+  it("tick --once started by launchd or systemd stamps its lines; by hand it prints none", () => {
+    const db = join(dir, "q.db");
+    const once = (extra: Record<string, string>) =>
+      spawnSync(process.execPath, [ENTRY, "tick", "--once", "--no-notify", "--db", db], { env: { ...env(), ...extra }, encoding: "utf8" });
+    for (const unit of [{ XPC_SERVICE_NAME: "com.tidegap.tick" }, { INVOCATION_ID: "abc" }] as Record<string, string>[]) {
+      const r = once(unit);
+      expect(r.status).toBe(0);
+      const lines = (r.stdout + r.stderr).split("\n").filter(Boolean);
+      expect(lines.some((l) => /^\S+ tick: /.test(l))).toBe(true);
+      expect(lines.every((l) => STAMPED.test(l))).toBe(true);
+    }
+    const manual = once({ XPC_SERVICE_NAME: "application.com.apple.Terminal.123" });
+    expect(manual.stdout).toMatch(/^tick: /m);
+    expect(manual.stdout).not.toMatch(STAMPED);
+    // Only the tick stamps: a --json command under the same unit env prints bare JSON.
+    const list = spawnSync(process.execPath, [ENTRY, "queue", "list", "--json", "--db", db], {
+      env: { ...env(), XPC_SERVICE_NAME: "com.tidegap.tick" },
+      encoding: "utf8",
+    });
+    expect(JSON.parse(list.stdout).tasks).toEqual([]);
+  }, 30_000);
+
+  it("a unit-run tick --once that throws: the error lines are stamped and the exit code stays 1", () => {
+    // A directory as the ledger path: the tick throws on open, and the CLI prints the error.
+    const r = spawnSync(process.execPath, [ENTRY, "tick", "--once", "--no-notify", "--db", dir], {
+      env: { ...env(), XPC_SERVICE_NAME: "com.tidegap.tick", ANTHROPIC_API_KEY: "sk-ant-test-not-a-key" },
+      encoding: "utf8",
+    });
+    // The error text differs by platform (macOS and Linux): check stamps and the exit code only.
+    expect(r.status).toBe(1);
+    expect(r.stderr.trim()).not.toBe("");
+    expect(r.stderr).toMatch(/Error/);
+    const lines = (r.stdout + r.stderr).split("\n").filter(Boolean);
+    expect(lines.every((l) => STAMPED.test(l))).toBe(true);
+  }, 30_000);
+
+  it("stampsOnceLog: the unit and no terminal; a terminal is never stamped", () => {
+    expect(stampsOnceLog({ XPC_SERVICE_NAME: "com.tidegap.tick" }, undefined)).toBe(true);
+    expect(stampsOnceLog({ INVOCATION_ID: "abc" }, false)).toBe(true);
+    expect(stampsOnceLog({ INVOCATION_ID: "abc" }, true)).toBe(false);
+    expect(stampsOnceLog({ XPC_SERVICE_NAME: "com.tidegap.tick" }, true)).toBe(false);
+    expect(stampsOnceLog({ XPC_SERVICE_NAME: "0" }, false)).toBe(false);
+    expect(stampsOnceLog({}, undefined)).toBe(false);
+  });
 
   it("channels serve without --once stamps its lines and restores the stream when it returns", async () => {
     const keys = ["TIDEGAP_TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"] as const;

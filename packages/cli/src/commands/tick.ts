@@ -150,6 +150,16 @@ export function tickStartedBy(env: NodeJS.ProcessEnv, daemon = false): TickSourc
 }
 
 /**
+ * Whether a one-shot tick stamps its lines: the unit started it (see
+ * {@link tickStartedBy}; the LaunchAgent and the systemd timer run
+ * `tick --once`, so their log is the tick log) and stdout is not a
+ * terminal. A tick run by hand prints no time.
+ */
+export function stampsOnceLog(env: NodeJS.ProcessEnv, isTTY: boolean | undefined): boolean {
+  return !isTTY && tickStartedBy(env) === "unit";
+}
+
+/**
  * The claude-code adapter's limit resolver (KTD13): a forced usage read
  * (skips the TTL, honors a 429 back-off, reuses an entry under 60 s).
  */
@@ -921,6 +931,8 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
     }
     return 0;
   }
+  // Kept until the process exits, so an error the CLI prints after a throw is stamped too.
+  if (stampsOnceLog(process.env, process.stdout.isTTY)) installLogStamps();
   const result = await runTickOnce(opts);
   // eslint-disable-next-line no-console
   console.log(result.message);
