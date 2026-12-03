@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **`cross-spawn` 7.1.2 in the workspace.** The workspace lockfile held `cross-spawn` 7.0.6 (through the MCP SDK and the build tools), which can run an injected command on Windows when it starts a batch file. A pnpm override now raises every copy to 7.1 or later. A fresh npm install of `@tidegap/mcp` already resolves the SDK's `^7.0.5` range to the fixed version.
+
 ### Added
 
 - **`/tidegap:reply` in the Claude Code plugin.** A follow-up to a completed task's result was possible through the MCP tool `reply_task` only. `/tidegap:reply <id> <text> [--by <when>]` now queues it as a new task with the earlier turns as history, as the tool does. The skill names every slash command of the plugin, and the docs check fails when one is left out.
