@@ -805,6 +805,9 @@ await step("S29.9", "a 22 s command task reports progress events 15 s apart and 
   expect(/step 22/.test(waiter.output), "wait did not print the whole result");
 });
 
+/** How long a step waits for the Stop hook after its tick: the 61 s wake floor plus polls and a slow start. */
+const WAKE_WAIT_MS = 90_000;
+
 /**
  * The plugin's real Stop hook (`session-wake.sh`) for session `sid`, under a stand-in `claude` process: a node
  * binary reached through a link named claude, so the waiter finds it as its nearest claude ancestor. No real
@@ -849,17 +852,21 @@ await step("S29.10", "queue notices --wait --rewake exits 2 with the notice on s
   expect(/^wake: on /m.test(add.stdout), `queue add output: ${add.stdout.slice(0, 300)}`);
   expect(existsSync(marker) && (statSync(marker).mode & 0o777) === 0o600, "no 0600 wake marker after queue add --wake");
   expect(showJson(id).wake === true, "queue show --json does not name the wake");
+  const hookStart = Date.now();
   const { stop, ended } = startStopHook(SID10);
   const started = await waitFor(() => existsSync(pidFile), 15_000);
   expect(started, `the waiter wrote no pid file: ${stop.output.slice(0, 300)}`);
   expect(cli(["queue", "run-now", id]).code === 0, "run-now failed");
   const t = cli(["tick", "--once", "--no-notify"]);
   expect(t.code === 0, `tick: ${t.stdout.trim().split("\n")[0]}`);
-  const done = await Promise.race([ended, new Promise((ok) => setTimeout(() => ok(false), 30_000))]);
-  expect(done, "the Stop hook did not return within 30 s of the tick");
+  // The waiter wakes no sooner than 61 s after its start (the wake floor), then within one poll.
+  const done = await Promise.race([ended, new Promise((ok) => setTimeout(() => ok(false), WAKE_WAIT_MS))]);
+  expect(done, `the Stop hook did not return within ${WAKE_WAIT_MS / 1000} s of the tick`);
+  const ranMs = Date.now() - hookStart;
   const r = JSON.parse(stop.output);
-  s.log(`$ session-wake.sh under a stand-in claude → exit ${r.code}\n  | ${r.err.trim().replace(/\n/g, "\n  | ")}`);
+  s.log(`$ session-wake.sh under a stand-in claude → exit ${r.code} after ${Math.round(ranMs / 1000)} s\n  | ${r.err.trim().replace(/\n/g, "\n  | ")}`);
   expect(r.code === 2, `hook exit ${r.code}: ${r.err.slice(0, 300)}`);
+  expect(ranMs >= 61_000, `the hook woke after ${ranMs} ms, before the 61 s floor`);
   expect(r.out === "", `hook stdout: ${r.out.slice(0, 200)}`);
   expect(r.err.startsWith("Tidegap: 1 task queued from this session finished:"), `notice: ${r.err.slice(0, 200)}`);
   expect(r.err.includes(`- ${id} completed "qa s29 wake"`), `notice line: ${r.err.slice(0, 300)}`);
@@ -969,8 +976,8 @@ await step("S39.1", "a --wake match=^ALERT --count 1 command job: the Stop hook 
   expect(t.code === 0, `tick: ${t.stdout.trim().split("\n")[0]}`);
   // The sweep after the run decides; a second tick covers a tick that ran the job before its sweep.
   if (!(await Promise.race([ended, new Promise((ok) => setTimeout(() => ok(false), 8_000))]))) cli(["tick", "--once", "--no-notify"]);
-  const done = await Promise.race([ended, new Promise((ok) => setTimeout(() => ok(false), 30_000))]);
-  expect(done, "the Stop hook did not return within 30 s of the tick");
+  const done = await Promise.race([ended, new Promise((ok) => setTimeout(() => ok(false), WAKE_WAIT_MS))]);
+  expect(done, `the Stop hook did not return within ${WAKE_WAIT_MS / 1000} s of the tick`);
   const r = JSON.parse(stop.output);
   s.log(`$ session-wake.sh for a bound job → exit ${r.code}\n  | ${r.err.trim().replace(/\n/g, "\n  | ")}`);
   expect(r.code === 2, `hook exit ${r.code}: ${r.err.slice(0, 300)}`);

@@ -18,6 +18,8 @@ import { SESSION_NOTICES_SINCE_META_KEY, TaskStore, writeWakeMarker } from "@tid
 import type { TaskRecord, TaskStatus } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { WAKE_FLOOR_MS } from "../src/handoff/waiter.js";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const CLI = join(here, "..", "dist", "index.js");
 const HOOK = join(here, "..", "..", "claude-code-plugin", "hooks", "session-wake.sh");
@@ -231,21 +233,27 @@ describe("the wake waiter with real processes and real signals", () => {
     expect(existsSync(waiterPidFile())).toBe(false);
   }, 40_000);
 
-  it("a wake task completed by another connection: the hook shell exits 2 with the notice on stderr, claimed via rewake", async () => {
+  it("a wake task completed by another connection: the hook shell exits 2 with the notice on stderr, claimed via rewake, 60 s or more after it started", async () => {
     const s = seedWake();
     const { waiter } = await startSession();
+    // The hook shell started before its pid file was seen, so this bounds its run from below.
+    const hookSeenAt = Date.now();
     const other = new TaskStore({ dbPath: dbPath() });
     try {
       other.upsert(task("t-wake", "completed"), { kind: "completed", actor: "tick" });
     } finally {
       other.close();
     }
-    const exit = await hookExitWithin();
+    // The waiter holds a ready notice until 61 s after its own start.
+    const exit = await hookExitWithin(WAKE_FLOOR_MS + GONE_MS);
+    const ranMs = Date.now() - hookSeenAt;
     expect(exit).toMatchObject({ code: 2, signal: null });
+    // Claude Code never holds the wake of a hook that ran 60 s or more.
+    expect(ranMs).toBeGreaterThanOrEqual(60_000);
     expect(exit!.stderr.startsWith("Tidegap: ")).toBe(true);
     expect(exit!.stderr).toContain("t-wake");
     expect(exit!.stderr).not.toContain("secret output");
     expect(await goneWithin(waiter)).toBe(true);
     expect(notified(s, "t-wake").map((e) => e.details)).toEqual([expect.objectContaining({ via: "rewake" })]);
-  }, 60_000);
+  }, 120_000);
 });

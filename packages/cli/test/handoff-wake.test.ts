@@ -22,7 +22,7 @@ import { runQueueCancel, runQueueShow } from "../src/commands/queue.js";
 import { defaultDbPath } from "../src/commands/tick.js";
 import { wakeSweep } from "../src/handoff/notices.js";
 import { UsageError, type SessionSources } from "../src/handoff/session.js";
-import { MARKER_REFRESH_MS, runWakeWaiter, WAITER_LIMIT_MS, WAITER_POLL_MS, WAKE_HOOK_TIMEOUT_S, type ProcIdentity, type WaiterProcess, type WakeWaiterOptions } from "../src/handoff/waiter.js";
+import { MARKER_REFRESH_MS, runWakeWaiter, WAITER_LIMIT_MS, WAITER_POLL_MS, WAKE_FLOOR_MS, WAKE_HOOK_TIMEOUT_S, type ProcIdentity, type WaiterProcess, type WakeWaiterOptions } from "../src/handoff/waiter.js";
 
 const S = "5e55a0b1-2222-4333-8444-955566667777";
 const CLAUDE = 4242;
@@ -179,13 +179,18 @@ function clock(onSleep: (n: number) => void | Promise<void> = () => {}, start = 
   };
 }
 
+/**
+ * Run a waiter on the test's ledger and sessions folder. The wake floor is
+ * off unless the test passes `minWakeMs`: the cases under "the wake floor"
+ * test it, the others test what comes after it.
+ */
 async function waiter(opts: Partial<WakeWaiterOptions> & { proc?: WaiterProcess } = {}) {
   const errs: string[] = [];
   const stderr = (t: string) => {
     errs.push(t);
     return true;
   };
-  const res = await runWakeWaiter({ db, dir: sessions, hookInput, stderr, proc: procs().proc, ...clock(), ...opts });
+  const res = await runWakeWaiter({ db, dir: sessions, hookInput, stderr, proc: procs().proc, ...clock(), minWakeMs: 0, ...opts });
   return { ...res, errs };
 }
 
@@ -1006,6 +1011,89 @@ describe("the wake waiter", () => {
     rmSync(marker());
     expect(wakeSweep(undefined, wakeDir(), now)).toEqual([]);
     expect(existsSync(marker())).toBe(false);
+  });
+});
+
+describe("the wake floor: no wake before 61 s, so Claude Code's cap on quick wakes never holds it", () => {
+  /** A waiter with the real floor whose writes record the clock's time. */
+  async function floored(time: ReturnType<typeof clock>, opts: Partial<WakeWaiterOptions> = {}) {
+    const writes: number[] = [];
+    const r = await waiter({
+      ...time,
+      minWakeMs: WAKE_FLOOR_MS,
+      stderr: () => {
+        writes.push(time.at());
+        return true;
+      },
+      ...opts,
+    });
+    return { ...r, writes };
+  }
+
+  it("the floor is 61 s: Claude Code exempts a hook run of 60 s or more from the cap", () => {
+    expect(WAKE_FLOOR_MS).toBe(61_000);
+  });
+
+  it("a notice ready at the start is written at 61 s, not before, and wakes", async () => {
+    const s = seed(task("t-w", "completed", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const time = clock();
+    const r = await floored(time);
+    expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w"] });
+    expect(r.writes).toEqual([T0 + 61_000]);
+    // Twelve 5 s polls, then the second left to the floor.
+    expect(time.sleeps()).toBe(13);
+    expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified").map((e) => e.details.via)).toEqual(["rewake"]);
+  });
+
+  it("a notice that comes at 5 minutes wakes at that poll, with no extra wait", async () => {
+    seed(task("t-w", "scheduled", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const time = clock((n) => {
+      if (n === 60) finish("t-w", { wake: true });
+    });
+    const r = await floored(time);
+    expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w"] });
+    expect(r.writes).toEqual([T0 + 300_000]);
+  });
+
+  it("the prompt hook claims the notice at 30 s: the waiter writes nothing and exits 0", async () => {
+    const s = seed(task("t-w", "completed", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const time = clock(async (n) => {
+      // The user typed a prompt: the prompt hook prints and claims the notice.
+      if (n === 6) await runQueueNotices({ db, hook: true, hookInput, dir: join(sessions, "notices"), print: () => {} });
+    });
+    const r = await floored(time);
+    // The claimed notice is no longer pending, so the waiter finds nothing left and ends as at its first look.
+    expect(r).toMatchObject({ exitCode: 0, outcome: "nothing-pending", claimed: [] });
+    expect(r.writes).toEqual([]);
+    expect(time.at()).toBe(T0 + 30_000);
+    expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified").map((e) => e.details.via)).toEqual(["prompt"]);
+  });
+
+  it("the claude process ends at 20 s with a notice ready: exit 0 at that poll, nothing claimed, the marker kept", async () => {
+    const s = seed(task("t-w", "completed", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    const p = procs();
+    const time = clock((n) => {
+      if (n === 4) p.exit();
+    });
+    const r = await floored(time, { proc: p.proc });
+    expect(r).toMatchObject({ exitCode: 0, outcome: "claude-gone", claimed: [] });
+    expect(r.writes).toEqual([]);
+    expect(time.at()).toBe(T0 + 20_000);
+    expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified")).toEqual([]);
+    expect(existsSync(marker())).toBe(true);
+  });
+
+  it("nothing pending at the start: exit 0 at once, not at the floor", async () => {
+    seed();
+    writeWakeMarker(S, wakeDir());
+    const time = clock();
+    const r = await floored(time);
+    expect(r).toMatchObject({ exitCode: 0, outcome: "nothing-pending" });
+    expect(time.sleeps()).toBe(0);
   });
 });
 

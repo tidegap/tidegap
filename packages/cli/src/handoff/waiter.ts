@@ -30,6 +30,11 @@
  * - Only a completed or failed wake task wakes; a cancel never does. A run
  *   of a bound job wakes only when the job sweep's `session_notice` event
  *   says `wake` (a failure under `failures`, a match under `match`).
+ * - It never wakes before {@link WAKE_FLOOR_MS} after its start: a notice
+ *   ready sooner waits for that time, while every exit-0 way out stays
+ *   immediate. Claude Code holds a quick exit 2 for the next turn once
+ *   background hooks woke the session 8 times in a row, but never a hook
+ *   run of 60 s or more, and the hook's shell started before the waiter.
  * - The notice is written first, and claimed only once the write reached the
  *   hook's pipe, so a hook that is gone never gets a claimed notice it
  *   cannot pass on. The claim is insert-if-absent: a wake task the prompt
@@ -66,6 +71,17 @@ export const WAITER_POLL_MS = 5_000;
  * a longer timer delay fires at once.
  */
 export const WAKE_HOOK_TIMEOUT_S = 1_987_200;
+/**
+ * The earliest wake, counted from the waiter's start: 61 s. Claude Code
+ * (hooks reference, "Stop"; changelog 2.1.333) ends the turn instead of
+ * waking after Stop-hook wakes continued it 8 times in a row
+ * (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`), and holds the hook's output for the
+ * next turn. An `asyncRewake` hook that ran 60 s or more is exempt from
+ * that cap, whatever other hooks counted. The cap counts the hook's run
+ * from its shell's start, which comes before the waiter's, so 61 s of the
+ * waiter's own clock is past 60 s of the hook's.
+ */
+export const WAKE_FLOOR_MS = 61_000;
 /** The waiter gives up 10 minutes before the Stop hook's timeout. */
 export const WAITER_LIMIT_MS = WAKE_HOOK_TIMEOUT_S * 1_000 - 10 * 60_000;
 /** How often a waiter sets its wake marker's time to now. */
@@ -235,6 +251,8 @@ export interface WakeWaiterOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   pollMs?: number;
   limitMs?: number;
+  /** The earliest wake after the start; default {@link WAKE_FLOOR_MS}. */
+  minWakeMs?: number;
   openStore?: (dbPath: string) => TaskStore;
 }
 
@@ -311,6 +329,7 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   const sleep = opts.sleep ?? abortableSleep;
   const pollMs = opts.pollMs ?? WAITER_POLL_MS;
   const limitMs = opts.limitMs ?? WAITER_LIMIT_MS;
+  const minWakeMs = opts.minWakeMs ?? WAKE_FLOOR_MS;
   const stderr = opts.stderr ?? writeStderr;
   const root = opts.dir ?? sessionsDir();
   const wakeDir = join(root, "wake");
@@ -388,15 +407,19 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
       } catch {
         v = undefined;
       }
+      let nextMs = pollMs;
       if (v === undefined || v !== version) {
-        const done = await check(store);
-        // A failed read looks again at the next poll, also without a new commit.
-        if (done !== "read-failed") {
+        const done = await check(store, elapsed);
+        if (done === "too-early") {
+          // A notice before the floor: look again at the floor, or at the next poll if that comes first.
+          nextMs = Math.min(pollMs, minWakeMs - elapsed);
+        } else if (done !== "read-failed") {
+          // A failed read looks again at the next poll, also without a new commit.
           version = v;
           if (done) return done;
         }
       }
-      await sleep(Math.max(0, Math.min(pollMs, limitMs - elapsed)), opts.signal);
+      await sleep(Math.max(0, Math.min(nextMs, limitMs - elapsed)), opts.signal);
     }
   } catch {
     // An unreadable ledger or process table: the prompt hook keeps the notice.
@@ -417,10 +440,12 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   }
 
   /**
-   * One look at the ledger: the wake, a stop, undefined to keep waiting, or
-   * "read-failed" (a busy ledger) to look again at the next poll.
+   * One look at the ledger: the wake, a stop, undefined to keep waiting,
+   * "read-failed" (a busy ledger) to look again at the next poll, or
+   * "too-early" for a notice that waits for the floor (nothing written or
+   * claimed yet).
    */
-  async function check(s: TaskStore): Promise<WakeWaiterResult | undefined | "read-failed"> {
+  async function check(s: TaskStore, elapsed: number): Promise<WakeWaiterResult | undefined | "read-failed" | "too-early"> {
     let notices: SessionNotice[];
     try {
       notices = s.listSessionNotices({ sessionId: sessionId!, now: now() });
@@ -444,6 +469,7 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
       if (left === "removed") return idle("nothing-pending");
       return left === "unread" ? "read-failed" : undefined;
     }
+    if (elapsed < minWakeMs) return "too-early";
     // The wake tasks come first, so the notice names them even when it is cut.
     const ordered = [...woke, ...notices.filter((n) => !noticeWakes(n))];
     const { text, listed } = renderNoticeBlock(ordered);
