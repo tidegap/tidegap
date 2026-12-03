@@ -4,7 +4,7 @@
 // A browser suite: never run it in parallel with another stream.
 // Prints `PASS` or the failed case ids + log path; screenshots go next to the log.
 //
-//   node scripts/qa/ui-flows.mjs [--stream ui] [--port-base 47901] [--log-dir <dir>] [--keep] [--headed] [--no-webkit]
+//   node scripts/qa/ui-flows.mjs [--stream ui] [--port-base 47901] [--log-dir <dir>] [--keep] [--headed] [--no-webkit] [--only <ids>]
 //
 // Every case runs in Chromium. The usage popover (S2.32) and the header room (S2.34) run again in
 // WebKit, the Mac app's engine, as S2.32w and S2.34w; `--no-webkit`, or no WebKit build installed,
@@ -1399,6 +1399,8 @@ try {
 
   // Jobs (jobs U9): the view, the form, the row actions and the read-only extension caller.
   const jobRow = (p, title) => p.locator("#view li.job", { hasText: title });
+  /** The open form takes keys: it focuses the title one frame after it shows, and a fill before that frame types into the title. */
+  const jobFormFocused = (p) => p.waitForFunction(() => document.activeElement?.id === "jf-title", null, { timeout: 5_000 });
   const jobsList = async () => (await api("GET", "/api/jobs")).body.jobs ?? [];
   const jobTitle = "qa job mail triage";
   const openJobs = async (p = jp) => {
@@ -1459,6 +1461,7 @@ try {
     await openJobs();
     await jobRow(jp, jobTitle).locator("a", { hasText: "Edit" }).click();
     await jp.waitForSelector("#drawer .job-form #jf-end:not([disabled])", { timeout: 10_000 });
+    await jobFormFocused(jp);
     expect(await jp.isDisabled("#jf-save"), "Save is on for an unchanged form");
     await jp.fill("#jf-end", "06:00");
     await jp.keyboard.press("Escape");
@@ -1480,6 +1483,7 @@ try {
     const edit = async () => {
       await jobRow(jp, jobTitle).locator("a", { hasText: "Edit" }).click();
       await jp.waitForSelector("#drawer .job-form #jf-until:not([disabled])", { timeout: 10_000 });
+      await jobFormFocused(jp);
     };
     const save = async () => {
       await waitFor(async () => !(await jp.isDisabled("#jf-save")), 10_000, 200);
@@ -1490,7 +1494,7 @@ try {
     await jp.fill("#jf-until", until);
     await jp.fill("#jf-count", "5");
     await save();
-    expect(await waitFor(async () => /ends 31 Dec/.test(await jobRow(jp, jobTitle).textContent()), 10_000, 200), "the row has no end date");
+    expect(await waitFor(async () => /ends after 31 Dec/.test(await jobRow(jp, jobTitle).textContent()), 10_000, 200), `the row has no end date: ${await jobRow(jp, jobTitle).textContent()}`);
     expect(/5 runs left/.test(await jobRow(jp, jobTitle).textContent()), "the row has no run count");
     let [job] = await jobsList();
     expect(job.ends?.until === until && job.ends?.runs_left === 5, `ends after Save: ${JSON.stringify(job.ends)}`);
@@ -1499,7 +1503,7 @@ try {
     await jp.fill("#jf-until", "");
     await jp.fill("#jf-count", "none");
     await save();
-    expect(await waitFor(async () => !/ends |runs? left/.test(await jobRow(jp, jobTitle).textContent()), 10_000, 200), "the row still shows an end");
+    expect(await waitFor(async () => !/ends |runs? left/.test(await jobRow(jp, jobTitle).textContent()), 10_000, 200), `the row still shows an end: ${await jobRow(jp, jobTitle).textContent()} | api ends ${JSON.stringify((await jobsList())[0]?.ends)}`);
     [job] = await jobsList();
     expect(job.ends === null, `ends after the clear: ${JSON.stringify(job.ends)}`);
   });

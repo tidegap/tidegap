@@ -223,7 +223,18 @@ export function parseArgs(argv = process.argv.slice(2), defaults = {}) {
     logDir: resolve(opt("--log-dir", process.env.QA_LOG_DIR ?? join(tmpdir(), "tidegap-qa", "logs"))),
     keep: argv.includes("--keep"),
     headed: argv.includes("--headed"),
+    only: opt("--only", "").split(",").map((id) => id.trim()).filter(Boolean),
   };
+}
+
+/**
+ * Whether `--only` keeps a case: no list keeps every case; an entry keeps the
+ * case with that id, and an entry ending in "." keeps a group ("S15." keeps
+ * S15.1 and S15.13). Later cases may need the state earlier ones leave, so
+ * list those too ("S15.1,S15.2,S15.13").
+ */
+export function stepSelected(only, id) {
+  return only.length === 0 || only.some((o) => (o.endsWith(".") ? id.startsWith(o) : id === o));
 }
 
 /**
@@ -353,6 +364,10 @@ export function startStream(area, defaults = {}, argv = process.argv.slice(2)) {
   const step = async (id, title, ...rest) => {
     const fn = rest.pop();
     const { allowLaunchctl = false } = rest[0] ?? {};
+    if (!stepSelected(args.only, id)) {
+      log(`SKIP ${id} not in --only`);
+      return true;
+    }
     const seen = mutatingCalls().length;
     try {
       await fn();

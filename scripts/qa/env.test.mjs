@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { assertNotRealHome, compareProof, createQaEnv, settingsFingerprint, launchdFingerprint, ledgerFingerprint, REAL_HOME, snapshotRealState } from "./env.mjs";
+import { assertNotRealHome, compareProof, createQaEnv, settingsFingerprint, launchdFingerprint, ledgerFingerprint, parseArgs, REAL_HOME, snapshotRealState, stepSelected } from "./env.mjs";
 
 test("refuses the real home, its parents and the root", () => {
   assert.throws(() => assertNotRealHome(REAL_HOME), /refusing/);
@@ -225,4 +225,15 @@ test("gate forwards --stream, --port-base and --log-dir to the area script", () 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("--only keeps the listed cases and the groups that end in a dot", () => {
+  assert.deepEqual(parseArgs([]).only, []);
+  const { only } = parseArgs(["--only", "S15.2, S16."]);
+  assert.deepEqual(only, ["S15.2", "S16."]);
+  assert.equal(stepSelected([], "S2.1"), true);
+  assert.equal(stepSelected(only, "S15.2"), true);
+  assert.equal(stepSelected(only, "S15.13"), false);
+  assert.equal(stepSelected(only, "S16.2"), true);
+  assert.equal(stepSelected(only, "S1.1"), false);
 });
