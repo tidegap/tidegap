@@ -1,7 +1,7 @@
 ---
 title: A gap the machine slept through is not a dead tick daemon; count missed ticks on awake time
 date: 2026-10-22
-last_updated: 2026-11-01
+last_updated: 2026-12-03
 category: logic-errors
 module: packages/core-ts (readiness.ts), packages/cli (platform/sleep.ts, platform/probe.ts, channels/serve.ts, commands/tick.ts, ui/dispatcher.ts, ui/api.ts)
 problem_type: logic_error
@@ -13,7 +13,7 @@ applies_when:
   - "An alert is sent from a gap measurement"
   - "A sweep fails a long-running row (a job occurrence) from its age"
   - "Code calls a ticker running, or allows a second ticker, from the age of last_tick_at"
-tags: [sleep, launchd, kern-waketime, hrtime, readiness, false-alert, recovery-message, jobs, interrupted, dispatcher, start-dispatcher, second-ticker]
+tags: [sleep, launchd, kern-waketime, hrtime, readiness, false-alert, recovery-message, jobs, interrupted, dispatcher, start-dispatcher, second-ticker, log-stamps, xpc-service-name, invocation-id]
 ---
 
 # A sleep gap is not a dead daemon
@@ -69,6 +69,12 @@ After #144 and #145, readiness and the page's age text (`agoAwake`, `packages/cl
 Rule: when a check moves to the awake rule, grep every reader that decides "running" from the age of `last_tick_at` (`LAST_TICK_META_KEY`, `last_tick_at`). Each one takes readiness's ticker, or reads a state that does.
 
 Tests: `packages/cli/test/ui-actions.test.ts`, "after a sleep: readiness counts awake time for the tick the ledger shows": the same tick gives running and 409 with nothing spawned; a reading of another tick gives stale and 201; a tick late on awake time gives stale; 10 of 20 minutes asleep gives stale and 201; readiness that fails on the start route leaves the wall rule.
+
+## Log stamps of a one-shot tick: ask who started it, not where stdout goes (#308)
+
+The LaunchAgent and the systemd timer run `tidegap tick --once` every 300 s and append its output to `~/.tidegap/logs/tick.log`. Until #308 only `tick --daemon` and `channels serve` stamped their lines, so the real tick log had no times. The obvious rule, "stamp when stdout is not a terminal", was rejected: it stamps every piped or spawned `tick --once` (QA flows, tests, scripts, a job). `stampsOnceLog` (`commands/tick.ts`) stamps only when `tickStartedBy` says `unit` and stdout is not a terminal. The signal is the service manager's own variable: on macOS 26 launchd sets `XPC_SERVICE_NAME` to the job label for a `StartInterval` job too (a Terminal shell has `0` or an `application.…` value), and systemd sets `INVOCATION_ID` for every service run. Existing installs get stamps with no change to the plist or the unit. The terminal check keeps a shell that inherited `INVOCATION_ID` unstamped. The same variables are inherited by every process a unit starts, so the runs a tick spawns must not pass them on (#309). Re-check the launchd fact on a new macOS with a throwaway `StartInterval` job that writes `env` to a file.
+
+Tests: `packages/cli/test/log-stamp.test.ts` (spawned with each variable: only stamped lines; with a Terminal label: none; `queue list --json` under the unit env stays plain JSON) and its `stampsOnceLog` table, the `tickStartedBy` cases in `tick-channels.test.ts`, QA `cli` S1.12.
 
 ## Tests worth copying
 

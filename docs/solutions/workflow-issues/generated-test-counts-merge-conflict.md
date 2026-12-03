@@ -1,7 +1,7 @@
 ---
 title: "Merge conflict in generated test counts (README and tests.generated.ts): take main's, regenerate, commit"
 date: 2026-10-20
-last_updated: 2026-11-12
+last_updated: 2026-12-03
 category: workflow-issues
 module: README.md, apps/web/src/lib/tests.generated.ts, scripts (gen:tests)
 problem_type: workflow_issue
@@ -9,7 +9,9 @@ component: development_workflow
 severity: low
 applies_when:
   - "A merge of main into a feature branch conflicts in README.md and apps/web/src/lib/tests.generated.ts"
-tags: [merge, conflict, generated, gen-tests, parallel-prs]
+  - "Several PRs of one batch merge into main one after another and each conflicts in CHANGELOG.md"
+  - "A script waits for the CI of a branch that was just pushed"
+tags: [merge, conflict, generated, gen-tests, gen-docs, changelog, parallel-prs, gh-pr-checks, zsh]
 ---
 
 # Generated test counts conflict on merge
@@ -29,3 +31,15 @@ Never commit a file with conflict markers in it: an agent rebase once did, and a
 Also regenerate (same idea) `docs.generated.ts` and `llms-full.txt` with `pnpm gen:docs` when they conflict.
 
 A later merge of main into an open branch can conflict again; repeat the recipe. Do not resolve it before the last merge into main unless the branch needs the files.
+
+## Merging a parallel batch (batch 44)
+
+Batch 44 ran three streams at once, seven PRs. Every PR after the first conflicted at merge time, always in the same files: `CHANGELOG.md`, the test counts and the generated docs. The loop that worked, one PR at a time:
+
+1. `git merge origin/main` on the PR branch.
+2. `CHANGELOG.md`: keep both sides. Each PR adds its own lines under `[Unreleased]`, so the resolution is the union: main's lines, then the branch's, under the same `### Added` / `### Fixed` headings, with no line dropped or repeated. Never take one side whole.
+3. Generated files: take main's side and regenerate, as in the recipe above (`pnpm gen:tests`, and `pnpm gen:docs` when a docs source changed on either side). Commit, then run the gate.
+4. Push, then wait for the CI of the new head before the merge. `gh pr checks --watch` right after a push exits at once with the old head's result, or with "no checks", because GitHub has not created the new runs yet. First poll `gh run list --branch <branch> --json headSha,status` until a run with the pushed `headSha` exists, then watch that run (`gh run watch <id> --exit-status`).
+5. Merge, then repeat from step 1 for the next PR: the merge just made is the next PR's conflict.
+
+A shell loop over a list of files in zsh: `for f in $files` does not split a newline- or space-separated `$files` into words (zsh does not word-split unquoted parameters), so the loop runs once with the whole list. Use `printf '%s\n' "$files" | while IFS= read -r f; do …; done`, which works the same in bash and zsh.
