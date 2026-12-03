@@ -178,34 +178,67 @@ def _intensity_to_grams(
 #: ``[A-Z]{2,3}_[A-Z0-9]{6,}`` catch-all mangled legitimate prose
 #: (DB_PASSWORD, US-MIDA-PJM-style codes, ISO_8601) while missing every
 #: real vendor key shape below.
+#:
+#: ``re`` classes are Unicode, the JS ones are not, so each pattern spells
+#: out the class the TS pattern means: ``_W0`` / ``_W1`` for a leading /
+#: trailing JS ``\b`` (ASCII word characters), ``_JS_SPACE`` for the JS
+#: ``\s``, ``[0-9]`` for ``\d``, and ``[Bb][Ee]...`` for the Bearer ``/i``
+#: (``re.IGNORECASE`` folds the Kelvin sign into ``k``). The shared vectors
+#: are ``packages/core-ts/test/fixtures/redaction-vectors.json``.
+_WORD: Final = "[A-Za-z0-9_]"
+#: A JS ``\b`` before a word character.
+_W0: Final = f"(?<!{_WORD})"
+#: A JS ``\b`` after a character that may be a word character or not.
+_W1: Final = f"(?:(?<={_WORD})(?!{_WORD})|(?<!{_WORD})(?={_WORD}))"
+#: The JS ``\s``: ``re``'s ``\s`` adds U+001C-U+001F and U+0085, drops U+FEFF.
+_JS_SPACE: Final = (
+    "[\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+)
 _DEFAULT_REDACTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"sk-(?:ant-)?[A-Za-z0-9_\-]{20,}"),  # Anthropic / OpenAI legacy
     re.compile(r"sk-proj-[A-Za-z0-9_\-]{20,}"),  # OpenAI project keys
-    re.compile(r"\bBearer\s+[A-Za-z0-9_\-.]{20,}", re.IGNORECASE),  # OAuth bearer
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),  # AWS access key id
-    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b"),  # GitHub tokens
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}\b"),  # GitHub fine-grained PAT
-    re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),  # Google API key
-    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),  # Slack tokens
     re.compile(
-        r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+        _W0 + "[Bb][Ee][Aa][Rr][Ee][Rr]" + _JS_SPACE + r"+[A-Za-z0-9_\-.]{20,}"
+    ),  # OAuth bearer
+    re.compile(_W0 + r"AKIA[0-9A-Z]{16}" + _W1),  # AWS access key id
+    re.compile(_W0 + r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}" + _W1),  # GitHub tokens
+    re.compile(_W0 + r"github_pat_[A-Za-z0-9_]{22,}" + _W1),  # GitHub fine-grained PAT
+    re.compile(_W0 + r"AIza[0-9A-Za-z_\-]{35}" + _W1),  # Google API key
+    re.compile(_W0 + r"xox[baprs]-[A-Za-z0-9-]{10,}" + _W1),  # Slack tokens
+    re.compile(
+        _W0 + r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     ),  # JWT
     # Telegram bot token. No word boundary before it: a Bot API URL puts
     # "bot" right in front. ``[0-9]``, not ``\d``: in ``re`` that is any
     # Unicode digit, in the TS twin an ASCII one.
     re.compile(r"(?<![0-9])[0-9]{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
-    # Discord webhook token; the id stays. ``re`` has no variable-width
-    # lookbehind, so the kept part is the ``keep`` group (see _redacted).
-    re.compile(
-        r"(?P<keep>discord(?:app)?\.com/api(?:/v[0-9]+)?/webhooks/[0-9]+/)[A-Za-z0-9_-]{30,}"
-    ),
+    # Discord webhook token: :data:`_DISCORD_WEBHOOK_TOKEN`, applied last.
+)
+
+#: Discord webhook token; the id stays. The TS pattern finds the token with a
+#: variable-width lookbehind, which ``re`` lacks. A pattern that consumed the
+#: URL prefix would lose the next prefix when a token runs into another
+#: webhook URL (the token body can hold ``discord``), so each prefix is found
+#: with a zero-width lookahead instead and :func:`_redact_discord_tokens`
+#: replaces the tokens as the JS scan does.
+_DISCORD_WEBHOOK_TOKEN: Final = re.compile(
+    r"(?=discord(?:app)?\.com/api(?:/v[0-9]+)?/webhooks/[0-9]+/([A-Za-z0-9_-]{30,}))"
 )
 
 
-def _redacted(match: re.Match[str]) -> str:
-    """``[REDACTED]`` for a default-pattern match; its ``keep`` group, if any, stays."""
-    keep = match.group("keep") if "keep" in match.re.groupindex else ""
-    return f"{keep}[REDACTED]"
+def _redact_discord_tokens(text: str) -> str:
+    """Replace each Discord webhook token after its URL prefix, as the TS
+    lookbehind pattern does: a token that starts inside the previous match
+    is skipped, one that starts after it is replaced."""
+    parts: list[str] = []
+    end = 0
+    for m in _DISCORD_WEBHOOK_TOKEN.finditer(text):
+        if m.start(1) < end:
+            continue
+        parts += (text[end : m.start(1)], "[REDACTED]")
+        end = m.end(1)
+    parts.append(text[end:])
+    return "".join(parts)
 
 
 def _redact_prompt(prompt: str, patterns: list[str] | None) -> str:
@@ -219,7 +252,8 @@ def _redact_prompt(prompt: str, patterns: list[str] | None) -> str:
     out = prompt
     if patterns is None:
         for pat in _DEFAULT_REDACTION_PATTERNS:
-            out = pat.sub(_redacted, out)
+            out = pat.sub("[REDACTED]", out)
+        out = _redact_discord_tokens(out)
     elif patterns:
         for raw in patterns:
             # Skip malformed user-supplied regexes rather than failing.

@@ -1,0 +1,105 @@
+{
+  "description": "Default redaction patterns give the same output in both cores (batch 44 U4). Each row: the text, and what the default patterns leave. The rows hold a key glued to a non-ASCII letter (the JS \\b is ASCII), the JS \\s set (U+00A0 and U+FEFF are spaces, U+001F is not), the Bearer case rule (no Kelvin-sign fold), and a JS \\b after a dash. Read by packages/core-ts/test/redact.test.ts and packages/core-py/tests/test_redaction_parity.py.",
+  "rows": [
+    {
+      "name": "glued to a Latin-1 letter before",
+      "input": "key éAKIAABCDEFGHIJKLMNOP end",
+      "output": "key é[REDACTED] end"
+    },
+    {
+      "name": "glued to a Cyrillic word before",
+      "input": "ключAKIAABCDEFGHIJKLMNOP",
+      "output": "ключ[REDACTED]"
+    },
+    {
+      "name": "glued to a non-ASCII letter after",
+      "input": "AKIAABCDEFGHIJKLMNOPé tail",
+      "output": "[REDACTED]é tail"
+    },
+    {
+      "name": "glued to an ASCII letter before (kept)",
+      "input": "xAKIAABCDEFGHIJKLMNOP",
+      "output": "xAKIAABCDEFGHIJKLMNOP"
+    },
+    {
+      "name": "GitHub token glued to a non-ASCII letter",
+      "input": "üghp_a1B2c3D4e5a1B2c3D4e5a1B2c3D4e5f6G7h8ü",
+      "output": "ü[REDACTED]ü"
+    },
+    {
+      "name": "after a no-break space (U+00A0)",
+      "input": "key\u00a0AKIAABCDEFGHIJKLMNOP",
+      "output": "key\u00a0[REDACTED]"
+    },
+    {
+      "name": "Bearer, no-break space before the token",
+      "input": "Bearer\u00a0abcdefghijklmnopqrstuvwxyz",
+      "output": "[REDACTED]"
+    },
+    {
+      "name": "Bearer in capitals",
+      "input": "Authorization: BEARER abcdefghijklmnopqrstuvwxyz",
+      "output": "Authorization: [REDACTED]"
+    },
+    {
+      "name": "Bearer token with a Kelvin sign (U+212A) is too short in JS",
+      "input": "Bearer abcdefghij\u212aklmnopqrstuvwxyz",
+      "output": "Bearer abcdefghij\u212aklmnopqrstuvwxyz"
+    },
+    {
+      "name": "Bearer glued to a non-ASCII letter",
+      "input": "éBearer abcdefghijklmnopqrstuvwxyz",
+      "output": "é[REDACTED]"
+    },
+    {
+      "name": "Bearer after U+001F is not a JS space",
+      "input": "Bearer\u001fabcdefghijklmnopqrstuvwxyz",
+      "output": "Bearer\u001fabcdefghijklmnopqrstuvwxyz"
+    },
+    {
+      "name": "Bearer after U+FEFF is a JS space",
+      "input": "Bearer\ufeffabcdefghijklmnopqrstuvwxyz",
+      "output": "[REDACTED]"
+    },
+    {
+      "name": "Google key ending in a dash before a space (no JS word edge)",
+      "input": "AIzaSy0123456789abcdefghijklmnopqrstuv- end",
+      "output": "AIzaSy0123456789abcdefghijklmnopqrstuv- end"
+    },
+    {
+      "name": "Google key ending in a dash before a letter",
+      "input": "AIzaSy0123456789abcdefghijklmnopqrstuv-x end",
+      "output": "[REDACTED]x end"
+    },
+    {
+      "name": "Slack token with a trailing dash",
+      "input": "xoxb-abcdefghij- end",
+      "output": "[REDACTED]- end"
+    },
+    {
+      "name": "Slack token glued to a non-ASCII letter",
+      "input": "éxoxb-abcdefghij",
+      "output": "é[REDACTED]"
+    },
+    {
+      "name": "JWT glued to a non-ASCII letter",
+      "input": "éeyJabcdefghijk.eyJabcdefghijk.abcdefghijk",
+      "output": "é[REDACTED]"
+    },
+    {
+      "name": "Discord webhook token; the id stays",
+      "input": "hook https://discord.com/api/webhooks/123/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA done",
+      "output": "hook https://discord.com/api/webhooks/123/[REDACTED] done"
+    },
+    {
+      "name": "Discord token that runs into the next webhook URL",
+      "input": "discord.com/api/webhooks/1/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAdiscord.com/api/webhooks/2/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "output": "discord.com/api/webhooks/1/[REDACTED].com/api/webhooks/2/[REDACTED]"
+    },
+    {
+      "name": "Discord app domain with an API version",
+      "input": "https://discordapp.com/api/v10/webhooks/42/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-x",
+      "output": "https://discordapp.com/api/v10/webhooks/42/[REDACTED]"
+    }
+  ]
+}

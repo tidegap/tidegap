@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Secrets printed in base64 or URL-encoded form are scrubbed too.** A job's secrets and the channel secrets were replaced only as exact text, so a command or an attachment text file that held a secret's base64 or percent-encoded form kept it. For a value of 8 characters or more, the scrub now also replaces its standard and URL-safe base64 and its percent-encoded text, in the output, the errors and the files. The Python package now redacts the same strings as Node, for example a key glued to a non-ASCII letter (`éAKIA…`), which it kept before.
+
 ## [0.27.0] — 2026-12-03
 
 ### Changed
