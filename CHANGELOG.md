@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] — 2026-12-03
+
 ### Security
 
 - **`cross-spawn` 7.1.2 in the workspace.** The workspace lockfile held `cross-spawn` 7.0.6 (through the MCP SDK and the build tools), which can run an injected command on Windows when it starts a batch file. A pnpm override now raises every copy to 7.1 or later. A fresh npm install of `@tidegap/mcp` already resolves the SDK's `^7.0.5` range to the fixed version.
@@ -2144,7 +2146,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/tidegap/tidegap/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/tidegap/tidegap/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/tidegap/tidegap/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/tidegap/tidegap/compare/v0.24.0...v0.25.0
