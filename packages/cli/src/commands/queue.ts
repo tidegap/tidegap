@@ -328,9 +328,10 @@ export async function runQueueList(
     const rows = opts.series ? sortSeries(store.list(filter)) : store.list(filter);
     const lastTickAt = store.getMeta(LAST_TICK_META_KEY);
     const session = filter.originSessionId !== undefined ? { session_id: filter.originSessionId } : {};
+    // The text table lists the newest task first; `--json` and `rows` keep the store's order.
     const rendered = opts.json
       ? JSON.stringify({ ...session, last_tick_at: lastTickAt ?? null, tasks: rows.map(taskSummary) }, null, 2)
-      : renderQueue(rows, { lastTickAt });
+      : renderQueue(opts.series ? rows : [...rows].reverse(), { lastTickAt });
     return { rows, rendered };
   } finally {
     store.close();

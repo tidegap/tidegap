@@ -112,6 +112,30 @@ describe("queue list / show / unread (task visibility)", () => {
     expect(rendered).not.toContain("\u001b");
   });
 
+  it("text lists the newest task first; --json and rows keep the oldest first", async () => {
+    const store = new TaskStore({ dbPath: db });
+    store.upsert({
+      taskId: "t-new",
+      status: "scheduled",
+      enqueuedAt: "2026-10-15T13:00:00.000Z",
+      deadline: "2026-10-20T00:00:00.000Z",
+      region: "DE",
+      bodyJson: JSON.stringify({ type: "provider_call", provider: "anthropic", model: "m", prompt: "newest" }),
+    });
+    store.close();
+    const order = (text: string, ids: string[]) => ids.map((id) => text.indexOf(`${id} `));
+    const { rows, rendered } = await runQueueList({ db });
+    expect(rows.map((r) => r.taskId)).toEqual(["t-quota", "t-done", "t-new"]);
+    const at = order(rendered, ["t-new", "t-done", "t-quota"]);
+    expect(at.every((i) => i > 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    const json = JSON.parse((await runQueueList({ db, json: true })).rendered);
+    expect(json.tasks.map((t: { task_id: string }) => t.task_id)).toEqual(["t-quota", "t-done", "t-new"]);
+    const scheduled = (await runQueueList({ db, status: "scheduled" })).rendered.split("\n");
+    expect(scheduled[2]).toMatch(/^t-new /);
+    expect(scheduled[3]).toMatch(/^t-quota /);
+  });
+
   it("--kind quota_reset and --unread filter", async () => {
     expect((await runQueueList({ db, kind: "quota_reset" })).rows.map((r) => r.taskId)).toEqual([
       "t-quota",
@@ -829,6 +853,8 @@ describe("queue write commands (ui v2)", () => {
     await seedPending("other");
     const res = await runQueueList({ db, series: "q" });
     expect(res.rows.map((r) => r.taskId)).toEqual(["q", "q~2", "q~3"]);
+    const lines = res.rendered.split("\n").filter((l) => /^q/.test(l));
+    expect(lines.map((l) => l.split(" ")[0])).toEqual(["q", "q~2", "q~3"]);
     const json = JSON.parse((await runQueueList({ db, series: "q", json: true })).rendered);
     expect(json.tasks[0]).toMatchObject({
       display_title: "prompt of q",

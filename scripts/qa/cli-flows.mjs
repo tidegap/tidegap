@@ -105,11 +105,14 @@ await step("S1.19", "run-now records event expedited, actor cli, and the tick ru
   expect(ev.some((e) => e.kind === "completed"), "no completed event");
 });
 
-await step("S1.12", "tick --daemon --interval 2: three cycles, SIGTERM exits 0", async () => {
+await step("S1.12", "tick --daemon --interval 2: three cycles with UTC-stamped lines, SIGTERM exits 0", async () => {
   const d = s.spawnChild(process.execPath, [CLI, "tick", "--daemon", "--interval", "2", "--no-notify"]);
-  const ticks = () => (d.output.match(/^tick: /gm) ?? []).length;
+  const STAMP = "\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z ";
+  const ticks = () => (d.output.match(new RegExp(`^${STAMP}tick: `, "gm")) ?? []).length;
   await waitFor(() => ticks() >= 3, 15_000);
-  expect(ticks() >= 3, `${ticks()} tick lines in 15 s`);
+  expect(ticks() >= 3, `${ticks()} stamped tick lines in 15 s`);
+  const bare = d.output.split("\n").filter((l) => l && !new RegExp(`^${STAMP}`).test(l));
+  expect(bare.length === 0, `daemon lines without a time stamp: ${bare.slice(0, 2).join(" | ")}`);
   const exited = new Promise((ok) => d.once("exit", (code, sig) => ok({ code, sig })));
   d.kill("SIGTERM");
   const { code, sig } = await exited;

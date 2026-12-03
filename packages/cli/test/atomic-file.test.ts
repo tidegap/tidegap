@@ -1,12 +1,12 @@
 /** The shared lock and atomic write of the env file and `channel-secrets.json` (S2 review follow-up). */
 
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, lutimesSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { setLockWaitMs, tryFileLock, withFileLock } from "../src/atomic-file.js";
+import { setLockWaitMs, sweepStaleTemps, tryFileLock, withFileLock, writeFileAtomic } from "../src/atomic-file.js";
 import { readSecrets, writeSecrets } from "../src/channels/secrets.js";
 import { setEnvFileKey } from "../src/commands/env-file.js";
 
@@ -131,4 +131,58 @@ describe("atomic-file", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(4_900);
     expect(readFileSync(env, "utf8")).toBe("A=1\n");
   }, 10_000);
+
+  describe("stale temp files", () => {
+    const HOUR = 3_600_000;
+    const make = (name: string, ageMs: number) => {
+      const p = join(dir, name);
+      writeFileSync(p, "");
+      const at = new Date(Date.now() - ageMs);
+      utimesSync(p, at, at);
+      return p;
+    };
+
+    it("writeFileAtomic removes its own stale temp siblings, not fresh ones or other files", () => {
+      const target = join(dir, "channel-secrets.json");
+      const old = make("channel-secrets.json.123.ab12cd34.tmp", HOUR);
+      const fresh = make("channel-secrets.json.456.ef56ab78.tmp", 10_000);
+      const other = make("other.json.1.2.tmp", HOUR);
+      const bak = make("channel-secrets.json.bak", HOUR);
+      const outside = mkdtempSync(join(tmpdir(), "tidegap-atomic-outside-"));
+      try {
+        const linked = join(outside, "keep.txt");
+        writeFileSync(linked, "keep");
+        const link = join(dir, "channel-secrets.json.9.deadbeef.tmp");
+        symlinkSync(linked, link);
+        const at = new Date(Date.now() - HOUR);
+        utimesSync(linked, at, at);
+        lutimesSync(link, at, at);
+        writeFileAtomic(target, "{}\n");
+        expect(readFileSync(target, "utf8")).toBe("{}\n");
+        expect(existsSync(old)).toBe(false);
+        expect(existsSync(fresh)).toBe(true);
+        expect(existsSync(other)).toBe(true);
+        expect(existsSync(bak)).toBe(true);
+        expect(lstatSync(link).isSymbolicLink()).toBe(true);
+        expect(readFileSync(linked, "utf8")).toBe("keep");
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    it("never throws: a folder read or an unlink that fails leaves the write intact", () => {
+      const target = join(dir, "usage.json");
+      const old = make("usage.json.1.2.tmp", HOUR);
+      const real = { readdir: (d: string) => readdirSync(d), lstat: (p: string) => lstatSync(p) };
+      expect(() =>
+        sweepStaleTemps(target, Date.now(), { ...real, readdir: () => { throw new Error("EACCES"); }, unlink: () => {} }),
+      ).not.toThrow();
+      expect(() =>
+        sweepStaleTemps(target, Date.now(), { ...real, unlink: () => { throw new Error("EPERM"); } }),
+      ).not.toThrow();
+      expect(existsSync(old)).toBe(true);
+      sweepStaleTemps(target);
+      expect(existsSync(old)).toBe(false);
+    });
+  });
 });
