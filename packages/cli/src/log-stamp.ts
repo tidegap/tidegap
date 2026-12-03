@@ -1,7 +1,8 @@
 /**
  * UTC time stamps on the lines a daemon writes to its log (`tick --daemon`,
- * `channels serve` without `--once`). launchd and systemd append the
- * process's stdout and stderr to the log file and add no time of their own.
+ * `channels serve` without `--once`, and `tick --once` when launchd or
+ * systemd started it). launchd and systemd append the process's stdout and
+ * stderr to the log file and add no time of their own.
  *
  * {@link installLogStamps} wraps `process.stdout.write` and
  * `process.stderr.write`, so every writer in the process is stamped: the
