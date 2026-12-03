@@ -18,7 +18,9 @@
  *   ledger's `data_version` changed (another connection committed).
  * - It stops when its `claude` ancestor is gone (the pid no longer runs the
  *   same process: owner, start time and name are compared, not the pid
- *   alone; a process table it cannot read 3 times in a row counts as gone),
+ *   alone; a process table it cannot read 3 times in a row counts as gone,
+ *   the start look included: an unreadable start look, the walk up to the
+ *   `claude` process or its row, is taken again after a poll),
  *   when that process now runs another session (`/clear`, `/resume`: its
  *   capture file names another id) and at {@link WAITER_LIMIT_MS}, under
  *   the hook's timeout ({@link WAKE_HOOK_TIMEOUT_S}, 23 days).
@@ -60,7 +62,7 @@ import type { SessionNotice } from "@tidegap/core";
 
 import { hookSessionId } from "../commands/queue.js";
 import { defaultDbPath, isDefaultLedger } from "../commands/tick.js";
-import { findAncestorPid, readCapture, sessionsDir } from "../session/capture.js";
+import { findAncestorPid, parsePsEntry, readCapture, sessionsDir, type PsEntry } from "../session/capture.js";
 import { removeNoticeMarker, renderNoticeBlock } from "./notices.js";
 
 /** How often the waiter checks the ledger, its pid file and its `claude` process. */
@@ -129,7 +131,10 @@ export interface ProcIdentity {
 export interface WaiterProcess {
   /** This process's pid. */
   pid: number;
-  /** The nearest ancestor `claude` process of this user, or undefined. */
+  /**
+   * The nearest ancestor `claude` process of this user, or undefined when
+   * there is none; throws when the process table could not be read.
+   */
   claudePid(): number | undefined;
   /**
    * One look at the process table for `pids`, an answer per pid in the same
@@ -156,10 +161,12 @@ function pidGone(pid: number): boolean {
  * One `ps -o pid=,ppid=,uid=,lstart=,comm= -p <pid> -p <pid>...` for all
  * pids, whitespace collapsed (macOS and Linux). A pid missing from a `ps`
  * that ran is gone. A failed `ps` (a timeout under load, a failed fork, or
- * a pid gone, for a `ps` that exits 1 then) keeps the rows it printed and is
- * null for a pid that still runs, so one bad poll does not end the wait.
+ * a pid gone, for a `ps` that exits 1 then) keeps the complete rows it
+ * printed (a row cut off by the timeout has no newline and is dropped, so a
+ * shortened identity never reads as another process) and is null for a pid
+ * that still runs, so one bad poll does not end the wait.
  */
-function psIdentity(pids: readonly number[]): (ProcIdentity | undefined | null)[] {
+export function psIdentity(pids: readonly number[]): (ProcIdentity | undefined | null)[] {
   let out: string;
   let ran = true;
   try {
@@ -174,7 +181,10 @@ function psIdentity(pids: readonly number[]): (ProcIdentity | undefined | null)[
     ran = false;
   }
   const rows = new Map<number, ProcIdentity>();
-  for (const line of out.split("\n")) {
+  const lines = out.split("\n");
+  // A failed `ps` keeps only complete lines: the text after the last newline is a row cut off.
+  if (!ran) lines.pop();
+  for (const line of lines) {
     const m = /^(\d+)\s+(\d+)\s+(\S.*)$/.exec(line.trim());
     if (m) rows.set(Number(m[1]), { ppid: Number(m[2]), id: m[3]!.replace(/\s+/g, " ") });
   }
@@ -221,9 +231,29 @@ function writeStderr(text: string): Promise<boolean> {
   });
 }
 
+/**
+ * One step of the walk up to the `claude` process (`ps -o uid=,ppid=,comm=
+ * -p <pid>`). A failed `ps` for a pid that still runs (a timeout under
+ * load) throws, so the waiter tells an unreadable look from no `claude`.
+ */
+function ancestorPs(pid: number): PsEntry | undefined {
+  let out: string;
+  try {
+    out = execFileSync("ps", ["-o", "uid=,ppid=,comm=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    if (pidGone(pid)) return undefined;
+    throw new Error(`ps could not read pid ${pid}`);
+  }
+  return parsePsEntry(out);
+}
+
 export const defaultWaiterProcess: WaiterProcess = {
   pid: process.pid,
-  claudePid: () => findAncestorPid("claude"),
+  claudePid: () => findAncestorPid("claude", { ps: ancestorPs }),
   identity: psIdentity,
 };
 
@@ -348,15 +378,26 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   const hookPid = parseHookPid(opts.hookPid);
   let claude: { pid: number; identity: string; session: string | undefined } | undefined;
   let hook: { pid: number; identity: ProcIdentity } | undefined;
-  try {
-    const pid = proc.claudePid();
-    if (pid !== undefined && pid > 1) {
-      const [seen, hookAt] = proc.identity(hookPid === undefined ? [pid] : [pid, hookPid]);
-      if (seen?.id) claude = { pid, identity: seen.id, session: sessionOf(pid) };
-      if (hookPid !== undefined && hookAt?.id) hook = { pid: hookPid, identity: hookAt };
-    }
-  } catch {
+  // The start look. One it cannot read (a slow `ps` under load) is taken
+  // again after a poll; 3 unreadable looks in a row end it, as in the wait.
+  for (let look = 1; ; look++) {
     claude = undefined;
+    hook = undefined;
+    let unread = false;
+    try {
+      const pid = proc.claudePid();
+      if (pid !== undefined && pid > 1) {
+        const [seen, hookAt] = proc.identity(hookPid === undefined ? [pid] : [pid, hookPid]);
+        if (seen?.id) claude = { pid, identity: seen.id, session: sessionOf(pid) };
+        if (hookPid !== undefined && hookAt?.id) hook = { pid: hookPid, identity: hookAt };
+        unread = seen === null || (claude !== undefined && hookPid !== undefined && hookAt === null);
+      }
+    } catch {
+      unread = true;
+    }
+    if (!unread || look >= UNKNOWN_IDENTITY_LIMIT) break;
+    await sleep(pollMs, opts.signal);
+    if (opts.signal?.aborted) return idle("stopped");
   }
   if (!claude) return idle("no-claude");
   if (hookPid !== undefined && !hook) return idle("hook-gone");

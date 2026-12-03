@@ -18,7 +18,7 @@ import { SESSION_NOTICES_SINCE_META_KEY, TaskStore, writeWakeMarker } from "@tid
 import type { TaskRecord, TaskStatus } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { WAKE_FLOOR_MS } from "../src/handoff/waiter.js";
+import { WAITER_POLL_MS, WAKE_FLOOR_MS } from "../src/handoff/waiter.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const CLI = join(here, "..", "dist", "index.js");
@@ -214,6 +214,8 @@ describe("the wake waiter with real processes and real signals", () => {
   it("a hook started under a wrapper shell that stays alive keeps its waiter: still alive after 12 s", async () => {
     seedWake();
     const { hook, waiter } = await startSession({ wrap: true });
+    // The wrapper is a process of its own, not the waiter.
+    expect(waiter).not.toBe(hook);
     // Every 50 ms for 12 s: the wrapper and the waiter both still run.
     for (let i = 0; i < GONE_MS / 50; i++) {
       expect(isAlive(hook)).toBe(true);
@@ -223,11 +225,14 @@ describe("the wake waiter with real processes and real signals", () => {
     expect(readFileSync(waiterPidFile(), "utf8")).toBe(`${waiter}\n`);
   }, 40_000);
 
-  it("SIGTERM to the waiter: it exits within 2 s and the hook shell exits 0 with nothing on stderr", async () => {
+  it("SIGTERM to the waiter: it exits before its next poll would come and the hook shell exits 0 with nothing on stderr", async () => {
     const s = seedWake();
     const { waiter } = await startSession();
     process.kill(waiter, "SIGTERM");
-    expect(await goneWithin(waiter, 2_000)).toBe(true);
+    // The signal ends the sleep between polls. A sleep it did not end would
+    // last until the next poll, about one poll after the kill: half a poll
+    // tells the two apart and leaves room for a busy machine.
+    expect(await goneWithin(waiter, WAITER_POLL_MS / 2)).toBe(true);
     expect(await hookExitWithin()).toEqual({ code: 0, signal: null, stderr: "" });
     expect(notified(s, "t-wake")).toEqual([]);
     expect(existsSync(waiterPidFile())).toBe(false);

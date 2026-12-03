@@ -71,16 +71,22 @@ export interface PsEntry {
 /** Looks up one pid; undefined when the pid does not run. */
 export type PsRunner = (pid: number) => PsEntry | undefined;
 
-/** `ps -o uid=,ppid=,comm= -p <pid>` (macOS and Linux). */
+/** The first row of `ps -o uid=,ppid=,comm=`, or undefined. */
+export function parsePsEntry(out: string): PsEntry | undefined {
+  const m = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(out.split("\n")[0] ?? "");
+  return m ? { uid: Number(m[1]), ppid: Number(m[2]), comm: m[3]! } : undefined;
+}
+
+/** `ps -o uid=,ppid=,comm= -p <pid>` (macOS and Linux); a failed `ps` reads as no process. */
 export const defaultPs: PsRunner = (pid) => {
   try {
-    const out = execFileSync("ps", ["-o", "uid=,ppid=,comm=", "-p", String(pid)], {
-      encoding: "utf8",
-      timeout: 2_000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const m = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(out.split("\n")[0] ?? "");
-    return m ? { uid: Number(m[1]), ppid: Number(m[2]), comm: m[3]! } : undefined;
+    return parsePsEntry(
+      execFileSync("ps", ["-o", "uid=,ppid=,comm=", "-p", String(pid)], {
+        encoding: "utf8",
+        timeout: 2_000,
+        stdio: ["ignore", "pipe", "ignore"],
+      }),
+    );
   } catch {
     return undefined;
   }
