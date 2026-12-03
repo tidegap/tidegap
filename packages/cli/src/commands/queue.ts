@@ -27,6 +27,7 @@ import {
   forkCommand,
   isValidSessionId,
   isWakeTask,
+  jobWakeSession,
   releaseWakeMarker,
   resumeCommand,
   attemptLines,
@@ -67,6 +68,7 @@ import type {
   TaskRecord,
   TaskRunLimitsView,
   TaskStatus,
+  TaskWorkShape,
 } from "@tidegap/core";
 import { existsSync } from "node:fs";
 
@@ -371,6 +373,8 @@ export function renderTask(
     limits?: TaskRunLimitsView;
     /** The attachment store (`attachmentsRoot`), for each attachment's local path. */
     attachmentsRoot?: string;
+    /** The task's work shape; default {@link taskWorkShape} of the record. */
+    shape?: TaskWorkShape;
   } = {},
 ): string {
   const lines: string[] = [];
@@ -411,7 +415,7 @@ export function renderTask(
   }
   kv("completed_at", record.completedAt);
   kv("region", record.region);
-  const shape = taskWorkShape(record);
+  const shape = opts.shape ?? taskWorkShape(record);
   kv("runner", shape.runner);
   kv("cwd", shape.cwd);
   kv("profile", shape.profile);
@@ -506,6 +510,20 @@ export function renderTask(
 }
 
 /**
+ * The work shape `queue show` prints: a run of a job wakes only while its
+ * job is still bound to the run's session, whatever the run's body says (an
+ * edit to `--wake never` or a rebind keeps the old runs as they were).
+ */
+function shownWorkShape(store: TaskStore, record: TaskRecord<unknown>): TaskWorkShape {
+  const shape = taskWorkShape(record);
+  if (!shape.wake || !record.jobId) return shape;
+  const job = store.getJob(record.jobId);
+  if (job && jobWakeSession(job) === record.originSessionId) return shape;
+  const { wake: _wake, wakeRule: _rule, ...rest } = shape;
+  return rest;
+}
+
+/**
  * `tidegap queue show <id>`: print one task. A completed or failed task is
  * marked read unless `markRead` is false. Throws on an unknown id.
  */
@@ -528,9 +546,9 @@ export async function runQueueShow(
       events,
       loadRunLimitSettings(opts.config !== undefined ? { path: opts.config } : {}),
     );
+    const shape = shownWorkShape(store, record);
     if (opts.json) {
       const { result, ...rest } = record;
-      const shape = taskWorkShape(record);
       const payload = {
         ...rest,
         result: opts.raw ? result : withoutRaw(result),
@@ -555,7 +573,7 @@ export async function runQueueShow(
       .list()
       .filter((t) => t.parentTaskId === record!.taskId)
       .map((t) => t.taskId);
-    return { record, rendered: renderTask(record, { raw: opts.raw, quota, children, events, limits, attachmentsRoot: attachmentsRoot(dbPath) }) };
+    return { record, rendered: renderTask(record, { raw: opts.raw, quota, children, events, limits, attachmentsRoot: attachmentsRoot(dbPath), shape }) };
   } finally {
     store.close();
   }

@@ -233,6 +233,31 @@ describe("tidegap jobs --summarize [prompt] | --no-summarize", () => {
       spy.mockRestore();
     }
   });
+  it("through the program: edit --summarize <job-id> with no id first exits 2 with the hint and changes nothing", async () => {
+    const id = idOf(await add({ title: "c", daily: true, command: "echo x" }));
+    const errors: string[] = [];
+    const err = vi.spyOn(console, "error").mockImplementation((line: unknown) => void errors.push(String(line)));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const prior = process.exitCode;
+    try {
+      await buildProgram().parseAsync(["node", "tidegap", "jobs", "edit", "--summarize", id, "--db", db]);
+      expect(process.exitCode).toBe(2);
+      expect(errors).toEqual([
+        `--summarize took ${id} as its prompt and no job id is left: put the job id first (tidegap jobs edit ${id} --summarize) or write the prompt as --summarize=<prompt>`,
+      ]);
+      process.exitCode = undefined;
+      await buildProgram().parseAsync(["node", "tidegap", "jobs", "edit", "--title", "x", "--db", db]);
+      expect(process.exitCode).toBe(2);
+      expect(errors[1]).toBe("missing the job id: tidegap jobs edit <job-id> [flags]");
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = prior;
+      err.mockRestore();
+      log.mockRestore();
+    }
+    outputs.push(...errors);
+    expect(JSON.parse(await out(runJobsShow(id, { ...base(), json: true })))).toMatchObject({ title: "c", prompt: null });
+  });
 });
 
 describe("tidegap jobs edit | pause | resume | run | remove | history | list", () => {

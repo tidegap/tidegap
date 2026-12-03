@@ -21,10 +21,11 @@
  *   stderr tail cut the text, a fragment of a value at the cut goes too
  *   (`scrubCutEdges`). A progress line is always whole, so it has no cut.
  * - A summarize step never fails the run: when its provider has no
- *   adapter, or it errs, times out, runs over its budget or answers with
- *   nothing, the run completes with the command's output and a
- *   `summaryError`. With a reply, `text` is still the command's output and
- *   the reply is the run's `summary`.
+ *   adapter, or it errs, times out, runs over its budget, hits the model's
+ *   usage limit or answers with nothing, the run completes with the
+ *   command's output and a `summaryError` (a time-limit or budget stop
+ *   also sets `stopped_by` in the run details). With a reply, `text` is
+ *   still the command's output and the reply is the run's `summary`.
  * - The summarize step has zero tools (`tools: []`): the model reads the
  *   output and can only answer. It reads the names of the run's attachments,
  *   never their bytes, and cannot make one.
@@ -38,10 +39,10 @@
  *   call is never sent again at once; the summarize call is resent here
  *   instead. The task's retry policy may run a failed command again later
  *   (one retry by default, `--retries 0` runs it once): a refusal or
- *   missing setup is marked permanent and never retries. A
- *   usage-limit deferral ({@link ProviderDeferError}) propagates as is: the
- *   occurrence goes back to the queue and the command runs again on the
- *   deferred dispatch.
+ *   missing setup is marked permanent and never retries. A usage-limit
+ *   deferral ({@link ProviderDeferError}) of the summarize step completes
+ *   the run like any other summarize failure, so the command never runs
+ *   twice for one summary.
  */
 
 import { homedir } from "node:os";
@@ -236,8 +237,11 @@ export class CommandAdapter implements ProviderAdapter {
       };
       if (!options.summarize) return commandOnly;
       const summary = await this.summarize(model, prompt, output, caps, options, scrub, jobId, intake.attachments);
-      const details = { steps: ["command", "prompt"], ...truncated };
-      if ("summaryError" in summary) return { ...commandOnly, summaryError: summary.summaryError, details };
+      const details: RunDetails = { steps: ["command", "prompt"], ...truncated };
+      if ("summaryError" in summary) {
+        const stopped = summary.stoppedBy ? { stopped_by: summary.stoppedBy } : {};
+        return { ...commandOnly, summaryError: summary.summaryError, details: { ...details, ...stopped } };
+      }
       return { ...summary.result, text: commandOnly.text, summary: summary.text, tools: [], details, ...files };
     } catch (err) {
       if (stored) removeDir(attach!.taskDir);
@@ -287,7 +291,8 @@ export class CommandAdapter implements ProviderAdapter {
   /**
    * The tool-less summarize step (R12): the user's prompt plus the scrubbed
    * output. Its reply, scrubbed and trimmed, or the scrubbed reason it gave
-   * none; only a usage-limit deferral is thrown.
+   * none, with the cap that stopped the call (`stopped_by`) when one did.
+   * Never throws.
    */
   private async summarize(
     model: string,
@@ -298,7 +303,7 @@ export class CommandAdapter implements ProviderAdapter {
     scrub: (text: string) => string,
     jobId: string | undefined,
     attachments: readonly StoredAttachment[],
-  ): Promise<{ result: DispatchResult; text: string } | { summaryError: string }> {
+  ): Promise<{ result: DispatchResult; text: string } | { summaryError: string; stoppedBy?: RunDetails["stopped_by"] }> {
     const step = options.summarize!;
     const adapter = this.opts.adapters[step.provider];
     if (!adapter || !adapter.ready) return { summaryError: scrub(`summarize provider ${step.provider} is not configured`) };
@@ -318,8 +323,9 @@ export class CommandAdapter implements ProviderAdapter {
         signal,
       );
     } catch (err) {
-      if (err instanceof ProviderDeferError) throw err;
-      return { summaryError: scrub(`summarize: ${errText(err)}`) };
+      if (err instanceof ProviderDeferError) return { summaryError: "the model's usage limit was reached" };
+      const stoppedBy = err instanceof NonRetryableError ? err.details?.stopped_by : undefined;
+      return { summaryError: scrub(`summarize: ${errText(err)}`), ...(stoppedBy ? { stoppedBy } : {}) };
     }
     const text = typeof result.text === "string" ? scrub(result.text).trim() : "";
     if (!text) return { summaryError: "summarize: the reply was empty" };

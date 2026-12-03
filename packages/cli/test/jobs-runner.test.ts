@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   AnthropicAdapter,
   classifyFailure,
+  createJob,
   DEFAULT_JOB_CAPS,
   failureFactsOf,
   JOB_INTERRUPTED_ERROR,
@@ -476,6 +477,7 @@ describe("runShell and the command time limit", () => {
      */
     const TICK = [
       `import { appendFileSync, existsSync, readFileSync } from "node:fs";`,
+      `import { createRequire, syncBuiltinESMExports } from "node:module";`,
       `const [moduleUrl, cfgJson] = process.argv.slice(2);`,
       `const { commands, cwd, pidFile, after, listen, runsLog, graceMs, clock, stopAfterExit } = JSON.parse(cfgJson);`,
       `if (clock) {`,
@@ -483,13 +485,18 @@ describe("runShell and the command time limit", () => {
       `  Date.now = () => now;`,
       `  process.on("message", (ms) => { now += ms; process.send("moved"); });`,
       `}`,
+      `// stopAfterExit: SIGTERM to itself on the first shell's exit event, while its run waits for the pipes.`,
+      `if (stopAfterExit) {`,
+      `  const cp = createRequire(import.meta.url)("node:child_process");`,
+      `  const spawn = cp.spawn;`,
+      `  let first = true;`,
+      `  cp.spawn = (...args) => { const c = spawn(...args); if (first) { first = false; c.once("exit", () => process.kill(process.pid, "SIGTERM")); } return c; };`,
+      `  syncBuiltinESMExports();`,
+      `}`,
       `const { runShell } = await import(moduleUrl);`,
       `if (listen) process.on("SIGTERM", () => {});`,
       `const pidWritten = () => existsSync(pidFile) && /^\\d+\\n/.test(readFileSync(pidFile, "utf8"));`,
       `setInterval(() => { if (after === "exit" && pidWritten()) process.exit(0); }, 50);`,
-      `// stopAfterExit: SIGTERM to itself once the first shell has exited, while its run waits for the pipes.`,
-      `const shellGone = () => { try { process.kill(Number(readFileSync(pidFile, "utf8")), 0); return false; } catch { return true; } };`,
-      `const watch = stopAfterExit && setInterval(() => { if (pidWritten() && shellGone()) { clearInterval(watch); process.kill(process.pid, "SIGTERM"); } }, 5);`,
       `for (const command of commands) {`,
       `  const r = await runShell({ command, cwd, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 60000, outputCapBytes: 1024, killGraceMs: graceMs });`,
       `  appendFileSync(runsLog, JSON.stringify({ code: r.code, signal: r.signal, stoppedByTick: r.stoppedByTick }) + "\\n");`,
@@ -1226,21 +1233,54 @@ describe("summarize step", () => {
     expect(readFileSync(counter, "utf8")).toBe("run\n");
   });
 
-  it("an API summarize whose input is over budget fails before sending, stopped_by budget", async () => {
+  it("an API summarize whose input is over budget fails before sending, stopped_by budget in the run details", async () => {
     const sent: unknown[] = [];
     const client = { messages: { create: async (p: unknown) => (sent.push(p), {}) } };
     const anthropic = new AnthropicAdapter({ client });
     const r = await adapter({ adapters: { anthropic } }).dispatch("claude-sonnet-5", "p", opts(`${JOB} --bytes ${150 * 1024}`, { summarize }, { maxBudgetUsd: 0.01 }));
-    expect(r).toMatchObject(noSummary("x".repeat(150 * 1024), /^summarize: stopped: budget 0.01 USD is below the input cost/));
+    expect(r).toMatchObject({
+      ...noSummary("x".repeat(150 * 1024), /^summarize: stopped: budget 0.01 USD is below the input cost/),
+      details: { steps: ["command", "prompt"], stopped_by: "budget" },
+    });
     expect(sent).toHaveLength(0);
   });
 
-  it("a summarize timeout completes the run with the timeout as its summary error", async () => {
+  it("a summarize timeout completes the run once with the timeout as its summary error and stopped_by in the run details", async () => {
     const llm = fakeLlm(() => {
       throw new NonRetryableError("anthropic: timed out after 600s", { stopped_by: "llm_timeout" });
     });
-    const r = await adapter({ adapters: { anthropic: llm.adapter } }).dispatch("m", "p", opts("echo hi", { summarize }));
-    expect(r).toMatchObject(noSummary("hi", "summarize: anthropic: timed out after 600s"));
+    const counter = join(root, "runs");
+    const r = await adapter({ adapters: { anthropic: llm.adapter } }).dispatch("m", "p", opts(`echo run >> ${counter}; echo hi`, { summarize }));
+    expect(r).toMatchObject({
+      ...noSummary("hi", "summarize: anthropic: timed out after 600s"),
+      details: { steps: ["command", "prompt"], stopped_by: "llm_timeout" },
+    });
+    expect(readFileSync(counter, "utf8")).toBe("run\n");
+  });
+
+  it("a summarize step that throws completes the run once; no stopped_by", async () => {
+    const llm = fakeLlm(() => {
+      throw new Error("bad request");
+    });
+    const counter = join(root, "runs");
+    const r = await adapter({ adapters: { anthropic: llm.adapter } }).dispatch("m", "p", opts(`echo run >> ${counter}; echo hi`, { summarize }));
+    expect(r).toMatchObject(noSummary("hi", "summarize: bad request"));
+    expect(r.details).toEqual({ steps: ["command", "prompt"] });
+    expect(readFileSync(counter, "utf8")).toBe("run\n");
+  });
+
+  it("a cancel during the summarize step stops the call; the command is not run again", async () => {
+    const controller = new AbortController();
+    const llm = fakeLlm((_prompt, options) => {
+      controller.abort();
+      expect(options.signal?.aborted).toBe(true);
+      throw new NonRetryableError("stopped: the task was cancelled");
+    });
+    const counter = join(root, "runs");
+    const r = await adapter({ adapters: { anthropic: llm.adapter } }).dispatch("m", "p", opts(`echo run >> ${counter}; echo hi`, { summarize, signal: controller.signal }));
+    expect(r).toMatchObject(noSummary("hi", "summarize: stopped: the task was cancelled"));
+    expect(llm.calls).toHaveLength(1);
+    expect(readFileSync(counter, "utf8")).toBe("run\n");
   });
 
   it("a model error whose text says timed out is not labeled llm_timeout", async () => {
@@ -1260,14 +1300,61 @@ describe("summarize step", () => {
     expect(r).toMatchObject(noSummary("hi", /^summarize: /));
   });
 
-  it("a usage-limit deferral propagates as is, so the occurrence goes back to the queue", async () => {
-    const retryAt = new Date(Date.now() + 3_600_000);
+  it("a usage limit in the summarize step completes the run once with the raw output and a No summary reason", async () => {
     const llm = fakeLlm(() => {
-      throw new ProviderDeferError("usage limit", retryAt);
+      throw new ProviderDeferError("usage limit", new Date(Date.now() + 3_600_000));
     });
-    const f = await failure(adapter({ adapters: { anthropic: llm.adapter } }).dispatch("m", "p", opts("echo hi", { summarize })));
-    expect(f.err).toBeInstanceOf(ProviderDeferError);
+    const counter = join(root, "runs");
+    const r = await adapter({ adapters: { anthropic: llm.adapter } }).dispatch("m", "p", opts(`echo run >> ${counter}; echo hi`, { summarize }));
+    expect(r).toMatchObject(noSummary("hi", "the model's usage limit was reached"));
+    expect(readFileSync(counter, "utf8")).toBe("run\n");
   });
+
+  it("a cancel during the summarize step, through the tick: the row stays cancelled with no result, never completed", async () => {
+    // Only the scheduler's status check runs on a fake interval; the shell is real.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const db = join(root, "queue.db");
+    const tick = new Scheduler({ dbPath: db, feed: mockGridFeed(), signing: false });
+    const cli = new Scheduler({ dbPath: db, feed: mockGridFeed(), signing: false });
+    try {
+      const counter = join(root, "runs");
+      let inSummary!: () => void;
+      const summaryStarted = new Promise<void>((resolve) => (inSummary = resolve));
+      const llm = fakeLlm(
+        (_prompt, options) =>
+          new Promise<DispatchResult>((_resolve, reject) => {
+            options.signal!.addEventListener("abort", () => reject(new NonRetryableError("stopped: the task was cancelled")));
+            inSummary();
+          }),
+      );
+      const job = await createJob(
+        tick,
+        {
+          title: "Disk check",
+          cadence: { kind: "daily" },
+          timeZone: "UTC",
+          template: { runner: "command", command: `echo run >> ${counter}; echo hi`, cwd: root, secrets: [], summarize: { prompt: "anything odd?", provider: "anthropic", model: "m" } },
+        },
+        { actor: "cli" },
+      );
+      const taskId = tick.ledger()!.getJob(job.jobId)!.pendingTaskId!;
+      tick.runNow(taskId);
+      const run = tick.tick({ command: adapter({ adapters: { anthropic: llm.adapter }, jobRunner: () => "command" }) });
+      await summaryStarted;
+      cli.cancelTask(taskId);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await run;
+      const row = cli.ledger()!.get(taskId)!;
+      expect(row.status).toBe("cancelled");
+      expect(row.result).toBeUndefined();
+      expect(llm.calls).toHaveLength(1);
+      expect(readFileSync(counter, "utf8")).toBe("run\n");
+    } finally {
+      vi.useRealTimers();
+      cli.shutdown();
+      tick.shutdown();
+    }
+  }, 20_000);
 });
 
 describe("attachments of a command run", () => {
@@ -1389,20 +1476,15 @@ describe("attachments of a command run", () => {
     });
   });
 
-  it("a summarize step that defers after the intake removes the task's files; the rerun that writes one file leaves exactly one", async () => {
-    let defer = true;
+  it("a summarize step that hits a usage limit after the intake keeps the run's files", async () => {
     const llm = fakeLlm(() => {
-      if (defer) throw new ProviderDeferError("usage limit", new Date(Date.now() + 3_600_000));
-      return { text: "OK: fine", model: "m", provider: "anthropic", raw: null };
+      throw new ProviderDeferError("usage limit", new Date(Date.now() + 3_600_000));
     });
     const a = withStore({ adapters: { anthropic: llm.adapter } });
-    const f = await failure(a.dispatch("m", "p", run(`${writeCsv}; ${writePng("funnel.png", 1)}`, { summarize })));
-    expect(f.err).toBeInstanceOf(ProviderDeferError);
-    expect(existsSync(join(store(), "task-1"))).toBe(false);
-    defer = false;
-    const r = await a.dispatch("m", "p", run(writeCsv, { summarize }));
-    expect(r.attachments).toHaveLength(1);
-    expect(readdirSync(join(store(), "task-1"))).toEqual(["1.csv"]);
+    const r = await a.dispatch("m", "p", run(`${writeCsv}; ${writePng("funnel.png", 1)}`, { summarize }));
+    expect(r.summaryError).toBe("the model's usage limit was reached");
+    expect(r.attachments).toHaveLength(2);
+    expect(readdirSync(join(store(), "task-1")).sort()).toEqual(["1.png", "2.csv"]);
     expect(incomingLeft()).toEqual([]);
   });
 });

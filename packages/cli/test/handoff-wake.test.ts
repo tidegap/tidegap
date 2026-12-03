@@ -12,7 +12,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createJob, mockGridFeed, Scheduler, SESSION_NOTICES_SINCE_META_KEY, sweepJobs, TaskStore, writeWakeMarker } from "@tidegap/core";
+import { createJob, mockGridFeed, Scheduler, SESSION_NOTICES_SINCE_META_KEY, sweepJobs, TaskStore, updateJob, writeWakeMarker } from "@tidegap/core";
 import type { JobWakeInput, JobWakeRule, ProviderAdapter, TaskRecord, TaskStatus } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -1285,6 +1285,18 @@ describe("wake for jobs: the sweep decides, the waiter follows (KTD9, KTD10)", (
     };
     return { sch, job, run };
   }
+
+  it("queue show of a job run follows the job's wake rule now: a job edited to --wake never shows wake false", async () => {
+    const { sch, job, run } = await boundJob({ on: "failures" });
+    const runId = await run("ok");
+    const show = async (id: string) => JSON.parse((await runQueueShow(id, { db, json: true, markRead: false, config: join(dir, "none") })).rendered) as { wake: boolean };
+    const text = async (id: string) => (await runQueueShow(id, { db, markRead: false, config: join(dir, "none") })).rendered;
+    expect((await show(runId)).wake).toBe(true);
+    expect(await text(runId)).toMatch(/^wake: failures /m);
+    await updateJob(sch, job.jobId, { wake: { on: "never" } });
+    expect((await show(runId)).wake).toBe(false);
+    expect(await text(runId)).not.toMatch(/^wake:/m);
+  });
 
   it("covers AE3: a matching run wakes the session: exit 2, the line names the run, completed and matched, never the output", async () => {
     const { run } = await boundJob();

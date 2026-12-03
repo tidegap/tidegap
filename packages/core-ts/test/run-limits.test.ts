@@ -336,3 +336,31 @@ describe("loadRunLimitSettings", () => {
     }
   });
 });
+
+describe("after_command through the scheduler and the job sweep", () => {
+  it("a command job run that fails after its LLM step is recorded as after_command and its slot gets no retry", async () => {
+    const { harness, job, live } = await import("./jobs-harness.js");
+    const { sweepJobs } = await import("../src/index.js");
+    const h = harness();
+    try {
+      const j = await job(h.s, { template: { runner: "command", command: "echo hi", cwd: "/", secrets: [] } });
+      const id = j.pendingTaskId!;
+      h.s.runNow(id);
+      await h.s.tick({
+        command: {
+          provider: "command",
+          ready: true,
+          async dispatch() {
+            throw new NonRetryableError("summarize: boom", { steps: ["command", "prompt"] });
+          },
+        },
+      });
+      expect(h.store.get(id)!.status).toBe("failed");
+      expect(h.store.listTaskEvents(id).find((e) => e.kind === "failed")!.details).toMatchObject({ failure_class: "after_command" });
+      await sweepJobs(h.s);
+      expect(live(h.store, j.jobId).map((t) => t.taskId)).toEqual([`${j.jobId}~2`]);
+    } finally {
+      h.done();
+    }
+  });
+});

@@ -1421,13 +1421,16 @@ export class TaskStore {
     return row ? rowToJob(row) : undefined;
   }
 
-  /** Jobs, oldest first; `status` limits the list to one or several statuses. */
-  listJobs(filter: { status?: JobStatus | readonly JobStatus[] } = {}): JobRecord[] {
+  /** Jobs, oldest first; `status` limits the list to one or several statuses, `updatedSince` to jobs written at or after that instant. */
+  listJobs(filter: { status?: JobStatus | readonly JobStatus[]; updatedSince?: string } = {}): JobRecord[] {
     const statuses = filter.status === undefined ? [] : typeof filter.status === "string" ? [filter.status] : [...filter.status];
-    const clause = statuses.length > 0 ? ` WHERE status IN (${statuses.map(() => "?").join(", ")})` : "";
+    const where: string[] = [];
+    if (statuses.length > 0) where.push(`status IN (${statuses.map(() => "?").join(", ")})`);
+    if (filter.updatedSince !== undefined) where.push("updated_at >= ?");
+    const clause = where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "";
     return this.db
       .prepare(`SELECT * FROM jobs${clause} ORDER BY created_at ASC, job_id ASC`)
-      .all(...statuses)
+      .all(...statuses, ...(filter.updatedSince !== undefined ? [filter.updatedSince] : []))
       .map(rowToJob);
   }
 

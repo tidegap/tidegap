@@ -149,8 +149,9 @@ function grams(receipt: CarbonReceipt | undefined): string {
 
 /**
  * Notification title and body for a finished task: the task title (or id),
- * a redacted one-line preview of the result (completed) or the first line
- * of the error (failed), the grams, and the `tidegap queue show <id>` command.
+ * a redacted one-line preview of the result (completed: its summary when a
+ * summarize step wrote one, else its text) or the first line of the error
+ * (failed), the grams, and the `tidegap queue show <id>` command.
  */
 export function taskNotificationContent(
   record: Pick<TaskRecord<unknown>, "taskId" | "status" | "title" | "error" | "result" | "receipt">,
@@ -163,9 +164,9 @@ export function taskNotificationContent(
       body: `${firstErrorLine(record.error) ?? "unknown error"}\n${show}`,
     };
   }
-  const r = record.result as { text?: unknown } | undefined;
-  const text = r && typeof r === "object" && typeof r.text === "string" ? r.text : "";
-  const preview = clip(oneLine(text), NOTIFY_PREVIEW_CHARS);
+  const r = record.result as { text?: unknown; summary?: unknown } | undefined;
+  const field = (v: unknown) => (typeof v === "string" ? oneLine(v) : "");
+  const preview = clip((r && typeof r === "object" && (field(r.summary) || field(r.text))) || "", NOTIFY_PREVIEW_CHARS);
   return {
     title: `Tidegap: done: ${name}`,
     body: `${preview ? `${preview}\n` : ""}${grams(record.receipt)} · ${show}`,

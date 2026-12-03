@@ -547,10 +547,10 @@ export function isExtraRunId(taskId: string): boolean {
   return /~\d+x(?:r\d*)?$/.test(taskId);
 }
 
-/** The id of retry `k` of the slot of `taskId`: `<job>~<seq>r`, then `r2`, `r3`, ... */
+/** The id of retry `k` of the slot of `taskId`: the slot's own run for 0, `<job>~<seq>r`, then `r2`, `r3`, ... */
 function retryIdOf(taskId: string, k: number): string {
   const base = taskId.replace(/r\d*$/, "");
-  return k === 1 ? `${base}r` : `${base}r${k}`;
+  return k === 0 ? base : k === 1 ? `${base}r` : `${base}r${k}`;
 }
 
 function firstLine(text: string | undefined, max = 200): string {
@@ -688,8 +688,6 @@ async function sweepJob(
   await sweepExtraRun(scheduler, jobId, now, result, opts);
   /** Rows this call inserted: cleaned up when every job write misses. */
   const inserted: string[] = [];
-  /** Runs whose notice this call decided: a second attempt does not match the pattern again. */
-  const notices = new Set<string>();
   for (let attempt = 0; attempt < 3; attempt++) {
     const job = store.getJob(jobId);
     // An ended job keeps no occurrence; its extra run was the step above.
@@ -834,12 +832,22 @@ async function sweepJob(
       }
     }
     next.pendingTaskId = taskId;
-    // The run's session notice goes in before the job write, so a reader
-    // never sees the job ended (or moved on) without it (KTD9).
-    if (tracked && successor !== "retry") recordJobNotice(store, job, tracked, slotEnded, endReason !== undefined, result, notices);
     // A miss: another writer moved the job meanwhile. The next pass adopts
     // the insert on an active job, or cancels it on an inactive one.
     if (store.updateJobIf(next, job.revision)) {
+      // The session notice follows the job write: a write that lost decides nothing.
+      const cancelledRetry = retryId && edited.includes(retryId) ? store.get(retryId) : tracked;
+      const failure = cancelledRetry && failedBeforeCancelledRetry(scheduler, store, cancelledRetry);
+      // A run has one notice per finish: the run whose failure became final here carries `failed` beside `ended`.
+      const failedHere = (row: TaskRecord<unknown>) => row.taskId === failure?.taskId;
+      if (tracked && successor !== "retry") {
+        recordJobNotice(store, job, tracked, slotEnded || failedHere(tracked), endReason !== undefined, result);
+      } else if (!tracked && endReason) {
+        // A paused job that ends by its date or count has no tracked row: the notice names its newest finished row.
+        const newest = newestFinishedRow(store, job);
+        if (newest) recordJobNotice(store, job, newest, failedHere(newest), true, result);
+      }
+      if (failure) recordFinalFailure(store, job, failure, result);
       if (endReason) {
         result.ended.push(jobId);
         // The sweep skips an ended job, so no later pass cancels a stray pending row.
@@ -893,7 +901,6 @@ function stoppedReason(status: JobRecord["status"]): string {
 async function sweepExtraRun(scheduler: Scheduler, jobId: string, now: Date, result: JobSweepResult, opts: SweepOptions): Promise<void> {
   const store = ledgerOf(scheduler);
   const nowMs = now.getTime();
-  const notices = new Set<string>();
   for (let attempt = 0; attempt < 3; attempt++) {
     const job = store.getJob(jobId);
     if (!job || job.pauseReason === CORRUPT) return;
@@ -919,6 +926,8 @@ async function sweepExtraRun(scheduler: Scheduler, jobId: string, now: Date, res
     const strays = store.list({ jobId, status: LIVE_STATUSES }).filter((t) => t.taskId !== job.extraTaskId && isExtraRunId(t.taskId));
     if (!job.extraTaskId && strays.length === 0) return;
     const next: JobRecord = { ...job, extraTaskId: undefined, updatedAt: now.toISOString() };
+    /** The extra run finished for good: completed, or failed with no retry. */
+    let finished: TaskRecord<unknown> | undefined;
     if (extra) {
       recordLastRun(store, next, extra);
       const used = retryOrdinal(extra.taskId);
@@ -931,14 +940,20 @@ async function sweepExtraRun(scheduler: Scheduler, jobId: string, now: Date, res
         }
         next.extraTaskId = retryId;
       } else if (extra.status === "completed" || extra.status === "failed") {
-        recordJobNotice(store, job, extra, true, false, result, notices);
+        finished = extra;
       }
     }
     if (next.extraTaskId === undefined && strays.length > 0) {
       next.extraTaskId = strays[strays.length - 1]!.taskId;
       for (const t of strays.slice(0, -1)) if (PENDING.has(t.status)) cancelOccurrence(scheduler, t.taskId, jobId, "duplicate");
     }
-    if (store.updateJobIf(next, job.revision)) return;
+    if (store.updateJobIf(next, job.revision)) {
+      // Notices follow the job write: a run that got no retry, or the failure a cancelled retry leaves final.
+      if (finished) recordJobNotice(store, job, finished, true, false, result);
+      const failure = extra && failedBeforeCancelledRetry(scheduler, store, extra);
+      if (failure) recordFinalFailure(store, job, failure, result);
+      return;
+    }
   }
   result.messages.push(`job ${jobId}: the job row kept changing; its extra run is left for the next sweep`);
 }
@@ -959,11 +974,9 @@ function recordJobNotice(
   slotEnded: boolean,
   ended: boolean,
   result: JobSweepResult,
-  decided: Set<string>,
 ): void {
   const session = jobWakeSession(job);
-  if (!session || run.originSessionId !== session || decided.has(run.taskId) || !run.completedAt) return;
-  decided.add(run.taskId);
+  if (!session || run.originSessionId !== session || !run.completedAt) return;
   const reasons: JobNoticeReason[] = [];
   const failed = run.status === "failed" && slotEnded;
   if (failed) reasons.push("failed");
@@ -978,6 +991,80 @@ function recordJobNotice(
   // A run that finished after someone paused or removed its job is a notice for the next prompt, not a wake.
   const wake = job.status === "active" && ((failed && job.wake!.on === "failures") || reasons.includes("matched"));
   if (store.recordSessionNotice(run.taskId, { reasons, wake })) result.sessionNotices.push(run.taskId);
+}
+
+/**
+ * The failed run whose planned retry `row` is, when `row` was cancelled
+ * before it ran (the job was paused, edited or removed, or the retry was
+ * skipped); otherwise undefined. A failed run with a planned retry sends
+ * nothing, so with the retry gone its failure is the final outcome.
+ */
+function failedBeforeCancelledRetry(scheduler: Scheduler, store: TaskStore, row: TaskRecord<unknown>): TaskRecord<unknown> | undefined {
+  const k = retryOrdinal(row.taskId);
+  if (row.status !== "cancelled" || k === 0 || cancelReason(scheduler, row.taskId) === "duplicate") return undefined;
+  const failed = store.get(retryIdOf(row.taskId, k - 1));
+  return failed?.status === "failed" ? failed : undefined;
+}
+
+/** Meta key of the job runs whose failure became final when their retry was cancelled: a JSON list of task ids, which the channel emit claims. */
+export const JOB_FINAL_FAILURES_META_KEY = "job_final_failures";
+
+/** Queued final failures kept at most; the oldest go first. */
+const JOB_FINAL_FAILURES_MAX = 200;
+
+/** The task ids in a {@link JOB_FINAL_FAILURES_META_KEY} value; anything unreadable is an empty list. */
+export function jobFinalFailureIds(raw: string | undefined): string[] {
+  try {
+    const v = JSON.parse(raw ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * A failed run whose retry was cancelled: its session notice (`failed`)
+ * and its channel notice, queued under {@link JOB_FINAL_FAILURES_META_KEY}
+ * by compare-and-set for the next emit.
+ */
+function recordFinalFailure(store: TaskStore, job: JobRecord, run: TaskRecord<unknown>, result: JobSweepResult): void {
+  recordJobNotice(store, job, run, true, false, result);
+  result.messages.push(
+    queueJobFinalFailure(store, run.taskId)
+      ? `job ${job.jobId}: ${run.taskId} failed for good: its retry was cancelled`
+      : `job ${job.jobId}: ${run.taskId}: the final failure notice could not be queued`,
+  );
+}
+
+/**
+ * Add `taskId` to the {@link JOB_FINAL_FAILURES_META_KEY} list by
+ * compare-and-set (the newest {@link JOB_FINAL_FAILURES_MAX} are kept). True
+ * when it is on the list now; false when other writers won every try.
+ */
+export function queueJobFinalFailure(store: Pick<TaskStore, "getMeta" | "setMetaIf">, taskId: string): boolean {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const raw = store.getMeta(JOB_FINAL_FAILURES_META_KEY);
+    const ids = jobFinalFailureIds(raw);
+    if (ids.includes(taskId)) return true;
+    if (store.setMetaIf(JOB_FINAL_FAILURES_META_KEY, raw, JSON.stringify([...ids, taskId].slice(-JOB_FINAL_FAILURES_MAX)))) return true;
+  }
+  return false;
+}
+
+/**
+ * The bound session's row of the job that finished last (a run, or an
+ * occurrence a pause or skip cancelled) and has no notice for that finish
+ * yet, so an `ended` notice written on it is not dropped; undefined when
+ * none.
+ */
+function newestFinishedRow(store: TaskStore, job: JobRecord): TaskRecord<unknown> | undefined {
+  const session = jobWakeSession(job);
+  if (!session) return undefined;
+  const finished = store
+    .list({ jobId: job.jobId })
+    .filter((row) => row.completedAt !== undefined && row.originSessionId === session)
+    .sort((a, b) => (a.completedAt! < b.completedAt! ? 1 : a.completedAt! > b.completedAt! ? -1 : 0));
+  return finished.find((row) => store.sessionNoticeOf(row) === undefined);
 }
 
 /** The `until` bound of a job in ms, or undefined when it has none or the stored text does not parse. */
