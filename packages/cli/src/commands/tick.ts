@@ -88,6 +88,7 @@ import { clockLabel, hostResetTarget, type HostLimitsOptions } from "../usage/in
 import { envFileTelegramToken, loadEnvFileIntoProcess, TELEGRAM_TOKEN_KEYS } from "./env-file.js";
 import { currentRegion } from "../region.js";
 import { tryFileLock, type FileLock } from "../atomic-file.js";
+import { installLogStamps, removeLogStamps } from "../log-stamp.js";
 import { noticeSweep, wakeSweep } from "../handoff/notices.js";
 import { resultFileSweep } from "../handoff/results.js";
 
@@ -869,6 +870,8 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
 export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
   if (opts.daemon) {
     const interval = Math.max(1, opts.interval ?? 60);
+    // Each line in the daemon's log starts with its UTC time; launchd and systemd add none.
+    installLogStamps();
     // eslint-disable-next-line no-console
     console.log(`[tidegap] tick daemon: every ${interval}s, db=${opts.db ?? defaultDbPath()}`);
     // SIGINT or SIGTERM: the tick dispatches no further row (a running
@@ -913,6 +916,7 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
     } finally {
       process.removeListener("SIGINT", onSignal);
       process.removeListener("SIGTERM", onSignal);
+      removeLogStamps();
     }
     return 0;
   }

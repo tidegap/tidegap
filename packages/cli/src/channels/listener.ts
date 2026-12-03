@@ -26,6 +26,7 @@ import { attachmentsRoot } from "../jobs/attachments.js";
 import { channelSender, registryDeps } from "./emit.js";
 import { channelSecretsPath } from "./secrets.js";
 import { ChannelListener, type ListenerOptions } from "./serve.js";
+import { installLogStamps, removeLogStamps } from "../log-stamp.js";
 import { liveEnvRegion, regionGetter } from "../region.js";
 
 export interface RunListenerOptions {
@@ -45,8 +46,18 @@ export interface RunListenerOptions {
   sleep?: ListenerOptions["sleep"];
 }
 
-/** Run the listener; returns the process exit code. */
+/** Run the listener; returns the process exit code. Without `once` it stamps each line it writes with the UTC time. */
 export async function runListener(opts: RunListenerOptions = {}): Promise<number> {
+  if (opts.once) return listen(opts);
+  installLogStamps();
+  try {
+    return await listen(opts);
+  } finally {
+    removeLogStamps();
+  }
+}
+
+async function listen(opts: RunListenerOptions): Promise<number> {
   const log = opts.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   loadEnvFileIntoProcess(opts.envFile);
   const env = readTelegramEnv();

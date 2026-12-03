@@ -22,6 +22,8 @@ tidegap install --server   # launchd job only
 
 Without the daemon, tasks wait in the queue. Run one pass by hand with `tidegap tick --once`.
 
+The daemon writes its log to `~/.tidegap/logs/tick.log`, and the Telegram listener (`tidegap channels serve`) to `~/.tidegap/logs/channels.log`. Each line starts with its UTC time, for example `2026-12-03T13:01:00.123Z tick: 0 inspected, 0 dispatched, 0 failed`. A third log, `~/.tidegap/logs/ui-tick.log`, is written only by a tick that the **Start dispatcher** button of `tidegap ui` started, and the page offers that button only when no tick ran lately. With the daemon installed the file stays old or missing; that is expected. `tidegap tick --once` and other commands you run by hand print no time.
+
 ### Confirm it worked {#confirm}
 
 Run `tidegap status`. It says whether queued tasks will run: the daemon, the last tick, the runners and the pending tasks. It exits 1 when they will not.
