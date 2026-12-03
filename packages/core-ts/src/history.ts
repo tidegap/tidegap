@@ -188,8 +188,8 @@ export interface TaskActions {
   markRead: boolean;
   /**
    * Failed provider-call one-off task, a `command` task included: retry it
-   * by hand (due on the next tick). A run of a job, and a run that stopped
-   * during its Batch submit, are refused.
+   * by hand (due on the next tick). A run of a job, a run that stopped
+   * during its Batch submit and a lost Batch row are refused.
    */
   retry: boolean;
 }
@@ -204,6 +204,33 @@ export interface TaskActions {
  */
 export const BATCH_SUBMIT_INTERRUPTED_ERROR =
   "interrupted: the tick stopped during the Batch submit; the provider may have accepted the batch, so check the provider's batch list before you enqueue the task again";
+
+/**
+ * How long after its deadline a Batch row whose poll still fails counts as
+ * lost (batch 44 KTD2). A row goes to a Batch API only with a deadline over
+ * a day ahead, and the providers end every batch within 24 hours, so by
+ * then no live batch answers the poll.
+ */
+export const BATCH_LOST_AFTER_MS = 24 * 60 * 60_000;
+
+/** The start of a lost Batch row's error; {@link isBatchLostError} reads it. */
+const BATCH_LOST_PREFIX = "batch lost: ";
+
+/**
+ * The error of a Batch row whose poll still failed {@link BATCH_LOST_AFTER_MS}
+ * after its deadline. The batch may have completed and been billed, so, as
+ * with {@link BATCH_SUBMIT_INTERRUPTED_ERROR}, no path runs the row again:
+ * `retryTask`, the Python `retry_task` and the job sweep refuse it.
+ * `test/fixtures/lost-batch-polls.json` shares the text with the Python core.
+ */
+export function batchLostError(batchId: string): string {
+  return `${BATCH_LOST_PREFIX}the provider did not answer for ${batchId}; check the provider's batch list`;
+}
+
+/** True for the error {@link batchLostError} writes (an `(after N attempts)` suffix included). */
+export function isBatchLostError(error: string | undefined): boolean {
+  return error?.startsWith(BATCH_LOST_PREFIX) ?? false;
+}
 
 const PENDING: ReadonlySet<TaskStatus> = new Set(["queued", "scheduled", "submitted", "running"]);
 
@@ -228,7 +255,12 @@ export function taskActions(record: TaskRecord<unknown>): TaskActions {
     reply: record.status === "completed" && providerCall && spec?.provider !== "command",
     markRead: record.status === "completed" || record.status === "failed",
     // The same rule as `Scheduler.retryLater` refuses by.
-    retry: record.status === "failed" && providerCall && !record.jobId && record.error !== BATCH_SUBMIT_INTERRUPTED_ERROR,
+    retry:
+      record.status === "failed" &&
+      providerCall &&
+      !record.jobId &&
+      record.error !== BATCH_SUBMIT_INTERRUPTED_ERROR &&
+      !isBatchLostError(record.error),
   };
 }
 

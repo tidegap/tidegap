@@ -282,6 +282,9 @@ function ensureColumns(db: SqliteDatabase): void {
   addColumn("origin_session_id", "TEXT");
   addColumn("not_before", "TEXT");
   db.exec(`CREATE INDEX IF NOT EXISTS tasks_series_idx ON tasks(series_id)`);
+  // The session-notice query (`listSessionNotices`, KTD9). Additive: older
+  // readers ignore it; the Python core creates the same index.
+  db.exec(`CREATE INDEX IF NOT EXISTS tasks_session_notice_idx ON tasks(origin_session_id, completed_at)`);
   // Floating recurring jobs: the job a row is an occurrence of. No backfill:
   // NULL means "not a job occurrence".
   addColumn("job_id", "TEXT");
@@ -758,11 +761,37 @@ export class TaskStore {
       return;
     }
     this.db.exec(`PRAGMA busy_timeout = ${bound}`);
+    let failed = false;
     try {
       this.tx(() => this.insertEvent(taskId, event));
+    } catch (err) {
+      failed = true;
+      throw err;
     } finally {
-      this.db.exec(`PRAGMA busy_timeout = ${own}`);
+      // Its own try: a failing restore must not replace the write's error (SQLITE_BUSY).
+      try {
+        this.db.exec(`PRAGMA busy_timeout = ${own}`);
+      } catch (restoreErr) {
+        if (!failed) throw restoreErr;
+      }
     }
+  }
+
+  /**
+   * The `seq` a progress recorder continues after (P37): the highest `seq`
+   * of the task's progress events, or their count when that is higher (an
+   * event without a number). A dropped line leaves a gap, so the count alone
+   * would repeat a stored `seq` after a tick restart. 0 for none.
+   */
+  lastProgressSeq(taskId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n,
+                MAX(CASE WHEN json_valid(details) THEN CAST(json_extract(details, '$.seq') AS INTEGER) END) AS seq
+           FROM task_events WHERE task_id = ? AND kind = 'progress'`,
+      )
+      .get(taskId);
+    return Math.max(Number(row?.["n"] ?? 0), Number(row?.["seq"] ?? 0));
   }
 
   /** How many events of `kind` a task has: one `COUNT(*)`, no rows read. */

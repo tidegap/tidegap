@@ -178,34 +178,67 @@ def _intensity_to_grams(
 #: ``[A-Z]{2,3}_[A-Z0-9]{6,}`` catch-all mangled legitimate prose
 #: (DB_PASSWORD, US-MIDA-PJM-style codes, ISO_8601) while missing every
 #: real vendor key shape below.
+#:
+#: ``re`` classes are Unicode, the JS ones are not, so each pattern spells
+#: out the class the TS pattern means: ``_W0`` / ``_W1`` for a leading /
+#: trailing JS ``\b`` (ASCII word characters), ``_JS_SPACE`` for the JS
+#: ``\s``, ``[0-9]`` for ``\d``, and ``[Bb][Ee]...`` for the Bearer ``/i``
+#: (``re.IGNORECASE`` folds the Kelvin sign into ``k``). The shared vectors
+#: are ``packages/core-ts/test/fixtures/redaction-vectors.json``.
+_WORD: Final = "[A-Za-z0-9_]"
+#: A JS ``\b`` before a word character.
+_W0: Final = f"(?<!{_WORD})"
+#: A JS ``\b`` after a character that may be a word character or not.
+_W1: Final = f"(?:(?<={_WORD})(?!{_WORD})|(?<!{_WORD})(?={_WORD}))"
+#: The JS ``\s``: ``re``'s ``\s`` adds U+001C-U+001F and U+0085, drops U+FEFF.
+_JS_SPACE: Final = (
+    "[\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+)
 _DEFAULT_REDACTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"sk-(?:ant-)?[A-Za-z0-9_\-]{20,}"),  # Anthropic / OpenAI legacy
     re.compile(r"sk-proj-[A-Za-z0-9_\-]{20,}"),  # OpenAI project keys
-    re.compile(r"\bBearer\s+[A-Za-z0-9_\-.]{20,}", re.IGNORECASE),  # OAuth bearer
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),  # AWS access key id
-    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b"),  # GitHub tokens
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}\b"),  # GitHub fine-grained PAT
-    re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),  # Google API key
-    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),  # Slack tokens
     re.compile(
-        r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+        _W0 + "[Bb][Ee][Aa][Rr][Ee][Rr]" + _JS_SPACE + r"+[A-Za-z0-9_\-.]{20,}"
+    ),  # OAuth bearer
+    re.compile(_W0 + r"AKIA[0-9A-Z]{16}" + _W1),  # AWS access key id
+    re.compile(_W0 + r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}" + _W1),  # GitHub tokens
+    re.compile(_W0 + r"github_pat_[A-Za-z0-9_]{22,}" + _W1),  # GitHub fine-grained PAT
+    re.compile(_W0 + r"AIza[0-9A-Za-z_\-]{35}" + _W1),  # Google API key
+    re.compile(_W0 + r"xox[baprs]-[A-Za-z0-9-]{10,}" + _W1),  # Slack tokens
+    re.compile(
+        _W0 + r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     ),  # JWT
     # Telegram bot token. No word boundary before it: a Bot API URL puts
     # "bot" right in front. ``[0-9]``, not ``\d``: in ``re`` that is any
     # Unicode digit, in the TS twin an ASCII one.
     re.compile(r"(?<![0-9])[0-9]{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
-    # Discord webhook token; the id stays. ``re`` has no variable-width
-    # lookbehind, so the kept part is the ``keep`` group (see _redacted).
-    re.compile(
-        r"(?P<keep>discord(?:app)?\.com/api(?:/v[0-9]+)?/webhooks/[0-9]+/)[A-Za-z0-9_-]{30,}"
-    ),
+    # Discord webhook token: :data:`_DISCORD_WEBHOOK_TOKEN`, applied last.
+)
+
+#: Discord webhook token; the id stays. The TS pattern finds the token with a
+#: variable-width lookbehind, which ``re`` lacks. A pattern that consumed the
+#: URL prefix would lose the next prefix when a token runs into another
+#: webhook URL (the token body can hold ``discord``), so each prefix is found
+#: with a zero-width lookahead instead and :func:`_redact_discord_tokens`
+#: replaces the tokens as the JS scan does.
+_DISCORD_WEBHOOK_TOKEN: Final = re.compile(
+    r"(?=discord(?:app)?\.com/api(?:/v[0-9]+)?/webhooks/[0-9]+/([A-Za-z0-9_-]{30,}))"
 )
 
 
-def _redacted(match: re.Match[str]) -> str:
-    """``[REDACTED]`` for a default-pattern match; its ``keep`` group, if any, stays."""
-    keep = match.group("keep") if "keep" in match.re.groupindex else ""
-    return f"{keep}[REDACTED]"
+def _redact_discord_tokens(text: str) -> str:
+    """Replace each Discord webhook token after its URL prefix, as the TS
+    lookbehind pattern does: a token that starts inside the previous match
+    is skipped, one that starts after it is replaced."""
+    parts: list[str] = []
+    end = 0
+    for m in _DISCORD_WEBHOOK_TOKEN.finditer(text):
+        if m.start(1) < end:
+            continue
+        parts += (text[end : m.start(1)], "[REDACTED]")
+        end = m.end(1)
+    parts.append(text[end:])
+    return "".join(parts)
 
 
 def _redact_prompt(prompt: str, patterns: list[str] | None) -> str:
@@ -219,7 +252,8 @@ def _redact_prompt(prompt: str, patterns: list[str] | None) -> str:
     out = prompt
     if patterns is None:
         for pat in _DEFAULT_REDACTION_PATTERNS:
-            out = pat.sub(_redacted, out)
+            out = pat.sub("[REDACTED]", out)
+        out = _redact_discord_tokens(out)
     elif patterns:
         for raw in patterns:
             # Skip malformed user-supplied regexes rather than failing.
@@ -937,7 +971,8 @@ async def _ensure_task_visibility_columns(conn: aiosqlite.Connection) -> None:
     Adds ``title``, ``origin_host``, ``origin_cwd``, ``parent_task_id``,
     ``deadline_kind``, ``quota_provider``, the ui v2 ``series_id``,
     ``repeat``, ``origin_session_id``, ``not_before`` and ``job_id``, and ``read_at``,
-    then the ``tasks_parent_idx``, ``tasks_series_idx`` and ``tasks_job_idx`` indexes.
+    then the ``tasks_parent_idx``, ``tasks_series_idx``, ``tasks_job_idx`` and
+    ``tasks_session_notice_idx`` indexes.
     When THIS call adds ``read_at`` it also
     backfills ``read_at = completed_at`` on finished rows, so tasks that
     finished before read markers existed do not flood the inbox. Mirrors
@@ -970,6 +1005,12 @@ async def _ensure_task_visibility_columns(conn: aiosqlite.Connection) -> None:
     )
     await conn.execute("CREATE INDEX IF NOT EXISTS tasks_series_idx ON tasks(series_id)")
     await conn.execute("CREATE INDEX IF NOT EXISTS tasks_job_idx ON tasks(job_id)")
+    # The index of the TS session-notice query (``listSessionNotices``); this
+    # port has no such query, the index keeps the two schemas equal.
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS tasks_session_notice_idx "
+        "ON tasks(origin_session_id, completed_at)"
+    )
     await conn.commit()
 
 
@@ -1738,6 +1779,31 @@ _BATCH_SUBMIT_INTERRUPTED_ERROR = (
     "have accepted the batch, so check the provider's batch list before you "
     "enqueue the task again"
 )
+
+
+#: How long after its deadline a Batch row whose poll still fails counts as
+#: lost (TS ``BATCH_LOST_AFTER_MS``, batch 44 KTD2). A row goes to a Batch API
+#: only with a deadline over a day ahead, and the providers end every batch
+#: within 24 hours, so by then no live batch answers the poll.
+_BATCH_LOST_AFTER = timedelta(hours=24)
+_BATCH_LOST_PREFIX = "batch lost: "
+
+
+def _batch_lost_error(batch_id: str) -> str:
+    """The error of a lost Batch row (TS ``batchLostError``). The batch may
+    have completed and been billed, so :meth:`Scheduler.retry_task` refuses
+    the row. ``packages/core-ts/test/fixtures/lost-batch-polls.json`` holds
+    the shared text."""
+    return (
+        f"{_BATCH_LOST_PREFIX}the provider did not answer for {batch_id}; "
+        "check the provider's batch list"
+    )
+
+
+def _is_batch_lost_error(error: str | None) -> bool:
+    """True for the error :func:`_batch_lost_error` writes, an ``(after N
+    attempts)`` suffix included (TS ``isBatchLostError``)."""
+    return error is not None and error.startswith(_BATCH_LOST_PREFIX)
 
 
 def _body_dict(body_json: str | None) -> dict[str, Any]:
@@ -3212,10 +3278,10 @@ class Scheduler:
         overwrites the old, and the retry starts a new attempt count (a
         ``rescheduled`` event with reason ``retry``). A job run is refused
         and stays ``failed``: only the Node daemon runs jobs. So is a row a
-        Node forced stop failed during its Batch submit: the provider may
-        hold its batch. A ``command`` or ``claude-code`` task is refused too:
-        only the Node tick runs it, and ``tidegap queue retry <id>`` queues
-        it there.
+        Node forced stop failed during its Batch submit, and a lost Batch
+        row: the provider may hold or have billed its batch. A ``command``
+        or ``claude-code`` task is refused too: only the Node tick runs it,
+        and ``tidegap queue retry <id>`` queues it there.
         """
         self._refuse_closed("retry_task")
         record = await self._lookup_record(task_id)
@@ -3232,6 +3298,14 @@ class Scheduler:
                 "the provider may have accepted the batch; a retry could run and "
                 "bill it twice, so check the provider's batch list and enqueue the "
                 "task again only if no batch exists"
+            )
+        if _is_batch_lost_error(record.error):
+            raise RuntimeError(
+                f"retry_task: task {task_id!r} lost its batch: its poll still failed "
+                "a day after the deadline, and the batch may have run and been "
+                "billed; a retry could run and bill it twice, so check the "
+                "provider's batch list and enqueue the task again only if the "
+                "batch has no result"
             )
         if not record.body_json:
             raise RuntimeError(
@@ -4474,7 +4548,9 @@ class Scheduler:
         ``completed`` build the full receipt exactly like the sync path
         (real usage tokens + provenance + signing + output file) and mark
         completed; on ``failed`` / ``expired`` mark failed with the
-        provider error (retry_task re-dispatches sync).
+        provider error (retry_task re-dispatches sync). A poll error sends
+        the row back to ``submitted``; a day past its deadline it fails for
+        good as lost (:func:`_batch_lost_error`).
         """
         task_id = record.task_id
         try:
@@ -4522,6 +4598,19 @@ class Scheduler:
         except asyncio.CancelledError:
             raise
         except Exception as err:
+            # A day past the deadline no live batch answers (KTD2): the row
+            # fails for good with the lost marker, and no path runs it again.
+            deadline = _parse_iso(record.deadline) if record.deadline else None
+            if deadline is not None and _now_utc() - deadline > _BATCH_LOST_AFTER:
+                _log.warning(
+                    "[tidegap/scheduler] tick: retrieve_batch failed for %s a day "
+                    "past its deadline (%s); failing it as lost",
+                    task_id,
+                    err,
+                )
+                return await self._fail_running(
+                    record, _batch_lost_error(batch_id), {"permanent": True}
+                )
             # A transient poll error must not fail a genuinely in-flight
             # batch: return it to "submitted" and let a later tick retry.
             record.status = "submitted"

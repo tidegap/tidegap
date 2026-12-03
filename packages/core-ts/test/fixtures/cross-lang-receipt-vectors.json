@@ -665,6 +665,42 @@
         "signer_public_key": "7l7DiP7+qwhqOxgWmwA1mFQfQ/q+MQugu0rMPYuojgU=",
         "signed_at": "2026-10-30T05:00:01+00:00"
       }
+    },
+    {
+      "description": "A model id with a lone surrogate (U+D800, then U+DFFF) and a non-BMP character: JSON.stringify escapes each lone surrogate as \\udXXX in lowercase hex and keeps the pair as UTF-8, and Python signs and verifies the same bytes (P26)",
+      "legacyV011": false,
+      "privateKeyPem": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAAOh7m8nGkSotPu+auTLXSyG/C3XjJV251/026Vw9eM\n-----END PRIVATE KEY-----\n",
+      "receipt": {
+        "taskId": "vec-model-lone-surrogate",
+        "ranAt": "2026-12-03T04:00:00.000Z",
+        "region": "DE",
+        "estimatedCarbonGCo2": 0.5,
+        "actualCarbonGCo2": 0.5,
+        "deltaPct": 0,
+        "provider": "anthropic",
+        "model": "claude-\ud800-\udfff-😀",
+        "durationMs": 700,
+        "totalTokens": 64,
+        "prompt": null
+      },
+      "signedAt": "2026-12-03T04:00:01.000Z",
+      "expectedCanonical": "{\"actualCarbonGCo2\":0.5,\"deltaPct\":0,\"durationMs\":700,\"estimatedCarbonGCo2\":0.5,\"model\":\"claude-\\ud800-\\udfff-😀\",\"provider\":\"anthropic\",\"ranAt\":\"2026-12-03T04:00:00.000Z\",\"region\":\"DE\",\"signedAt\":\"2026-12-03T04:00:01.000Z\",\"taskId\":\"vec-model-lone-surrogate\",\"totalTokens\":64}",
+      "signedReceipt": {
+        "taskId": "vec-model-lone-surrogate",
+        "ranAt": "2026-12-03T04:00:00.000Z",
+        "region": "DE",
+        "estimatedCarbonGCo2": 0.5,
+        "actualCarbonGCo2": 0.5,
+        "deltaPct": 0,
+        "provider": "anthropic",
+        "model": "claude-\ud800-\udfff-😀",
+        "durationMs": 700,
+        "totalTokens": 64,
+        "prompt": null,
+        "signature": "yFU8rmB5l1SCUXL+LDvfrUi/7r4HPI7KlgSjefGexcm+W4sr/9nT9A/ocRVRsysZgNG+eUPPPLoTEjjYQS3kCg==",
+        "signerPublicKey": "7l7DiP7+qwhqOxgWmwA1mFQfQ/q+MQugu0rMPYuojgU=",
+        "signedAt": "2026-12-03T04:00:01.000Z"
+      }
     }
   ]
 }

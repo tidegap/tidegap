@@ -1,0 +1,12 @@
+{
+  "description": "A Batch row whose poll still fails a day after its deadline fails for good as lost (batch 44 KTD2). Each core's lost window equals `lost_after_ms`. With the clock at `now`, one tick with a Batch adapter whose poll does `poll` for the row's batch leaves each row in `after`; a lost row's error is `error` with `{batch_id}` filled in, and `retryTask` / `retry_task` then refuse it with a message that names the provider's batch list. A poll answer of `in_progress` never counts. Read by packages/core-ts/test/lost-batch-polls.test.ts and packages/core-py/tests/test_lost_batch_polls.py.",
+  "lost_after_ms": 86400000,
+  "now": "2026-12-03T12:00:00.000Z",
+  "error": "batch lost: the provider did not answer for {batch_id}; check the provider's batch list",
+  "rows": [
+    { "task_id": "lost:error-1h", "batch_id": "batch-error-1h", "deadline": "2026-12-03T11:00:00.000Z", "poll": "error", "after": "submitted" },
+    { "task_id": "lost:error-24h", "batch_id": "batch-error-24h", "deadline": "2026-12-02T12:00:00.000Z", "poll": "error", "after": "submitted" },
+    { "task_id": "lost:error-25h", "batch_id": "batch-error-25h", "deadline": "2026-12-02T11:00:00.000Z", "poll": "error", "after": "failed" },
+    { "task_id": "lost:in-progress-25h", "batch_id": "batch-in-progress-25h", "deadline": "2026-12-02T11:00:00.000Z", "poll": "in_progress", "after": "submitted" }
+  ]
+}

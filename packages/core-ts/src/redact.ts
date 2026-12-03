@@ -135,17 +135,48 @@ export function redactBodyJson(bodyJson: string | undefined): string | undefined
 /** Shortest secret value {@link scrubValues} replaces; shorter ones would mangle ordinary text. */
 export const SCRUB_MIN_LENGTH = 4;
 
+/** Shortest secret value whose encoded forms {@link scrubValues} also replaces (KTD10). */
+export const SCRUB_ENCODED_MIN_LENGTH = 8;
+
 /**
- * Replace every exact occurrence of each value with `[redacted]` (job
- * secrets, KTD12). Longest value first, so a value that contains another is
- * replaced whole. Values shorter than {@link SCRUB_MIN_LENGTH} are left
- * alone. Literal matching only: no regex is built from a value. Transformed
- * forms (base64, URL-encoding) are not caught.
+ * The forms of a secret value {@link scrubValues} replaces: the value, and
+ * for a value of {@link SCRUB_ENCODED_MIN_LENGTH} or more its standard and
+ * URL-safe base64 (with and without padding) and its percent-encoding as
+ * `encodeURIComponent`, RFC 3986 (`!'()*` encoded too) and a form body (`+`
+ * for a space) write it, each in upper and lower case hex. The forms come
+ * from the known value; no pattern guesses at an encoding.
+ */
+function secretForms(value: string): string[] {
+  if (value.length < SCRUB_ENCODED_MIN_LENGTH) return [value];
+  const bytes = Buffer.from(value, "utf8");
+  const b64 = bytes.toString("base64");
+  // Unpadded base64 is the first ceil(4n/3) characters; no regex on the padding.
+  const forms = [value, b64, b64.slice(0, Math.ceil((bytes.length * 4) / 3)), bytes.toString("base64url")];
+  let percent: string;
+  try {
+    percent = encodeURIComponent(value);
+  } catch {
+    // A lone surrogate has no UTF-8 form: there is no percent form to find, and the scrub must not throw.
+    return forms;
+  }
+  const strict = percent.replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const formBody = new URLSearchParams({ v: value }).toString().slice(2);
+  for (const p of [percent, strict, formBody]) forms.push(p, p.replace(/%[0-9A-F]{2}/g, (h) => h.toLowerCase()));
+  return forms;
+}
+
+/**
+ * Replace every occurrence of each value with `[redacted]` (job secrets,
+ * KTD12), and of its encoded forms (base64, URL-safe base64,
+ * percent-encoding, see {@link secretForms}) for a value of {@link SCRUB_ENCODED_MIN_LENGTH} or more.
+ * Longest form first, so a form that contains another is replaced whole.
+ * Values shorter than {@link SCRUB_MIN_LENGTH} are left alone. Literal
+ * matching only: no regex is built from a value.
  */
 export function scrubValues(text: string, values: readonly string[]): string {
-  const sorted = [...new Set(values)].filter((v) => v.length >= SCRUB_MIN_LENGTH).sort((a, b) => b.length - a.length);
+  const forms = new Set(values.filter((v) => v.length >= SCRUB_MIN_LENGTH).flatMap(secretForms));
   let out = text;
-  for (const v of sorted) out = out.split(v).join("[redacted]");
+  for (const v of [...forms].sort((a, b) => b.length - a.length)) out = out.split(v).join("[redacted]");
   return out;
 }
 

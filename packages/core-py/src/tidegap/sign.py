@@ -301,6 +301,25 @@ def _duplicate_rendering(value: Any) -> str | None:
     return None
 
 
+_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def _json_string(value: str) -> str:
+    """A string as ``JSON.stringify`` writes it (ES2019 well-formed form).
+
+    A surrogate pair Python holds as two code points becomes its one
+    character, as in a JS string; a lone surrogate is escaped as ``\\udXXX``
+    in lowercase hex. Without this, ``.encode("utf-8")`` of the canonical
+    form raises on a lone surrogate that Node signs (P26).
+    """
+    if not _LONE_SURROGATE.search(value):
+        return json.dumps(value, ensure_ascii=False)
+    joined = value.encode("utf-16-be", "surrogatepass").decode("utf-16-be", "surrogatepass")
+    return _LONE_SURROGATE.sub(
+        lambda m: f"\\u{ord(m.group()):04x}", json.dumps(joined, ensure_ascii=False)
+    )
+
+
 def _canonicalize(value: Any, *, es_numbers: bool = True) -> str:
     """Deterministic JSON serialization. Mirrors the TS canonicalize().
 
@@ -321,7 +340,7 @@ def _canonicalize(value: Any, *, es_numbers: bool = True) -> str:
             raise ValueError(f"canonicalize: refusing non-finite number {value}")
         return es_number(value) if es_numbers else json.dumps(value)
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _json_string(value)
     if isinstance(value, list):
         return "[" + ",".join(_canonicalize(v, es_numbers=es_numbers) for v in value) + "]"
     if isinstance(value, dict):
@@ -329,7 +348,7 @@ def _canonicalize(value: Any, *, es_numbers: bool = True) -> str:
         return (
             "{"
             + ",".join(
-                f"{json.dumps(k, ensure_ascii=False)}:{_canonicalize(value[k], es_numbers=es_numbers)}"
+                f"{_json_string(k)}:{_canonicalize(value[k], es_numbers=es_numbers)}"
                 for k in keys
             )
             + "}"

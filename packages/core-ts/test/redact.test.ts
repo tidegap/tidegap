@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import { scrubCutEdges, scrubValues } from "../src/index.js";
@@ -21,6 +23,51 @@ describe("scrubValues", () => {
     expect(scrubValues("pass1234 pass1234-extra pass1234", ["pass1234", "pass1234-extra"])).toBe(
       "[redacted] [redacted] [redacted]",
     );
+  });
+
+  it("replaces the base64, URL-safe base64 and percent-encoded forms of a 12-character value", () => {
+    const value = "s3cr?t/k>y~~";
+    const b64 = Buffer.from(value).toString("base64");
+    const b64url = Buffer.from(value).toString("base64url");
+    const percent = encodeURIComponent(value);
+    expect(b64).not.toBe(b64url);
+    expect(percent).not.toBe(value);
+    const text = `raw=${value} b64=${b64} url=${b64url} pct=${percent} low=${percent.toLowerCase()}`;
+    expect(scrubValues(text, [value])).toBe(
+      "raw=[redacted] b64=[redacted] url=[redacted] pct=[redacted] low=[redacted]",
+    );
+  });
+
+  it("replaces the RFC 3986 and form-body percent forms, which also encode !'()* and write + for a space", () => {
+    const value = "Hunter2! (it's) *ok*";
+    const strict = "Hunter2%21%20%28it%27s%29%20%2Aok%2A";
+    const formBody = "Hunter2%21+%28it%27s%29+*ok*";
+    expect(scrubValues(`a=${strict} b=${formBody} c=${strict.replace(/%[0-9A-F]{2}/g, (h) => h.toLowerCase())}`, [value])).toBe("a=[redacted] b=[redacted] c=[redacted]");
+  });
+
+  it("does not throw on a value with a lone surrogate; its raw form is still replaced", () => {
+    const value = "abcdefg\ud800hij";
+    expect(() => encodeURIComponent(value)).toThrow(URIError);
+    expect(scrubValues(`x ${value} y`, [value])).toBe("x [redacted] y");
+  });
+
+  it("scrubs a value and a text of several thousand '=' characters in well under a second", () => {
+    const value = `${"=".repeat(4000)}k`;
+    const unpadded = Buffer.from(value).toString("base64").slice(0, Math.ceil((value.length * 4) / 3));
+    expect(Buffer.from(value).toString("base64")).toBe(`${unpadded}=`);
+    const text = `${"=".repeat(8000)} ${value} ${unpadded} ${"=".repeat(8000)}`;
+    const started = performance.now();
+    const out = scrubValues(text, [value, "=".repeat(5000)]);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(out).not.toContain(value);
+    expect(out).not.toContain(unpadded);
+  });
+
+  it("replaces only the raw form of a 6-character value", () => {
+    const value = "a/b?c~";
+    const b64 = Buffer.from(value).toString("base64");
+    const percent = encodeURIComponent(value);
+    expect(scrubValues(`${value} ${b64} ${percent}`, [value])).toBe(`[redacted] ${b64} ${percent}`);
   });
 });
 
@@ -168,5 +215,15 @@ describe("default patterns: channel tokens", () => {
     ["a time of day and a port", "at 10:30 on localhost:8080"],
   ])("leaves %s alone", (_what, text) => {
     expect(redactPrompt(text, undefined)).toBe(text);
+  });
+});
+
+describe("default patterns: shared vectors with the Python core", () => {
+  const { rows } = JSON.parse(
+    readFileSync(new URL("./fixtures/redaction-vectors.json", import.meta.url), "utf8"),
+  ) as { rows: { name: string; input: string; output: string }[] };
+
+  it.each(rows.map((r) => [r.name, r.input, r.output]))("%s", (_name, input, output) => {
+    expect(redactPrompt(input, undefined)).toBe(output);
   });
 });

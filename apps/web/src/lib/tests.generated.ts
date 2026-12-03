@@ -3,15 +3,15 @@
 // (vitest list, node --test, pytest --collect-only); see docs/claims.md row 13.
 
 export const TEST_COUNTS = {
-  "total": 4913,
+  "total": 4980,
   "perPackage": {
-    "core-ts": 1802,
+    "core-ts": 1839,
     "cli": 1803,
     "mcp-server": 163,
     "openclaw-plugin": 115,
     "extension": 118,
     "web": 15,
-    "core-py": 897
+    "core-py": 927
   },
   "generatedAt": "2026-12-03"
 } as const;

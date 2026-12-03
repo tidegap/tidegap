@@ -207,6 +207,36 @@ def test_a_tie_outside_the_bmp_orders_and_signs_like_the_node_vector() -> None:
     assert _sign_with_fixture_key(canonical) == vector["signedReceipt"]["signature"]
 
 
+def test_a_model_id_with_a_lone_surrogate_signs_like_the_node_vector() -> None:
+    """A lone surrogate (from a JSON ``\\ud800`` escape) is escaped as
+    ``JSON.stringify`` escapes it, so Python signs the bytes Node signs and
+    verifies the Node receipt (P26). A surrogate pair held as two code points
+    signs as its one character."""
+    vector = next(
+        v for v in FIXTURE["vectors"] if v["receipt"].get("taskId") == "vec-model-lone-surrogate"
+    )
+    r = vector["receipt"]
+    assert r["model"] == "claude-\ud800-\udfff-\U0001f600"
+    receipt = CarbonReceipt(
+        task_id=r["taskId"],
+        ran_at=r["ranAt"],
+        region=r["region"],
+        estimated_carbon_g_co2=r["estimatedCarbonGCo2"],
+        actual_carbon_g_co2=r["actualCarbonGCo2"],
+        delta_pct=r["deltaPct"],
+        provider=r["provider"],
+        model=r["model"],
+        duration_ms=r["durationMs"],
+        total_tokens=r["totalTokens"],
+    )
+    canonical = canonical_receipt_payload({**receipt.to_dict(), "signedAt": vector["signedAt"]})
+    assert canonical == vector["expectedCanonical"]
+    assert _sign_with_fixture_key(canonical) == vector["signedReceipt"]["signature"]
+    assert verify_receipt(vector["signedReceipt"]).outcome == "valid"
+    split = {**r, "model": "claude-\ud800-\udfff-\ud83d\ude00", "signedAt": vector["signedAt"]}
+    assert canonical_receipt_payload(split) == vector["expectedCanonical"]
+
+
 def test_a_receipt_without_models_keeps_its_dict_shape() -> None:
     """No ``models``, no ``token_counts`` and an empty map: ``to_dict``
     writes exactly the keys it wrote before those fields existed, so

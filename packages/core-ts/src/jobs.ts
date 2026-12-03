@@ -36,7 +36,7 @@ import { randomBytes } from "node:crypto";
 
 import { DEFAULT_MODEL_BY_PROVIDER } from "./providers/defaults.js";
 import { wakeError } from "./handoff.js";
-import { BATCH_SUBMIT_INTERRUPTED_ERROR, deriveTitle, taskResultText } from "./history.js";
+import { BATCH_SUBMIT_INTERRUPTED_ERROR, deriveTitle, isBatchLostError, taskResultText } from "./history.js";
 import { JOB_WAKE_FORMS, matchWake, wakePatternError, type JobWakeRule } from "./job-wake.js";
 import { isCalendarAnchored, JobScheduleError, nextOccurrence, untilBoundMs, untilText, validateJobSchedule, type JobSchedule } from "./job-cadence.js";
 import { sleptBetween, type SleepReading } from "./readiness.js";
@@ -318,7 +318,7 @@ const EXTRA_RUN_WINDOW_MS = 24 * 60 * MINUTE_MS;
 const RUN_NOW_SOON_MS = 5 * MINUTE_MS;
 export const JOB_INTERRUPTED_ERROR = "interrupted: the tick stopped during the run";
 // The Batch submit marker lives in history.ts (`taskActions` reads it), so history.ts imports nothing from this module.
-export { BATCH_SUBMIT_INTERRUPTED_ERROR };
+export { BATCH_LOST_AFTER_MS, BATCH_SUBMIT_INTERRUPTED_ERROR, batchLostError, isBatchLostError } from "./history.js";
 const CORRUPT = "corrupt template";
 
 function ledgerOf(scheduler: Scheduler): TaskStore {
@@ -570,8 +570,11 @@ function dispatchedEvent(scheduler: Scheduler, taskId: string): { at: string; de
  * event's steps and its error give (a failure after the command step is
  * `after_command`, the Batch submit marker `batch_submit_interrupted`,
  * anything else `transient`, as those rows always got their one retry).
+ * A lost Batch row is `permanent` whatever its event says: its batch may
+ * have been billed, so the slot gets no retry run.
  */
 function failureClassOf(scheduler: Scheduler, row: TaskRecord<unknown>): FailureClass {
+  if (isBatchLostError(row.error)) return "permanent";
   const events = scheduler.listTaskEvents(row.taskId);
   let details: Record<string, unknown> = {};
   for (let i = events.length - 1; i >= 0; i--) {
