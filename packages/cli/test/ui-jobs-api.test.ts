@@ -267,6 +267,19 @@ describe("job routes: create, read, change", () => {
     expect(waits.body).toMatchObject({ task_id: planned, status: "scheduled", waits_for: extra });
   });
 
+  it("/api/summary: while the extra run runs, next_job_run is the planned occurrence", async () => {
+    freezeMidday();
+    const job = await created();
+    const planned = job.next_run.task_id as string;
+    const extra = (await post(`/api/jobs/${job.job_id}/run-now`)).body.next_run.task_id as string;
+    const store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    expect(store.claimScheduled(extra)).toBe(true);
+    const plannedAt = store.get(planned)!;
+    store.close();
+    const summary = await api("/api/summary");
+    expect(summary.body.next_job_run).toEqual({ job_id: job.job_id, title: "Mail triage", at: plannedAt.scheduledFor ?? plannedAt.notBefore });
+  });
+
   it("run previews use the core's rule: one redacted line, at most 300 code points; a failed run shows its first error line", async () => {
     const job = await created();
     const store = new TaskStore({ dbPath: join(dir, "queue.db") });

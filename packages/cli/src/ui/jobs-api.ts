@@ -470,11 +470,12 @@ export function jobWakeView(job: JobRecord): { on: "failures" | "match"; pattern
 /**
  * The `Job` object. `actions` follow the caller: `edit` and `remove` only
  * for a caller that may author jobs. `missing_secrets` names the job's
- * secrets that the secrets file lacks (names only, never values).
+ * secrets that the secrets file lacks (names only, never values); none when
+ * `secretsUnknown` (the file could not be read).
  */
 export function jobView(
   job: JobRecord,
-  ctx: { store: TaskStore; scheduler?: Scheduler; canAuthorJobs?: boolean; secretNames?: readonly string[]; now?: Date },
+  ctx: { store: TaskStore; scheduler?: Scheduler; canAuthorJobs?: boolean; secretNames?: readonly string[]; secretsUnknown?: boolean; now?: Date },
 ): JobView {
   const flat = flatOf(job.template);
   const limits = jobRunLimits(job, ctx.scheduler);
@@ -511,7 +512,7 @@ export function jobView(
     tools: flat.tools,
     cwd: flat.cwd ?? "~",
     secrets: flat.secrets,
-    missing_secrets: flat.secrets.filter((n) => !known.has(n)),
+    missing_secrets: ctx.secretsUnknown ? [] : flat.secrets.filter((n) => !known.has(n)),
     caps: capsView(job.caps, limits),
     caps_set: capsSet(job.caps),
     limits: runLimitsDetails(limits),
@@ -585,9 +586,12 @@ export function jobsSummary(store: TaskStore): { jobs: { active: number; paused:
   let next: { job_id: string; title: string; at: string } | null = null;
   for (const job of jobs) {
     if (job.status !== "active") continue;
-    const t = jobNextRun(store, job);
-    const at = t && (t.status === "scheduled" || t.status === "queued") ? (t.scheduledFor ?? t.notBefore) : undefined;
-    if (at && (!next || Date.parse(at) < Date.parse(next.at))) next = { job_id: job.jobId, title: job.title, at };
+    // Each pending run counts: an extra run that is running leaves the planned occurrence next.
+    for (const id of [job.pendingTaskId, job.extraTaskId]) {
+      const t = id ? store.get(id) : undefined;
+      const at = t && (t.status === "scheduled" || t.status === "queued") ? (t.scheduledFor ?? t.notBefore) : undefined;
+      if (at && (!next || Date.parse(at) < Date.parse(next.at))) next = { job_id: job.jobId, title: job.title, at };
+    }
   }
   return {
     jobs: { active: jobs.filter((j) => j.status === "active").length, paused: jobs.filter((j) => j.status === "paused").length },
@@ -615,8 +619,8 @@ function refusal(err: unknown): JobsResponse {
   return error(500, "job action failed");
 }
 
-function viewCtx(ctx: JobsContext) {
-  return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secretNames(ctx), now: ctx.now?.() };
+function viewCtx(ctx: JobsContext, secrets = secretNames(ctx)) {
+  return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now: ctx.now?.() };
 }
 
 /** `GET /api/jobs/secrets`: the names, or the refusal of a secrets file in a folder macOS guards. */
@@ -629,11 +633,15 @@ function secretsList(ctx: JobsContext): JobsResponse {
   }
 }
 
-function secretNames(ctx: JobsContext): string[] {
+/**
+ * The secret names, or none with `guarded`: the refusal of a secrets file in
+ * a folder macOS guards, so the secrets are unknown rather than missing.
+ */
+function secretNames(ctx: JobsContext): { names: string[]; guarded?: string } {
   try {
-    return ctx.jobSecretNames?.() ?? [];
-  } catch {
-    return [];
+    return { names: ctx.jobSecretNames?.() ?? [] };
+  } catch (err) {
+    return err instanceof GuardedFolderError ? { names: [], guarded: err.message } : { names: [] };
   }
 }
 
@@ -652,8 +660,17 @@ function list(ctx: JobsContext, params: URLSearchParams): JobsResponse {
     if (unknown || statuses.length === 0) return error(400, "status must be a comma list of active, paused, removed, ended");
   }
   const jobs = ctx.store.listJobs({ status: statuses as JobRecord["status"][] });
-  const view = viewCtx(ctx);
-  return { status: 200, body: { jobs: jobs.map((j) => jobView(j, view)), run_limits: runLimitsByRunner(ctx.scheduler) } };
+  const secrets = secretNames(ctx);
+  const view = viewCtx(ctx, secrets);
+  return {
+    status: 200,
+    body: {
+      jobs: jobs.map((j) => jobView(j, view)),
+      run_limits: runLimitsByRunner(ctx.scheduler),
+      // A guarded secrets file: the secrets are unknown, not missing, and the answer says why.
+      ...(secrets.guarded ? { secrets_guarded: secrets.guarded } : {}),
+    },
+  };
 }
 
 function detail(ctx: JobsContext, jobId: string): JobsResponse {

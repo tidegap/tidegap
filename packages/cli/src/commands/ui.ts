@@ -9,10 +9,13 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { statSync } from "node:fs";
 
 import {
   buildDefaultGridFeed,
   resolveTidegapHome,
+  type GridFeed,
+  type GridFeedCredentials,
 } from "@tidegap/core";
 
 import { setLockWaitMs } from "../atomic-file.js";
@@ -24,7 +27,7 @@ import { usageLimitResetSource } from "../usage/reset-source.js";
 import { DEFAULT_UI_PORT, removeDiscovery, writeDiscovery } from "../ui/discovery.js";
 import { startUiServer, type UiServer, type UiServerOptions } from "../ui/server.js";
 import { openable, type GuardOptions } from "../providers/macos-privacy.js";
-import { envFilePath, loadEnvFileIntoProcess } from "./env-file.js";
+import { dropEnvFileKeys, envFilePath, loadEnvFileIntoProcess } from "./env-file.js";
 import { resolveLauncher } from "./install.js";
 import { actionScheduler, quotaConfigUnlessGuarded } from "./queue.js";
 import { defaultDbPath } from "./tick.js";
@@ -53,15 +56,67 @@ const PAGE_LOCK_WAIT_MS = 250;
  */
 const PAGE_GUARD: GuardOptions = {};
 
-/** Sync `~/.config/tidegap/env` into the environment, unless it lies in or links into a guarded folder. */
-function loadEnvUnlessGuarded(): void {
-  if (openable(envFilePath(), PAGE_GUARD)) loadEnvFileIntoProcess();
+/**
+ * Sync `~/.config/tidegap/env` into the environment, unless it lies in or
+ * links into a guarded folder: then the keys it set before are dropped, so
+ * they are not used. The explicit path skips the 0.17 file notice, which
+ * reads `~/.config/ebb` without the guard.
+ */
+function loadEnvUnlessGuarded(guard: GuardOptions = PAGE_GUARD): void {
+  const path = envFilePath(guard.home);
+  if (openable(path, guard)) loadEnvFileIntoProcess(path);
+  else dropEnvFileKeys();
 }
 
 /** `TIDEGAP_DEFAULT_REGION` after that sync, read on each request as `liveEnvRegion` does. */
 function pageEnvRegion(): string | undefined {
   loadEnvUnlessGuarded();
   return process.env.TIDEGAP_DEFAULT_REGION;
+}
+
+/** The env file's mtime and size; "guarded" for a file the page will not open, "none" for no file. */
+function envFileStamp(guard: GuardOptions): string {
+  const path = envFilePath(guard.home);
+  if (!openable(path, guard)) return "guarded";
+  try {
+    const st = statSync(path);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "none";
+  }
+}
+
+/**
+ * The grid keys and the feed built from them, rebuilt when the env file
+ * changes: a key written after `tidegap ui` started is used by the next
+ * forecast and region read. A guarded env file is never read.
+ */
+export function liveGridCredentials(guard: GuardOptions = PAGE_GUARD): { credentials: () => GridFeedCredentials; feed: GridFeed } {
+  let stamp: string | undefined;
+  let grid: GridFeedCredentials = {};
+  let feed: GridFeed | undefined;
+  const current = (): GridFeed => {
+    const now = envFileStamp(guard);
+    if (now !== stamp || !feed) {
+      stamp = now;
+      loadEnvUnlessGuarded(guard);
+      grid = readEnvCredentials(undefined, guard).grid;
+      feed = buildDefaultGridFeed(grid);
+    }
+    return feed;
+  };
+  return {
+    credentials: () => {
+      current();
+      return grid;
+    },
+    feed: {
+      get source() {
+        return current().source;
+      },
+      fetchForecast: (region, hours) => current().fetchForecast(region, hours),
+    },
+  };
 }
 
 export interface UiCommandOptions {
@@ -133,8 +188,16 @@ export async function startUi(
   const token = newToken();
   const dbPath = opts.db ?? defaultDbPath();
   const stateDir = opts.stateDir ?? resolveTidegapHome();
-  const feed = buildDefaultGridFeed(env.grid);
-  const region = { flag: opts.region, env: pageEnvRegion, credentials: env.grid, guard: PAGE_GUARD };
+  const grid = liveGridCredentials();
+  const feed = grid.feed;
+  const region = {
+    flag: opts.region,
+    env: pageEnvRegion,
+    get credentials() {
+      return grid.credentials();
+    },
+    guard: PAGE_GUARD,
+  };
   const defaultRegion = currentRegion(region).region;
   // Later → after limit reset reads this machine's Claude limits; the API
   // resolves `later_options` with the same source.

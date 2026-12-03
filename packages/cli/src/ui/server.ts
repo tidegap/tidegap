@@ -217,12 +217,12 @@ function apiSegments(pathname: string): string[] {
 }
 
 /**
- * `/api/integrations` and `/api/settings` and everything under them
- * (integrations plan KTD1, region plan KTD7): the page token, or a `macos`
- * client token, and never from an extension origin. Same segment split as
- * the router.
+ * The settings routes, `/api/integrations` and `/api/settings` and
+ * everything under them (integrations plan KTD1, region plan KTD7): the page
+ * token, or a `macos` client token, and never from an extension origin.
+ * Same segment split as the router.
  */
-function isIntegrationsRoute(pathname: string): boolean {
+function isSettingsRoute(pathname: string): boolean {
   return isApiRoute(pathname, "integrations") || isApiRoute(pathname, "settings");
 }
 
@@ -451,7 +451,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
         const segments = apiSegments(url.pathname);
         const jobAuthor = isJobAuthorRoute(method, segments);
         const pageOrMacOnly =
-          isIntegrationsRoute(url.pathname) ||
+          isSettingsRoute(url.pathname) ||
           isTaskReplyRoute(method, url.pathname) ||
           isUsageStatuslineRoute(url.pathname) ||
           jobAuthor ||
