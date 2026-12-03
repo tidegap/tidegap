@@ -114,6 +114,13 @@ describe("ntfy", () => {
     expect(ntfy.fields.find((f) => f.name === "token")?.keepWith).toBe("server");
   });
 
+  it("an invalid server address is a field error on server, before the topic is checked", () => {
+    for (const server of ["not a url", "ntfy.sh", "https://", "http//ntfy.sh"]) {
+      expect(validateFields(ntfy, { server, topic: "tidegap-abc" })).toEqual({ ok: false, field: "server", code: "invalid" });
+    }
+    expect(validateFields(ntfy, { server: "https://push.example.com/ntfy", topic: "tidegap-abc" })).toMatchObject({ ok: true, values: { server: "https://push.example.com/ntfy" } });
+  });
+
   it("target: server host and the topic hint", () => {
     expect(ntfy.target!({ server: "https://ntfy.sh" }, { topic: "…wxyz" })).toBe("ntfy.sh topic …wxyz");
   });

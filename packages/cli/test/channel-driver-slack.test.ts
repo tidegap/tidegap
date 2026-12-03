@@ -47,6 +47,25 @@ describe("slack", () => {
     expect(store.listChannels()).toEqual([]);
   });
 
+  it("503 three times: tried 3 times, then unreachable with http_503, even with a Slack error word in the body; a 503 then a 200 connects", async () => {
+    const { sink, setup, store } = env();
+    sink.script(HOOK, [503, 503, 503].map((status) => ({ status, body: "no_service" })));
+    const err = await refused(setup.connect("slack", { url: `${sink.baseUrl}${HOOK}` }));
+    expect([err.code, err.delivery]).toEqual(["unreachable", "http_503"]);
+    expect(sink.requests(HOOK)).toHaveLength(3);
+    expect(store.listChannels()).toEqual([]);
+    sink.script(HOOK, [{ status: 503 }, { status: 200, body: "ok" }]);
+    expect((await setup.connect("slack", { url: `${sink.baseUrl}${HOOK}` })).state).toBe("connected");
+  });
+
+  it("padding around Slack's answer: a 200 with a padded ok connects; a padded error word still picks its code", async () => {
+    const { sink, setup } = env();
+    sink.script(HOOK, [{ status: 200, body: "  ok\n" }]);
+    expect((await setup.connect("slack", { url: `${sink.baseUrl}${HOOK}` })).state).toBe("connected");
+    sink.script(HOOK, [{ status: 404, body: "\n no_service \r\n" }]);
+    expect((await refused(setup.connect("slack", { url: `${sink.baseUrl}${HOOK}` }))).delivery).toBe("slack_webhook_gone");
+  });
+
   it("a look-alike host is invalid on the URL field before any send", async () => {
     const { sink, setup } = env();
     const err = await refused(setup.connect("slack", { url: "https://hooks.slack.com.evil.com/services/x" }));
