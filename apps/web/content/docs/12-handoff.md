@@ -181,4 +181,4 @@ session_notice
 
 ### Sandboxed Bash {#handoff-sandbox}
 
-The commands on this page open `~/.tidegap/queue.db` with write access: `tidegap queue add` writes the task, `tidegap queue wait` and `tidegap queue notices` record notices, and a WAL ledger needs write access to its side files even to read. A Bash tool whose sandbox does not allow writes to `~/.tidegap` cannot use them. Allow that folder in the sandbox, or queue with `schedule_task` and read the task with the `check_queue_status` MCP tool instead.
+The commands on this page open `~/.tidegap/queue.db` with write access: `tidegap queue add` writes the task, `tidegap queue wait` and `tidegap queue notices` record notices, and a WAL ledger needs write access to its side files even to read. A Bash tool whose sandbox does not allow writes to `~/.tidegap` cannot use them. Allow that folder in the sandbox, or add the opt-in MCP server ([Claude Code install](#claude-code)), then queue with `schedule_task` and read the task with the `check_queue_status` MCP tool instead.

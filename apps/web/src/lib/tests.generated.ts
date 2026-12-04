@@ -7,10 +7,10 @@ export const TEST_COUNTS = {
   "perPackage": {
     "core-ts": 1858,
     "cli": 1910,
-    "mcp-server": 165,
+    "mcp-server": 164,
     "openclaw-plugin": 121,
     "extension": 118,
-    "web": 16,
+    "web": 17,
     "core-py": 927
   },
   "generatedAt": "2026-12-05"

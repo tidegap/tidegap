@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ```
 
   Run both lines again after a Node or Tidegap upgrade. A new docs check (K28) fails when the plugin ships a `.mcp.json` or an `mcpServers` entry again, or names an MCP tool outside the README's opt-in section. Running sessions keep their old plugin and its server until they restart.
+### Changed
+
+- **The docs name CLI mode as the Claude Code path.** The root README, the site's install, hosts, jobs and handoff pages, `/install.md`, the host list, the marketplace descriptions and the MCP server README no longer say that the plugin wires up the MCP server. They give the plugin install with the CLI (`npm install -g @tidegap/cli`, `tidegap install`) and the opt-in MCP start without `npx`: `npm install -g @tidegap/mcp`, then `claude mcp add --scope user tidegap -- "$(command -v node)" "$(npm root -g)/@tidegap/mcp/dist/server.js"`. Other MCP hosts keep `npx -y @tidegap/mcp`.
 
 ## [0.28.0] — 2026-12-03
 

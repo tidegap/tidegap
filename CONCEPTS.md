@@ -16,7 +16,7 @@ A task never starts its runner more than once per attempt, so several pieces of 
 What a **Task** runs: a model provider's API, a Claude Code run in a folder, or a shell command the user queued. ([docs](https://www.tidegap.com/docs#handoff-queue))
 *Avoid:* provider (except for the model APIs), engine
 
-Agents may queue model and Claude Code work. A shell command is queued only by the user, through the CLI or the page, never by an agent through the MCP tools.
+Agents may queue model and Claude Code work. A shell command is queued only by the user, through the CLI or the page, never by an agent through the MCP tools or the plugin's commands.
 
 ### Job
 A recurring **Task** template with a **Cadence**, which plans one run at a time at the cleanest hour of each period. ([docs](https://www.tidegap.com/docs#jobs-what))

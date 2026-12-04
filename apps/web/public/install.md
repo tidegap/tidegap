@@ -35,12 +35,29 @@ file.
 ### Claude Code
 
 ```text
-/plugin marketplace add tidegap/tidegap
-/plugin install tidegap
+npm install -g @tidegap/cli
+tidegap install
+claude plugin marketplace add tidegap/tidegap
+claude plugin install tidegap
 ```
 
-Restart the session. Eight `/tidegap:*` slash commands and the MCP
-server are wired automatically.
+Restart the session. The plugin adds eleven `/tidegap:*` slash
+commands and a skill. Each command runs the `tidegap` CLI once, so no
+MCP server stays running. The plugin needs the CLI: without it, a
+command prints one line that says how to install it.
+
+The MCP tools are an opt-in in Claude Code. To add them, install the
+server and register it as one `node` process, with no `npx`:
+
+```text
+npm install -g @tidegap/mcp
+claude mcp add --scope user tidegap -- "$(command -v node)" "$(npm root -g)/@tidegap/mcp/dist/server.js"
+```
+
+The absolute paths work when Claude Code starts without your login
+shell's `PATH`. After a Node or Tidegap upgrade, run both lines again.
+`--scope local` limits the server to one project. To remove it:
+`claude mcp remove --scope user tidegap`.
 
 ### OpenClaw
 
