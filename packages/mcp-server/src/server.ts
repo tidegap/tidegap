@@ -155,6 +155,7 @@ import {
   resumeSettings,
   type SessionFs,
 } from "@tidegap/cli/session";
+import { fetchGridSource, formatGridSourceLine } from "@tidegap/cli/forecast";
 import { readEnvCredentials, readOriginEnv, readUsageEnv, type ProviderCredentials } from "./env.js";
 import { resolveOrigin, type OriginSources, type ResolvedOrigin } from "./origin.js";
 
@@ -450,40 +451,6 @@ export function readinessReplyLine(readiness: Readiness, record: TaskRecord<unkn
     ? `Runs at ${localTimeLabel(at, now)} local.`
     : "Runs on the next tick.";
 }
-
-/** Best-effort probe of which grid feed serves this region — used purely
- *  for provenance in tool responses. Never throws. */
-async function fetchGridSource(
-  feed: GridFeed,
-  region: string,
-): Promise<
-  { source: GridForecast["source"]; signalType: GridForecast["signalType"] } | undefined
-> {
-  try {
-    const forecast = await feed.fetchForecast(region, 1);
-    return { source: forecast.source, signalType: forecast.signalType };
-  } catch {
-    return undefined;
-  }
-}
-
-/** Render a grid_source line, disclosing mock + marginal signals honestly. */
-function formatGridSourceLine(
-  info: Awaited<ReturnType<typeof fetchGridSource>>,
-): string {
-  const source = info?.source ?? "unknown";
-  const mockTail = source === "mock" ? `\n${SYNTHETIC_GRID_WARNING}` : "";
-  const marginalTail =
-    info?.signalType === "marginal"
-      ? " (marginal-emissions signal — not an average-grid figure)"
-      : "";
-  return `grid_source: ${source}${marginalTail}${mockTail}`;
-}
-
-const SYNTHETIC_GRID_WARNING =
-  "⚠ SYNTHETIC (mock) grid data — no live grid feed was available for this region, " +
-  "so the carbon numbers above are illustrative, not measured. " +
-  "Set TIDEGAP_ELECTRICITY_MAPS_API_KEY (or another supported feed key) for real intensity.";
 
 export interface EbbServerDeps {
   /** Grid feed. Defaults to buildDefaultGridFeed() (live feeds when keys

@@ -4,13 +4,13 @@
  * text and JSON output.
  */
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { mockGridFeed, TaskStore } from "@tidegap/core";
 import type { ProviderCallSpec, TaskRecord } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { QUEUE_ADD_JSON_KEYS, runQueueAdd, type QueueAddOptions } from "../src/commands/queue-add.js";
 import { runQueueShow } from "../src/commands/queue.js";
@@ -260,11 +260,25 @@ describe("queue add", () => {
     expect(res.rendered).toContain("notices: off (not queued from a Claude Code session)");
   });
 
-  it("--json prints task_id, status, runner, scheduled_for, deadline, origin_session_id, result_path, wake, wake_armed and notes", async () => {
+  it("--json prints task_id, status, runner, scheduled_for, deadline, origin_session_id, result_path, wake, wake_armed, notes, region, estimated_carbon_g_co2 and grid_source", async () => {
     const out = join(work, "result.txt");
     const res = await add("ls", { runner: "command", by: "1h", json: true, resultPath: "result.txt", commandTimeout: "90s" });
     const json = JSON.parse(res.rendered) as Record<string, unknown>;
-    expect(Object.keys(json)).toEqual(["task_id", "status", "runner", "scheduled_for", "deadline", "origin_session_id", "result_path", "wake", "wake_armed", "notes"]);
+    expect(Object.keys(json)).toEqual([
+      "task_id",
+      "status",
+      "runner",
+      "scheduled_for",
+      "deadline",
+      "origin_session_id",
+      "result_path",
+      "wake",
+      "wake_armed",
+      "notes",
+      "region",
+      "estimated_carbon_g_co2",
+      "grid_source",
+    ]);
     expect(Object.keys(json)).toEqual([...QUEUE_ADD_JSON_KEYS]);
     expect(json).toMatchObject({ task_id: res.record.taskId, status: "scheduled", runner: "command", origin_session_id: null, result_path: out, wake: false, wake_armed: false });
     expect(body(res.record.taskId).caps?.commandTimeoutMs).toBe(90_000);
@@ -307,5 +321,155 @@ describe("queue add", () => {
     } finally {
       s.close();
     }
+  });
+});
+
+describe("queue add: region, carbon budget, output file, quota-reset series, reply lines", () => {
+  /** An instant whose 6 h mock curve has no 0 g hour, which would meet any budget. */
+  const MOCK_CURVE_WITHOUT_ZERO_G_HOURS = new Date("2026-06-10T09:37:30.000Z");
+  const freezeClockAt = (at: Date) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at);
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+  };
+  const listed = () => {
+    const s = new TaskStore({ dbPath: db });
+    try {
+      return s.list();
+    } finally {
+      s.close();
+    }
+  };
+
+  it("--region GB queues the task in GB; the reply names the region and its source", async () => {
+    const res = await add("summarize", { runner: "anthropic", by: "6h", region: "GB" });
+    expect(row(res.record.taskId).region).toBe("GB");
+    const lines = res.rendered.split("\n");
+    expect(lines).toEqual(expect.arrayContaining(["region: GB", "region_source: flag"]));
+    expect(row((await add("x", { runner: "anthropic", by: "6h", region: "gb" })).record.taskId).region).toBe("GB");
+  });
+
+  it("without --region the task takes the stored region and the reply names where it came from", async () => {
+    mkdirSync(join(homedir(), ".tidegap"), { recursive: true });
+    writeFileSync(join(homedir(), ".tidegap", "config"), "TIDEGAP_DEFAULT_REGION=FR\n");
+    onTestFinished(() => rmSync(join(homedir(), ".tidegap"), { recursive: true, force: true }));
+    const res = await add("summarize", { runner: "anthropic", by: "6h", region: undefined });
+    expect(row(res.record.taskId).region).toBe("FR");
+    expect(res.rendered.split("\n")).toEqual(expect.arrayContaining(["region: FR", "region_source: setting"]));
+  });
+
+  it("--region Atlantis exits 2 with the unknown-zone text and queues nothing", async () => {
+    const err = await usageError(add("summarize", { by: "6h", region: "Atlantis" }));
+    expect(err.exitCode).toBe(2);
+    expect(err.message).toMatch(/^queue add: --region: .*Atlantis/);
+    expect(listed()).toHaveLength(0);
+  });
+
+  it("--carbon-budget: a commit whose forecast no longer meets the budget after the preview passed throws, never prints a failed task", async () => {
+    freezeClockAt(MOCK_CURVE_WITHOUT_ZERO_G_HOURS);
+    const base = mockGridFeed();
+    let calls = 0;
+    // The preview sees a clean grid; every later read sees a dirty one.
+    const shifting = {
+      ...base,
+      fetchForecast: async (region: string, hours: number) => {
+        const f = await base.fetchForecast(region, hours);
+        const level = calls++ === 0 ? 0 : 900;
+        return { ...f, entries: f.entries.map((e) => ({ ...e, carbonIntensityGCo2PerKwh: level })) };
+      },
+    } as typeof base;
+    const err = await add("summarize", { runner: "anthropic", by: "6h", carbonBudget: "0.001", feed: shifting }).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(UsageError);
+    expect(err!.message).toMatch(/^queue add: task \S+ was not queued: No window inside the deadline keeps the task under/);
+    expect(listed().map((t) => t.status)).toEqual(["failed"]);
+  });
+
+  it("--carbon-budget stores the budget; one no window meets fails with the carbon-budget error and queues nothing", async () => {
+    freezeClockAt(MOCK_CURVE_WITHOUT_ZERO_G_HOURS);
+    const ok = await add("summarize", { runner: "anthropic", by: "6h", carbonBudget: "100000" });
+    expect(row(ok.record.taskId).carbonBudgetG).toBe(100_000);
+    expect(ok.record.status).toBe("scheduled");
+    const before = listed().length;
+    const err = await add("summarize", { runner: "anthropic", by: "6h", carbonBudget: "0.001" }).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(UsageError);
+    expect(err!.message).toMatch(/No window inside the deadline keeps the task under 0\.0 gCO2e\. Cheapest reachable window costs/);
+    expect(listed()).toHaveLength(before);
+  });
+
+  it("--carbon-budget must be a positive number of grams and does not apply to runner command", async () => {
+    for (const bad of ["0", "-1", "abc", "1g", ""]) {
+      expect((await usageError(add("x", { runner: "anthropic", by: "6h", carbonBudget: bad }))).message).toMatch(/^queue add: --carbon-budget must be a positive number of grams/);
+    }
+    expect((await usageError(add("ls", { runner: "command", by: "6h", carbonBudget: "5" }))).message).toBe(
+      "queue add: --carbon-budget applies to the LLM runners, not command",
+    );
+    expect(listed()).toHaveLength(0);
+  });
+
+  it("--output stores the output path; a file you own there is replaced, a link, a folder or a protected path exits 2", async () => {
+    const out = join(work, "out.json");
+    const res = await add("summarize", { runner: "anthropic", by: "6h", output: "out.json" });
+    expect(body(res.record.taskId).outputPath).toBe(out);
+    expect(res.rendered.split("\n")).toContain(`output_path: ${out}`);
+    writeFileSync(out, "{}");
+    expect(body((await add("again", { runner: "anthropic", by: "6h", output: out })).record.taskId).outputPath).toBe(out);
+    const count = listed().length;
+    symlinkSync(out, join(work, "link.json"));
+    expect((await usageError(add("x", { runner: "anthropic", by: "6h", output: "link.json" }))).message).toMatch(/not a regular file you own/);
+    mkdirSync(join(work, "folder.json"));
+    expect((await usageError(add("x", { runner: "anthropic", by: "6h", output: "folder.json" }))).message).toMatch(/not a regular file you own/);
+    expect((await usageError(add("x", { runner: "anthropic", by: "6h", output: "~/.ssh/x.json" }))).message).toMatch(/protected folder/);
+    expect((await usageError(add("ls", { runner: "command", by: "6h", output: out }))).message).toBe("queue add: --output applies to the LLM runners, not command");
+    expect(listed()).toHaveLength(count);
+  });
+
+  it("--by quota-reset --repeat quota-reset queues a series occurrence; other --repeat forms exit 2", async () => {
+    const config = join(dir, "config");
+    writeFileSync(config, "TIDEGAP_QUOTA_RESET_CLAUDE=mon 10:00 UTC\n");
+    const res = await add("weekly digest", { runner: "anthropic", by: "quota-reset", repeat: "quota-reset", config });
+    const r = row(res.record.taskId);
+    expect(r.repeat).toBe("quota_reset");
+    expect(r.deadlineKind).toBe("quota_reset");
+    expect(r.seriesId).toBeTruthy();
+    expect(res.rendered.split("\n")).toContain(`repeat: quota_reset (series ${r.seriesId})`);
+    expect((await usageError(add("x", { runner: "anthropic", by: "2h", repeat: "quota-reset" }))).message).toBe(
+      "queue add: --repeat quota-reset needs --by quota-reset",
+    );
+    const daily = (await usageError(add("x", { runner: "anthropic", by: "quota-reset", repeat: "daily", config }))).message;
+    expect(daily).toMatch(/^queue add: --repeat takes quota-reset only;/);
+    expect(daily).toContain("tidegap jobs add");
+    expect((await usageError(add("ls", { runner: "command", by: "quota-reset", repeat: "quota-reset", config }))).message).toMatch(
+      /^queue add: --repeat applies to the LLM runners, not command/,
+    );
+  });
+
+  it("the text reply prints the title, the estimated carbon, the grid source with the synthetic-data warning and the ledger", async () => {
+    const res = await add("summarize", { runner: "anthropic", by: "6h", title: "nightly summary" });
+    const lines = res.rendered.split("\n");
+    const carbon = row(res.record.taskId).estimatedCarbonGCo2;
+    expect(carbon).toBeTypeOf("number");
+    expect(lines).toEqual(
+      expect.arrayContaining(["title: nightly summary", `estimated_carbon_g_co2: ${carbon}`, "grid_source: mock", `persisted_to: ${db}`]),
+    );
+    expect(lines[lines.indexOf("grid_source: mock") + 1]).toMatch(/^⚠ SYNTHETIC \(mock\) grid data/);
+    const json = JSON.parse((await add("summarize", { runner: "anthropic", by: "6h", json: true })).rendered) as Record<string, unknown>;
+    expect(json).toMatchObject({ region: "DE", grid_source: "mock" });
+    expect(json.estimated_carbon_g_co2).toBeTypeOf("number");
+  });
+
+  it("a prompt read from stdin keeps $HOME, backticks and quotes byte for byte", async () => {
+    const text = "echo \"$HOME\" `whoami` 'single' $(date)\n";
+    const res = await add("-", { runner: "anthropic", by: "1h", readStdin: () => text });
+    expect(body(res.record.taskId).prompt).toBe(text);
   });
 });

@@ -385,6 +385,10 @@ export function buildProgram(): Command {
     .option("--model <id>", "The model (not for command)")
     .option("--result-path <file>", "A new file Tidegap writes the result text to: inside the task's folder, the session's project folder or the temp folder")
     .option("--title <text>", "Short label for queue lists")
+    .option("--region <zone>", "The grid region the task runs in: a catalog zone (any case) or a zone a configured feed key serves (default: the resolved region, see tidegap region show)")
+    .option("--carbon-budget <grams>", "LLM runners: the most grams of CO2e the run may emit; when no window inside the deadline stays under it, nothing is queued (exit 1)")
+    .option("--output <file>", "LLM runners: a JSON file of the result and receipt, in the folders --result-path allows; a regular file you own there is replaced")
+    .option("--repeat <rule>", "LLM runners: quota-reset only, with --by quota-reset: the task comes back after each reset (other repeats: tidegap jobs add)")
     .option("--session <id|current>", "Must name the Claude Code session this runs in; the task is queued from it in any case")
     .option(
       "--command-timeout <duration>",
@@ -403,7 +407,7 @@ export function buildProgram(): Command {
       `Wait before the first retry, 1s to 7d; each later retry waits twice as long (default: the setting, else ${limitDefaultsText("retry-delay")})`,
     )
     .option("--wake", "Wake this Claude Code session when the task finishes, if it is idle, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt; needs a session")
-    .option("--json", "Emit one JSON object: task_id, status, runner, scheduled_for, deadline, origin_session_id, result_path, wake, wake_armed")
+    .option("--json", "Emit one JSON object: task_id, status, runner, scheduled_for, deadline, origin_session_id, result_path, wake, wake_armed, notes, region, estimated_carbon_g_co2, grid_source")
     .action(async (text: string, opts: {
       db?: string;
       runner?: string;
@@ -416,6 +420,10 @@ export function buildProgram(): Command {
       model?: string;
       resultPath?: string;
       title?: string;
+      region?: string;
+      carbonBudget?: string;
+      output?: string;
+      repeat?: string;
       session?: string;
       commandTimeout?: string;
       llmTimeout?: string;

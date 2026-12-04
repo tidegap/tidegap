@@ -23,6 +23,10 @@
       "types": "./dist/session/index.d.ts",
       "import": "./dist/session/index.js"
     },
+    "./forecast": {
+      "types": "./dist/forecast-format.d.ts",
+      "import": "./dist/forecast-format.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
