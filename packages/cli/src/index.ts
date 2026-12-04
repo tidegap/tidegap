@@ -57,6 +57,7 @@ import {
 import { runJobsSnippet } from "./commands/jobs-snippet.js";
 import {
   runQueueCancel,
+  runQueueCancelAll,
   runQueueLater,
   runQueueList,
   runQueueReply,
@@ -443,7 +444,7 @@ export function buildProgram(): Command {
       }
     });
 
-  /** Run one write command: print its result, or the core's refusal and exit 1. */
+  /** Run one write command: print its result, or the refusal and exit 1 (2 on a usage error). */
   const write = async (fn: () => Promise<string>): Promise<void> => {
     try {
       // eslint-disable-next-line no-console
@@ -451,17 +452,34 @@ export function buildProgram(): Command {
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error(stripControlChars((err as Error).message));
-      process.exit(1);
+      process.exit(err instanceof UsageError ? err.exitCode : 1);
     }
   };
   queue
-    .command("cancel <task-id>")
-    .description("Cancel a pending task; a repeating task skips this occurrence")
+    .command("cancel [task-id]")
+    .description("Cancel a pending task (a repeating task skips this occurrence), or with --all every queued and scheduled task")
     .option("--db <path>", "SQLite queue path", undefined)
-    .option("--series", "Also end the task's repeating series")
-    .action((taskId: string, opts: { db?: string; series?: boolean }) =>
-      write(() => runQueueCancel(taskId, { db: opts.db, series: opts.series === true })),
-    );
+    .option("--series", "Also end the task's repeating series; on a run of a job, end the job")
+    .option("--all", "Cancel every queued and scheduled task; prints how many, and one line per task it could not cancel (exit 1)")
+    .option("--status <status>", "With --all: only queued or only scheduled tasks")
+    .action((taskId: string | undefined, opts: { db?: string; series?: boolean; all?: boolean; status?: string }) => {
+      const usage = (message: string) => write(() => Promise.reject(new UsageError(`queue cancel: ${message}`)));
+      if ((taskId === undefined) === (opts.all !== true)) return usage(`pass a task id or --all${taskId !== undefined ? ", not both" : ""}`);
+      if (opts.status !== undefined && !opts.all) return usage("--status goes with --all");
+      if (opts.all) {
+        if (opts.series) return usage("--series goes with a task id");
+        return write(async () => {
+          const res = await runQueueCancelAll({ db: opts.db, status: opts.status });
+          for (const line of res.refusals) {
+            // eslint-disable-next-line no-console
+            console.error(line);
+          }
+          if (res.refusals.length > 0) process.exitCode = 1;
+          return res.rendered;
+        });
+      }
+      return write(() => runQueueCancel(taskId!, { db: opts.db, series: opts.series === true }));
+    });
   queue
     .command("reschedule <task-id>")
     .description("Move a queued or scheduled task: a new deadline, an exact time, a local day, or after the Claude limit reset")
@@ -469,9 +487,10 @@ export function buildProgram(): Command {
     .option("--by <when>", "Alias of `queue later --until +<dur>` (a duration or an ISO-8601 time); never moves the task earlier")
     .option("--at <when>", "Run at exactly this time (duration or ISO-8601)")
     .option("--day <yyyy-mm-dd>", "Run on this local day, at its cleanest forecast hour")
+    .option("--deadline <when>", "A new deadline, earlier or later (a duration or an ISO-8601 time); the task is planned again inside it")
     .option("--after-limit-reset", "Run after the Claude subscription limit resets, at the cleanest hour after it")
     .action(
-      (taskId: string, opts: { db?: string; by?: string; at?: string; day?: string; afterLimitReset?: boolean }) =>
+      (taskId: string, opts: { db?: string; by?: string; at?: string; day?: string; deadline?: string; afterLimitReset?: boolean }) =>
         write(() => runQueueReschedule(taskId, opts)),
     );
   queue
@@ -502,7 +521,7 @@ export function buildProgram(): Command {
     );
   queue
     .command("reply <task-id> <text>")
-    .description("Continue a completed task: queue a new task with its conversation plus this text")
+    .description("Continue a completed task: queue a new task with its conversation plus this text; <text> - reads stdin")
     .option("--db <path>", "SQLite queue path", undefined)
     .option("--by <when>", "Deadline for the reply (default 1h)")
     .action((taskId: string, text: string, opts: { db?: string; by?: string }) =>
@@ -932,22 +951,25 @@ function jobFlags(cmd: Command, collect: (v: string, prev?: string[]) => string[
   return cmd
     .option("--db <path>", "SQLite queue path", undefined)
     .option("--json", "Emit the job as JSON")
-    .option("--title <text>", "Title (required for add)")
+    .option("--title <text>", "Title (add: required for a command job; a prompt job takes the prompt's first line)")
     .option("--daily", "Cadence: every day")
     .option("--weekdays", "Cadence: Monday to Friday")
     .option("--weekly <days>", "Cadence: these days, e.g. mon,thu")
     .option("--every <N>h", "Cadence: at least every N hours (2 to 168), counted from the last run")
     .option("--window <HH:MM-HH:MM>", "Only between these local times (daily, weekdays, weekly); edit: none removes it")
     .option("--tz <zone>", "IANA time zone (default: this machine's)")
-    .option("--prompt <text>", "Prompt job: the prompt")
-    .option("--tools <tools>", "Prompt job tools: none (default), files (Read, Grep, Glob) or web (WebSearch, WebFetch)")
+    .option("--prompt <text>", "Prompt job: the prompt; - reads it from stdin")
+    .option(
+      "--tools <tools>",
+      "Prompt job tools: none, files (Read, Grep, Glob) or web (WebSearch, WebFetch) (add default: a claude-code job gets files when it runs in the project folder of the Claude Code session it is added in, else web; other providers none)",
+    )
     .option("--command <shell>", "Command job: run with /bin/sh -c by the daemon")
     .option("--summarize [prompt]", "Command job: an LLM step over the output, with no tools, that writes the notice's summary (default prompt: OK or ATTENTION and a verdict, then 2 to 4 short lines)")
     .option("--no-summarize", "Command job (edit): remove the LLM step")
     .option("--secret <NAME>", "Command job: pass this job secret as an env var (repeatable)", collect)
     .option("--provider <name>", "LLM step provider (default claude-code)")
     .option("--model <id>", "LLM step model (default: the provider's)")
-    .option("--cwd <dir>", "Working directory (default ~)")
+    .option("--cwd <dir>", "Working directory (add default: a prompt job queued in a Claude Code session runs in its project folder; else ~)")
     .option("--notify <level>", "every (default), failures or summary")
     .option("--command-timeout <dur>", `Command time limit, 1s to 7d or none (default: the setting, else ${limitDefaultsText("command-timeout")})`)
     .option("--llm-timeout <dur>", `LLM time limit, 1s to 7d or none (default: the setting, else ${limitDefaultsText("llm-timeout")})`)

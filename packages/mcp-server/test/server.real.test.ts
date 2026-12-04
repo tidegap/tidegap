@@ -13,8 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { mockGridFeed, type TaskRecord } from "@tidegap/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { mockGridFeed, TaskStore, type TaskRecord } from "@tidegap/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   buildToolList,
@@ -188,6 +188,44 @@ describe("restart rehydration (§0.10)", () => {
     });
     expect(textOf(after)).toMatch(/cancelled: 1/);
     await second.close();
+  });
+});
+
+describe("cancel_all and a task a tick claimed meanwhile", () => {
+  it("cancels only queued and scheduled rows, reports the others, and prints the CLI's count line", async () => {
+    const { dbPath } = tmpDb();
+    const { client, scheduler, close } = await connect({ dbPath });
+    const deadline = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString();
+    const ids: string[] = [];
+    for (const prompt of ["first", "second"]) {
+      const res = await client.callTool({ name: "schedule_task", arguments: { prompt, deadline } });
+      ids.push(/task_id: (t-[0-9a-f-]{36})/.exec(textOf(res))![1]!);
+    }
+    const [ok, claimed] = ids as [string, string];
+    const original = scheduler.cancelTask.bind(scheduler);
+    vi.spyOn(scheduler, "cancelTask").mockImplementation((taskId, opts) => {
+      if (taskId === claimed) {
+        // A tick claims the row between the list and the cancel.
+        const store = new TaskStore({ dbPath });
+        try {
+          store.upsert({ ...store.get(claimed)!, status: "running" });
+        } finally {
+          store.close();
+        }
+      }
+      return original(taskId, opts);
+    });
+    const text = textOf(await client.callTool({ name: "cancel_all", arguments: {} }));
+    expect(text.split("\n")[0]).toBe("Cancelled 1 of 2 queued or scheduled tasks.");
+    expect(text).toContain(`  ${claimed}: it is running now, not cancelled`);
+    const store = new TaskStore({ dbPath });
+    try {
+      expect(store.get(ok)?.status).toBe("cancelled");
+      expect(store.get(claimed)?.status).toBe("running");
+    } finally {
+      store.close();
+    }
+    await close();
   });
 });
 

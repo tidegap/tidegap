@@ -557,3 +557,48 @@ describe("tidegap jobs add | edit --wake (KTD8)", () => {
     expect(view).toMatchObject({ wake: null, wake_armed: false });
   });
 });
+
+describe("tidegap jobs add: the prompt from stdin and the defaults schedule_task jobs have", () => {
+  const SESSION = "5e55a0b1-2222-4333-8444-955566667777";
+  const inside = (projectDir: string) => ({
+    claudePid: () => 42,
+    readCapture: (pid: number) => (pid === 42 ? { sessionId: SESSION, pid, projectDir } : undefined),
+    envSessionId: () => undefined,
+  });
+  const show = async (text: string) => JSON.parse(await out(runJobsShow(idOf(text), { ...base(), json: true }))) as Record<string, any>;
+
+  it("--prompt - inside a session runs in the session's folder, takes the prompt as title and the file tools", async () => {
+    const project = join(dir, "project");
+    mkdirSync(project);
+    const view = await show(await add({ daily: true, prompt: "-", readStdin: () => "Check the open issues\nand list new ones\n", sessionSources: inside(project) }));
+    expect(view).toMatchObject({ title: "Check the open issues", prompt: "Check the open issues\nand list new ones\n", cwd: project, tools: "files", provider: "claude-code" });
+  });
+
+  it("outside a session the folder stays ~ and the tools are web; another provider keeps none; --tools and --cwd win", async () => {
+    const plain = await show(await add({ daily: true, prompt: "check the news" }));
+    expect(plain).toMatchObject({ title: "check the news", cwd: "~", tools: "web" });
+    expect(await show(await add({ daily: true, prompt: "digest", provider: "anthropic" }))).toMatchObject({ tools: "none", cwd: "~" });
+    const project = join(dir, "p2");
+    mkdirSync(project);
+    expect(await show(await add({ daily: true, prompt: "digest", tools: "none", sessionSources: inside(project) }))).toMatchObject({ tools: "none", cwd: project });
+    expect(await show(await add({ daily: true, prompt: "digest", cwd: dir, tools: "files" }))).toMatchObject({ tools: "files", cwd: dir });
+    expect(await show(await add({ title: "t", daily: true, prompt: "digest", cwd: "~" }))).toMatchObject({ tools: "web", cwd: "~" });
+  });
+
+  it("a --cwd other than the session's folder never adds the file tools by itself", async () => {
+    const project = join(dir, "p4");
+    mkdirSync(project);
+    expect(await show(await add({ daily: true, prompt: "digest", cwd: dir }))).toMatchObject({ tools: "web", cwd: dir });
+    expect(await show(await add({ daily: true, prompt: "digest", cwd: dir, sessionSources: inside(project) }))).toMatchObject({ tools: "web", cwd: dir });
+    expect(await show(await add({ daily: true, prompt: "digest", cwd: "~", sessionSources: inside(project) }))).toMatchObject({ tools: "web", cwd: "~" });
+    expect(await show(await add({ daily: true, prompt: "digest", cwd: `${project}/`, sessionSources: inside(project) }))).toMatchObject({ tools: "files" });
+  });
+
+  it("a command job keeps ~ and needs a title; an empty prompt from stdin is refused", async () => {
+    const project = join(dir, "p3");
+    mkdirSync(project);
+    expect(await show(await add({ title: "disk", daily: true, command: "df -h", sessionSources: inside(project) }))).toMatchObject({ cwd: "~", tools: "none" });
+    expect((await refusal(add({ daily: true, command: "df -h" }))).message).toBe("title must be a non-empty string");
+    expect(await refusal(add({ daily: true, prompt: "-", readStdin: () => "  \n" }))).toEqual({ exitCode: 2, message: "the prompt is empty" });
+  });
+});

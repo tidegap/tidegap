@@ -17,6 +17,7 @@ import {
   carbonBudgetConfigPath,
   deadlineKindLabel,
   displayTitle,
+  endJobOfTask,
   formatTaskEvent,
   LAST_TICK_META_KEY,
   loadQuotaResetConfig,
@@ -70,10 +71,10 @@ import type {
   TaskStatus,
   TaskWorkShape,
 } from "@tidegap/core";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 import { readEnvCredentials, readUsageEnv } from "../env.js";
-import { resolveSessionArg, type SessionSources } from "../handoff/session.js";
+import { resolveSessionArg, UsageError, type SessionSources } from "../handoff/session.js";
 import { clockLabel, hostResetTarget, windowLabel, type HostLimitsOptions } from "../usage/index.js";
 import { usageLimitResetSource } from "../usage/reset-source.js";
 import { openable, type GuardOptions } from "../providers/macos-privacy.js";
@@ -673,6 +674,18 @@ export function actionScheduler(opts: QueueWriteOptions & { dbPath: string }): S
   });
 }
 
+/**
+ * The text of a `-` argument, read from stdin: at most `maxBytes`, never a
+ * terminal. `what` names the argument in the refusal, a {@link UsageError}
+ * prefixed with `command`.
+ */
+export function readStdinText(command: string, what: string, maxBytes: number): string {
+  if (process.stdin.isTTY) throw new UsageError(`${command}: ${what} reads stdin, and stdin is a terminal`);
+  const buf = readFileSync(0);
+  if (buf.length > maxBytes) throw new UsageError(`${command}: stdin holds more than ${maxBytes} bytes`);
+  return buf.toString("utf8");
+}
+
 /** `30m`, `2h`, `3d`, `1w` from now, or an ISO-8601 instant. */
 export function parseWhen(value: string, now: Date = new Date()): Date {
   const m = /^(\d+)\s*(m|min|h|d|w)$/i.exec(value.trim());
@@ -744,7 +757,11 @@ export function writeResult(
   }
 }
 
-/** `tidegap queue cancel <id> [--series]`. Throws (exit 1) on an unknown id. */
+/**
+ * `tidegap queue cancel <id> [--series]`. `--series` on a run of a job ends
+ * the job first, so no further run is planned, then cancels the run. Throws
+ * (exit 1) on an unknown id.
+ */
 export async function runQueueCancel(
   taskId: string,
   opts: QueueWriteOptions & { series?: boolean } = {},
@@ -752,16 +769,72 @@ export async function runQueueCancel(
   const dbPath = opts.db ?? defaultDbPath();
   const scheduler = actionScheduler({ ...opts, dbPath });
   let rec: TaskRecord<unknown>;
+  let job: Awaited<ReturnType<typeof endJobOfTask>>;
   try {
-    rec = scheduler.cancelTask(taskId, { series: opts.series === true });
+    job = opts.series ? await endJobOfTask(scheduler, taskId, { actor: opts.actor ?? "cli" }) : undefined;
+    rec = scheduler.cancelTask(taskId, { series: opts.series === true && !job });
   } catch (err) {
     scheduler.shutdown();
     throw err;
   }
-  // The session's last wake task gone: its marker goes now, not at the next tick (KTD12).
-  if (isWakeTask(rec)) releaseWakeMarker(scheduler.ledger(), dbPath, rec.originSessionId);
-  const ended = opts.series && rec.seriesId ? ` (series ${rec.seriesId} ended)` : "";
-  return writeResult(scheduler, dbPath, rec, `${taskId}: ${rec.status}${ended}`);
+  for (const session of new Set([isWakeTask(rec) ? rec.originSessionId : undefined, job ? jobWakeSession(job) : undefined])) {
+    releaseWakeMarker(scheduler.ledger(), dbPath, session);
+  }
+  const ended = opts.series && rec.seriesId && !job ? ` (series ${rec.seriesId} ended)` : "";
+  return writeResult(scheduler, dbPath, rec, `${taskId}: ${rec.status}${ended}`, job ? [`job ${safe(job.jobId)}: ended`] : []);
+}
+
+/** The statuses `queue cancel --all --status` takes. */
+const CANCEL_ALL_STATUSES = ["queued", "scheduled"] as const;
+
+export interface QueueCancelAllResult {
+  /** `Cancelled N of M ... tasks.` */
+  rendered: string;
+  /** One `<id>: <reason>` line per task the core refused to cancel. */
+  refusals: string[];
+}
+
+/**
+ * `tidegap queue cancel --all [--status queued|scheduled]`: cancel every
+ * pending task of the ledger (a repeating task skips this occurrence, as a
+ * plain cancel does), then release the wake markers of the sessions whose
+ * wake tasks it cancelled.
+ */
+export async function runQueueCancelAll(
+  opts: QueueWriteOptions & { status?: string } = {},
+): Promise<QueueCancelAllResult> {
+  const status = opts.status?.trim();
+  if (status !== undefined && !(CANCEL_ALL_STATUSES as readonly string[]).includes(status)) {
+    throw new UsageError(`queue cancel: --status must be ${CANCEL_ALL_STATUSES.join(" or ")}, got ${JSON.stringify(opts.status)}`);
+  }
+  const dbPath = opts.db ?? defaultDbPath();
+  const scheduler = actionScheduler({ ...opts, dbPath });
+  try {
+    const targets = scheduler
+      .listPersistedTasks()
+      .filter((t) => (CANCEL_ALL_STATUSES as readonly string[]).includes(t.status) && (status === undefined || t.status === status));
+    const refusals: string[] = [];
+    const sessions = new Set<string | undefined>();
+    let cancelled = 0;
+    for (const t of targets) {
+      try {
+        // Only a row still pending: one a tick claimed meanwhile runs to its end.
+        const rec = scheduler.cancelTask(t.taskId, { expectedStatus: CANCEL_ALL_STATUSES });
+        if (rec.status !== "cancelled") {
+          refusals.push(`${safe(t.taskId)}: it is ${rec.status} now, not cancelled`);
+          continue;
+        }
+        cancelled++;
+        if (isWakeTask(rec)) sessions.add(rec.originSessionId);
+      } catch (err) {
+        refusals.push(`${safe(t.taskId)}: ${safe(err instanceof Error ? err.message : String(err))}`);
+      }
+    }
+    for (const session of sessions) releaseWakeMarker(scheduler.ledger(), dbPath, session);
+    return { rendered: `Cancelled ${cancelled} of ${targets.length} ${status ?? "queued or scheduled"} tasks.`, refusals };
+  } finally {
+    scheduler.shutdown();
+  }
 }
 
 /** `tidegap queue run-now <id>`. Throws (exit 1) when the task cannot run now. */
@@ -797,8 +870,10 @@ export async function runQueueRetry(taskId: string, opts: QueueWriteOptions = {}
 }
 
 /**
- * `tidegap queue reschedule <id> (--by <when> | --at <iso> | --day <yyyy-mm-dd> | --after-limit-reset)`.
+ * `tidegap queue reschedule <id> (--by <when> | --at <iso> | --day <yyyy-mm-dd> | --deadline <when> | --after-limit-reset)`.
  * Exactly one target. `--day` uses this machine's time zone for the bounds.
+ * `--deadline` sets a new deadline, earlier or later, and plans the task
+ * again inside it; it replaces a quota-reset deadline and a pinned start.
  * `--by` is an alias of `later --until` (a duration becomes `+<dur>`) and
  * prints a one-line notice: it never moves a task earlier.
  * `--after-limit-reset` sets the earliest start to the Claude limit reset
@@ -810,6 +885,7 @@ export async function runQueueReschedule(
     by?: string;
     at?: string;
     day?: string;
+    deadline?: string;
     afterLimitReset?: boolean;
     /** Usage read overrides (tests). */
     usage?: HostLimitsOptions;
@@ -817,9 +893,9 @@ export async function runQueueReschedule(
     notice?: (line: string) => void;
   } = {},
 ): Promise<string> {
-  const given = [opts.by, opts.at, opts.day, opts.afterLimitReset || undefined].filter((v) => v !== undefined);
+  const given = [opts.by, opts.at, opts.day, opts.deadline, opts.afterLimitReset || undefined].filter((v) => v !== undefined);
   if (given.length !== 1) {
-    throw new Error("queue reschedule: pass exactly one of --by, --at, --day or --after-limit-reset");
+    throw new Error("queue reschedule: pass exactly one of --by, --at, --day, --deadline or --after-limit-reset");
   }
   if (opts.by !== undefined) {
     // `--by` used to set a deadline, which could pull a task earlier. It is
@@ -829,6 +905,7 @@ export async function runQueueReschedule(
     return runQueueLater(taskId, { ...opts, until });
   }
   const now = opts.now?.() ?? new Date();
+  if (opts.deadline !== undefined) return runDeadline(taskId, opts.deadline, now, opts);
   let target: RescheduleTarget;
   let done = `${taskId}: rescheduled`;
   if (opts.afterLimitReset) {
@@ -850,14 +927,41 @@ export async function runQueueReschedule(
   return writeResult(scheduler, dbPath, rec, done);
 }
 
-/** `tidegap queue reply <id> <text> [--by <when>]`: a child task with the history. */
+/** `queue reschedule --deadline`: the core's deadline update, earlier or later. */
+async function runDeadline(taskId: string, value: string, now: Date, opts: QueueWriteOptions): Promise<string> {
+  let at: Date;
+  try {
+    at = parseWhen(value, now);
+  } catch (err) {
+    throw new Error(`queue reschedule: --deadline: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!(at.getTime() > now.getTime())) throw new Error(`queue reschedule: --deadline ${JSON.stringify(value)} is not in the future`);
+  const dbPath = opts.db ?? defaultDbPath();
+  const scheduler = actionScheduler({ ...opts, dbPath });
+  let rec: TaskRecord<unknown>;
+  try {
+    rec = await scheduler.updateDeadline(taskId, at, { deadlineKind: "absolute", actor: opts.actor ?? "cli" });
+  } catch (err) {
+    scheduler.shutdown();
+    throw err;
+  }
+  return writeResult(scheduler, dbPath, rec, `${taskId}: deadline moved to ${at.toISOString()}`);
+}
+
+/** Most characters of a reply's text. */
+const REPLY_MAX_CHARS = 32_000;
+/** Most bytes `queue reply -` reads: four per character, so the character check gives the error. */
+const REPLY_MAX_STDIN_BYTES = REPLY_MAX_CHARS * 4;
+
+/** `tidegap queue reply <id> <text|-> [--by <when>]`: a child task with the history; `-` reads the text from stdin. */
 export async function runQueueReply(
   taskId: string,
-  text: string,
-  opts: QueueWriteOptions & { by?: string } = {},
+  textArg: string,
+  opts: QueueWriteOptions & { by?: string; readStdin?: () => string } = {},
 ): Promise<string> {
-  if (text.length === 0 || text.length > 32_000) {
-    throw new Error("queue reply: text must be 1 to 32000 characters");
+  const text = textArg === "-" ? (opts.readStdin ?? (() => readStdinText("queue reply", "text -", REPLY_MAX_STDIN_BYTES)))() : textArg;
+  if (text.trim().length === 0 || text.length > REPLY_MAX_CHARS) {
+    throw new Error(`queue reply: text must be 1 to ${REPLY_MAX_CHARS} characters`);
   }
   const now = opts.now?.() ?? new Date();
   const dbPath = opts.db ?? defaultDbPath();

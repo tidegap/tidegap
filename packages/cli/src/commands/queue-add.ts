@@ -11,7 +11,6 @@
  * command with a runner other than the LLM runners.
  */
 
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
@@ -48,7 +47,7 @@ import { currentRegion } from "../region.js";
 import { hostResetTarget, type HostLimitsOptions } from "../usage/index.js";
 import type { TargetResult } from "../usage/target.js";
 import { loadEnvFileIntoProcess } from "./env-file.js";
-import { actionScheduler, parseWhen, writeResult, type QueueWriteOptions } from "./queue.js";
+import { actionScheduler, parseWhen, readStdinText, writeResult, type QueueWriteOptions } from "./queue.js";
 import { defaultDbPath, defaultLedgerShown, isDefaultLedger } from "./tick.js";
 
 /** The runners `queue add` takes. */
@@ -140,14 +139,6 @@ function absolute(value: string, workDir: string): string {
   return resolve(workDir, expanded);
 }
 
-/** The stdin text of `-`, at most {@link QUEUE_ADD_STDIN_MAX_BYTES}. */
-function readStdinText(): string {
-  if (process.stdin.isTTY) throw usage("text - reads stdin, and stdin is a terminal");
-  const buf = readFileSync(0);
-  if (buf.length > QUEUE_ADD_STDIN_MAX_BYTES) throw usage(`stdin holds more than ${QUEUE_ADD_STDIN_MAX_BYTES} bytes`);
-  return buf.toString("utf8");
-}
-
 /** A flag in the grammar `parse` checks (the registry's); the error is its sentence. */
 function flagValue<T>(flag: string, value: string, parse: (text: string) => T): T {
   try {
@@ -218,7 +209,7 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
   }
 
   // The text.
-  let text = textArg === "-" ? (opts.readStdin ?? readStdinText)() : textArg;
+  let text = textArg === "-" ? (opts.readStdin ?? (() => readStdinText("queue add", "text -", QUEUE_ADD_STDIN_MAX_BYTES)))() : textArg;
   if (Buffer.byteLength(text, "utf8") > QUEUE_ADD_STDIN_MAX_BYTES) throw usage(`the text is longer than ${QUEUE_ADD_STDIN_MAX_BYTES} bytes`);
   if (runner === "command") text = text.replace(/\n+$/, "");
   if (text.trim() === "") throw usage(runner === "command" ? "the command is empty" : "the prompt is empty");

@@ -1465,7 +1465,12 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
         const errors: string[] = [];
         for (const t of targets) {
           try {
-            scheduler.cancelTask(t.taskId);
+            // Only a row still pending: one a tick claimed meanwhile runs to its end.
+            const rec = scheduler.cancelTask(t.taskId, { expectedStatus: ["queued", "scheduled"] });
+            if (rec.status !== "cancelled") {
+              errors.push(`${t.taskId}: it is ${rec.status} now, not cancelled`);
+              continue;
+            }
             cancelled++;
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -1473,9 +1478,8 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
           }
         }
         const lines = [
-          `Cancelled ${cancelled} of ${targets.length} ${
-            parsed.status ?? "queued/scheduled"
-          } task(s).`,
+          // The same line as `tidegap queue cancel --all`.
+          `Cancelled ${cancelled} of ${targets.length} ${parsed.status ?? "queued or scheduled"} tasks.`,
         ];
         if (errors.length > 0) {
           lines.push("");
