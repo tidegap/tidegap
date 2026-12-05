@@ -1,5 +1,5 @@
 {
-  "description": "Default redaction patterns give the same output in both cores (batch 44 U4). Each row: the text, and what the default patterns leave. The rows hold a key glued to a non-ASCII letter (the JS \\b is ASCII), the JS \\s set (U+00A0 and U+FEFF are spaces, U+001F is not), the Bearer case rule (no Kelvin-sign fold), and a key with no trailing boundary (issue #307): a longer key, a key that ends in a dash or runs into a word is redacted whole, and a Bearer token takes + / ~ =. Read by packages/core-ts/test/redact.test.ts and packages/core-py/tests/test_redaction_parity.py.",
+  "description": "Redaction gives the same output in both cores (batch 44 U4, issue #307). `rows`: the text, and what the default patterns leave. The rows hold a key glued to a non-ASCII letter (the JS \\b is ASCII), the JS \\s set (U+00A0 and U+FEFF are spaces, U+001F is not), the Bearer case rule (no Kelvin-sign fold), and a key with no trailing boundary (issue #307): a longer key, a key that ends in a dash or runs into a word is redacted whole, and a Bearer token takes + / ~ =. `custom`: the redactInReceipt patterns, the text, and what they leave; a pattern is read as Node reads it (ASCII \\d, \\w and \\b, the JS \\s), and one that opens a (? group other than (?:, (?=, (?!, a lookbehind or a named group is skipped. Read by packages/core-ts/test/redact.test.ts and packages/core-py/tests/test_redaction_parity.py.",
   "rows": [
     {
       "name": "glued to a Latin-1 letter before",
@@ -154,6 +154,86 @@
     {
       "name": "Bearer token whose first part before + is short",
       "input": "Bearer ab+cdefghijklmnopqrstuvwxyz",
+      "output": "[REDACTED]"
+    }
+  ],
+  "custom": [
+    {
+      "name": "\\d is an ASCII digit",
+      "patterns": ["\\d{3}"],
+      "input": "pin \u0661\u0662\u0663 and 123",
+      "output": "pin \u0661\u0662\u0663 and [REDACTED]"
+    },
+    {
+      "name": "(?i) is skipped, the next pattern still applies",
+      "patterns": ["(?i)secret", "token"],
+      "input": "SECRET secret token",
+      "output": "SECRET secret [REDACTED]"
+    },
+    {
+      "name": "(?i:...) is skipped on every Node version",
+      "patterns": ["(?i:secret)"],
+      "input": "SECRET secret",
+      "output": "SECRET secret"
+    },
+    {
+      "name": "Python-only groups are skipped",
+      "patterns": ["(?P<k>secret)", "(?#note)secret", "(?>secret)"],
+      "input": "secret",
+      "output": "secret"
+    },
+    {
+      "name": "\\s is the JS space set",
+      "patterns": ["key\\s\\w+"],
+      "input": "key\u00a0abc key\u001fabc key\ufeffabc",
+      "output": "[REDACTED] key\u001fabc [REDACTED]"
+    },
+    {
+      "name": "\\s in a class is the JS space set",
+      "patterns": ["k[\\s:]v"],
+      "input": "k\u00a0v k:v k\u001fv",
+      "output": "[REDACTED] [REDACTED] k\u001fv"
+    },
+    {
+      "name": "\\S is not a JS space",
+      "patterns": ["a\\Sb"],
+      "input": "a\u00a0b axb",
+      "output": "a\u00a0b [REDACTED]"
+    },
+    {
+      "name": "\\w and \\b are ASCII",
+      "patterns": ["\\bpw\\w*"],
+      "input": "\u00e9pw123 pw\u00e9",
+      "output": "\u00e9[REDACTED] [REDACTED]\u00e9"
+    },
+    {
+      "name": "an escaped paren and a paren in a class open no group",
+      "patterns": ["\\(?i:x", "[(?#]+"],
+      "input": "(i:x a(?#b",
+      "output": "[REDACTED] a[REDACTED]b"
+    },
+    {
+      "name": "[] never matches and [^] is any character",
+      "patterns": ["a[]b", "x[^]y"],
+      "input": "a]b ab x-y x\ny",
+      "output": "a]b ab [REDACTED] [REDACTED]"
+    },
+    {
+      "name": "a named group and its \\k reference apply",
+      "patterns": ["(?<k>ab)-\\k<k>"],
+      "input": "ab-ab ab-cd",
+      "output": "[REDACTED] ab-cd"
+    },
+    {
+      "name": "a dash next to a class escape in a class is a literal",
+      "patterns": ["[\\w-.]+@x", "[a-\\d]+!"],
+      "input": "a-b.c@x -a5!",
+      "output": "[REDACTED] [REDACTED]"
+    },
+    {
+      "name": "a pattern that does not compile is skipped",
+      "patterns": ["(", "abc"],
+      "input": "abc",
       "output": "[REDACTED]"
     }
   ]

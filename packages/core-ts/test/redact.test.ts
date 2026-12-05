@@ -223,12 +223,19 @@ describe("default patterns: channel tokens", () => {
   });
 });
 
-describe("default patterns: shared vectors with the Python core", () => {
-  const { rows } = JSON.parse(
+describe("shared vectors with the Python core", () => {
+  const { rows, custom } = JSON.parse(
     readFileSync(new URL("./fixtures/redaction-vectors.json", import.meta.url), "utf8"),
-  ) as { rows: { name: string; input: string; output: string }[] };
+  ) as {
+    rows: { name: string; input: string; output: string }[];
+    custom: { name: string; patterns: string[]; input: string; output: string }[];
+  };
 
-  it.each(rows.map((r) => [r.name, r.input, r.output]))("%s", (_name, input, output) => {
+  it.each(rows.map((r) => [r.name, r.input, r.output]))("default patterns: %s", (_name, input, output) => {
     expect(redactPrompt(input, undefined)).toBe(output);
+  });
+
+  it.each(custom.map((r) => [r.name, r.patterns, r.input, r.output] as const))("custom patterns: %s", (_name, patterns, input, output) => {
+    expect(redactPrompt(input, [...patterns])).toBe(output);
   });
 });

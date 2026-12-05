@@ -74,6 +74,25 @@ const TRAILING_WINDOW = 8 * 1024;
 const LEADING_TOKEN = /^[A-Za-z0-9_\-.~+/=]{16,}/;
 
 /**
+ * True when a custom pattern opens a `(?` group other than `(?:`, `(?=`,
+ * `(?!`, a lookbehind or a named group. Such a pattern is skipped: Node
+ * rejects `(?i)`, only Node 24 and later accept `(?i:...)`, and the Python
+ * core skips the same patterns. Escapes and character classes are stepped
+ * over.
+ */
+function opensUnsupportedGroup(pattern: string): boolean {
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "\\") i++;
+    else if (inClass) inClass = c !== "]";
+    else if (c === "[") inClass = true;
+    else if (c === "(" && pattern[i + 1] === "?" && !":=!<".includes(pattern.charAt(i + 2))) return true;
+  }
+  return false;
+}
+
+/**
  * Apply the spec's redaction patterns (or the default set) to the
  * prompt before storing it on the receipt. Original prompt is left
  * untouched on the live dispatch.
@@ -87,6 +106,7 @@ export function redactPrompt(prompt: string, patterns: string[] | undefined): st
     for (const p of DEFAULT_REDACTION_PATTERNS) apply(p);
   } else if (patterns.length > 0) {
     for (const raw of patterns) {
+      if (opensUnsupportedGroup(raw)) continue;
       try {
         apply(new RegExp(raw, "g"));
       } catch {
