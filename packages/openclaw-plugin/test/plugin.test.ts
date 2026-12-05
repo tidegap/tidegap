@@ -1973,3 +1973,86 @@ describe("Tidegap OpenClaw plugin — desktop notifications wait for the config"
     expect(await osOutcome(delivery, "after-config")).toMatchObject({ ok: true });
   });
 });
+
+describe("Tidegap OpenClaw plugin — the sweep reads only what it can act on", () => {
+  let tmp: string;
+  let dbPath: string;
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "tidegap-plugin-sweep-"));
+    dbPath = join(tmp, "queue.db");
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  /** A scheduled anthropic row written by another connection (the CLI, another gateway). */
+  function row(taskId: string, scheduledInMs: number, enqueuedAt: string, status: "scheduled" | "cancelled" = "scheduled"): void {
+    const store = new TaskStore({ dbPath });
+    try {
+      store.upsert({
+        taskId,
+        status,
+        enqueuedAt,
+        region: "GB",
+        scheduledFor: new Date(Date.now() + scheduledInMs).toISOString(),
+        deadline: new Date(Date.now() + 3 * 86_400_000).toISOString(),
+        bodyJson: JSON.stringify({ type: "provider_call", provider: "anthropic", model: "claude-sonnet-4-5", prompt: taskId }),
+      });
+    } finally {
+      store.close();
+    }
+  }
+
+  /** An anthropic adapter with no Batch API (as the plugin builds them) that records the prompts it ran. */
+  function recorder(ran: string[]) {
+    return {
+      provider: "anthropic" as const,
+      ready: true,
+      async dispatch(model: string, prompt: string) {
+        ran.push(prompt);
+        return { text: `stub:${prompt}`, model, provider: "anthropic", raw: {} };
+      },
+    };
+  }
+
+  it("runs due rows in ledger order, sees a row another connection made due, and skips one it cancelled", async () => {
+    const ran: string[] = [];
+    // Two due rows enqueued in reverse insertion order, one tie, and two not due yet.
+    row("b-second", -60_000, "2026-11-01T10:00:01.000Z");
+    row("a-first", -60_000, "2026-11-01T10:00:00.000Z");
+    row("c-tie", -60_000, "2026-11-01T10:00:01.000Z");
+    row("later", 3_600_000, "2026-11-01T09:00:00.000Z");
+    row("doomed", 3_600_000, "2026-11-01T09:00:00.000Z");
+    const first = await runDispatchTick({ dbPath }, { anthropic: recorder(ran) });
+    expect(first.results.map((e) => [e.taskId, e.status])).toEqual([
+      ["a-first", "completed"],
+      ["b-second", "completed"],
+      ["c-tie", "completed"],
+    ]);
+    expect(ran).toEqual(["a-first", "b-second", "c-tie"]);
+    // The gateway keeps its scheduler: another process makes one row due and cancels the other.
+    row("later", -1_000, "2026-11-01T09:00:00.000Z");
+    row("doomed", -1_000, "2026-11-01T09:00:00.000Z", "cancelled");
+    const second = await runDispatchTick({ dbPath }, { anthropic: recorder(ran) });
+    expect(second.results.map((e) => [e.taskId, e.status])).toEqual([["later", "completed"]]);
+    const store = new TaskStore({ dbPath });
+    try {
+      expect(store.get("doomed")!.status).toBe("cancelled");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("with no adapter that can batch, the scheduler's batch step reads no scheduled rows", async () => {
+    row("later", 3_600_000, "2026-11-01T09:00:00.000Z");
+    await runDispatchTick({ dbPath }, { anthropic: recorder([]) });
+    const list = vi.spyOn(TaskStore.prototype, "list");
+    const result = await runDispatchTick({ dbPath }, { anthropic: recorder([]) });
+    expect(result.results).toEqual([]);
+    const scheduledReads = list.mock.calls.filter(([f]) => f?.status === "scheduled").length;
+    // The plugin's own no-adapter check, the re-plan sweep and the due sweep; no batch-step read.
+    expect(scheduledReads).toBe(3);
+  });
+});
