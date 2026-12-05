@@ -10,7 +10,8 @@ import Testing
         executables: Set<String> = [],
         live: LivePids = LivePids(),
         versionTimeout: TimeInterval = 5,
-        startTimeout: TimeInterval = 1
+        startTimeout: TimeInterval = 1,
+        packageVersion: @escaping (String) -> String? = { _ in nil }
     ) -> ServerLauncher {
         ServerLauncher(
             runner: runner,
@@ -21,7 +22,8 @@ import Testing
             startTimeout: startTimeout,
             pollInterval: 0.01,
             killGrace: 0.05,
-            versionTimeout: versionTimeout
+            versionTimeout: versionTimeout,
+            packageVersion: packageVersion
         )
     }
 
@@ -507,6 +509,80 @@ import Testing
         #expect(await l.currentVersion() == nil)
     }
 
+    @Test func cliFileIsTheScriptNodeRuns() {
+        #expect(ServerLauncher.cliFile(of: ["/opt/homebrew/bin/tidegap"]) == "/opt/homebrew/bin/tidegap")
+        #expect(ServerLauncher.cliFile(of: ["/usr/bin/node", "/repo/packages/cli/dist/index.js"]) == "/repo/packages/cli/dist/index.js")
+        #expect(ServerLauncher.cliFile(of: ["/usr/bin/node", "dist/index.js"]) == nil)
+        #expect(ServerLauncher.cliFile(of: ["/usr/bin/env", "/repo/dist/index.js"]) == nil)
+        #expect(ServerLauncher.cliFile(of: ["/bin/sh", "-c", "tidegap"]) == nil)
+        #expect(ServerLauncher.cliFile(of: []) == nil)
+    }
+
+    @Test func packageVersionNeedsTheCLIsOwnIndexAndPackage() throws {
+        let cli = try cliPackage(version: "0.31.0")
+        let index = cli.appendingPathComponent("dist/index.js").path
+        #expect(ServerLauncher.cliPackageVersion(index) == "0.31.0")
+        // `npm install -g`: a bin symlink to dist/index.js.
+        #expect(ServerLauncher.cliPackageVersion(try symlink(to: index)) == "0.31.0")
+        // A version-manager shim: a script that is not index.js.
+        let shim = tempDir().appendingPathComponent("tidegap")
+        try "#!/bin/sh\nexec node \"\(index)\" \"$@\"\n".write(to: shim, atomically: true, encoding: .utf8)
+        #expect(ServerLauncher.cliPackageVersion(shim.path) == nil)
+        #expect(ServerLauncher.cliPackageVersion(tempDir().appendingPathComponent("missing/dist/index.js").path) == nil)
+        let unpackaged = try cliPackage()
+        try FileManager.default.removeItem(at: unpackaged.appendingPathComponent("package.json"))
+        #expect(ServerLauncher.cliPackageVersion(unpackaged.appendingPathComponent("dist/index.js").path) == nil)
+        #expect(ServerLauncher.cliPackageVersion(try cliPackage(json: "{not json")
+            .appendingPathComponent("dist/index.js").path) == nil)
+        #expect(ServerLauncher.cliPackageVersion(try cliPackage(name: "@tidegap/mcp")
+            .appendingPathComponent("dist/index.js").path) == nil)
+        #expect(ServerLauncher.cliPackageVersion(try cliPackage(json: #"{"name":"@tidegap/cli","version":""}"#)
+            .appendingPathComponent("dist/index.js").path) == nil)
+        #expect(ServerLauncher.cliPackageVersion(try cliPackage(json: #"{"name":"@tidegap/cli","version":1}"#)
+            .appendingPathComponent("dist/index.js").path) == nil)
+    }
+
+    @Test func versionIsReadWithoutAProcessForTheCLIsOwnFile() async throws {
+        let index = try cliPackage(version: "0.31.0").appendingPathComponent("dist/index.js").path
+        let link = try symlink(to: index)
+        let shim = tempDir().appendingPathComponent("tidegap").path
+        FileManager.default.createFile(atPath: shim, contents: Data("#!/bin/sh\n".utf8))
+        let runner = FakeRunner()
+        runner.outputs["--version"] = CommandOutput(status: 0, stdout: "0.30.0\n")
+        var versionRuns: Int { runner.runs.filter { $0.contains("--version") }.count }
+
+        let symlinked = launcher(runner: runner, shell: ("/usr/bin", link), executables: [link],
+                                 packageVersion: ServerLauncher.cliPackageVersion)
+        #expect(await symlinked.currentVersion() == "0.31.0")
+        let runtime = launcher(runner: runner, shell: ("/usr/bin", nil), executables: ["/usr/bin/node"],
+                               packageVersion: ServerLauncher.cliPackageVersion)
+        runtime.commandOverride = ["node", index]
+        #expect(await runtime.currentVersion() == "0.31.0")
+        #expect(versionRuns == 0)
+
+        let shimmed = launcher(runner: runner, shell: ("/usr/bin", shim), executables: [shim],
+                               packageVersion: ServerLauncher.cliPackageVersion)
+        #expect(await shimmed.currentVersion() == "0.30.0")
+        #expect(versionRuns == 1)
+    }
+
+    @Test func aRuntimeUpdateInThePackageRespawnsTheOwnChild() async throws {
+        let home = tempDir()
+        let cli = try cliPackage(version: "0.19.0")
+        let index = cli.appendingPathComponent("dist/index.js").path
+        let runner = FakeRunner(home: home)
+        let l = launcher(runner: runner, home: home, shell: ("/usr/bin", index), executables: [index],
+                         live: runner.live, packageVersion: ServerLauncher.cliPackageVersion)
+        _ = try await l.start()
+        _ = try await l.start()
+        #expect(runner.spawns.count == 1)
+        try writePackage(cli, version: "0.20.0")
+        _ = try await l.start()
+        #expect(runner.spawns.count == 2)
+        #expect(runner.children[0].terminated == 1)
+        #expect(runner.runs.isEmpty)
+    }
+
     @Test func stuckVersionRunIsNotStartedAgain() async throws {
         let runner = FakeRunner()
         let l = launcher(runner: runner, shell: ("/usr/bin", "/opt/homebrew/bin/tidegap"),
@@ -585,4 +661,30 @@ import Testing
         close(fd)
         return nil
     }
+}
+
+/// `<tmp>/@tidegap/cli` with `dist/index.js` and a `package.json`: `json`
+/// as given, else one naming `name` and `version`.
+func cliPackage(name: String = "@tidegap/cli", version: String = "0.31.0", json: String? = nil) throws -> URL {
+    let dir = tempDir().appendingPathComponent(name)
+    try FileManager.default.createDirectory(at: dir.appendingPathComponent("dist"), withIntermediateDirectories: true)
+    try "#!/usr/bin/env node\n".write(to: dir.appendingPathComponent("dist/index.js"), atomically: true, encoding: .utf8)
+    if let json {
+        try json.write(to: dir.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+    } else {
+        try writePackage(dir, name: name, version: version)
+    }
+    return dir
+}
+
+func writePackage(_ dir: URL, name: String = "@tidegap/cli", version: String) throws {
+    let text = #"{"name":"\#(name)","version":"\#(version)","type":"module"}"#
+    try text.write(to: dir.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+}
+
+/// A bin symlink to `target`, as `npm install -g` makes it.
+func symlink(to target: String) throws -> String {
+    let link = tempDir().appendingPathComponent("tidegap").path
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
+    return link
 }
