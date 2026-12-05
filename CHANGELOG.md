@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-05
+
 ### Added
 
 - **`pnpm perf`: a kept performance harness for every hot path.** One command measures, in an isolated HOME on synthetic ledgers of 0, 1,000 and 20,000 tasks: CLI start-up, the plugin wrapper and every hook, the wake waiter, the idle tick, the OpenClaw sweep, the MCP server, the page server, the channels daemon, the packages and the always-loaded plugin text. It names each process by its command line, so a daemon in another language can be judged by the same workloads. It counts programs started (PATH shims), modules and bytes loaded, SQL statements, rows returned and ledger opens (a Node preload), and reports wall time, CPU and peak RSS without enforcing them. It writes a JSON file and prints a table; `--compare` prints before → after. On 0.29.1 it measures 287 modules per CLI start, 22 programs per cron-guard call, 46,391 rows and 594 statements per idle tick at 20,000 tasks with 50 jobs, 3.35 MB of `queue list` text at 20,000 tasks and 2.2 CPU-seconds a minute for a waiter with a pending wake.
@@ -2211,7 +2213,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.29.1...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/tidegap/tidegap/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/tidegap/tidegap/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/tidegap/tidegap/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/tidegap/tidegap/compare/v0.27.0...v0.28.0
