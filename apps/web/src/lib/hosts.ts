@@ -35,10 +35,11 @@ export const HOSTS: Host[] = [
     installHeading: "Claude Code",
     label: "Claude Code (plugin)",
     group: "agent",
-    desc: "Adds eight /tidegap:* slash commands plus auto-wires the MCP server.",
-    command: "/plugin marketplace add tidegap/tidegap\n/plugin install tidegap",
+    desc: "Eleven /tidegap:* slash commands in CLI mode: each runs the tidegap CLI once. No MCP server stays running.",
+    command:
+      "npm install -g @tidegap/cli\ntidegap install\nclaude plugin marketplace add tidegap/tidegap\nclaude plugin install tidegap",
     lang: "bash",
-    followup: "Restart the session.",
+    followup: "Restart the session. For the MCP tools as well, see the MCP opt-in in /install.md.",
   },
   {
     id: "codex",

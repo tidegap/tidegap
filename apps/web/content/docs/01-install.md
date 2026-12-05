@@ -4,7 +4,7 @@ label: Install
 ---
 
 <!-- source: apps/web/public/install.md, QUICKSTART.md -->
-Tidegap is an MCP server that runs your agent's non-urgent tasks at the cleanest grid hour before a deadline. Pick your host, copy one command, and restart the host.
+Tidegap runs your agent's non-urgent tasks at the cleanest grid hour before a deadline. In Claude Code it is a plugin in CLI mode: its commands run the `tidegap` CLI, and no MCP server stays running. In other agent hosts it is an MCP server. Pick your host, copy its commands, and restart the host.
 
 <!-- embed:install-picker -->
 
@@ -12,7 +12,7 @@ Agents can read the same steps as plain text at [/install.md](/install.md).
 
 ### Run the tick daemon {#tick}
 
-The MCP server queues tasks but runs no clock. The CLI's tick sends due tasks to the provider. Install it once:
+The plugin and the MCP server queue tasks but run no clock. The CLI's tick sends due tasks to the provider. In Claude Code, the plugin's commands run this CLI too. Install it once:
 
 ```bash
 npm install -g @tidegap/cli
@@ -28,7 +28,7 @@ The daemon writes its log to `~/.tidegap/logs/tick.log`, and the Telegram listen
 
 Run `tidegap status`. It says whether queued tasks will run: the daemon, the last tick, the runners and the pending tasks. It exits 1 when they will not.
 
-Then ask the agent to call `schedule_task` with `dry_run: true`. The reply shows a chosen window and an estimated carbon figure, and nothing is saved.
+In Claude Code, run `/tidegap:plan --by 24h`: it shows the chosen window and queues nothing. In another MCP host, ask the agent to call `schedule_task` with `dry_run: true`. The reply shows a chosen window and an estimated carbon figure, and nothing is saved.
 
 ```json
 {

@@ -29,6 +29,13 @@ describe("InstallBox server markup", () => {
     for (const host of HOSTS) expect(text, host.id).toContain(host.command);
   });
 
+  it("installs the CLI with the Claude Code plugin, which starts no MCP server", () => {
+    const host = HOSTS.find((h) => h.id === "claude-code");
+    expect(host?.command).toContain("npm install -g @tidegap/cli");
+    expect(host?.command).toContain("claude plugin install tidegap");
+    expect(host?.desc).not.toContain("auto-wires");
+  });
+
   it("keeps a data-host id for every non-library host", () => {
     for (const host of HOSTS.filter((h) => h.group !== "lib")) {
       expect(html, host.id).toContain(`data-host="${host.id}"`);

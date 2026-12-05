@@ -43,7 +43,7 @@ PR #155 (plan units U14 and U15). Goal: an agent that hears "every night" or "se
 - The site keeps a static copy (it does not import the core at runtime). Docs-drift rule K14 compares the copy with the built core and fails when they differ or either side is empty.
 - **"Every night" is one window in every text an agent reads.** The window comes from the `schedule_task` text; `AGENTS_BLOCK`, the skill, `/tidegap:defer` and the jobs page repeat it in sentences and in copy-paste commands (`--daily --window ...`, `--repeat daily --window ...`). Docs-drift K17 checks all of them, the commands included (#172). Change the window in `TOOL_SURFACE` first, then every copy; see `generated-docs-embed-and-drift-rule-with-vacuous-pass-guards.md`.
 - **OpenCode uses `permission.bash`, not `permission.shell`.** The plan said `shell`; the OpenCode permissions docs say `bash`. The last matching rule wins, so the `"*": "allow"` catch-all comes first and `crontab -l` is allowed after the `crontab *` ask (`agent-snippet.ts:56-65`).
-- The MCP entries use `npx -y @tidegap/mcp`, like `hosts.ts` and the plugin's `.mcp.json`. The `tidegap-mcp` bin needs a global install.
+- The MCP entries use `npx -y @tidegap/mcp`, like `hosts.ts`. The `tidegap-mcp` bin needs a global install. Since 0.29 the Claude Code plugin ships no `.mcp.json`: it runs the CLI, and its opt-in MCP start is `node` with the absolute `server.js` path, without `npx`.
 - Check a host's current docs before writing a permission key. The plan's key was a guess, and the snippet would have been ignored silently.
 
 ## Why it matters

@@ -21,7 +21,7 @@ Tidegap works with no keys and no config. Keys unlock live grid data for more re
 
 ### Environment {#env}
 
-Set these in the MCP host's `env` block, or in the shell that runs the tick. GB is always live through National Grid ESO, with no key.
+Set these in `~/.config/tidegap/env` for the tick and the CLI, which the Claude Code plugin's commands run; in the MCP host's `env` block for the MCP server; or in the shell that runs the tick. GB is always live through National Grid ESO, with no key.
 
 | Variable | What it unlocks | OpenClaw config key |
 | --- | --- | --- |
