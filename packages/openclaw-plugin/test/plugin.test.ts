@@ -1759,10 +1759,14 @@ describe("Tidegap OpenClaw plugin — desktop notifications wait for the config"
   }
 
   let dir: string;
-  let config: { dbPath: string; deliveryStorePath: string };
+  let config: { dbPath: string; deliveryStorePath: string; disableStartupDispatch: true };
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "tidegap-held-os-"));
-    config = { dbPath: join(dir, "queue.db"), deliveryStorePath: join(dir, "delivery.db") };
+    // The tests run the sweep themselves. A background loop (started by the
+    // first sweep of a new ledger path, and not stopped by a later call on the
+    // same path) would sweep this folder's ledger 4 s later, after the folder
+    // is gone, and make it again.
+    config = { dbPath: join(dir, "queue.db"), deliveryStorePath: join(dir, "delivery.db"), disableStartupDispatch: true };
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -1868,7 +1872,7 @@ describe("Tidegap OpenClaw plugin — desktop notifications wait for the config"
     seedOverdueTask("early-record");
 
     // The startup dispatcher knows only the queue path, not the store path.
-    await index.runDispatchTick({ dbPath: config.dbPath }, { anthropic: stub });
+    await index.runDispatchTick({ dbPath: config.dbPath, disableStartupDispatch: true }, { anthropic: stub });
     expect((await delivery.readDeliveryRecord("early-record"))?.outcomes).toEqual([
       expect.objectContaining({ mode: "queue", ok: true }),
     ]);
@@ -1977,10 +1981,13 @@ describe("Tidegap OpenClaw plugin — desktop notifications wait for the config"
 describe("Tidegap OpenClaw plugin — the sweep reads only what it can act on", () => {
   let tmp: string;
   let dbPath: string;
+  // Its own delivery store: a completed row's delivery record must not land in another test's folder.
+  let deliveryStorePath: string;
 
   beforeEach(() => {
     tmp = mkdtempSync(join(tmpdir(), "tidegap-plugin-sweep-"));
     dbPath = join(tmp, "queue.db");
+    deliveryStorePath = join(tmp, "delivery.db");
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -2025,7 +2032,7 @@ describe("Tidegap OpenClaw plugin — the sweep reads only what it can act on", 
     row("c-tie", -60_000, "2026-11-01T10:00:01.000Z");
     row("later", 3_600_000, "2026-11-01T09:00:00.000Z");
     row("doomed", 3_600_000, "2026-11-01T09:00:00.000Z");
-    const first = await runDispatchTick({ dbPath }, { anthropic: recorder(ran) });
+    const first = await runDispatchTick({ dbPath, deliveryStorePath }, { anthropic: recorder(ran) });
     expect(first.results.map((e) => [e.taskId, e.status])).toEqual([
       ["a-first", "completed"],
       ["b-second", "completed"],
@@ -2035,7 +2042,7 @@ describe("Tidegap OpenClaw plugin — the sweep reads only what it can act on", 
     // The gateway keeps its scheduler: another process makes one row due and cancels the other.
     row("later", -1_000, "2026-11-01T09:00:00.000Z");
     row("doomed", -1_000, "2026-11-01T09:00:00.000Z", "cancelled");
-    const second = await runDispatchTick({ dbPath }, { anthropic: recorder(ran) });
+    const second = await runDispatchTick({ dbPath, deliveryStorePath }, { anthropic: recorder(ran) });
     expect(second.results.map((e) => [e.taskId, e.status])).toEqual([["later", "completed"]]);
     const store = new TaskStore({ dbPath });
     try {
@@ -2045,14 +2052,92 @@ describe("Tidegap OpenClaw plugin — the sweep reads only what it can act on", 
     }
   });
 
-  it("with no adapter that can batch, the scheduler's batch step reads no scheduled rows", async () => {
+  it("reads no scheduled row it cannot act on: none not due, none of a covered provider, no Batch-step read", async () => {
     row("later", 3_600_000, "2026-11-01T09:00:00.000Z");
-    await runDispatchTick({ dbPath }, { anthropic: recorder([]) });
+    await runDispatchTick({ dbPath, deliveryStorePath }, { anthropic: recorder([]) });
     const list = vi.spyOn(TaskStore.prototype, "list");
-    const result = await runDispatchTick({ dbPath }, { anthropic: recorder([]) });
+    const result = await runDispatchTick({ dbPath, deliveryStorePath }, { anthropic: recorder([]) });
     expect(result.results).toEqual([]);
-    const scheduledReads = list.mock.calls.filter(([f]) => f?.status === "scheduled").length;
-    // The plugin's own no-adapter check, the re-plan sweep and the due sweep; no batch-step read.
-    expect(scheduledReads).toBe(3);
+    const scheduled = list.mock.calls.flatMap(([f], i) => (f?.status === "scheduled" ? [list.mock.results[i]!.value as unknown[]] : []));
+    // The plugin's no-adapter read, the re-plan sweep and the due sweep; no Batch-step read; no row returned.
+    expect(scheduled).toHaveLength(3);
+    expect(scheduled.flat()).toEqual([]);
+  });
+
+  it("a row with no adapter that comes due after its provider was named is still left scheduled, beside a covered provider's rows", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const gemini = (scheduledFor: string) => {
+      const store = new TaskStore({ dbPath });
+      try {
+        store.upsert({
+          taskId: "gem",
+          status: "scheduled",
+          enqueuedAt: "2026-11-01T09:00:00.000Z",
+          region: "GB",
+          scheduledFor,
+          deadline: new Date(Date.now() + 7_200_000).toISOString(),
+          bodyJson: JSON.stringify({ type: "provider_call", provider: "gemini", model: "gemini-2.5-flash", prompt: "g" }),
+        });
+      } finally {
+        store.close();
+      }
+    };
+    // Not due yet: this sweep names the provider (once per gateway) and runs nothing.
+    gemini(new Date(Date.now() + 3_600_000).toISOString());
+    const ran: string[] = [];
+    await runDispatchTick({ dbPath, deliveryStorePath }, { anthropic: recorder(ran) });
+    // Now due, in Python's offset form, beside a due row of a covered provider.
+    gemini(new Date(Date.now() - 60_000).toISOString().replace("Z", "+00:00"));
+    row("a-due", -60_000, "2026-11-01T09:00:01.000Z");
+    const result = await runDispatchTick({ dbPath, deliveryStorePath }, { anthropic: recorder(ran) });
+    expect(result.results.map((e) => [e.taskId, e.status])).toEqual([["a-due", "completed"]]);
+    expect(ran).toEqual(["a-due"]);
+    const after = new TaskStore({ dbPath });
+    try {
+      expect(after.get("gem")!.status).toBe("scheduled");
+    } finally {
+      after.close();
+    }
+  });
+
+  it("a row with no adapter that comes due while the tick runs is left scheduled", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    try {
+      const store = new TaskStore({ dbPath });
+      try {
+        store.upsert({
+          taskId: "gem-late",
+          status: "scheduled",
+          enqueuedAt: "2026-11-01T09:00:00.000Z",
+          region: "GB",
+          scheduledFor: new Date(start + 5 * 60_000).toISOString(),
+          deadline: new Date(start + 7_200_000).toISOString(),
+          bodyJson: JSON.stringify({ type: "provider_call", provider: "gemini", model: "gemini-2.5-flash", prompt: "g" }),
+        });
+      } finally {
+        store.close();
+      }
+      // The first sweep names the provider; the row is not due.
+      await runDispatchTick({ dbPath, deliveryStorePath }, { anthropic: recorder([]) });
+      // The next sweep's tick starts ten minutes after the plugin's own read (the machine slept).
+      const tick = Scheduler.prototype.tick;
+      vi.spyOn(Scheduler.prototype, "tick").mockImplementation(function (this: Scheduler, ...args) {
+        vi.setSystemTime(start + 10 * 60_000);
+        return tick.apply(this, args);
+      });
+      const result = await runDispatchTick({ dbPath, deliveryStorePath }, { anthropic: recorder([]) });
+      expect(result.failed).toBe(0);
+      expect(result.results).toEqual([]);
+      const after = new TaskStore({ dbPath });
+      try {
+        expect(after.get("gem-late")!.status).toBe("scheduled");
+      } finally {
+        after.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

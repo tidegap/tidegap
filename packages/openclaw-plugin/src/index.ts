@@ -481,15 +481,15 @@ export async function runDispatchTick(
       .map(([p]) => p),
   );
 
-  // Snapshot which due scheduled tasks have NO adapter for their provider.
   // Log the gap once per provider so the reason a task is still `scheduled`
-  // after a restart is visible without spamming every sweep.
-  const uncovered = new Set<string>(); // task ids we expect tick to fail
-  for (const rec of store.list({ status: "scheduled" })) {
+  // after a restart is visible without spamming every sweep. The read leaves
+  // out only rows whose body certainly names a covered or already logged
+  // provider, so it returns no row once every uncovered provider is named,
+  // and the providers are still named in the order of their first row.
+  for (const rec of store.list({ status: "scheduled", providerNotIn: [...covered, ...loggedSkippedProviders] })) {
     const provider = providerOf(rec);
     if (!provider) continue;
     if (covered.has(provider)) continue;
-    uncovered.add(rec.taskId);
     if (!loggedSkippedProviders.has(provider)) {
       loggedSkippedProviders.add(provider);
       // eslint-disable-next-line no-console
@@ -513,14 +513,16 @@ export async function runDispatchTick(
   // Undo any "no adapter configured" failure tick may have written: those
   // tasks must stay `scheduled`, not be marked terminal. Drop them from the
   // per-task results and adjust the aggregate counters so callers/tests see a
-  // genuine skip rather than a failure.
+  // genuine skip rather than a failure. The row's provider is read after the
+  // tick, not from a list taken before it: a row that came due while the
+  // tick ran (the machine slept, a forecast fetch was slow) is kept too.
   const skippedIds = new Set<string>();
   for (const entry of result.results) {
     if (
       entry.status === "failed" &&
-      uncovered.has(entry.taskId) &&
       typeof entry.error === "string" &&
-      /no adapter configured for provider/i.test(entry.error)
+      /no adapter configured for provider/i.test(entry.error) &&
+      hasNoAdapter(store, entry.taskId, covered)
     ) {
       restoreToScheduled(store, entry.taskId);
       skippedIds.add(entry.taskId);
@@ -548,6 +550,17 @@ function providerOf(rec: TaskRecord<unknown>): string | undefined {
     return spec?.type === "provider_call" ? spec.provider : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** True when a stored task names a provider with no adapter in `covered`. */
+function hasNoAdapter(store: TaskStore, taskId: string, covered: ReadonlySet<string>): boolean {
+  try {
+    const rec = store.get(taskId);
+    const provider = rec ? providerOf(rec) : undefined;
+    return provider !== undefined && !covered.has(provider);
+  } catch {
+    return false;
   }
 }
 
