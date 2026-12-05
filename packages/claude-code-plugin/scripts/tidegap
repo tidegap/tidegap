@@ -9,11 +9,13 @@
 # the arguments, passing stdin, stdout, stderr and the exit code through.
 # With no CLI it prints one install line on stderr and exits 127. An older
 # CLI would take `-` (read stdin) as the literal text of a prompt or reply,
-# so the version check comes first.
+# so the version check comes first. Raise the minimum whenever a command or
+# the skill starts using a CLI flag that an older CLI lacks (0.31.0:
+# `queue list --all`); the release version bump does not touch it.
 #
 # Rules: POSIX sh, no file writes, never writes or loads a LaunchAgent.
 # session-start.sh reads the minimum version from the next line.
-TIDEGAP_MIN_CLI=0.29.0
+TIDEGAP_MIN_CLI=0.31.0
 
 case "$0" in */*) _wrapper_dir=${0%/*} ;; *) _wrapper_dir=. ;; esac
 if [ ! -f "$_wrapper_dir/../hooks/find-cli.sh" ]; then
