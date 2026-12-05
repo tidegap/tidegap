@@ -330,3 +330,255 @@ describe("narrow reads read less", () => {
     store.close();
   });
 });
+
+/**
+ * The tick's narrowed reads (`scheduledBy`, `deadlineAfter`, `unplanned`,
+ * `mayWake`, `providerNotIn`): SQL narrows, JavaScript decides. Each filter
+ * keeps every row the caller's JavaScript acts on, for every stored time
+ * form either core or an older CLI writes, at every boundary, in every zone
+ * `Date.parse` may read a time without an offset in.
+ */
+describe("the tick's narrowed reads keep every row the JavaScript acts on", () => {
+  const NOW = Date.parse("2026-11-01T09:07:30.000Z");
+
+  /** `t` written as a writer may have: both cores' forms, an older CLI's, a hand edit's. */
+  function forms(t: number): string[] {
+    const iso = new Date(t).toISOString();
+    const at = (offsetMin: number, ms = true) => {
+      const local = new Date(t + offsetMin * 60_000).toISOString().slice(0, ms ? 23 : 19);
+      const sign = offsetMin < 0 ? "-" : "+";
+      const abs = Math.abs(offsetMin);
+      return `${local}${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
+    };
+    return [
+      iso, // Node and the Python core (`_iso_utc`)
+      iso.replace(/\.\d{3}Z$/, "Z"), // no milliseconds
+      `${iso.slice(0, 23)}456+00:00`, // Python `isoformat()` with microseconds
+      at(0), // `+00:00`
+      at(330), // +05:30
+      at(840, false), // +14:00
+      at(-720), // -12:00
+      at(-150), // -02:30
+      iso.slice(0, 19), // no offset: JavaScript reads it as local time
+      iso.slice(0, 16), // no seconds, no offset
+      `${iso.slice(0, 10)} ${iso.slice(11, 19)}`, // a space: SQLite reads it, JavaScript too
+      iso.toLowerCase(), // lower case: SQLite does not read it
+      `${iso} `, // trailing space
+      iso.slice(0, 10), // a day
+    ];
+  }
+  const OFFSETS_MS = [-86_400_000 * 2, -86_400_000, -3_600_000, -60_001, -1, 0, 1, 59_000, 61_000, 3_600_000, 13 * 3_600_000, 15 * 3_600_000, 86_400_000 + 1, 2 * 86_400_000];
+  const ODD_TIMES = [
+    ...[null, "", "not a time", "2026-13-01T00:00:00Z", "2026-02-30T00:00:00Z", "2026-01-01T24:00:00Z", "2460000.5", "now", "+002026-11-01T09:07:30.000Z"],
+    // SQLite reads these and `Date.parse` does not (an unreadable time is due,
+    // and passes the Batch step's deadline check): far past and far future.
+    ...["2000-01-01T", "2099-01-01T", "2099-01-01T24:30:00Z", "2000-01-01T24:30:00Z", "2099-01-01T10:00:00.Z", "2099-01-01T10:00:60Z", "2099-01-01T10:00:00+0000", "2099-01-01T10:00:00ZZ"],
+  ];
+
+  function times(center: number): Array<string | null> {
+    return [...OFFSETS_MS.flatMap((d) => forms(center + d)), ...ODD_TIMES];
+  }
+
+  /** One `scheduled` row per stored time in `column`, plus one in every other status; raw SQL, as any writer. */
+  function seedTimes(path: string, column: "scheduled_for" | "deadline", center: number): void {
+    const store = new TaskStore({ dbPath: path });
+    store.close();
+    const raw = openRawDb(path);
+    const insert = raw.prepare(
+      `INSERT INTO tasks (task_id, status, enqueued_at, region, body_json, ${column}) VALUES (?, ?, ?, 'DE', '{"type":"provider_call","provider":"anthropic"}', ?)`,
+    );
+    let n = 0;
+    for (const value of times(center)) {
+      for (const status of ["scheduled", ...STATUSES.filter((s) => s !== "scheduled")].slice(0, n % 5 === 0 ? 7 : 1)) {
+        insert.run(`t${String(n++).padStart(4, "0")}`, status, enqueuedAt(n % 9), value);
+      }
+    }
+    raw.close();
+  }
+
+  /** Runs `fn` in `zone`, then restores the zone. */
+  function inZone<T>(zone: string, fn: () => T): T {
+    const saved = process.env.TZ;
+    process.env.TZ = zone;
+    try {
+      return fn();
+    } finally {
+      if (saved === undefined) delete process.env.TZ;
+      else process.env.TZ = saved;
+    }
+  }
+  const ZONES = ["UTC", "Pacific/Kiritimati", "Etc/GMT+12", "Asia/Kathmandu", "America/St_Johns", "Europe/Berlin"];
+
+  it("scheduledBy keeps every row the due sweep runs, in ledger order, in every zone", () => {
+    const path = join(dir, "due.db");
+    seedTimes(path, "scheduled_for", NOW);
+    const store = new TaskStore({ dbPath: path });
+    try {
+      // The due sweep's exact check (Scheduler `isDue`): unparseable counts as due.
+      const due = (sf: string | undefined) => !!sf && !(Date.parse(sf) > NOW);
+      const bound = new Date(NOW).toISOString();
+      const narrow = store.list({ status: "scheduled", scheduledBy: bound });
+      for (const zone of ZONES) {
+        inZone(zone, () => {
+          const full = store.list({ status: "scheduled" }).filter((r) => due(r.scheduledFor));
+          expect(narrow.filter((r) => due(r.scheduledFor)).map((r) => r.taskId), zone).toEqual(full.map((r) => r.taskId));
+        });
+      }
+      // It narrows: a strict time two days ahead is gone, one without a zone a day ahead stays.
+      const ids = new Set(narrow.map((r) => r.scheduledFor));
+      expect(ids.has(new Date(NOW + 2 * 86_400_000).toISOString())).toBe(false);
+      expect(ids.has(new Date(NOW + 86_400_000 + 1).toISOString().slice(0, 19))).toBe(true);
+      expect(narrow.every((r) => r.status === "scheduled")).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("deadlineAfter keeps every row the Batch step takes, in every zone", () => {
+    const path = join(dir, "batch.db");
+    const bound = NOW + 86_400_000;
+    seedTimes(path, "deadline", bound);
+    const store = new TaskStore({ dbPath: path });
+    try {
+      // The Batch step's exact check (Scheduler `isBatchCandidate`): a deadline, more than a day ahead; unparseable passes.
+      const far = (d: string | undefined) => !!d && !(new Date(d).getTime() - NOW <= 86_400_000);
+      const narrow = store.list({ status: "scheduled", deadlineAfter: new Date(bound).toISOString() });
+      for (const zone of ZONES) {
+        inZone(zone, () => {
+          const full = store.list({ status: "scheduled" }).filter((r) => far(r.deadline));
+          expect(narrow.filter((r) => far(r.deadline)).map((r) => r.taskId), zone).toEqual(full.map((r) => r.taskId));
+        });
+      }
+      const kept = new Set(narrow.map((r) => r.deadline));
+      expect(kept.has(new Date(bound - 2 * 86_400_000).toISOString())).toBe(false);
+      expect(kept.has(new Date(bound - 3_600_000).toISOString().slice(0, 19))).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("unplanned keeps every row the re-plan sweep plans", () => {
+    const path = join(dir, "replan.db");
+    const store = new TaskStore({ dbPath: path });
+    store.close();
+    const raw = openRawDb(path);
+    const insert = raw.prepare(
+      `INSERT INTO tasks (task_id, status, enqueued_at, region, body_json, not_before, scheduled_for, deadline, estimated_carbon_g) VALUES (?, ?, ?, 'DE', ?, ?, ?, ?, ?)`,
+    );
+    let n = 0;
+    for (const status of STATUSES)
+      for (const body of [null, "", "{}"])
+        for (const nb of [null, "", "2026-11-01T10:00:00.000Z"])
+          for (const sf of [null, "", "2026-11-01T10:00:00.000Z", "2026-11-01T11:00:00.000Z"])
+            for (const dl of [null, "", "2026-11-02T10:00:00.000Z"])
+              for (const est of [null, 0, 1.5]) insert.run(`u${n++}`, status, enqueuedAt(n % 7), body, nb, sf, dl, est);
+    raw.close();
+    const s = new TaskStore({ dbPath: path });
+    try {
+      // `replanSweep`'s JavaScript filter.
+      const plans = (t: ReturnType<TaskStore["list"]>[number]) =>
+        t.status === "scheduled" && t.bodyJson !== undefined && t.notBefore !== undefined && t.estimatedCarbonGCo2 === undefined && t.scheduledFor !== t.notBefore && t.deadline !== undefined;
+      const full = s.list({ status: "scheduled" }).filter(plans).map((r) => r.taskId);
+      const narrow = s.list({ status: "scheduled", unplanned: true });
+      expect(narrow.filter(plans).map((r) => r.taskId)).toEqual(full);
+      expect(narrow.map((r) => r.taskId)).toEqual(full);
+      expect(full.length).toBeGreaterThan(10);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("mayWake keeps every open wake task; providerNotIn keeps every row whose provider is not certainly listed", () => {
+    const path = join(dir, "wake.db");
+    const bodies = [
+      ...BODIES,
+      '{"provider":"anthropic","handoff":{"wake":true}}',
+      '{"provider":"anthropic","handoff":{"wake":false}}',
+      '{"provider":"command","jobWake":{"session":"s-1","on":"failures"}}',
+      '{"provider":"anthropic","handoff":{"\\u0077ake":true}}',
+      '{"provider":"anthropic","handoff":{"WAKE":true}}',
+      '{"provider":"anthropic","provider":"gemini"}',
+      '{"provider":"anthropic","\\u0070rovider":"gemini"}',
+      '{"provider":"anthropic","summarize":{"provider":"gemini"}}',
+      '{"type":"provider_call","provider":"openai","prompt":"say \\"provider\\""}',
+    ];
+    const store = new TaskStore({ dbPath: path });
+    store.close();
+    const raw = openRawDb(path);
+    const insert = raw.prepare(`INSERT INTO tasks (task_id, status, enqueued_at, region, body_json, origin_session_id) VALUES (?, ?, ?, 'DE', ?, ?)`);
+    let n = 0;
+    for (const status of STATUSES) for (const body of bodies) for (const session of [null, "s-1"]) insert.run(`w${n++}`, status, enqueuedAt(n % 5), body, session);
+    raw.close();
+    const s = new TaskStore({ dbPath: path });
+    try {
+      const OPEN: TaskStatus[] = ["queued", "scheduled", "running", "submitted"];
+      const wakes = (b: string | undefined) => {
+        try {
+          const spec = JSON.parse(b ?? "") as { handoff?: { wake?: unknown }; jobWake?: { session?: unknown } };
+          return spec?.handoff?.wake === true || typeof spec?.jobWake?.session === "string";
+        } catch {
+          return false;
+        }
+      };
+      for (const f of [{}, { originSessionId: "s-1" }]) {
+        const full = s.list({ ...f, status: OPEN }).filter((r) => wakes(r.bodyJson)).map((r) => r.taskId);
+        expect(s.list({ ...f, status: OPEN, mayWake: true }).filter((r) => wakes(r.bodyJson)).map((r) => r.taskId)).toEqual(full);
+        expect(full.length).toBeGreaterThan(3);
+      }
+      // The OpenClaw sweep's `providerOf`.
+      const providerOf = (b: string | undefined) => {
+        try {
+          const spec = JSON.parse(b ?? "") as { type?: unknown; provider?: unknown };
+          return spec?.type === "provider_call" ? spec.provider : JSON.parse(b ?? "")?.provider;
+        } catch {
+          return undefined;
+        }
+      };
+      for (const covered of [["anthropic"], ["anthropic", "openai", "gemini"], ["command"]]) {
+        const keep = (r: { bodyJson?: string }) => {
+          const p = providerOf(r.bodyJson);
+          return typeof p === "string" && !covered.includes(p);
+        };
+        const full = s.list({ status: "scheduled" }).filter(keep).map((r) => r.taskId);
+        const narrow = s.list({ status: "scheduled", providerNotIn: covered });
+        expect(narrow.filter(keep).map((r) => r.taskId), covered.join()).toEqual(full);
+        expect(narrow.length, covered.join()).toBeLessThan(s.list({ status: "scheduled" }).length);
+      }
+      expect(s.list({ status: "scheduled", providerNotIn: [] })).toEqual(s.list({ status: "scheduled" }));
+    } finally {
+      s.close();
+    }
+  });
+
+  it("each new filter reads tasks through the status index, never a scan", () => {
+    seedMixed(dbPath, 120);
+    type Stmt = { all(...a: unknown[]): Array<Record<string, unknown>> };
+    const db = openRawDb(dbPath) as unknown as { prepare(sql: string): Stmt; close(): void };
+    const prepare = db.prepare.bind(db);
+    const seen: string[] = [];
+    db.prepare = (sql: string) => {
+      seen.push(sql);
+      return prepare(sql);
+    };
+    const store = new TaskStore({ dbPath, db: db as never });
+    const filters: TaskListFilter[] = [
+      { status: "scheduled", scheduledBy: "2026-11-01T09:07:30.000Z" },
+      { status: "scheduled", deadlineAfter: "2026-11-02T09:07:30.000Z" },
+      { status: "scheduled", unplanned: true },
+      { status: ["queued", "scheduled", "running", "submitted"], mayWake: true },
+      { status: ["queued", "scheduled", "running", "submitted"], mayWake: true, originSessionId: "sess-a" },
+      { status: "scheduled", providerNotIn: ["anthropic", "openai"] },
+      { status: "scheduled", providerNotIn: ["anthropic"], scheduledBy: "2026-11-01T09:07:30.000Z" },
+    ];
+    for (const f of filters) {
+      seen.length = 0;
+      store.list(f);
+      const sql = seen.find((q) => /FROM tasks/.test(q))!;
+      const params = Array<null>((sql.match(/\?/g) ?? []).length).fill(null);
+      const plan = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map((r) => String(r.detail));
+      expect(plan.filter((l) => /\bSCAN tasks\b/.test(l)), JSON.stringify(f)).toEqual([]);
+      expect(plan[0], JSON.stringify(f)).toMatch(/^SEARCH tasks USING INDEX /);
+    }
+    store.close();
+  });
+});

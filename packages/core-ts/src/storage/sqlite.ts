@@ -511,6 +511,42 @@ export interface TaskListFilter {
   completedSince?: string;
   /** Only tasks enqueued at or after this ISO time (`enqueued_at`). */
   enqueuedSince?: string;
+  /*
+   * The tick's narrowing filters. Rule: SQL widens, JavaScript decides. Each
+   * returns a superset of the rows its caller's JavaScript check acts on, and
+   * the caller still runs that check on every row: a filter may only leave
+   * out a row the check would certainly drop, never a row it might keep (a
+   * row the tick does not read is a task that never runs). The two time
+   * filters leave out a row only by {@link isoBeyondSql}'s rule.
+   */
+  /**
+   * `scheduled_for` may be at or before this ISO time: leaves out NULL and a
+   * time certainly after it (the due sweep's `isDue`, which counts an
+   * unreadable time as due, so such a row stays).
+   */
+  scheduledBy?: string;
+  /**
+   * A `deadline` that may be after this ISO time: leaves out NULL, `''` and
+   * a time certainly before it (the Batch step's `isBatchCandidate`).
+   */
+  deadlineAfter?: string;
+  /**
+   * Rows the re-plan sweep may plan: the column half of its JavaScript
+   * filter, exactly (`body_json`, `not_before` and `deadline` set, no
+   * `estimated_carbon_g`, `scheduled_for` not equal to `not_before`).
+   */
+  unplanned?: boolean;
+  /**
+   * Bodies that may make wake tasks: `wake` in any case (`handoff.wake`,
+   * `jobWake`), or any `\u` escape, which may spell either key.
+   */
+  mayWake?: boolean;
+  /**
+   * Leave out a body that certainly names one of these providers: valid
+   * JSON, no `\u` escape, `"provider"` exactly once, at the top level, as
+   * a string in the list. Every other body is read. Values are bound.
+   */
+  providerNotIn?: readonly string[];
   /** Newest first (default oldest first). */
   newestFirst?: boolean;
   /** At most this many rows. */
@@ -1815,6 +1851,25 @@ function rowToEvent(row: Record<string, unknown>, kind: TaskEventKind): TaskEven
   };
 }
 
+/**
+ * SQL true only for a stored time certainly beyond the bound `?`: after it
+ * when `sign` is 1, before it when -1. A row is left out only when this is
+ * true, so every doubt keeps the row and JavaScript decides:
+ * - the value must look like a strict ISO time (`YYYY-MM-DDTHH:MM`, hours
+ *   00-23, minutes and seconds 00-59, then digits and `T Z : . + -` only):
+ *   no space, no lower case, no other character, for which SQLite and
+ *   `Date.parse` may disagree (the SQLite of better-sqlite3 on Node 20 reads `24:30`, which
+ *   `Date.parse` does not);
+ * - SQLite must read it (`julianday` not NULL; NULL keeps the row);
+ * - it must be past the bound by more than a slack: one minute when the
+ *   value names its zone (`Z` or `±hh:mm`), which covers a second's
+ *   rounding; one day when it does not, because SQLite reads such a time as
+ *   UTC and `Date.parse` as local time, and no zone is a day from UTC.
+ * The bound is the same `now` the caller's JavaScript check uses.
+ */
+const isoBeyondSql = (column: string, sign: 1 | -1): string =>
+  `(${column} GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]*' AND substr(${column}, 12, 2) < '24' AND (substr(${column}, 17, 1) <> ':' OR substr(${column}, 18, 2) GLOB '[0-5][0-9]') AND ${column} NOT GLOB '*[^0-9TZ:.+-]*' AND COALESCE(${sign} * (julianday(${column}) - julianday(?)) > CASE WHEN ${column} GLOB '*Z' OR ${column} GLOB '*[+-][0-9][0-9]:[0-9][0-9]' THEN 1.0 / 1440 ELSE 1 END, 0))`;
+
 /** The WHERE clause (with its leading space) and parameters of a {@link TaskListFilter}. */
 function listWhere(filter: TaskListFilter | undefined): { clause: string; params: unknown[] } {
   const where: string[] = [];
@@ -1858,6 +1913,29 @@ function listWhere(filter: TaskListFilter | undefined): { clause: string; params
   if (filter?.enqueuedSince !== undefined) {
     where.push(`enqueued_at >= ?`);
     params.push(filter.enqueuedSince);
+  }
+  if (filter?.scheduledBy !== undefined) {
+    where.push(`scheduled_for IS NOT NULL AND NOT ${isoBeyondSql("scheduled_for", 1)}`);
+    params.push(filter.scheduledBy);
+  }
+  if (filter?.deadlineAfter !== undefined) {
+    where.push(`deadline <> '' AND NOT ${isoBeyondSql("deadline", -1)}`);
+    params.push(filter.deadlineAfter);
+  }
+  if (filter?.mayWake) {
+    where.push(`(body_json LIKE '%wake%' OR instr(body_json, '\\u') > 0)`);
+  }
+  if (filter?.providerNotIn && filter.providerNotIn.length > 0) {
+    where.push(
+      `NOT COALESCE(CASE WHEN json_valid(body_json) AND instr(body_json, '\\u') = 0 AND length(body_json) - length(replace(body_json, '"provider"', '')) = 10` +
+        ` THEN json_type(body_json, '$.provider') = 'text' AND json_extract(body_json, '$.provider') IN (${filter.providerNotIn.map(() => "?").join(", ")}) END, 0)`,
+    );
+    params.push(...filter.providerNotIn);
+  }
+  if (filter?.unplanned) {
+    where.push(
+      `body_json IS NOT NULL AND not_before IS NOT NULL AND deadline IS NOT NULL AND estimated_carbon_g IS NULL AND scheduled_for IS NOT not_before`,
+    );
   }
   return { clause: where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "", params };
 }
