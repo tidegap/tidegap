@@ -14,8 +14,14 @@
  *   that finds the file missing writes it again and keeps waiting, so a
  *   wake enqueue (which refreshes the marker) never ends a waiter. The
  *   file is removed on every way out while it still names this process.
- * - It polls every {@link WAITER_POLL_MS} and reads rows only when the
- *   ledger's `data_version` changed (another connection committed).
+ * - It polls every {@link WAITER_POLL_MS}. When the ledger's `data_version`
+ *   changed (another connection committed), it reads the ledger's change
+ *   counter and the notices' start key (two one-row reads), and reads the
+ *   session's rows only when one of them moved: a commit that wrote only
+ *   meta (the tick's readiness, the channels heartbeat) costs no more. The
+ *   notice window also moves with the clock, so a commit it did not read
+ *   for is read for anyway once {@link TIME_CHECK_MS} passed since its last
+ *   read, with or without a later commit.
  * - It stops when its `claude` ancestor is gone (the pid no longer runs the
  *   same process: owner, start time and name are compared, not the pid
  *   alone; a process table it cannot read 3 times in a row counts as gone,
@@ -57,7 +63,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { isValidSessionId, noticeWakes, removeWakeMarkerUnlessPending, sessionHasWaitWork, TaskStore, wakeMarkerPath } from "@tidegap/core";
+import { isValidSessionId, noticeWakes, removeWakeMarkerUnlessPending, SESSION_NOTICES_SINCE_META_KEY, sessionHasWaitWork, TaskStore, wakeMarkerPath } from "@tidegap/core";
 import type { SessionNotice } from "@tidegap/core";
 
 import { hookSessionId } from "../commands/queue.js";
@@ -86,6 +92,15 @@ export const WAKE_HOOK_TIMEOUT_S = 1_987_200;
 export const WAKE_FLOOR_MS = 61_000;
 /** The waiter gives up 10 minutes before the Stop hook's timeout. */
 export const WAITER_LIMIT_MS = WAKE_HOOK_TIMEOUT_S * 1_000 - 10 * 60_000;
+/**
+ * After a commit that moved no task, job or event, the waiter still reads the
+ * session's rows once its last read is this old, at that poll even when no
+ * other commit comes: the notice window and the result-file window end by
+ * the clock alone, and a ledger whose counter triggers an older writer
+ * dropped moves only `data_version`. A notice that ages out ends the wait at
+ * most this much later than with a read on every commit.
+ */
+export const TIME_CHECK_MS = 100_000;
 /** How often a waiter sets its wake marker's time to now. */
 export const MARKER_REFRESH_MS = 3_600_000;
 /** Exit codes: 2 wakes the session (asyncRewake); 0 leaves the notice to the prompt hook. */
@@ -416,6 +431,10 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   try {
     store = opts.openStore ? opts.openStore(dbPath) : new TaskStore({ dbPath });
     let version: number | undefined;
+    let lastReadState: string | undefined;
+    let lastReadAt = 0;
+    /** A commit came since the last read and was not read for. */
+    let skipped = false;
     let unknown = 0;
     for (;;) {
       if (opts.signal?.aborted) return idle("stopped");
@@ -452,15 +471,25 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
         v = undefined;
       }
       let nextMs = pollMs;
-      if (v === undefined || v !== version) {
-        const done = await check(store, elapsed);
-        if (done === "too-early") {
-          // A notice before the floor: look again at the floor, or at the next poll if that comes first.
-          nextMs = Math.min(pollMs, minWakeMs - elapsed);
-        } else if (done !== "read-failed") {
-          // A failed read looks again at the next poll, also without a new commit.
+      const stale = elapsed - lastReadAt >= TIME_CHECK_MS;
+      if (v === undefined || v !== version || (skipped && stale)) {
+        // Read before the rows, so a commit that lands during the read moves it again for the next poll.
+        const state = ledgerState(store);
+        if (state !== undefined && state === lastReadState && !stale) {
           version = v;
-          if (done) return done;
+          skipped = true;
+        } else {
+          // Neither a notice before the floor nor a failed read records the read, so the next poll reads again.
+          const done = await check(store, elapsed);
+          if (done === "too-early") {
+            nextMs = Math.min(pollMs, minWakeMs - elapsed);
+          } else if (done !== "read-failed") {
+            version = v;
+            lastReadState = state;
+            lastReadAt = elapsed;
+            skipped = false;
+            if (done) return done;
+          }
         }
       }
       await sleep(Math.max(0, Math.min(nextMs, limitMs - elapsed)), opts.signal);
@@ -480,6 +509,19 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
       store?.close();
     } catch {
       // ignore
+    }
+  }
+
+  /**
+   * What a read of the session's rows depends on besides the clock: the
+   * change counter (every task, event and job write of any writer) and the
+   * notices' start key. Undefined when it cannot be read.
+   */
+  function ledgerState(s: TaskStore): string | undefined {
+    try {
+      return `${s.ledgerChangeCount()} ${s.getMeta(SESSION_NOTICES_SINCE_META_KEY) ?? ""}`;
+    } catch {
+      return undefined;
     }
   }
 

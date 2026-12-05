@@ -8,11 +8,12 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createJob, mockGridFeed, Scheduler, SESSION_NOTICES_SINCE_META_KEY, sweepJobs, TaskStore, updateJob, writeWakeMarker } from "@tidegap/core";
+import { createJob, mockGridFeed, Scheduler, SESSION_NOTICE_MAX_AGE_MS, SESSION_NOTICES_SINCE_META_KEY, sweepJobs, TaskStore, updateJob, writeWakeMarker } from "@tidegap/core";
 import type { JobWakeInput, JobWakeRule, ProviderAdapter, TaskRecord, TaskStatus } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -22,7 +23,7 @@ import { runQueueCancel, runQueueShow } from "../src/commands/queue.js";
 import { defaultDbPath } from "../src/commands/tick.js";
 import { wakeSweep } from "../src/handoff/notices.js";
 import { UsageError, type SessionSources } from "../src/handoff/session.js";
-import { MARKER_REFRESH_MS, runWakeWaiter, WAITER_LIMIT_MS, WAITER_POLL_MS, WAKE_FLOOR_MS, WAKE_HOOK_TIMEOUT_S, type ProcIdentity, type WaiterProcess, type WakeWaiterOptions } from "../src/handoff/waiter.js";
+import { MARKER_REFRESH_MS, runWakeWaiter, TIME_CHECK_MS, WAITER_LIMIT_MS, WAITER_POLL_MS, WAKE_FLOOR_MS, WAKE_HOOK_TIMEOUT_S, type ProcIdentity, type WaiterProcess, type WakeWaiterOptions } from "../src/handoff/waiter.js";
 
 const S = "5e55a0b1-2222-4333-8444-955566667777";
 const CLAUDE = 4242;
@@ -1240,6 +1241,244 @@ describe("the wake floor: no wake before 61 s, so Claude Code's cap on quick wak
     const r = await floored(time);
     expect(r).toMatchObject({ exitCode: 0, outcome: "nothing-pending" });
     expect(time.sleeps()).toBe(0);
+  });
+});
+
+describe("the change counter: a commit that writes no task, event or job reads no rows", () => {
+  interface RawDb {
+    prepare(sql: string): { run(...a: unknown[]): unknown };
+    exec(sql: string): void;
+    close(): void;
+  }
+  /** A raw handle, as an older CLI or another core writes: node:sqlite, else better-sqlite3 (CI's Node 20). */
+  function rawDb(): RawDb {
+    const req = createRequire(import.meta.url);
+    try {
+      const { DatabaseSync } = req("node:sqlite") as { DatabaseSync: new (p: string) => RawDb };
+      return new DatabaseSync(db);
+    } catch {
+      const Database = req("better-sqlite3") as new (p: string) => RawDb;
+      return new Database(db);
+    }
+  }
+  function raw(f: (r: RawDb) => void): void {
+    const r = rawDb();
+    try {
+      f(r);
+    } finally {
+      r.close();
+    }
+  }
+  function other(f: (s: TaskStore) => void): void {
+    const s = new TaskStore({ dbPath: db });
+    try {
+      f(s);
+    } finally {
+      s.close();
+    }
+  }
+  /** A commit of one meta key by another connection: the tick's readiness, the channels heartbeat. */
+  const metaCommit = (n: number) => other((s) => s.setMeta("last_tick_at", new Date(T0 + n).toISOString()));
+  const wakeBody = JSON.parse(task("t-w", "scheduled", { wake: true }).bodyJson!) as Record<string, unknown>;
+
+  /** A store that counts the waiter's row reads; `everyCommit` reads the rows on every data_version move, as before the counter. */
+  function opener(opts: { everyCommit?: boolean; onCount?: (n: number) => void; onRead?: (n: number) => void } = {}) {
+    const seen = { reads: 0 };
+    const openStore = (path: string): TaskStore => {
+      const st = new TaskStore({ dbPath: path });
+      const list = st.listSessionNotices.bind(st);
+      st.listSessionNotices = (o) => {
+        const rows = list(o);
+        seen.reads++;
+        opts.onRead?.(seen.reads);
+        return rows;
+      };
+      const count = st.ledgerChangeCount.bind(st);
+      let calls = 0;
+      st.ledgerChangeCount = () => {
+        calls++;
+        const n = opts.everyCommit ? -calls : count();
+        opts.onCount?.(calls);
+        return n;
+      };
+      return st;
+    };
+    return { openStore, seen };
+  }
+
+  /** A new ledger and sessions folder with the session's wake task scheduled and its marker written. */
+  function fresh(): void {
+    for (const s of open.splice(0)) s.close();
+    for (const sfx of ["", "-wal", "-shm"]) rmSync(db + sfx, { force: true });
+    rmSync(sessions, { recursive: true, force: true });
+    seed(task("t-w", "scheduled", { wake: true }), task("t-x", "scheduled"));
+    writeWakeMarker(S, wakeDir());
+  }
+
+  /** The same script run under the old rule and the new one: what each waiter did and when. */
+  async function differential(script: (n: number) => void, hooks: Parameters<typeof opener>[0] = {}) {
+    const run = async (everyCommit: boolean) => {
+      fresh();
+      const o = opener({ ...hooks, everyCommit });
+      const time = clock(script);
+      const r = await waiter({ ...time, openStore: o.openStore, limitMs: 60_000 });
+      return { exitCode: r.exitCode, outcome: r.outcome, claimed: r.claimed, errs: r.errs, sleeps: time.sleeps(), reads: o.seen.reads };
+    };
+    const before = await run(true);
+    const after = await run(false);
+    const { reads: readsBefore, ...b } = before;
+    const { reads: readsAfter, ...a } = after;
+    expect(a).toEqual(b);
+    return { result: a, readsBefore, readsAfter };
+  }
+
+  const scripts: Array<[string, (n: number) => void, { exitCode: number; outcome: string }]> = [
+    ["a completion by the tick", (n) => n === 3 && finish("t-w", { wake: true }), { exitCode: 2, outcome: "woke" }],
+    [
+      "a failure",
+      (n) => n === 3 && other((s) => s.upsert({ ...task("t-w", "failed", { wake: true }), error: "boom" }, { kind: "failed", actor: "tick" })),
+      { exitCode: 2, outcome: "woke" },
+    ],
+    [
+      "a reply: a child task of the session that completes",
+      (n) => n === 3 && other((s) => s.upsert({ ...task("t-reply", "completed", { wake: true }), parentTaskId: "t-w" }, { kind: "completed", actor: "tick" })),
+      { exitCode: 2, outcome: "woke" },
+    ],
+    ["a cancel: no wake, and nothing is left to wait for", (n) => n === 3 && other((s) => s.upsert(task("t-w", "cancelled", { wake: true }), { kind: "cancelled", actor: "cli" })), { exitCode: 0, outcome: "nothing-pending" }],
+    [
+      "a write by an older CLI: one raw UPDATE, no event",
+      (n) => n === 3 && raw((r) => r.prepare(`UPDATE tasks SET status = 'completed', completed_at = ? WHERE task_id = 't-w'`).run(new Date().toISOString())),
+      { exitCode: 2, outcome: "woke" },
+    ],
+    [
+      "a write by the Python core: its upsert and event in one transaction",
+      (n) =>
+        n === 3 &&
+        raw((r) => {
+          const at = new Date().toISOString();
+          r.exec("BEGIN IMMEDIATE");
+          r.prepare(
+            `INSERT INTO tasks (task_id, status, enqueued_at, completed_at, region, body_json, title)
+             VALUES ('t-w', 'completed', ?, ?, 'FR', ?, 'title t-w')
+             ON CONFLICT(task_id) DO UPDATE SET status = excluded.status, completed_at = excluded.completed_at, body_json = excluded.body_json`,
+          ).run(at, at, JSON.stringify(wakeBody));
+          r.prepare(`INSERT INTO task_events (task_id, at, kind, actor, details) VALUES ('t-w', ?, 'completed', 'tick', '{}')`).run(at);
+          r.exec("COMMIT");
+        }),
+      { exitCode: 2, outcome: "woke" },
+    ],
+    [
+      "two commits in one poll: a meta write, then the completion",
+      (n) => {
+        if (n !== 3) return;
+        metaCommit(n);
+        finish("t-w", { wake: true });
+      },
+      { exitCode: 2, outcome: "woke" },
+    ],
+    [
+      "five meta-only commits, then the completion",
+      (n) => (n <= 5 ? metaCommit(n) : n === 6 && finish("t-w", { wake: true })),
+      { exitCode: 2, outcome: "woke" },
+    ],
+  ];
+
+  for (const [name, script, expected] of scripts) {
+    it(`no missed wake against a read on every commit: ${name}`, async () => {
+      const { result } = await differential(script);
+      expect(result).toMatchObject(expected);
+    });
+  }
+
+  it("meta-only commits read no rows; a task commit does", async () => {
+    const { result, readsBefore, readsAfter } = await differential((n) => (n <= 5 ? metaCommit(n) : n === 6 && finish("t-x")));
+    // Neither wakes on a task without wake; the session still waits, so the run ends at the limit.
+    expect(result).toMatchObject({ exitCode: 0, outcome: "limit" });
+    // The first look and the one after the task commit, against one per commit.
+    expect(readsAfter).toBe(2);
+    expect(readsBefore).toBe(7);
+  });
+
+  it("a completion that lands between the counter read and the row read is seen by that read; one right after the row read, at the next poll", async () => {
+    for (const at of ["count", "read"] as const) {
+      // Another task's commit at the second sleep; the waiter's second count and second read come at the poll after it.
+      const { result } = await differential((n) => n === 2 && finish("t-x"), {
+        onCount: (n) => at === "count" && n === 2 && finish("t-w", { wake: true }),
+        onRead: (n) => at === "read" && n === 2 && finish("t-w", { wake: true }),
+      });
+      expect(result, at).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w", "t-x"] });
+      expect(result.sleeps, at).toBe(at === "count" ? 2 : 3);
+    }
+  });
+
+  it("with the counter's triggers dropped by hand, a completion still wakes at the first commit 100 s after the last read", async () => {
+    fresh();
+    const dropTriggers = (r: RawDb) => {
+      for (const t of ["tasks", "task_events", "jobs"]) for (const op of ["insert", "update", "delete"]) r.exec(`DROP TRIGGER IF EXISTS ledger_change_count_${t}_${op}`);
+    };
+    // Every TaskStore open creates the triggers again, so the writers here are raw handles.
+    const time = clock((n) =>
+      raw((r) => {
+        if (n === 2) r.prepare(`UPDATE tasks SET status = 'completed', completed_at = ? WHERE task_id = 't-w'`).run(new Date().toISOString());
+        else r.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('last_tick_at', ?)`).run(String(n));
+      }),
+    );
+    const openStore = (path: string) => {
+      const st = opener().openStore(path);
+      raw(dropTriggers);
+      return st;
+    };
+    const r = await waiter({ ...time, openStore, limitMs: 300_000 });
+    expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w"] });
+    expect(time.at() - T0).toBeGreaterThanOrEqual(TIME_CHECK_MS);
+    expect(time.at() - T0).toBeLessThan(TIME_CHECK_MS + WAITER_POLL_MS + 1);
+  });
+
+  it("with the counter's triggers dropped and no commit after the completion, the waiter still wakes 100 s after its last read", async () => {
+    fresh();
+    const dropTriggers = (r: RawDb) => {
+      for (const t of ["tasks", "task_events", "jobs"]) for (const op of ["insert", "update", "delete"]) r.exec(`DROP TRIGGER IF EXISTS ledger_change_count_${t}_${op}`);
+    };
+    // The only commit: the completion, by a raw handle, while the counter cannot move.
+    const time = clock((n) => {
+      if (n === 2) raw((r) => r.prepare(`UPDATE tasks SET status = 'completed', completed_at = ? WHERE task_id = 't-w'`).run(new Date().toISOString()));
+    });
+    const openStore = (path: string) => {
+      const st = opener().openStore(path);
+      raw(dropTriggers);
+      return st;
+    };
+    const r = await waiter({ ...time, openStore, limitMs: 300_000 });
+    expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w"] });
+    expect(time.at() - T0).toBeGreaterThanOrEqual(TIME_CHECK_MS);
+    expect(time.at() - T0).toBeLessThan(TIME_CHECK_MS + WAITER_POLL_MS + 1);
+  });
+
+  it("a notice window that ends by the clock ends the wait no later than 100 s after a read on every commit would", async () => {
+    // The session's only work: a wake task that completed and waits for its result file, 30 s from the 7-day edge.
+    const awaiting = (): void => {
+      const r = task("t-w", "completed", { wake: true });
+      const body = JSON.parse(r.bodyJson!) as Record<string, unknown>;
+      store().upsert(
+        { ...r, completedAt: new Date(T0 - SESSION_NOTICE_MAX_AGE_MS + 30_000).toISOString(), bodyJson: JSON.stringify({ ...body, handoff: { wake: true, resultPath: "/tmp/qa-wake.md" } }) },
+        { kind: "completed", actor: "tick" },
+      );
+    };
+    const run = async (everyCommit: boolean) => {
+      fresh();
+      awaiting();
+      const time = clock((n) => metaCommit(n));
+      const r = await waiter({ ...time, openStore: opener({ everyCommit }).openStore, limitMs: 300_000 });
+      return { outcome: r.outcome, ms: time.at() - T0 };
+    };
+    const before = await run(true);
+    const after = await run(false);
+    expect(before.outcome).toBe("nothing-pending");
+    expect(before.ms).toBeGreaterThan(30_000);
+    expect(before.ms).toBeLessThanOrEqual(30_000 + WAITER_POLL_MS);
+    expect(after.outcome).toBe("nothing-pending");
+    expect(after.ms).toBeGreaterThanOrEqual(before.ms);
+    expect(after.ms - before.ms).toBeLessThanOrEqual(TIME_CHECK_MS);
   });
 });
 

@@ -1,6 +1,6 @@
 {
   "area": "hooks",
-  "note": "Programs started per hook call, node starts per session start, and ps calls naming more than one pid in one waiter run.",
+  "note": "Programs started per hook call, node starts per session start, ps calls naming more than one pid in one waiter run, and the waiter's statements per commit that writes only meta.",
   "baseline": "0.29.1",
   "budgets": [
     {
@@ -103,19 +103,19 @@
       "workload": "session-start-startup",
       "ledger": "1k",
       "metric": "programs",
-      "max": 11
+      "max": 9
     },
     {
       "workload": "session-start-startup",
       "ledger": "1k",
       "metric": "nodeStarts",
-      "max": 2
+      "max": 1
     },
     {
       "workload": "session-start-resume",
       "ledger": "1k",
       "metric": "programs",
-      "max": 6
+      "max": 5
     },
     {
       "workload": "session-start-resume",
@@ -125,6 +125,24 @@
     },
     {
       "workload": "waiter",
+      "ledger": "-",
+      "metric": "psMultiPid",
+      "max": 0
+    },
+    {
+      "workload": "waiter-commits",
+      "ledger": "-",
+      "metric": "metaCommitStatements",
+      "max": 2
+    },
+    {
+      "workload": "waiter-commits",
+      "ledger": "-",
+      "metric": "metaCommitTaskStatements",
+      "max": 0
+    },
+    {
+      "workload": "waiter-commits",
       "ledger": "-",
       "metric": "psMultiPid",
       "max": 0

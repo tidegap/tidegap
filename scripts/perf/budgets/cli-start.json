@@ -1,6 +1,6 @@
 {
   "area": "cli-start",
-  "note": "Modules and bytes loaded per CLI start, and node starts per plugin wrapper call. Module counts are exact; byte maximums carry 3 % over the measured value.",
+  "note": "Modules and bytes loaded per CLI start, rows the session-start unread read returns (65 of them are the schema reads at the ledger's open), and node starts per plugin wrapper call. Module and row counts are exact; byte maximums carry 3 % over the measured value.",
   "baseline": "0.29.1",
   "budgets": [
     {
@@ -88,6 +88,24 @@
       "max": 946249
     },
     {
+      "workload": "hook-unread",
+      "ledger": "0",
+      "metric": "rows",
+      "max": 66
+    },
+    {
+      "workload": "hook-unread",
+      "ledger": "1k",
+      "metric": "rows",
+      "max": 66
+    },
+    {
+      "workload": "hook-unread",
+      "ledger": "20k",
+      "metric": "rows",
+      "max": 66
+    },
+    {
       "workload": "hook-notices",
       "ledger": "1k",
       "metric": "modules",
@@ -103,13 +121,13 @@
       "workload": "wrapper",
       "ledger": "0",
       "metric": "nodeStarts",
-      "max": 2
+      "max": 1
     },
     {
       "workload": "wrapper",
       "ledger": "0",
       "metric": "programs",
-      "max": 7
+      "max": 5
     }
   ]
 }

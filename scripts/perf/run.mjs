@@ -34,7 +34,7 @@
 
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { constants as osConstants, cpus, loadavg, platform, release, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -318,9 +318,14 @@ export async function main(argv = process.argv.slice(2)) {
     };
 
     const shimDir = join(runDir, "shims");
+    // The shims sit in a bin/ beside the real node's include/, as in its install: the plugin's version gate reads node_version.h there.
+    const nodeInclude = join(dirname(realpathSync(process.execPath)), "..", "include");
     const shimPathFor = (home) => {
-      const dir = join(shimDir, home.name);
-      if (!existsSync(dir)) createShims(dir, [home.qaShims, binDir, ...SYSTEM_DIRS]);
+      const dir = join(shimDir, home.name, "bin");
+      if (!existsSync(dir)) {
+        createShims(dir, [home.qaShims, binDir, ...SYSTEM_DIRS]);
+        if (existsSync(nodeInclude)) symlinkSync(nodeInclude, join(shimDir, home.name, "include"));
+      }
       return dir;
     };
 

@@ -128,6 +128,7 @@ export interface QueueListOptions {
 }
 
 export interface QueueListResult {
+  /** The rows listed; with `hook`, only the session's tasks the block names. */
   rows: TaskRecord<unknown>[];
   rendered: string;
 }
@@ -338,14 +339,13 @@ function runQueueHook(opts: QueueListOptions): QueueListResult {
   if (dbPath !== ":memory:" && !existsSync(dbPath)) return { rows: [], rendered: "" };
   let store: TaskStore | undefined;
   try {
-    store = new TaskStore({ dbPath });
-    const rows = store.list({ unread: true });
+    const s = new TaskStore({ dbPath });
+    store = s;
     const session = hookSessionId(opts.hookInput);
     // A run of a bound job is named to its session only when the job sweep made it a notice (KTD10).
-    const mine = session ? rows.filter((r) => r.originSessionId === session && (!r.jobId || store!.sessionNoticeOf(r) !== undefined)) : [];
-    const rest = rows.length - mine.length;
-    const rendered = [renderSessionHookBlock(mine), renderHookLine(rest)].filter(Boolean).join("\n");
-    return { rows, rendered };
+    const [unread, mine] = s.snapshot(() => [s.countUnread(), session ? s.listUnreadForSession(session) : []] as const);
+    const rendered = [renderSessionHookBlock(mine), renderHookLine(unread - mine.length)].filter(Boolean).join("\n");
+    return { rows: mine, rendered };
   } catch {
     return { rows: [], rendered: "" };
   } finally {
