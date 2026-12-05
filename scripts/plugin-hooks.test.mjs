@@ -916,7 +916,7 @@ test("session-wake.sh: a session id with a slash or dots never reaches a path, a
 
 const NO_CLI_LINE =
   "Tidegap: no tidegap CLI found (not on this session's PATH, and no runtime at ~/.tidegap/runtime with a node to run it), so the /tidegap commands, task notices and wakes are off. Install it (npm install -g @tidegap/cli) or add the folders of tidegap and node to the PATH that starts claude.";
-const OLD_CLI_LINE = (version) => `Tidegap: the tidegap CLI is ${version}, older than the 0.29.0 the /tidegap commands need. Update it: npm install -g @tidegap/cli@latest`;
+const OLD_CLI_LINE = (version) => `Tidegap: the tidegap CLI is ${version}, older than the 0.31.0 the /tidegap commands need. Update it: npm install -g @tidegap/cli@latest`;
 const UNREAD = "2 unread Tidegap tasks, run `tidegap ui` to read them.";
 const sq = (text) => text.replace(/'/g, "'\\''");
 
@@ -925,7 +925,7 @@ const sq = (text) => text.replace(/'/g, "'\\''");
  * `node`, `ebb`, or a pinned node elsewhere) that logs "<name> <args>" and its
  * stdin, then acts as STUB_MODE says: `wake` (the notice on stderr, exit 2),
  * `old` (an older CLI that rejects --hook-input), else the notice or the
- * unread line on stdout. `--version` prints STUB_VERSION (default 0.29.0),
+ * unread line on stdout. `--version` prints STUB_VERSION (default 0.31.0),
  * and STUB_EXIT sets the exit code of the other calls. `runtime(dir)` writes
  * a stub runtime CLI file.
  */
@@ -944,7 +944,7 @@ function finderSandbox() {
       path,
       `#!/bin/sh
 printf '%s\\n' "${name} $*" >> "${log}"
-case "$*" in *--version) printf '%s\\n' "\${STUB_VERSION:-0.29.0}"; exit 0 ;; esac
+case "$*" in *--version) printf '%s\\n' "\${STUB_VERSION:-0.31.0}"; exit 0 ;; esac
 cat > "${stdin}"
 case "\${STUB_MODE:-}" in
   wake) printf '%s\\n' '${sq(WAKE_NOTICE)}' >&2; exit 2 ;;
@@ -1218,12 +1218,12 @@ test("session-start.sh with a CLI older than the wrapper's minimum prints the up
       assert.equal(box.run(START, startInput(source), { STUB_VERSION: "0.28.0" }).stdout, `${UNREAD}\n`, source);
     }
     // Equal, newer and a two-digit part: no version line. An unreadable version stays silent.
-    for (const version of ["0.29.0", "0.30.1", "1.0.0", "tidegap 0.100.2", "nonsense"]) {
+    for (const version of ["0.31.0", "0.31.1", "1.0.0", "tidegap 0.100.2", "nonsense"]) {
       assert.equal(box.run(START, startInput("startup"), { STUB_VERSION: version }).stdout, `${UNREAD}\n`, version);
     }
     assert.equal(box.run(START, startInput("startup"), { STUB_VERSION: "0.9.9" }).stdout, `${UNREAD}\n${OLD_CLI_LINE("0.9.9")}\n`);
     // The minimum is read from the wrapper the commands run.
-    assert.match(readFileSync(WRAPPER, "utf8"), /^TIDEGAP_MIN_CLI=0\.29\.0$/m);
+    assert.match(readFileSync(WRAPPER, "utf8"), /^TIDEGAP_MIN_CLI=0\.31\.0$/m);
   } finally {
     box.dispose();
   }
@@ -1344,9 +1344,28 @@ test("the wrapper refuses a CLI older than its minimum before the subcommand run
     assert.equal(junk.code, 1);
     assert.match(junk.stderr, /printed no version/);
     assert.deepEqual(box.calls(), ["tidegap --version", "tidegap --version"]);
-    for (const version of ["0.29.0", "0.30.1", "0.29.0-rc.1", "1.0.0"]) {
+    for (const version of ["0.31.0", "0.31.1", "0.31.0-rc.1", "1.0.0"]) {
       assert.equal(box.run(WRAPPER, "", { STUB_VERSION: version }).code, 0, version);
     }
+  } finally {
+    box.dispose();
+  }
+});
+
+test("the wrapper refuses a 0.30 CLI before /tidegap:check --all runs queue list --all, a flag 0.30 lacks", () => {
+  const box = finderSandbox();
+  try {
+    box.stub("tidegap");
+    for (const version of ["0.29.1", "0.30.0"]) {
+      const r = spawnSync("/bin/sh", [WRAPPER, "queue", "list", "--all"], { encoding: "utf8", env: { PATH: `${join(box.root, "bin")}:/usr/bin:/bin`, HOME: box.home, STUB_VERSION: version } });
+      assert.equal(r.status, 1, version);
+      assert.equal(r.stdout, "", version);
+      assert.equal(r.stderr, `${OLD_CLI_LINE(version)}\n`, version);
+    }
+    assert.deepEqual(box.calls(), ["tidegap --version", "tidegap --version"]);
+    // The commands and the skill name the flag, so the gate must cover it.
+    const check = readFileSync(join(PLUGIN, "commands", "check.md"), "utf8");
+    assert.match(check, /scripts\/tidegap" queue list --all/);
   } finally {
     box.dispose();
   }
@@ -1355,7 +1374,7 @@ test("the wrapper refuses a CLI older than its minimum before the subcommand run
 test("the plugin README quotes the wrapper's no-CLI and update lines word for word", () => {
   const readme = readFileSync(join(PLUGIN, "README.md"), "utf8");
   assert.ok(readme.includes(`\n${NO_CLI_LINE}\n`), "no-CLI line");
-  assert.ok(readme.includes(`\n${OLD_CLI_LINE("0.28.0")}\n`), "update line");
+  assert.ok(readme.includes(`\n${OLD_CLI_LINE("0.30.0")}\n`), "update line");
 });
 
 test("the wrapper without the plugin's find-cli.sh exits 127 and runs nothing", () => {

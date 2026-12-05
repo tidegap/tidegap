@@ -26,7 +26,7 @@ root (`.claude-plugin/marketplace.json`) points to this folder via
 /plugin install tidegap
 ```
 
-The commands run the `tidegap` CLI, so install it too (0.29.0 or later), with
+The commands run the `tidegap` CLI, so install it too (0.31.0 or later), with
 the tick daemon that runs the queued tasks:
 
 ```bash
@@ -49,7 +49,7 @@ in one Bash call, through the plugin's wrapper
 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" <command>`, and nothing keeps
 running after it. The wrapper finds the CLI as the hooks do (see "Where the
 hooks find the CLI"). With no CLI it exits 127 with one line that names
-`npm install -g @tidegap/cli`; with a CLI older than 0.29.0 it prints the
+`npm install -g @tidegap/cli`; with a CLI older than 0.31.0 it prints the
 update command and exits 1 before the command runs. A new session says the
 same once. The only Tidegap process a session keeps is the Stop hook's
 waiter, and only while a task queued with `--wake` is pending.
@@ -190,12 +190,12 @@ Tidegap: no tidegap CLI found (not on this session's PATH, and no runtime at ~/.
 ```
 
 Resume, clear and compact do not repeat it. A new session that finds a CLI
-older than the wrapper's minimum (0.29.0; a pre-release such as
-`0.29.0-rc.1` counts as 0.29.0) gets this line instead, and the wrapper
+older than the wrapper's minimum (0.31.0; a pre-release such as
+`0.31.0-rc.1` counts as 0.31.0) gets this line instead, and the wrapper
 refuses with it and exits 1:
 
 ```
-Tidegap: the tidegap CLI is 0.28.0, older than the 0.29.0 the /tidegap commands need. Update it: npm install -g @tidegap/cli@latest
+Tidegap: the tidegap CLI is 0.30.0, older than the 0.31.0 the /tidegap commands need. Update it: npm install -g @tidegap/cli@latest
 ```
 
 See "Run in the session that asked" in the main README.
