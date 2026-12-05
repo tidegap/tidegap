@@ -23,9 +23,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { lookup as dnsLookup, type LookupAddress, type LookupOptions } from "node:dns";
-import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
-import { request as httpsRequest } from "node:https";
+import type { lookup as dnsLookup, LookupAddress, LookupOptions } from "node:dns";
+import type { IncomingHttpHeaders } from "node:http";
 import type { LookupFunction } from "node:net";
 
 import type { DeliveryCode, DeliverySpec } from "@tidegap/core";
@@ -118,7 +117,8 @@ export function retryAfterMs(headers: IncomingHttpHeaders, body: string, now: nu
  * (KTD8). Shared by the HTTP and SMTP transports.
  */
 export function policyLookup(port: number, opts: Pick<HttpSendOptions, "uiPorts" | "lookup">): LookupFunction {
-  const resolve = opts.lookup ?? dnsLookup;
+  // node:dns, node:http and node:https load on the first send, not with every CLI start (node:http alone costs about 8 ms).
+  const resolve = opts.lookup ?? process.getBuiltinModule("node:dns").lookup;
   return (hostname, options, cb) => {
     resolve(hostname, { ...(options as LookupOptions), all: true }, (err, addresses) => {
       if (err) return cb(err, "", 0);
@@ -146,7 +146,7 @@ function attempt(url: URL, spec: HttpSpec, headers: Record<string, string>, time
       clearTimeout(timer);
       fn();
     };
-    const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+    const send = process.getBuiltinModule(url.protocol === "https:" ? "node:https" : "node:http").request;
     let status: number | undefined;
     const req = send(url, { method: spec.method, headers, lookup, agent: false }, (res) => {
       status = res.statusCode;

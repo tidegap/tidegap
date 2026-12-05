@@ -24,12 +24,13 @@ const inside = (dir, file) => !relative(dir, file).startsWith("..");
 /** Replaced in each bundle by the build stamp (see below). */
 const STAMP = "__TIDEGAP_BUILD_STAMP__";
 
-/** The build stamp, `require` for the bundled CommonJS (`commander`), and the URL a core file has in the core package the CLI resolves. */
+/** The build stamp, `require` for the bundled CommonJS (`commander`), and the URL a core file has in the core package the CLI resolves (resolved once: each resolve walks the folders). */
 const BANNER = [
   `// @tidegap/cli build ${STAMP}`,
   'import { createRequire as __tidegapCreateRequire } from "node:module";',
   "const require = __tidegapCreateRequire(import.meta.url);",
-  'const __tidegapCoreUrl = (path) => new URL(path, import.meta.resolve("@tidegap/core")).href;',
+  "let __tidegapCoreBase;",
+  'const __tidegapCoreUrl = (path) => new URL(path, (__tidegapCoreBase ??= import.meta.resolve("@tidegap/core"))).href;',
 ].join("\n");
 
 /** Each bundled module keeps the `import.meta.url` of its own tsc file, so `ui/`, `package.json` and `better-sqlite3` resolve as before; `outDir` is the folder of the bundle's own file. */
