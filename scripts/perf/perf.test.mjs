@@ -2,7 +2,7 @@
 // isolation. Run: node --test scripts/perf/perf.test.mjs (after pnpm build).
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,9 +12,10 @@ import { after, before, test } from "node:test";
 
 import { createQaEnv } from "../qa/env.mjs";
 import { createShims, programMetrics, readShimLog } from "./probes/path-shims.mjs";
-import { checkBudgets } from "./report.mjs";
-import { readTrace } from "./run.mjs";
-import { freshLedger, ledgerSummary, seedInto, templateRows } from "./seed.mjs";
+import { checkBudgets, compare, isNodeTraceMetric, isWallMetric } from "./report.mjs";
+import { passLine, readTrace, resolveTarget, selectWorkloads, topSelfTime } from "./run.mjs";
+import { sampleTrace, traceDiff } from "./workloads.mjs";
+import { freshLedger, ledgerSummary, seedInto, stableReceipt, templateRows } from "./seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(here, "../..");
@@ -62,6 +63,156 @@ test("the preload counts exactly 3 statements and 2 returned rows for a scripted
   assert.equal(metrics.statements, 3);
   assert.equal(metrics.rows, 2);
   assert.equal(metrics.ledgerOpens, 1);
+});
+
+/** Runs `script` (CommonJS) under the preload with a trace file; returns the trace path and the result. */
+function traced(name, script, env = {}) {
+  const trace = join(work, `trace-${name}.jsonl`);
+  const r = spawnSync(process.execPath, ["--import", PRELOAD, "-e", script], { env: { ...process.env, TIDEGAP_PERF_TRACE: trace, ...env }, encoding: "utf8" });
+  return { trace, r };
+}
+
+test("rowBytes of a scripted SELECT 'abc', 5, x'0102' is 3 + 8 + 2; prepares count one per prepare call", () => {
+  const { trace, r } = traced("rowbytes", "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); const s = db.prepare(\"SELECT 'abc', 5, x'0102'\"); s.get(); db.prepare('SELECT 1');");
+  assert.equal(r.status, 0, r.stderr);
+  const { metrics } = readTrace(trace);
+  assert.equal(metrics.rowBytes, 13);
+  assert.equal(metrics.rows, 1);
+  assert.equal(metrics.prepares, 2);
+});
+
+test("commits count transactions that wrote: an auto-committed write and a written BEGIN…COMMIT, never a read transaction", () => {
+  const script = [
+    "const { DatabaseSync } = require('node:sqlite');",
+    "const db = new DatabaseSync(':memory:');",
+    "db.exec('CREATE TABLE t (x INTEGER)');",
+    "db.prepare('INSERT INTO t (x) VALUES (1)').run();",
+    "db.exec('BEGIN'); db.prepare('INSERT INTO t (x) VALUES (2)').run(); db.prepare('UPDATE t SET x = 3 WHERE x = 2').run(); db.exec('COMMIT');",
+    "db.exec('BEGIN'); db.prepare('SELECT * FROM t').all(); db.exec('COMMIT');",
+    "db.prepare('UPDATE t SET x = 9 WHERE x = 100').run();",
+  ].join("\n");
+  const { trace, r } = traced("commits", script);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readTrace(trace).metrics.commits, 2);
+});
+
+test("a SIGUSR2 sample of a running process gives the counts of the statements run before it, and the end line the rest", async () => {
+  const trace = join(work, "trace-sample.jsonl");
+  const script = [
+    "const { DatabaseSync } = require('node:sqlite');",
+    "const db = new DatabaseSync(':memory:');",
+    "db.prepare('SELECT 1').get(); db.prepare('SELECT 2').get();",
+    "process.stdout.write('ready\\n');",
+    "process.stdin.once('data', () => { db.prepare('SELECT 3').get(); process.exit(0); });",
+  ].join("\n");
+  const child = spawn(process.execPath, ["--import", PRELOAD, "-e", script], { env: { ...process.env, TIDEGAP_PERF_TRACE: trace }, stdio: ["pipe", "pipe", "inherit"] });
+  await new Promise((r) => child.stdout.once("data", r));
+  // The first line comes from the 250 ms flush; only then is the process sampled.
+  for (let i = 0; i < 100 && !existsSync(trace); i++) await new Promise((r) => setTimeout(r, 50));
+  const sample = await sampleTrace(trace, child.pid);
+  assert.equal(sample.statements, 2);
+  assert.equal(sample.rows, 2);
+  const exited = new Promise((r) => child.once("exit", r));
+  child.stdin.write("go\n");
+  await exited;
+  assert.equal(readTrace(trace).metrics.statements, 3);
+});
+
+test("the preload adds no SIGUSR2 handler without TIDEGAP_PERF_TRACE, and one with it", () => {
+  const count = (env) => spawnSync(process.execPath, ["--import", PRELOAD, "-e", "process.stdout.write(String(process.listenerCount('SIGUSR2')))"], { env, encoding: "utf8" }).stdout;
+  const { TIDEGAP_PERF_TRACE: _unset, ...plain } = process.env;
+  assert.equal(count(plain), "0");
+  assert.equal(count({ ...plain, TIDEGAP_PERF_TRACE: join(work, "trace-handler.jsonl") }), "1");
+});
+
+test("traceDiff leaves the data_version polls out and names the statements on tasks, task_events and jobs", () => {
+  const a = { statements: 10, rows: 10, rowBytes: 80, commits: 0, sql: { "PRAGMA data_version": 10 }, sqlRows: { "PRAGMA data_version": [10, 80] } };
+  const b = {
+    statements: 15,
+    rows: 1015,
+    rowBytes: 9040,
+    commits: 1,
+    sql: { "PRAGMA data_version": 13, "SELECT * FROM tasks ORDER BY enqueued_at": 1, "SELECT value FROM meta WHERE key = ?": 1 },
+    sqlRows: { "PRAGMA data_version": [13, 104], "SELECT * FROM tasks ORDER BY enqueued_at": [1000, 8000], "SELECT value FROM meta WHERE key = ?": [2, 16] },
+  };
+  const d = traceDiff(a, b);
+  assert.equal(d.polls, 3);
+  assert.equal(d.statements, 2);
+  assert.equal(d.taskStatements, 1);
+  assert.equal(d.rows, 1002);
+  assert.equal(d.rowBytes, 8936);
+  assert.equal(d.commits, 1);
+  assert.equal(traceDiff(undefined, b).statements, null);
+});
+
+test("--offline leaves out the workloads that need the network; without it they run", () => {
+  const all = [
+    { id: "install-unpacked-cli", network: true, ledgers: ["-"] },
+    { id: "cli-version", ledgers: ["-"] },
+  ];
+  const budgets = [{ area: "x", budgets: [{ workload: "install-unpacked-cli", ledger: "-", metric: "m", max: 1 }, { workload: "cli-version", ledger: "-", metric: "m", max: 1 }] }];
+  const offline = selectWorkloads({ check: true, offline: true }, budgets, all);
+  assert.deepEqual(offline.skipped, ["install-unpacked-cli"]);
+  assert.deepEqual(offline.selected.map((x) => x.w.id), ["cli-version"]);
+  const online = selectWorkloads({ check: true }, budgets, all);
+  assert.deepEqual(online.skipped, []);
+  assert.deepEqual(online.selected.map((x) => x.w.id), ["install-unpacked-cli", "cli-version"]);
+  assert.equal(passLine(false, ["install-unpacked-cli"]), "PASS (skipped: install-unpacked-cli)");
+  assert.equal(passLine(false), "PASS");
+});
+
+test("--target takes the product paths and the version from another tree", () => {
+  const tree = join(work, "target-tree");
+  mkdirSync(join(tree, "packages/cli/dist"), { recursive: true });
+  writeFileSync(join(tree, "packages/cli/package.json"), JSON.stringify({ name: "@tidegap/cli", version: "9.8.7" }));
+  const t = resolveTarget(tree);
+  assert.equal(t.version, "9.8.7");
+  assert.equal(t.cli, join(tree, "packages/cli/dist/index.js"));
+  assert.equal(t.mcpServer, join(tree, "packages/mcp-server/dist/server.js"));
+  assert.equal(t.plugin, join(tree, "packages/claude-code-plugin"));
+});
+
+test("--profile ranks self time per function and names a module's top level", () => {
+  const profile = {
+    nodes: [
+      { id: 1, callFrame: { functionName: "(root)", url: "", lineNumber: -1, columnNumber: -1 } },
+      { id: 2, callFrame: { functionName: "", url: "file:///p/program.js", lineNumber: 0, columnNumber: 0 } },
+      { id: 3, callFrame: { functionName: "listTasks", url: "file:///p/program.js", lineNumber: 41, columnNumber: 2 } },
+      { id: 4, callFrame: { functionName: "(idle)", url: "", lineNumber: -1, columnNumber: -1 } },
+    ],
+    samples: [2, 3, 3, 4],
+    timeDeltas: [1000, 2000, 3000, 9000],
+  };
+  assert.deepEqual(topSelfTime([profile], 2), [
+    { name: "listTasks /p/program.js:42", ms: 5 },
+    { name: "(module top-level) /p/program.js:1", ms: 1 },
+  ]);
+});
+
+test("time and memory readings are never enforced; prefixed trace counts are left out by --process-only", () => {
+  for (const m of ["summaryCpuMs", "commitCpuMs", "rssMb60s", "footprintMb3s", "heapUsedMb", "refreshMs"]) assert.ok(isWallMetric(m), m);
+  for (const m of ["idleTaskRows", "summaryRowBytes", "staticFileReads", "rowBytes", "commits"]) assert.ok(!isWallMetric(m) && isNodeTraceMetric(m), m);
+  for (const m of ["staticBytes", "clientTaskEvents", "eventBytes", "logBytes"]) assert.ok(!isWallMetric(m) && !isNodeTraceMetric(m), m);
+  const results = [{ id: "w", ledger: "0", metrics: { idleTaskRows: 9, rssMb60s: 900 } }];
+  const budgets = [{ area: "ui", budgets: [{ workload: "w", ledger: "0", metric: "idleTaskRows", max: 1 }, { workload: "w", ledger: "0", metric: "rssMb60s", max: 1 }] }];
+  assert.equal(checkBudgets(results, budgets).failures.length, 1);
+  assert.deepEqual(checkBudgets(results, budgets, { processOnly: true }).failures, []);
+});
+
+test("--compare names a workload skipped on one side (python-import without a venv) instead of leaving it out", () => {
+  const before = { results: [{ id: "python-import", ledger: "-", metrics: {}, notes: ["skipped: no core-py venv"] }, { id: "cli-version", ledger: "-", metrics: { modules: 3 }, notes: [] }] };
+  const after = { results: [{ id: "python-import", ledger: "-", metrics: { modules: 40 }, notes: [] }, { id: "cli-version", ledger: "-", metrics: { modules: 2 }, notes: [] }] };
+  const out = compare(before, after);
+  assert.match(out, /^python-import\s+-\s+\(all\)\s+skipped: no core-py venv\s+measured$/m);
+  assert.doesNotMatch(out, /python-import\s+-\s+modules/);
+  assert.match(out, /^cli-version\s+-\s+modules\s+3\s+2\s+-33\.3%$/m);
+});
+
+test("the seeded receipt carries no value that follows the seeding time: two template runs give rows of the same bytes", () => {
+  const a = { taskId: "t-1", durationMs: 9, estimatedCarbonGCo2: 0.7, actualCarbonGCo2: 0.4, deltaPct: -42.9, intensityGCo2PerKwh: 512, models: [{ model: "m", carbonGCo2: 0.34 }], signature: "x" };
+  const b = { ...a, durationMs: 120, estimatedCarbonGCo2: 0.8, deltaPct: -50, intensityGCo2PerKwh: 477, models: [{ model: "m", carbonGCo2: 0.2 }] };
+  assert.equal(stableReceipt(JSON.stringify(a)), stableReceipt(JSON.stringify(b)));
+  assert.equal("durationMs" in JSON.parse(stableReceipt(JSON.stringify({ signature: "x" }))), false);
 });
 
 test("the preload keeps what child_process calls return: promisify(execFile) still resolves { stdout, stderr }", () => {
@@ -143,6 +294,12 @@ test("a run against a non-Node program prints n/a for Node-only metrics; --check
   const budgets = join(work, "budgets");
   mkdirSync(budgets, { recursive: true });
   writeFileSync(join(budgets, "hooks.json"), JSON.stringify({ area: "hooks", budgets: [{ workload: "cron-guard-167b", ledger: "-", metric: "modules", max: 100 }] }));
+  // The resident workloads too: the page server, the MCP server and the channels daemon (it installs and pairs).
+  const roomy = (workload, ledger, metric) => ({ workload, ledger, metric, max: 1e12 });
+  writeFileSync(
+    join(budgets, "resident.json"),
+    JSON.stringify({ area: "resident", budgets: [roomy("ui-static", "0", "staticBytes"), roomy("ui-app-poll", "0", "summaryRows"), roomy("mcp-schedule", "0", "scheduleRows"), roomy("channels-idle", "-", "moduleBytes")] }),
+  );
   const beforeRun = fingerprint(sentinel);
   const out = join(work, "check.json");
   const r = spawnSync(process.execPath, [RUN, "--check", "--budgets", budgets, "--cache-dir", join(work, "cache"), "--out", out], {
@@ -152,9 +309,20 @@ test("a run against a non-Node program prints n/a for Node-only metrics; --check
   });
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /^FAIL hooks\/cron-guard-167b@- modules: n\/a .* results: /m);
+  assert.doesNotMatch(r.stdout, /FAIL resident\//);
   const report = JSON.parse(readFileSync(out, "utf8"));
   const res = report.results.find((x) => x.id === "cron-guard-167b");
   assert.equal(res.metrics.modules, null);
   assert.ok(res.metrics.programs > 0);
   assert.equal(fingerprint(sentinel), beforeRun);
+});
+
+test("--check --offline skips a workload that needs the network, says so, and passes", () => {
+  const budgets = join(work, "budgets-offline");
+  mkdirSync(budgets, { recursive: true });
+  writeFileSync(join(budgets, "packages.json"), JSON.stringify({ area: "packages", budgets: [{ workload: "install-unpacked-cli", ledger: "-", metric: "installPackages", max: 1 }] }));
+  const r = spawnSync(process.execPath, [RUN, "--check", "--offline", "--budgets", budgets, "--cache-dir", join(work, "cache"), "--out", join(work, "offline.json")], { encoding: "utf8", timeout: 120_000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^SKIP install-unpacked-cli: needs the network$/m);
+  assert.match(r.stdout, /^PASS \(skipped: install-unpacked-cli\)$/m);
 });

@@ -12,11 +12,16 @@
 //   run(ctx, home, ledger, { mode })  a workload that drives a process
 //                            itself (daemons, servers, the waiter): returns
 //                            { metrics, notes }; mode is "count" (probes on)
-//                            or "time" (probes off)
+//                            or "time" (probes off). A resident process is
+//                            sampled with SIGUSR2 (sampleTrace) at the start
+//                            and the end of a window.
 //   node                     true when the measured program is Node, so the
 //                            Node-only metrics are expected
+//   sampled                  a resident workload that reports its own sampled
+//                            windows, not the whole-life trace totals
 //   reportOnly               measured and printed, never budgeted
 //   ciSkip                   left out of `--check` unless named by `--only`
+//   network                  reaches the npm registry; `--offline` skips it
 //   available(ctx)           a reason string when it cannot run here
 //
 // The tick, page server and channels daemon command lines can be replaced
@@ -30,7 +35,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { round } from "./report.mjs";
+import { openEvents, getRaw, startPageServer, staticPaths, stopProcess } from "./drivers/ui-client.mjs";
+import { median, round } from "./report.mjs";
 import { copyLedger } from "./seed.mjs";
 
 const require = createRequire(import.meta.url);
@@ -39,6 +45,8 @@ const { DatabaseSync } = require("node:sqlite");
 /** A synthetic Claude Code session id (the repo's fixture id). */
 export const SESSION = "11111111-2222-4333-8444-555555555555";
 const ALL = ["0", "1k", "20k"];
+/** The waiter's poll interval (WAITER_POLL_MS in packages/cli/src/handoff/waiter.ts). */
+const WAITER_POLL_MS = 5_000;
 const SEEDED = ["1k", "20k"];
 
 const pad = (s, n) => (s.length >= n ? s.slice(0, n) : s + " ".repeat(n - s.length));
@@ -128,6 +136,7 @@ function hookWorkloads() {
     captureStart(30),
     { id: "session-capture-end", area: "hooks", title: "session-capture.sh end", ledgers: ["-"], node: false, argv: underClaude("session-capture.sh", "end"), stdin: () => sessionInput({ hook_event_name: "SessionEnd" }) },
     waiter(),
+    waiterCommits(),
   ];
 }
 
@@ -240,27 +249,13 @@ function waiter() {
       return { timedBin, timeFile };
     },
     async run(ctx, home, _ledger, { mode, env, shimLog }, state) {
-      const out = join(home.home, `.perf-waiter-out-${mode}`);
-      rmSync(out, { recursive: true, force: true });
-      mkdirSync(out, { recursive: true });
       rmSync(state.timeFile, { force: true });
-      const pidFile = join(home.home, ".tidegap", "sessions", "waiters", `${SESSION}.pid`);
-      rmSync(pidFile, { force: true });
       const runEnv = mode === "time" ? { ...env, PATH: `${state.timedBin}:${env.PATH}` } : env;
-      const claude = spawn(ctx.claudeNode, [ctx.sessionFixture, out, join(ctx.plugin, "hooks", "session-wake.sh")], { env: runEnv, cwd: home.home, stdio: ["pipe", "ignore", "ignore"] });
-      claude.stdin.end(sessionInput({ hook_event_name: "Stop", stop_hook_active: false }));
+      const w = await startWaiter(ctx, home, runEnv, mode);
       const notes = [];
-      // The waiter ends when its hook shell is gone; an interrupt kills both.
-      const pids = [];
-      const off = ctx.onAbort(() => {
-        claude.kill("SIGKILL");
-        for (const pid of pids) process.kill(pid, "SIGKILL");
-      });
       try {
-        const waiterPid = await waitForPid(pidFile, 15_000);
-        const hookPid = await waitForPid(join(out, "hook.pid"), 5_000);
-        pids.push(...[hookPid, waiterPid].filter(Boolean));
-        if (!waiterPid || !hookPid) return { metrics: {}, notes: [`the waiter did not start (waiter pid ${waiterPid}, hook pid ${hookPid})`] };
+        if (w.error) return { metrics: {}, notes: [w.error] };
+        const { waiterPid, hookPid } = w;
         await sleep(HOLD_MS);
         const metrics = {};
         if (mode === "count") Object.assign(metrics, ctx.programMetrics(shimLog));
@@ -281,11 +276,40 @@ function waiter() {
         }
         return { metrics, notes };
       } finally {
-        claude.kill("SIGKILL");
-        off();
+        w.stop();
       }
     },
   };
+}
+
+/**
+ * The Stop hook under a process named `claude` with a pending wake: resolves
+ * with the waiter's and the hook shell's pids, or `error`. `stop()` ends the
+ * fake session; the waiter ends when its hook shell is gone, and an
+ * interrupt kills both.
+ */
+async function startWaiter(ctx, home, env, tag) {
+  const out = join(home.home, `.perf-waiter-out-${tag}`);
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  const pidFile = join(home.home, ".tidegap", "sessions", "waiters", `${SESSION}.pid`);
+  rmSync(pidFile, { force: true });
+  const claude = spawn(ctx.claudeNode, [ctx.sessionFixture, out, join(ctx.plugin, "hooks", "session-wake.sh")], { env, cwd: home.home, stdio: ["pipe", "ignore", "ignore"] });
+  claude.stdin.end(sessionInput({ hook_event_name: "Stop", stop_hook_active: false }));
+  const pids = [];
+  const off = ctx.onAbort(() => {
+    claude.kill("SIGKILL");
+    for (const pid of pids) process.kill(pid, "SIGKILL");
+  });
+  const stop = () => {
+    claude.kill("SIGKILL");
+    off();
+  };
+  const waiterPid = await waitForPid(pidFile, 15_000);
+  const hookPid = await waitForPid(join(out, "hook.pid"), 5_000);
+  pids.push(...[hookPid, waiterPid].filter(Boolean));
+  const error = !waiterPid || !hookPid ? `the waiter did not start (waiter pid ${waiterPid}, hook pid ${hookPid})` : undefined;
+  return { waiterPid, hookPid, error, stop };
 }
 
 function ledgerWorkloads() {
@@ -309,8 +333,11 @@ function ledgerWorkloads() {
       argv: (ctx, home) => ["node", join(ctx.perfDir, "drivers", "openclaw-sweep.mjs"), ctx.openclaw, join(home.home, ".tidegap", "queue.db")],
       driverMetrics: true,
     },
+    tickIdleChannel(),
     mcp(),
+    mcpSchedule(),
     pageServer(),
+    ...uiWorkloads(),
     channelsIdle(),
   ];
 }
@@ -319,7 +346,7 @@ function ledgerWorkloads() {
 function mcp() {
   return {
     id: "mcp",
-    area: "output",
+    area: "mcp",
     title: "MCP server: start, tools/list, check_queue_status (no id)",
     ledgers: ALL,
     node: true,
@@ -373,29 +400,14 @@ function pageServer() {
     timedRuns: 1,
     async run(ctx, home, _ledger, { mode, env }) {
       if (mode === "count") return { metrics: {}, notes: [] };
-      const port = ctx.nextPort();
-      const argv = overrideArgv(process.env.TIDEGAP_PERF_UI_CMD) ?? ["node", ctx.cli, "ui", "--no-open", "--port", String(port)];
-      const t0 = performance.now();
-      const child = spawn(argv[0], argv.slice(1), { env, cwd: home.home, stdio: ["ignore", "pipe", "pipe"] });
-      const off = ctx.onAbort(() => child.kill("SIGKILL"));
-      let output = "";
-      child.once("error", (e) => (output += e.message));
-      child.stdout.on("data", (d) => (output += d));
-      child.stderr.on("data", (d) => (output += d));
+      const server = await startPageServer(ctx, home, env, await ctx.nextPort());
+      const off = ctx.onAbort(() => server.child.kill("SIGKILL"));
       try {
-        let link;
-        for (let i = 0; i < 300 && !link; i++) {
-          link = /(http:\/\/127\.0\.0\.1:\d+)\/#token=([\w-]+)/.exec(output);
-          if (!link) await sleep(50);
-        }
-        if (!link) return { metrics: {}, notes: [`the page server printed no link: ${output.trim().split("\n")[0] ?? ""}`] };
-        const startMs = Math.round(performance.now() - t0);
-        const [, base, token] = link;
+        if (server.error) return { metrics: {}, notes: [server.error] };
+        const { child, base, token } = server;
         const get = async (path) => {
-          const s = performance.now();
-          const res = await fetch(`${base}${path}`, { headers: { authorization: `Bearer ${token}` } });
-          const body = await res.text();
-          return { ms: Math.round((performance.now() - s) * 10) / 10, bytes: Buffer.byteLength(body), body, status: res.status };
+          const r = await getRaw(base, path, token);
+          return { ...r, body: r.body.toString("utf8") };
         };
         const rssStart = rssMb(child.pid);
         const list = await get("/api/tasks?status=completed,failed,cancelled&limit=1000");
@@ -403,17 +415,12 @@ function pageServer() {
         const firstId = /"(?:task_id|id)"\s*:\s*"([^"]+)"/.exec(list.body)?.[1];
         if (firstId) detail = await get(`/api/tasks/${encodeURIComponent(firstId)}`);
         const cpu0 = cpuMs(child.pid);
-        const db = new DatabaseSync(join(home.home, ".tidegap", "queue.db"));
-        try {
-          db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('perf_probe', ?)").run(new Date().toISOString());
-        } finally {
-          db.close();
-        }
+        commitTo(join(home.home, ".tidegap", "queue.db"), "meta", 0);
         await sleep(4_000);
         const cpu1 = cpuMs(child.pid);
         return {
           metrics: {
-            startMs,
+            startMs: server.startMs,
             rssMb: rssStart,
             listMs: list.ms,
             listBytes: list.bytes,
@@ -423,67 +430,593 @@ function pageServer() {
           notes: list.status === 200 ? [] : [`finished list answered ${list.status}`],
         };
       } finally {
-        child.kill("SIGTERM");
-        await Promise.race([new Promise((r) => child.once("exit", r)), sleep(2_000)]);
-        child.kill("SIGKILL");
+        await stopProcess(server.child);
         off();
       }
     },
   };
 }
 
-/** The channels daemon idle for 60 s with a paired Telegram chat on the fake Telegram (report-only). */
+// ---------------------------------------------------------------------------
+// Resident processes (KTD1 of the wave 2 plan). A daemon is counted without
+// stopping it: the workload asks it for a trace line with SIGUSR2 at the
+// start and at the end of a window and reports the difference. A process
+// that has written no trace line is never signalled (SIGUSR2 ends a program
+// that does not handle it), so its counts stay n/a.
+
+/** Every trace line of `pid` in `trace`, oldest first. */
+function traceLines(trace, pid) {
+  if (!trace || !existsSync(trace)) return [];
+  const out = [];
+  for (const line of readFileSync(trace, "utf8").split("\n")) {
+    if (!line.includes(`"pid":${pid},`)) continue;
+    try {
+      const rec = JSON.parse(line);
+      if (rec.pid === pid) out.push(rec);
+    } catch {
+      // a torn line
+    }
+  }
+  return out.sort((a, b) => a.seq - b.seq);
+}
+
+/** A fresh trace line of `pid` (its running totals now), or undefined when it writes none. */
+export async function sampleTrace(trace, pid, ms = 5_000) {
+  const prior = traceLines(trace, pid).pop();
+  if (!prior) return undefined;
+  try {
+    process.kill(pid, "SIGUSR2");
+  } catch {
+    return undefined;
+  }
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    await sleep(25);
+    const last = traceLines(trace, pid).pop();
+    if (last && last.seq > prior.seq) return last;
+  }
+  return undefined;
+}
+
+/** Waits until `pid` has written its first trace line; false when it writes none in `ms`. */
+async function traced(trace, pid, ms = 15_000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (traceLines(trace, pid).length) return true;
+    await sleep(50);
+  }
+  return false;
+}
+
+const isPoll = (text) => /\bdata_version\b/i.test(text);
+const isTaskSql = (text) => !isPoll(text) && /\b(?:tasks|task_events|jobs)\b/i.test(text);
+const sqlSum = (rec, pick, i) => Object.entries(i === undefined ? (rec.sql ?? {}) : (rec.sqlRows ?? {})).reduce((n, [text, x]) => (pick(text) ? n + (i === undefined ? x : x[i]) : n), 0);
+/** `PRAGMA data_version` executions so far: a watcher's polls. */
+const pollCount = (rec) => sqlSum(rec, isPoll);
+
+/**
+ * The counters between samples `a` and `b`, with every `PRAGMA data_version`
+ * poll left out: a watcher polls on a timer, so the number of polls depends
+ * on the window, not on the commits. `taskStatements`: statements naming
+ * `tasks`, `task_events` or `jobs`. Every value null when a sample is missing.
+ */
+export function traceDiff(a, b) {
+  const keys = ["statements", "taskStatements", "rows", "rowBytes", "prepares", "commits", "fileReads", "childProcesses", "fetches", "polls"];
+  if (!a || !b) return Object.fromEntries(keys.map((k) => [k, null]));
+  const d = (k) => (b[k] ?? 0) - (a[k] ?? 0);
+  const dSql = (pick, i) => sqlSum(b, pick, i) - sqlSum(a, pick, i);
+  return {
+    statements: d("statements") - dSql(isPoll),
+    taskStatements: dSql(isTaskSql),
+    rows: d("rows") - dSql(isPoll, 0),
+    rowBytes: d("rowBytes") - dSql(isPoll, 1),
+    prepares: d("prepares"),
+    commits: d("commits"),
+    fileReads: d("fileReads"),
+    childProcesses: d("childProcesses"),
+    fetches: d("fetches"),
+    polls: dSql(isPoll),
+  };
+}
+
+/** `traceDiff` divided by `n` (per commit, per request), with a prefix: `{ <prefix>Statements, … }`. */
+function per(diff, n, prefix, keys = ["statements", "taskStatements", "rows", "rowBytes"]) {
+  return Object.fromEntries(keys.map((k) => [`${prefix}${k[0].toUpperCase()}${k.slice(1)}`, diff[k] === null ? null : round(diff[k] / n)]));
+}
+
+/** A commit by another connection: a meta-only write, or one new finished task. */
+function commitTo(dbPath, kind, n) {
+  const db = new DatabaseSync(dbPath, { timeout: 10_000 });
+  try {
+    const now = new Date();
+    if (kind === "meta") db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('perf_probe', ?)").run(`${n} ${now.toISOString()}`);
+    else {
+      const body = JSON.stringify({ type: "provider_call", provider: "claude-code", model: "default", prompt: "Summarize the build log.", origin: { agent: "claude-code", via: "hook" } });
+      const at = (ms) => new Date(now.getTime() + ms).toISOString();
+      db.prepare(
+        "INSERT INTO tasks (task_id, status, enqueued_at, scheduled_for, completed_at, region, result_json, body_json, title, origin_host, deadline) VALUES (?, 'completed', ?, ?, ?, 'US-MIDA-PJM', ?, ?, ?, 'cli', ?)",
+      ).run(`perf-commit-${n}`, at(-120_000), at(-60_000), now.toISOString(), JSON.stringify({ text: "done" }), body, `perf commit ${n}`, at(3_600_000));
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * `n` commits of `kind` by another connection, each followed by a wait for
+ * the watcher's next `data_version` poll (or `pollMs` + 1 s when it does not
+ * poll), so every commit is seen on its own. Returns the counters of the
+ * window and how many commits a poll saw.
+ */
+async function commitWindow({ trace, pid, dbPath, kind, n, pollMs, first }) {
+  const a = await sampleTrace(trace, pid);
+  let seen = 0;
+  for (let i = 0; i < n; i++) {
+    commitTo(dbPath, kind, first + i);
+    const after = await sampleTrace(trace, pid);
+    const end = Date.now() + pollMs + 1_000;
+    let saw = false;
+    while (after && !saw && Date.now() < end) {
+      await sleep(100);
+      const s = await sampleTrace(trace, pid);
+      saw = !!s && pollCount(s) > pollCount(after);
+    }
+    if (saw) seen += 1;
+    else if (!after) await sleep(pollMs + 500);
+  }
+  const b = await sampleTrace(trace, pid);
+  return { diff: traceDiff(a, b), seen };
+}
+
+/** Physical footprint of `pid` in MB (macOS `footprint`), or null elsewhere. */
+export function footprintMb(pid) {
+  if (process.platform !== "darwin") return null;
+  const r = spawnSync("/usr/bin/footprint", ["-p", String(pid)], { encoding: "utf8", timeout: 20_000 });
+  const m = /Footprint:\s+([\d.]+)\s*(KB|MB|GB)/.exec(r.stdout ?? "");
+  if (!m) return null;
+  const mb = Number(m[1]) * { KB: 1 / 1024, MB: 1, GB: 1024 }[m[2]];
+  return round(mb);
+}
+
+/** RSS and footprint at `marks` seconds after `t0` (ms, performance.now()), as `{ rssMb<n>s, footprintMb<n>s }`. */
+async function memoryMarks(pid, t0, marks) {
+  const out = {};
+  for (const s of marks) {
+    const wait = t0 + s * 1000 - performance.now();
+    if (wait > 0) await sleep(wait);
+    out[`rssMb${s}s`] = rssMb(pid);
+    out[`footprintMb${s}s`] = footprintMb(pid);
+  }
+  return out;
+}
+
+const UI_POLL_MS = 2_000;
+const COMMITS = 3;
+
+/**
+ * The page server per external commit (meta only, a new task) without and
+ * with one SSE client, and what its start reads.
+ */
+function uiCommit() {
+  return {
+    id: "ui-commit",
+    sampled: true,
+    area: "ui",
+    title: "page server: start, then 3 meta-only and 3 task commits by another process, without and with an SSE client",
+    ledgers: ALL,
+    node: true,
+    timedRuns: 1,
+    async run(ctx, home, _ledger, { mode, env }) {
+      const dbPath = join(home.home, ".tidegap", "queue.db");
+      const server = await startPageServer(ctx, home, env, await ctx.nextPort());
+      const off = ctx.onAbort(() => server.child.kill("SIGKILL"));
+      try {
+        if (server.error) return { metrics: {}, notes: [server.error] };
+        const pid = server.child.pid;
+        if (mode === "time") {
+          const t0 = performance.now() - server.startMs;
+          const stream = await openEvents(server.base, server.token);
+          const metrics = { startMs: server.startMs, ...(await memoryMarks(pid, t0, [3])) };
+          const cpu0 = cpuMs(pid);
+          for (let i = 0; i < COMMITS; i++) {
+            commitTo(dbPath, "task", i);
+            await sleep(UI_POLL_MS + 500);
+          }
+          const cpu1 = cpuMs(pid);
+          metrics.commitCpuMs = cpu0 !== null && cpu1 !== null ? round((cpu1 - cpu0) / COMMITS) : null;
+          Object.assign(metrics, await memoryMarks(pid, t0, ctx.long ? [60, 180] : [60]));
+          stream.close();
+          return { metrics, notes: ["commitCpuMs: CPU per task commit with one client, from ps (10 ms steps)"] };
+        }
+        const trace = env.TIDEGAP_PERF_TRACE;
+        const notes = [];
+        if (!(await traced(trace, pid))) notes.push("the page server wrote no trace line: its counts are n/a");
+        const start = await sampleTrace(trace, pid);
+        const metrics = {
+          modules: start?.modules ?? null,
+          moduleBytes: start?.moduleBytes ?? null,
+          startStatements: start ? start.statements - pollCount(start) : null,
+          startRows: start ? start.rows - sqlSum(start, isPoll, 0) : null,
+          startRowBytes: start ? start.rowBytes - sqlSum(start, isPoll, 1) : null,
+        };
+        let n = 0;
+        const window = async (kind, prefix) => {
+          const w = await commitWindow({ trace, pid, dbPath, kind, n: COMMITS, pollMs: UI_POLL_MS, first: n });
+          n += COMMITS;
+          Object.assign(metrics, per(w.diff, COMMITS, prefix));
+          if (w.seen < COMMITS) notes.push(`${prefix}: a poll saw ${w.seen} of ${COMMITS} commits`);
+        };
+        await window("meta", "idleMeta");
+        await window("task", "idleTask");
+        const stream = await openEvents(server.base, server.token);
+        await sleep(UI_POLL_MS + 500);
+        let c0 = stream.count();
+        await window("meta", "clientMeta");
+        let c1 = stream.count();
+        metrics.clientMetaEvents = round((c1.events - c0.events) / COMMITS);
+        c0 = c1;
+        await window("task", "clientTask");
+        await sleep(300);
+        c1 = stream.count();
+        const events = c1.events - c0.events;
+        metrics.clientTaskEvents = round(events / COMMITS);
+        metrics.eventBytes = events ? round((c1.bytes - c0.bytes) / events) : 0;
+        stream.close();
+        notes.push("per commit; the data_version polls are left out (their number follows the window, not the commits)");
+        return { metrics, notes };
+      } finally {
+        await stopProcess(server.child);
+        off();
+      }
+    },
+  };
+}
+
+/** One page-server request set, counted (count mode) or timed `reps` times (time mode). */
+function uiRequests({ id, title, ledgers, requests }) {
+  return {
+    id,
+    area: "ui",
+    sampled: true,
+    title,
+    ledgers,
+    node: true,
+    timedRuns: 3,
+    async run(ctx, home, ledger, { mode, env }) {
+      const server = await startPageServer(ctx, home, env, await ctx.nextPort());
+      const off = ctx.onAbort(() => server.child.kill("SIGKILL"));
+      try {
+        if (server.error) return { metrics: {}, notes: [server.error] };
+        const pid = server.child.pid;
+        const trace = env.TIDEGAP_PERF_TRACE;
+        if (mode === "count" && !(await traced(trace, pid))) return { metrics: {}, notes: ["the page server wrote no trace line: its counts are n/a"] };
+        const metrics = {};
+        const notes = [];
+        for (const req of requests(ctx, ledger)) {
+          if (mode === "count") {
+            const a = await sampleTrace(trace, pid);
+            let bytes = 0;
+            for (const path of await req.paths(server)) {
+              const r = await getRaw(server.base, path, server.token, req.headers);
+              if (r.status !== 200) notes.push(`${path} answered ${r.status}`);
+              bytes += r.bytes;
+            }
+            const b = await sampleTrace(trace, pid);
+            Object.assign(metrics, per(traceDiff(a, b), 1, req.name, ["statements", "rows", "rowBytes", "fileReads"]), { [`${req.name}Bytes`]: bytes });
+          } else {
+            const reps = 5;
+            const ms = [];
+            const cpu0 = cpuMs(pid);
+            for (let i = 0; i < reps; i++) {
+              const t0 = performance.now();
+              for (const path of await req.paths(server)) await getRaw(server.base, path, server.token, req.headers);
+              ms.push(performance.now() - t0);
+            }
+            const cpu1 = cpuMs(pid);
+            metrics[`${req.name}Ms`] = round(median(ms));
+            metrics[`${req.name}CpuMs`] = cpu0 !== null && cpu1 !== null ? round((cpu1 - cpu0) / reps) : null;
+          }
+        }
+        return { metrics, notes };
+      } finally {
+        await stopProcess(server.child);
+        off();
+      }
+    },
+  };
+}
+
+/** The finished task the page's detail opens: the newest finished row of the refresh list. */
+async function firstFinished(server) {
+  const r = await getRaw(server.base, "/api/tasks?status=completed,failed,cancelled&limit=1", server.token);
+  const id = /"(?:task_id|id)"\s*:\s*"([^"]+)"/.exec(r.body.toString("utf8"))?.[1];
+  return id ? [`/api/tasks/${encodeURIComponent(id)}`] : [];
+}
+
+function uiWorkloads() {
+  return [
+    uiCommit(),
+    uiRequests({
+      id: "ui-app-poll",
+      title: "page server: the Mac app's minute (summary with a cursor one hour before the seed, jobs)",
+      ledgers: ALL,
+      requests: (ctx, ledger) => [
+        // The cursor is one hour before the seed's "now", so the rows it names do not move with the cache's age.
+        { name: "summary", paths: async () => [`/api/summary?since=${encodeURIComponent(new Date(ctx.ledgerAnchor(ledger) - 3_600_000).toISOString())}`] },
+        { name: "jobs", paths: async () => ["/api/jobs"] },
+      ],
+    }),
+    uiRequests({
+      id: "ui-page-refresh",
+      title: "page server: the page's refresh (pending, finished limit 1000, status) and one task detail",
+      ledgers: ALL,
+      requests: () => [
+        { name: "refresh", paths: async () => ["/api/tasks?status=queued,scheduled,submitted,running", "/api/tasks?status=completed,failed,cancelled&limit=1000", "/api/status"] },
+        { name: "detail", paths: firstFinished },
+      ],
+    }),
+    uiRequests({
+      id: "ui-static",
+      title: "page server: one page open's static files with accept-encoding: gzip, twice",
+      ledgers: ["0"],
+      requests: (ctx) => [
+        { name: "staticFirst", headers: { "accept-encoding": "gzip" }, paths: async () => staticPaths(ctx.cli) },
+        { name: "static", headers: { "accept-encoding": "gzip" }, paths: async () => staticPaths(ctx.cli) },
+      ],
+    }),
+  ];
+}
+
+/** Pairs a Telegram chat on the fake Telegram in `home` (KIND default events, clean_window among them). */
+async function pairTelegram(ctx, home, env, base, start) {
+  spawnSync(ctx.node, [ctx.cli, "install", "--no-load"], { env, cwd: home.home, encoding: "utf8", timeout: 60_000 });
+  const pair = start(["node", ctx.cli, "channels", "add", "telegram", "--no-load"]);
+  const code = await waitText(pair, /\/pair (\d{6})\b/, 15_000, 1);
+  if (!code) return "pairing printed no code";
+  await fetch(`${base}/_control/message`, { method: "POST", body: JSON.stringify({ chat_id: TG_CHAT, text: `/pair ${code}` }) });
+  await Promise.race([new Promise((r) => pair.once("exit", r)), sleep(20_000)]);
+  return undefined;
+}
+
+const TG_CHAT = 1001;
+
+/** Starts processes with captured output; `stopAll` ends them. */
+function processGroup(ctx, home, env) {
+  const procs = [];
+  const off = ctx.onAbort(() => procs.forEach((p) => p.kill("SIGKILL")));
+  const start = (argv, e = env) => {
+    const p = spawn(argv[0], argv.slice(1), { env: e, cwd: home.home, stdio: ["ignore", "pipe", "pipe"] });
+    p.output = "";
+    p.once("error", (err) => (p.output += err.message));
+    p.stdout.on("data", (d) => (p.output += d));
+    p.stderr.on("data", (d) => (p.output += d));
+    procs.push(p);
+    return p;
+  };
+  const stopAll = async () => {
+    await Promise.all(procs.map((p) => stopProcess(p)));
+    off();
+  };
+  return { start, stopAll };
+}
+
+/** The fake Telegram on a fresh port and the token file; `{ base, env }` or `{ error }`. */
+async function fakeTelegram(ctx, home, env, group) {
+  const port = await ctx.nextPort();
+  mkdirSync(join(home.home, ".config", "tidegap"), { recursive: true });
+  writeFileSync(join(home.home, ".config", "tidegap", "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${ctx.fakeTgToken}\n`, { mode: 0o600 });
+  const tg = group.start([ctx.node, ctx.fakeTelegram, String(port), ctx.fakeTgToken], env);
+  const base = await waitText(tg, /http:\/\/\S+/, 10_000);
+  if (!base) return { error: "the fake Telegram did not start" };
+  return { base, env: { ...env, TIDEGAP_TELEGRAM_API_BASE: `http://127.0.0.1:${port}` } };
+}
+
+/**
+ * The channels daemon with one paired Telegram chat on the fake Telegram:
+ * the code it loads by 3 s (counted), then a 60 s window (600 s with
+ * --long; skipped by --check, whose budgets name only the start).
+ */
 function channelsIdle() {
-  const CHAT = 1001;
   return {
     id: "channels-idle",
+    sampled: true,
     area: "channels",
-    title: "channels daemon idle 60 s, one paired Telegram chat (fake Telegram)",
+    title: "channels daemon: code loaded at 3 s, then idle 60 s with one paired Telegram chat (fake Telegram)",
     ledgers: ["-"],
     node: true,
-    reportOnly: true,
-    ciSkip: true,
     timedRuns: 1,
     home: "channels",
     async run(ctx, home, _ledger, { mode, env }) {
-      if (mode === "count") return { metrics: {}, notes: [] };
-      const port = ctx.nextPort();
-      const tokenEnv = join(home.home, ".config", "tidegap", "env");
-      mkdirSync(join(home.home, ".config", "tidegap"), { recursive: true });
-      writeFileSync(tokenEnv, `TIDEGAP_TELEGRAM_BOT_TOKEN=${ctx.fakeTgToken}\n`, { mode: 0o600 });
-      const runEnv = { ...env, TIDEGAP_TELEGRAM_API_BASE: `http://127.0.0.1:${port}` };
-      const procs = [];
-      const off = ctx.onAbort(() => procs.forEach((p) => p.kill("SIGKILL")));
-      const start = (argv, e = runEnv) => {
-        const p = spawn(argv[0], argv.slice(1), { env: e, cwd: home.home, stdio: ["ignore", "pipe", "pipe"] });
-        p.output = "";
-        p.once("error", (err) => (p.output += err.message));
-        p.stdout.on("data", (d) => (p.output += d));
-        p.stderr.on("data", (d) => (p.output += d));
-        procs.push(p);
-        return p;
-      };
+      const group = processGroup(ctx, home, env);
       try {
-        const tg = start([ctx.node, ctx.fakeTelegram, String(port), ctx.fakeTgToken], env);
-        const base = await waitText(tg, /http:\/\/\S+/, 10_000);
-        if (!base) return { metrics: {}, notes: ["the fake Telegram did not start"] };
-        spawnSync(ctx.node, [ctx.cli, "install", "--no-load"], { env: runEnv, cwd: home.home, encoding: "utf8", timeout: 60_000 });
-        const pair = start(["node", ctx.cli, "channels", "add", "telegram", "--no-load"]);
-        const code = await waitText(pair, /\/pair (\d{6})\b/, 15_000, 1);
-        if (!code) return { metrics: {}, notes: ["pairing printed no code"] };
-        await fetch(`${base}/_control/message`, { method: "POST", body: JSON.stringify({ chat_id: CHAT, text: `/pair ${code}` }) });
-        await Promise.race([new Promise((r) => pair.once("exit", r)), sleep(20_000)]);
+        const tg = await fakeTelegram(ctx, home, env, group);
+        if (tg.error) return { metrics: {}, notes: [tg.error] };
+        const failed = await pairTelegram(ctx, home, tg.env, tg.base, (argv) => group.start(argv, tg.env));
+        if (failed) return { metrics: {}, notes: [failed] };
         const argv = overrideArgv(process.env.TIDEGAP_PERF_CHANNELS_CMD) ?? ["node", ctx.cli, "channels", "serve"];
-        const daemon = start(argv);
-        await sleep(3_000);
-        const rssStart = rssMb(daemon.pid);
-        const cpu0 = cpuMs(daemon.pid);
-        await sleep(57_000);
-        const cpu1 = cpuMs(daemon.pid);
-        const rssIdle = rssMb(daemon.pid);
-        return { metrics: { rssMbStart: rssStart, rssMbIdle: rssIdle, cpuMs: cpu0 !== null && cpu1 !== null ? cpu1 - cpu0 : null }, notes: ["CPU over seconds 3 to 60"] };
+        const t0 = performance.now();
+        const daemon = group.start(argv, tg.env);
+        const windowS = ctx.long ? 600 : 60;
+        if (mode === "time") {
+          const metrics = await memoryMarks(daemon.pid, t0, [3]);
+          const cpu0 = cpuMs(daemon.pid);
+          Object.assign(metrics, await memoryMarks(daemon.pid, t0, [windowS]));
+          const cpu1 = cpuMs(daemon.pid);
+          metrics.cpuMs = cpu0 !== null && cpu1 !== null ? cpu1 - cpu0 : null;
+          return { metrics, notes: [`cpuMs over seconds 3 to ${windowS}`] };
+        }
+        const trace = env.TIDEGAP_PERF_TRACE;
+        const notes = [];
+        await traced(trace, daemon.pid);
+        const wait = t0 + 3_000 - performance.now();
+        if (wait > 0) await sleep(wait);
+        const start = await sampleTrace(trace, daemon.pid);
+        if (!start) notes.push("the daemon wrote no trace line: its counts are n/a");
+        const metrics = {
+          modules: start?.modules ?? null,
+          moduleBytes: start?.moduleBytes ?? null,
+          statements: start?.statements ?? null,
+          rows: start?.rows ?? null,
+          ledgerOpens: start?.ledgerOpens ?? null,
+          childProcesses: start?.childProcesses ?? null,
+          fetches: start?.fetches ?? null,
+        };
+        if (!ctx.check) {
+          await sleep(windowS * 1000 - 3_000);
+          const end = await sampleTrace(trace, daemon.pid);
+          const d = traceDiff(start, end);
+          Object.assign(metrics, { windowStatements: d.statements, windowRows: d.rows, windowCommits: d.commits, windowChildProcesses: d.childProcesses, windowFetches: d.fetches, heapUsedMb: end?.heapUsedMb ?? null });
+          notes.push(`window: seconds 3 to ${windowS}; its counts follow the long-poll timing, so they are reported, never budgeted`);
+        }
+        return { metrics, notes };
       } finally {
-        for (const p of procs) p.kill("SIGKILL");
+        await group.stopAll();
+      }
+    },
+  };
+}
+
+/**
+ * The second idle tick of a UTC day with a paired Telegram chat
+ * (clean_window among its events) in the keyless region: what it prints and
+ * sends, as the unit runs it (INVOCATION_ID set: stamped lines, the tick log's
+ * shape on every platform). The first tick (untimed, in beforeRun) sends
+ * whatever is due once.
+ */
+function tickIdleChannel() {
+  return {
+    id: "tick-idle-channel",
+    area: "logs",
+    title: "tick --once, second idle tick with a paired Telegram chat, keyless EIA region",
+    ledgers: ["1k"],
+    node: true,
+    home: "tick-channel",
+    logBytes: true,
+    argv: (ctx) => overrideArgv(process.env.TIDEGAP_PERF_TICK_CMD) ?? ["node", ctx.cli, "tick", "--once"],
+    async setup(ctx, home) {
+      const group = processGroup(ctx, home, home.env);
+      try {
+        const tg = await fakeTelegram(ctx, home, home.env, group);
+        if (tg.error) throw new Error(tg.error);
+        Object.assign(home.env, { TIDEGAP_TELEGRAM_API_BASE: tg.env.TIDEGAP_TELEGRAM_API_BASE });
+        const db = join(home.home, ".tidegap", "queue.db");
+        copyLedger(ctx.ledgerFile("1k"), db);
+        const failed = await pairTelegram(ctx, home, home.env, tg.base, (argv) => group.start(argv, home.env));
+        if (failed) throw new Error(failed);
+        // Both ticks run as the LaunchAgent or the systemd timer runs them, so their lines carry the stamps of the real tick log.
+        home.env.INVOCATION_ID = "tidegap-perf";
+        const tpl = join(home.home, "tick-channel-template.db");
+        const src = new DatabaseSync(db);
+        try {
+          src.exec(`VACUUM INTO '${tpl.replace(/'/g, "''")}'`);
+        } finally {
+          src.close();
+        }
+        return { group, tpl, db };
+      } catch (err) {
+        // No state reaches teardown on a throw: stop the fake Telegram here, or it keeps the harness alive.
+        await group.stopAll();
+        throw err;
+      }
+    },
+    beforeRun(ctx, home, _ledger, state) {
+      copyLedger(state.tpl, state.db);
+      const argv = overrideArgv(process.env.TIDEGAP_PERF_TICK_CMD) ?? ["node", ctx.cli, "tick", "--once"];
+      spawnSync(argv[0], argv.slice(1), { env: home.env, cwd: home.home, encoding: "utf8", timeout: 120_000 });
+    },
+    async teardown(_ctx, _home, _ledger, state) {
+      await state?.group.stopAll();
+    },
+  };
+}
+
+/**
+ * The wake waiter (as `waiter`) under 5 meta-only commits and 1 task commit
+ * by another connection, after its first check: what each commit costs it.
+ */
+function waiterCommits() {
+  const base = waiter();
+  return {
+    ...base,
+    id: "waiter-commits",
+    sampled: true,
+    title: "wake waiter: 5 meta-only commits and 1 task commit by another connection, after the first check",
+    home: "waiter-commits",
+    timedRuns: 0,
+    async run(ctx, home, _ledger, { mode, env, shimLog }) {
+      if (mode === "time") return { metrics: {}, notes: [] };
+      const w = await startWaiter(ctx, home, env, "commits");
+      try {
+        if (w.error) return { metrics: {}, notes: [w.error] };
+        const { waiterPid, hookPid } = w;
+        const trace = env.TIDEGAP_PERF_TRACE;
+        if (!(await traced(trace, waiterPid))) return { metrics: {}, notes: ["the waiter wrote no trace line: its counts are n/a"] };
+        // The first check runs at start; the window begins after the next poll.
+        const s0 = await sampleTrace(trace, waiterPid);
+        const end = Date.now() + WAITER_POLL_MS + 2_000;
+        for (let s = s0; s && pollCount(s) <= pollCount(s0) && Date.now() < end; s = await sampleTrace(trace, waiterPid)) await sleep(200);
+        const dbPath = join(home.home, ".tidegap", "queue.db");
+        const notes = [];
+        const metrics = {};
+        const meta = await commitWindow({ trace, pid: waiterPid, dbPath, kind: "meta", n: 5, pollMs: WAITER_POLL_MS, first: 0 });
+        Object.assign(metrics, per(meta.diff, 5, "metaCommit"));
+        const task = await commitWindow({ trace, pid: waiterPid, dbPath, kind: "task", n: 1, pollMs: WAITER_POLL_MS, first: 5 });
+        Object.assign(metrics, per(task.diff, 1, "taskCommit"));
+        if (meta.seen < 5 || task.seen < 1) notes.push(`a poll saw ${meta.seen} of 5 meta and ${task.seen} of 1 task commits`);
+        Object.assign(metrics, ctx.programMetrics(shimLog));
+        notes.push("per commit; the data_version polls are left out (their number follows the window, not the commits)");
+        try {
+          process.kill(hookPid, "SIGKILL");
+        } catch {}
+        await waitGone(waiterPid, 20_000);
+        return { metrics, notes };
+      } finally {
+        w.stop();
+      }
+    },
+  };
+}
+
+/** The MCP server: one schedule_task reply (it carries the readiness line) and one cancel_all, on a copy of the ledger. */
+function mcpSchedule() {
+  return {
+    id: "mcp-schedule",
+    sampled: true,
+    area: "mcp",
+    title: "MCP server: one schedule_task (with its readiness line) and one cancel_all",
+    ledgers: ALL,
+    node: true,
+    timedRuns: 3,
+    available: (ctx) => (existsSync(ctx.mcpServer) || process.env.TIDEGAP_PERF_MCP_CMD ? undefined : "the MCP server is not built"),
+    async run(ctx, home, _ledger, { mode, env }) {
+      const argv = overrideArgv(process.env.TIDEGAP_PERF_MCP_CMD) ?? ["node", ctx.mcpServer];
+      const child = spawn(argv[0], argv.slice(1), { env: { ...env, TIDEGAP_DB_PATH: join(home.home, ".tidegap", "queue.db") }, cwd: home.home, stdio: ["pipe", "pipe", "ignore"] });
+      const off = ctx.onAbort(() => child.kill("SIGKILL"));
+      const rpc = jsonRpc(child);
+      const trace = env.TIDEGAP_PERF_TRACE;
+      try {
+        await rpc.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "tidegap-perf", version: "0.0.0" } });
+        rpc.notify("notifications/initialized", {});
+        const metrics = {};
+        const notes = [];
+        const counted = mode === "count" && (await traced(trace, child.pid, 5_000));
+        if (mode === "count" && !counted) notes.push("the MCP server wrote no trace line: its counts are n/a");
+        const step = async (name, tool, args) => {
+          const a = counted ? await sampleTrace(trace, child.pid) : undefined;
+          const t0 = performance.now();
+          const res = await rpc.call("tools/call", { name: tool, arguments: args });
+          const ms = performance.now() - t0;
+          if (res.isError) notes.push(`${tool}: ${(res.content ?? []).map((c) => c.text ?? "").join(" ").slice(0, 160)}`);
+          if (mode === "time") metrics[`${name}Ms`] = round(ms);
+          else Object.assign(metrics, per(traceDiff(a, counted ? await sampleTrace(trace, child.pid) : undefined), 1, name, ["statements", "rows", "rowBytes"]));
+        };
+        await step("schedule", "schedule_task", { prompt: "Summarize the build log.", region: "US-MIDA-PJM", provider: "claude-code", deadline: new Date(Date.now() + 48 * 3_600_000).toISOString() });
+        await step("cancelAll", "cancel_all", {});
+        return { metrics, notes };
+      } finally {
+        child.stdin.end();
+        await Promise.race([new Promise((r) => child.once("exit", r)), sleep(2_000)]);
+        child.kill("SIGKILL");
         off();
       }
     },
@@ -518,6 +1051,7 @@ function packageWorkloads() {
     {
       id: "install-unpacked-cli",
       area: "packages",
+      network: true,
       title: "npm install --omit=dev inside the unpacked @tidegap/cli tarball (the runtime folder shape)",
       ledgers: ["-"],
       node: false,

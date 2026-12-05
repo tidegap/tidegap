@@ -8,16 +8,22 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** Metrics that depend on the machine's load: reported, never enforced. */
 /**
  * Metrics only the Node trace reports (probes/node-preload.mjs, or a program
  * in another language that writes the same trace lines), and the hot query
  * plans built from the statements it records. Every other enforced metric is
  * process-level: PATH shims, output bytes, package and plugin files.
  */
-export const NODE_TRACE_METRICS = new Set(["modules", "moduleBytes", "builtins", "statements", "rows", "ledgerOpens", "childProcesses", "fetches", "hotQueryScans", "hotStatements"]);
+export const NODE_TRACE_METRICS = new Set(["modules", "moduleBytes", "builtins", "statements", "rows", "rowBytes", "prepares", "commits", "ledgerOpens", "fileReads", "childProcesses", "fetches", "hotQueryScans", "hotStatements"]);
 
+/** A Node trace metric, also under a resident workload's prefix (`idleTaskRows`, `summaryStatements`). */
+export const isNodeTraceMetric = (m) => NODE_TRACE_METRICS.has(m) || /(?:Statements|Rows|RowBytes|Prepares|Commits|FileReads|Modules|ModuleBytes|ChildProcesses|Fetches)$/.test(m);
+
+/** Metrics that depend on the machine's load: reported, never enforced. */
 export const WALL_METRICS = new Set(["wallMs", "wallMsMin", "wallMsMax", "cpuMs", "cpuMsPerMin", "rssMb", "startMs", "sweepMs", "statusMs", "listMs", "detailMs", "snapshotCpuMs", "rssMbStart", "rssMbIdle", "installMs"]);
+
+/** A load-dependent metric: the set above, or any time or memory reading (`…Ms`, `…Mb`, `rssMb60s`, `footprintMb3s`). */
+export const isWallMetric = (m) => WALL_METRICS.has(m) || /(?:Ms|Mb)(?:\d+s)?$/.test(m);
 
 export function median(xs) {
   const v = xs.filter((x) => typeof x === "number" && Number.isFinite(x)).sort((a, b) => a - b);
@@ -74,19 +80,29 @@ function align(rows) {
   return rows.map((r) => r.map((c, i) => String(c).padEnd(widths[i])).join("  ").trimEnd()).join("\n");
 }
 
-/** Before → after lines for every metric both runs have, changed ones first. */
+/** The `skipped: <reason>` note of a result that did not run (no venv, nothing built), or undefined. */
+const skipNote = (r) => r.notes?.find((n) => n.startsWith("skipped: "));
+
+/**
+ * Before → after lines for every metric both runs have. A workload skipped
+ * on either side gets one line that names the skip, never a silent gap.
+ */
 export function compare(before, after, { all = false } = {}) {
   const old = new Map(before.results.map((r) => [key(r), r]));
   const lines = [["workload", "ledger", "metric", "before", "after", "change"]];
   for (const r of after.results) {
     const b = old.get(key(r));
     if (!b) continue;
+    if (skipNote(b) || skipNote(r)) {
+      lines.push([r.id, r.ledger, "(all)", skipNote(b) ?? "measured", skipNote(r) ?? "measured", ""]);
+      continue;
+    }
     for (const [m, v] of Object.entries(r.metrics)) {
       if (/Min$|Max$/.test(m)) continue;
       const w = b.metrics[m];
       if (w === undefined) continue;
       const changed = w !== v;
-      if (!all && !changed && !WALL_METRICS.has(m)) continue;
+      if (!all && !changed && !isWallMetric(m)) continue;
       const pct = typeof w === "number" && typeof v === "number" && w !== 0 ? `${v >= w ? "+" : ""}${round(((v - w) / w) * 100)}%` : "";
       lines.push([r.id, r.ledger, m, fmt(w), fmt(v), pct]);
     }
@@ -121,11 +137,11 @@ export function checkBudgets(results, budgetFiles, { processOnly = false } = {})
   for (const { area, budgets } of budgetFiles) {
     for (const b of budgets) {
       const name = `${area}/${b.workload}@${b.ledger} ${b.metric}`;
-      if (WALL_METRICS.has(b.metric)) {
+      if (isWallMetric(b.metric)) {
         notes.push(`${name}: a wall metric, reported and never enforced`);
         continue;
       }
-      if (processOnly && NODE_TRACE_METRICS.has(b.metric)) {
+      if (processOnly && isNodeTraceMetric(b.metric)) {
         notes.push(`${name}: a Node trace metric, not checked with --process-only`);
         continue;
       }
