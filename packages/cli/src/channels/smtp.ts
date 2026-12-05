@@ -19,14 +19,17 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { lookup as dnsLookup } from "node:dns";
+import type { lookup as dnsLookup } from "node:dns";
 import { connect as netConnect, isIP, type Socket } from "node:net";
-import { connect as tlsConnect, type TLSSocket } from "node:tls";
+import type { TLSSocket } from "node:tls";
 
 import { isLoopbackSmtpHost, type DeliveryCode, type DeliverySpec } from "@tidegap/core";
 
 import { DeliveryError, policyLookup } from "./http.js";
 import { checkAddress } from "./url-policy.js";
+
+/** node:tls loads on the first mail sent, not with every CLI start. */
+const tlsConnect = () => process.getBuiltinModule("node:tls").connect;
 
 export type SmtpSpec = Extract<DeliverySpec, { type: "smtp" }>;
 
@@ -239,7 +242,7 @@ export async function sendSmtp(spec: SmtpSpec, opts: SmtpOptions, now: Date = ne
       new Promise<Socket>((ok, reject) => {
         const s =
           spec.security === "tls"
-            ? tlsConnect({ host, port: spec.port, lookup, ...tlsOptions })
+            ? tlsConnect()({ host, port: spec.port, lookup, ...tlsOptions })
             : netConnect({ host, port: spec.port, lookup });
         const timer = setTimeout(() => {
           reject(new DeliveryError("timeout"));
@@ -278,7 +281,7 @@ export async function sendSmtp(spec: SmtpSpec, opts: SmtpOptions, now: Date = ne
       socket.removeAllListeners("data");
       socket = await race(
         new Promise<TLSSocket>((ok, reject) => {
-          const s = tlsConnect({ socket, ...tlsOptions });
+          const s = tlsConnect()({ socket, ...tlsOptions });
           s.once("secureConnect", () => ok(s));
           s.once("error", (err) => reject(fail(err)));
           watch(s);

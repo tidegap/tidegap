@@ -12,6 +12,7 @@
 import {
   buildDefaultGridFeed,
   commandContextFor,
+  defaultDbPath,
   loadQuotaResetConfig,
   Scheduler,
   TaskStore,
@@ -19,7 +20,6 @@ import {
 } from "@tidegap/core";
 
 import { loadEnvFileIntoProcess } from "../commands/env-file.js";
-import { defaultDbPath } from "../commands/tick.js";
 import { readEnvCredentials, readTelegramEnv } from "../env.js";
 import { usageLimitResetSource } from "../usage/reset-source.js";
 import { attachmentsRoot } from "../jobs/attachments.js";

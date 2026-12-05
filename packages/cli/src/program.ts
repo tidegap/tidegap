@@ -39,7 +39,6 @@ import {
   runChannelsKinds,
   runChannelsList,
   runChannelsRemove,
-  runChannelsServe,
 } from "./commands/channels.js";
 import { runClientsAdd, runClientsList, runClientsRevoke } from "./commands/clients.js";
 import { GRID_MAX_HOURS, runGrid, runPlan } from "./commands/forecast.js";
@@ -84,8 +83,9 @@ import { runStatus } from "./commands/status.js";
 import { runTick } from "./commands/tick.js";
 import { runUsage, runUsageHook, runUsageInstallHook } from "./commands/usage.js";
 import { hookLauncher, offerStatuslineInteractive } from "./commands/statusline-setup.js";
-import { runUi } from "./commands/ui.js";
 import { runVerify } from "./commands/verify.js";
+import type { ChannelsServeOptions } from "./entries/channels-serve.js";
+import type { UiServerOptions } from "./entries/ui-server.js";
 import { UsageError } from "./handoff/session.js";
 import { runWakeWaiter } from "./handoff/waiter.js";
 
@@ -806,22 +806,8 @@ export function buildProgram(): Command {
     .option("--port <port>", "Port on 127.0.0.1 (default: 47821, or a free port when it is taken; 0: any free port)", (v) => parseInt(v, 10))
     .option("--region <code>", "Region for the forecast curve", undefined)
     .option("--no-open", "Print the URL without opening a browser")
-    .action(async (opts: { db?: string; port?: number; region?: string; open?: boolean }) => {
-      try {
-        const code = await runUi({
-          db: opts.db,
-          port: opts.port,
-          region: opts.region,
-          open: opts.open !== false,
-          cliVersion: CLI_VERSION,
-        });
-        process.exit(code);
-      } catch (err) {
-        // eslint-disable-next-line no-console
-        console.error((err as Error).message);
-        process.exit(1);
-      }
-    });
+    // The page server's code, node:http with it, lives in its own entry and loads only for this command.
+    .action(async (opts: UiServerOptions) => (await import("./entries/ui-server.js")).uiAction(opts, CLI_VERSION));
 
   /** Run one clients command: print its output, or the error and exit 1. */
   const clientsCommand = (run: () => string) => {
@@ -953,9 +939,7 @@ export function buildProgram(): Command {
     .description("Run the Telegram listener (the listener unit runs this); --once polls one cycle")
     .option("--db <path>", "SQLite queue path", undefined)
     .option("--once", "Poll one cycle, then exit")
-    .action(async (opts: { db?: string; once?: boolean }) => {
-      process.exitCode = await runChannelsServe({ once: opts.once === true }, { db: opts.db });
-    });
+    .action(async (opts: ChannelsServeOptions) => (await import("./entries/channels-serve.js")).channelsServeAction(opts));
 
   registerJobs(program, collect);
 

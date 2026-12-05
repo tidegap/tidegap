@@ -1,8 +1,9 @@
 /**
  * The thin executable (`dist/index.js`): a bare `--version` or `-V` is
  * answered without loading the program, with the bytes and exit code
- * commander prints from `buildProgram()`; every other argv reaches the
- * program. Runs the built entry (`pnpm build` first).
+ * commander prints from `buildProgram()`; every other argv but the resident
+ * shapes (`resident-entry.test.ts`) reaches the program. Runs the built
+ * entry (`pnpm build` first).
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -43,7 +44,8 @@ describe("thin entry", () => {
     });
   }
 
-  for (const args of [["--version", "--json"], ["-V", "extra"], [], ["--help"], ["no-such-command"]]) {
+  // The resident commands' help and parse errors stay the program's (test/resident-entry.test.ts has the routed shapes).
+  for (const args of [["--version", "--json"], ["-V", "extra"], [], ["--help"], ["no-such-command"], ["ui", "--help"], ["ui", "--port", "x", "--bogus"], ["channels", "serve", "--help"], ["channels", "serve", "--bogus"]]) {
     it(`argv ${JSON.stringify(args)} goes to commander`, () => {
       expect(run([entry, ...args])).toEqual(viaProgram(args));
     });
