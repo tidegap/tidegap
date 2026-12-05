@@ -43,6 +43,7 @@ Every `/api/*` request, the event stream included, sends `Authorization: Bearer 
 - `<loopback>` is `127.0.0.1`, `localhost` or `[::1]`. The `Host` header must name one of them, with no port or this server's port; anything else gets 403.
 - An extension origin with a path, a port or an empty id is "anything else".
 - An extension origin gets 403 on every static file (`/`, `/app.js`, …).
+- Static files: the server reads them once when it starts. A text file goes gzip-compressed (`content-encoding: gzip`, `vary: accept-encoding`) when `Accept-Encoding` lists `gzip` with a `q` above 0; otherwise the headers are as before. Every file keeps `cache-control: no-store`, with no `ETag`, `Last-Modified` or 304.
 - The server sends no CORS headers. An MV3 extension with `host_permissions` for `http://127.0.0.1/*` fetches without CORS in Chrome and Firefox.
 
 ## Embedding the page
@@ -265,7 +266,7 @@ No body. Retries a failed task by hand (`actions.retry`): the task is `scheduled
 
 ### `GET /api/events`
 
-Server-sent events. `hello` on connect, then `tasks` with `{"ids": [...]}` when tasks change. When a job row changes (created, edited, paused, resumed, removed, or a run recorded), the event carries `"jobs": true` (`ids` may then be empty): refetch `/api/jobs` too. Refetch the summary on `tasks`, and on `hello` after a reconnect. A stream opened with a client token ends when that token is revoked (the server checks it before each event and each keep-alive); the reconnect then gets 401.
+Server-sent events. `hello` on connect, then `tasks` with `{"ids": [...]}` when tasks change. When a job row changes (created, edited, paused, resumed, removed, or a run recorded), the event carries `"jobs": true` (`ids` may then be empty): refetch `/api/jobs` too. The same shape, empty `ids` with `"jobs": true`, also comes once after a stream opens when the ledger changed after a recent API answer and the server cannot name the changes: refetch everything. Refetch the summary on `tasks`, and on `hello` after a reconnect. A stream opened with a client token ends when that token is revoked (the server checks it before each event and each keep-alive); the reconnect then gets 401.
 
 ### `GET /api/tasks/<id>`: `events[]`
 

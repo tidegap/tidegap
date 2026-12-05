@@ -222,7 +222,15 @@ function callerActions(ctx: ApiContext, r: TaskRecord<unknown>): TaskActions {
   return ctx.canReply === false ? { ...actions, reply: false } : actions;
 }
 
-function listSummary(ctx: ApiContext, r: TaskRecord<unknown>): Record<string, unknown> {
+/** A job's title, looked up once per job within one synchronous pass over rows (`titles`). */
+function jobTitle(ctx: ApiContext, jobId: string, titles?: Map<string, string | null>): string | null {
+  if (titles?.has(jobId)) return titles.get(jobId)!;
+  const title = ctx.store.getJob(jobId)?.title ?? null;
+  titles?.set(jobId, title);
+  return title;
+}
+
+function listSummary(ctx: ApiContext, r: TaskRecord<unknown>, titles?: Map<string, string | null>): Record<string, unknown> {
   return {
     ...taskSummary(r),
     not_before: r.notBefore ?? null,
@@ -232,7 +240,7 @@ function listSummary(ctx: ApiContext, r: TaskRecord<unknown>): Record<string, un
     carbon_g: r.receipt?.actualCarbonGCo2 ?? r.estimatedCarbonGCo2 ?? null,
     intensity_g_per_kwh: r.receipt?.intensityGCo2PerKwh ?? null,
     job_id: r.jobId ?? null,
-    job_title: r.jobId ? (ctx.store.getJob(r.jobId)?.title ?? null) : null,
+    job_title: r.jobId ? jobTitle(ctx, r.jobId, titles) : null,
     actions: callerActions(ctx, r),
   };
 }
@@ -273,10 +281,26 @@ async function laterOptions(
 /** List items with `later_options` (the client contract's task item). */
 async function listItems(ctx: ApiContext, rows: readonly TaskRecord<unknown>[]): Promise<Record<string, unknown>[]> {
   const options = await laterOptions(ctx, rows);
-  return rows.map((r) => ({ ...listSummary(ctx, r), later_options: options.get(r.taskId) ?? [] }));
+  const titles = new Map<string, string | null>();
+  return rows.map((r) => ({ ...listSummary(ctx, r, titles), later_options: options.get(r.taskId) ?? [] }));
 }
 
 const MAX_LIST_LIMIT = 1000;
+
+/** `YYYY-MM-DDTHH:MM:SS`, how every writer of every version starts `enqueued_at` (`toISOString`, Python `isoformat`). */
+const ISO_SECOND = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+
+/**
+ * The lower `enqueued_at` bound of a limited list: the cutoff cut to its
+ * second. The slice below sorts with `localeCompare`, SQLite compares bytes;
+ * the two orders can differ only after the seconds (`.123Z`, `+00:00`,
+ * microseconds), where every ISO form keeps the same digits and separators,
+ * so each row the slice keeps is at or after this bound. Undefined (read
+ * every row, as before) for a cutoff of another shape.
+ */
+function limitBound(cutoff: string | undefined): string | undefined {
+  return cutoff !== undefined && ISO_SECOND.test(cutoff) ? cutoff.slice(0, 19) : undefined;
+}
 
 async function listTasks(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
   const statuses = (params.get("status") ?? "")
@@ -302,10 +326,12 @@ async function listTasks(ctx: ApiContext, params: URLSearchParams): Promise<ApiR
     ...(unread ? { unread: true } : {}),
     ...(series ? { seriesId: series } : {}),
   };
+  const from = limit !== undefined && statuses.length > 0 ? limitBound(ctx.store.newestCutoff(statuses as TaskStatus[], limit, base)) : undefined;
+  const narrowed = from === undefined ? base : { ...base, enqueuedSince: from };
   let rows =
     statuses.length === 0
       ? ctx.store.list(base)
-      : statuses.flatMap((status) => ctx.store.list({ ...base, status: status as TaskStatus }));
+      : statuses.flatMap((status) => ctx.store.list({ ...narrowed, status: status as TaskStatus }));
   if (series) rows = sortSeries(rows);
   // `limit` keeps the newest rows by enqueue time; the order stays as listed.
   if (limit !== undefined && rows.length > limit) {
@@ -369,6 +395,7 @@ async function taskDetail(ctx: ApiContext, taskId: string): Promise<ApiResponse>
   const r = ctx.store.get(taskId);
   if (!r) return error(404, "task not found");
   const [item] = await listItems(ctx, [r]);
+  const titles = new Map<string, string | null>();
   const events = ctx.store.listTaskEvents(r.taskId);
   const quota = ctx.quota();
   const schedule = r.deadlineKind === "quota_reset" ? quota[r.quotaProvider ?? ""] : undefined;
@@ -382,10 +409,7 @@ async function taskDetail(ctx: ApiContext, taskId: string): Promise<ApiResponse>
       resume_command: resumeCommand(r) ?? null,
       ...taskSessionFields(r),
       parent: parentSummary(ctx, r),
-      children: ctx.store
-        .list()
-        .filter((c) => c.parentTaskId === r.taskId)
-        .map((c) => listSummary(ctx, c)),
+      children: ctx.store.list({ parentTaskId: r.taskId }).map((c) => listSummary(ctx, c, titles)),
       series: r.seriesId ? seriesInfo(ctx, r.seriesId) : null,
       deadline_label: deadlineKindLabel(r, quota),
       quota_margin_h: schedule?.marginH ?? null,
@@ -469,11 +493,12 @@ function seriesInfo(ctx: ApiContext, seriesId: string): Record<string, unknown> 
 function seriesDetail(ctx: ApiContext, seriesId: string): ApiResponse {
   const info = seriesInfo(ctx, seriesId);
   if (!info) return error(404, "series not found");
+  const titles = new Map<string, string | null>();
   return {
     status: 200,
     body: {
       ...info,
-      occurrences: sortSeries(ctx.store.list({ seriesId })).map((r) => listSummary(ctx, r)),
+      occurrences: sortSeries(ctx.store.list({ seriesId })).map((r) => listSummary(ctx, r, titles)),
     },
   };
 }

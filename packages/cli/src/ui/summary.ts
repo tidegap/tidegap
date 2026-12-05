@@ -32,6 +32,12 @@ export interface CleanWindow {
 }
 
 const HOUR_MS = 3_600_000;
+/**
+ * How far below the cursor the finished read starts in SQL, as the core's
+ * `COMPLETED_SINCE_SLACK_MS`: the text comparison of `completed_at` then
+ * still sees a row stored in another ISO form or by a clock stepped back.
+ */
+const FINISHED_SLACK_MS = 86_400_000;
 const CLEAN_BANDS = new Set(["very_clean", "clean"]);
 /** Most finished tasks one summary lists. */
 export const SUMMARY_FINISHED_MAX = 20;
@@ -109,11 +115,18 @@ function capCut(times: readonly number[]): number {
   return cut;
 }
 
+/** The `completedSince` filter for a cursor, or none when the bound is not a valid date. */
+function finishedBound(since: number): { completedSince?: string } {
+  const bound = new Date(since - FINISHED_SLACK_MS);
+  return Number.isFinite(bound.getTime()) ? { completedSince: bound.toISOString() } : {};
+}
+
 /** Assemble the summary body (KTD5). */
 export function buildSummary(input: SummaryInput): Record<string, unknown> {
   const { store, now } = input;
   const generatedAt = now.toISOString();
-  const counts = Object.fromEntries(ACTIVE_STATUSES.map((s) => [s, store.list({ status: s }).length])) as Record<
+  const byStatus = store.countByStatus({ status: [...ACTIVE_STATUSES] });
+  const counts = Object.fromEntries(ACTIVE_STATUSES.map((s) => [s, byStatus[s] ?? 0])) as Record<
     (typeof ACTIVE_STATUSES)[number],
     number
   >;
@@ -127,7 +140,7 @@ export function buildSummary(input: SummaryInput): Record<string, unknown> {
     region: input.region,
     counts,
     active,
-    unread: store.list({ unread: true }).length,
+    unread: store.countUnread(),
     next_run: next ? { ...brief(next), scheduled_for: next.scheduledFor } : null,
     clean_window: input.points ? nextCleanWindow(input.points, now) : null,
     forecast_ok: input.points !== null,
@@ -136,7 +149,9 @@ export function buildSummary(input: SummaryInput): Record<string, unknown> {
   const since = input.since.getTime();
   // Over the cap, take the oldest after `since`: the cursor stops at the
   // newest of those, so the next poll lists the rest and none is skipped.
-  const after = [...store.list({ status: "completed" }), ...store.list({ status: "failed" })]
+  // One read per status keeps the 0.30.0 order of tied completions.
+  const bound = finishedBound(since);
+  const after = [...store.list({ status: "completed", ...bound }), ...store.list({ status: "failed", ...bound })]
     .filter((r) => r.completedAt && Date.parse(r.completedAt) > since)
     .sort((a, b) => Date.parse(a.completedAt!) - Date.parse(b.completedAt!));
   const finished = after.slice(0, capCut(after.map((r) => Date.parse(r.completedAt!)))).reverse();

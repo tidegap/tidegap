@@ -938,12 +938,15 @@ describe("tidegap ui internals", () => {
 
   it("a ledger read that throws during a poll is skipped, not fatal", () => {
     let version = 1;
+    let count = 1;
     let fail = false;
+    let prints = new Map([["t1", "scheduled||||"]]);
     const store = {
       dataVersion: () => version,
-      list: () => {
+      ledgerChangeCount: () => count,
+      taskFingerprints: () => {
         if (fail) throw new Error("SQLITE_BUSY");
-        return [];
+        return prints;
       },
       listJobs: () => [],
     } as unknown as TaskStore;
@@ -952,11 +955,14 @@ describe("tidegap ui internals", () => {
     events.subscribe((ids) => seen.push(ids));
     fail = true;
     version = 2;
+    count = 2;
+    prints = new Map([["t1", "running||||"]]);
     expect(() => events.poll()).not.toThrow();
+    expect(seen).toEqual([]);
     fail = false;
     // The version was not consumed, so the retry still looks at the ledger.
     events.poll();
-    expect(seen).toEqual([]);
+    expect(seen).toEqual([["t1"]]);
     events.stop();
   });
 });
