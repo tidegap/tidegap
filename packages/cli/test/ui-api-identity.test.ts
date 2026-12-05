@@ -1,0 +1,360 @@
+/**
+ * The page server's narrowed reads (perf wave 2, U12) answer byte for byte
+ * what 0.30.0 answered. Each request runs twice through the same handler:
+ * on the store, and on a view of the same store whose reads are the 0.30.0
+ * ones (every SQL bound dropped, counts as `list().length`, the parent
+ * filter in JS, no limit cutoff), so the JS after the reads is shared and
+ * only the reads differ. The ledgers mix statuses, read markers, ISO forms
+ * of `enqueued_at` and `completed_at` (`Z`, `+00:00`, Python microseconds,
+ * no fraction), ties at both, jobs, parents and series.
+ *
+ * The access rule (`server.ts`): every response of the page server, a
+ * static file included, goes through the same token and origin checks
+ * before any cached or narrowed path; the last cases pin that.
+ */
+
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { DEFAULT_JOB_CAPS, mockGridFeed, TaskStore, type JobRecord, type TaskListFilter, type TaskRecord, type TaskStatus } from "@tidegap/core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { handleApi, type ApiContext } from "../src/ui/api.js";
+import { ClientRegistry } from "../src/ui/clients.js";
+import { startUiServer, type UiServer } from "../src/ui/server.js";
+
+const NOW = Date.UTC(2026, 11, 7, 11, 7, 30);
+const MIN = 60_000;
+const STATUSES: TaskStatus[] = ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled", "completed", "failed", "completed"];
+
+/** An instant in one of the ISO forms a writer of some version stored. */
+function render(ms: number, form: number): string {
+  const iso = new Date(ms).toISOString();
+  switch (form % 6) {
+    case 5:
+      // A zone west of UTC: the text sorts before the instant's UTC text.
+      return `${new Date(ms - 5 * 3_600_000).toISOString().slice(0, 19)}-05:00`;
+    case 1:
+      return `${iso.slice(0, 19)}+00:00`;
+    case 2:
+      return `${iso.slice(0, 23)}456+00:00`;
+    case 3:
+      return `${iso.slice(0, 19)}Z`;
+    case 4:
+      // Another zone: the text is not the instant's UTC text.
+      return `${new Date(ms + 2 * 3_600_000).toISOString().slice(0, 19)}+02:00`;
+    default:
+      return iso;
+  }
+}
+
+function job(jobId: string, title: string): JobRecord {
+  return {
+    jobId,
+    title,
+    status: "active",
+    cadence: { kind: "daily" },
+    timeZone: "UTC",
+    template: { runner: "prompt", prompt: "p", provider: "claude-code", tools: "files" },
+    caps: { ...DEFAULT_JOB_CAPS },
+    notify: "every_run",
+    originHost: "cli",
+    createdAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: "2026-11-01T00:00:00.000Z",
+    revision: 1,
+    nextSeq: 1,
+    consecutiveFailures: 0,
+    retryUsed: 0,
+  };
+}
+
+/** `n` tasks, newest last; every 4th enqueue time ties with the one before, every 6th completion too. */
+function seed(store: TaskStore, n: number): void {
+  for (let j = 0; j < 3; j++) store.insertJob(job(`job-${j}`, `Job title ${j}`));
+  // `tx` is private: one transaction keeps the 20k seed fast.
+  store["tx"](() => {
+    let enq = NOW - n * 7 * MIN;
+    let done = enq;
+    for (let i = 0; i < n; i++) {
+      if (i % 4 !== 0) enq += 7 * MIN;
+      const status = STATUSES[(i * 7) % STATUSES.length]!;
+      const finished = status === "completed" || status === "failed" || status === "cancelled";
+      if (i % 6 !== 0) done = enq + ((i * 13) % 300) * MIN;
+      const id = i % 11 === 0 ? `w~${i}` : `t-${String(i).padStart(5, "0")}`;
+      const r: TaskRecord<unknown> = {
+        taskId: id,
+        status,
+        enqueuedAt: render(enq, i),
+        region: "FR",
+        title: `task ${i}`,
+        bodyJson: JSON.stringify({ type: "provider_call", provider: i % 9 === 0 ? "command" : "anthropic", model: "m", prompt: `p ${i}` }),
+        scheduledFor: status === "scheduled" || status === "queued" ? render(NOW + ((i * 17) % 900) * MIN, i + 1) : undefined,
+        completedAt: finished && i % 23 !== 0 ? render(done, i + 2) : undefined,
+        error: status === "failed" ? `boom ${i}\nsecond line` : undefined,
+        readAt: finished && i % 3 === 0 ? render(done + MIN, 0) : undefined,
+        deadlineKind: i % 5 === 0 ? "quota_reset" : i % 7 === 0 ? "absolute" : undefined,
+        jobId: i % 8 === 0 ? `job-${i % 3}` : i % 29 === 0 ? "job-missing" : undefined,
+        parentTaskId: i % 13 === 5 ? "t-00004" : undefined,
+        seriesId: i % 11 === 0 ? "w" : undefined,
+        repeat: i % 11 === 0 ? "weekly" : undefined,
+      };
+      store.upsert(r);
+    }
+    // Pairs that finished at the same instant, a failed one enqueued first: 0.30.0 lists completed before failed.
+    for (let k = 0; k < n / 50; k++) {
+      const t = NOW - k * 37 * MIN;
+      const pair = (id: string, status: TaskStatus, enqueued: number, form: number) =>
+        store.upsert({ taskId: id, status, enqueuedAt: render(enqueued, 0), completedAt: render(t, form), region: "FR", title: id, error: status === "failed" ? "x" : undefined, bodyJson: "{}" });
+      pair(`tie-f-${k}`, "failed", t - 9 * MIN, 0);
+      pair(`tie-c-${k}`, "completed", t - 3 * MIN, 2);
+    }
+  });
+}
+
+/** The same store with the 0.30.0 reads: no SQL bound, counts from full lists, the parent filter in JS, no cutoff. */
+function legacyView(store: TaskStore): TaskStore {
+  const strip = (f?: TaskListFilter): TaskListFilter | undefined => {
+    if (!f) return f;
+    const { completedSince: _c, enqueuedSince: _e, parentTaskId: _p, ...rest } = f;
+    return rest;
+  };
+  return new Proxy(store, {
+    get(target, key, receiver) {
+      if (key === "list") {
+        return (f?: TaskListFilter) => {
+          const rows = target.list(strip(f));
+          return f?.parentTaskId ? rows.filter((r) => r.parentTaskId === f.parentTaskId) : rows;
+        };
+      }
+      if (key === "countByStatus") {
+        // Every status, whatever the caller asked: 0.30.0 counted each active status by its full list.
+        return () => {
+          const out: Partial<Record<TaskStatus, number>> = {};
+          for (const r of target.list()) out[r.status] = (out[r.status] ?? 0) + 1;
+          return out;
+        };
+      }
+      if (key === "countUnread") return () => target.list({ unread: true }).length;
+      if (key === "newestCutoff") return () => undefined;
+      const v = Reflect.get(target, key, receiver);
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+}
+
+/** The ids of 0.30.0's `finished`, computed literally from full reads (its `buildSummary` code). */
+function oldFinished(store: TaskStore, since: number): string[] {
+  const after = [...store.list({ status: "completed" }), ...store.list({ status: "failed" })]
+    .filter((r) => r.completedAt && Date.parse(r.completedAt) > since)
+    .sort((a, b) => Date.parse(a.completedAt!) - Date.parse(b.completedAt!));
+  const times = after.map((r) => Date.parse(r.completedAt!));
+  let cut = times.length;
+  if (times.length > 20) {
+    cut = 20;
+    while (cut > 0 && times[cut] === times[cut - 1]) cut--;
+    if (cut === 0) {
+      cut = 20;
+      while (cut < times.length && times[cut] === times[cut - 1]) cut++;
+    }
+  }
+  return after.slice(0, cut).reverse().map((r) => r.taskId);
+}
+
+function context(store: TaskStore, dbPath: string): ApiContext {
+  return { store, dbPath, feed: mockGridFeed(), defaultRegion: "FR", quota: () => ({}), daemonStatus: () => "unknown", now: () => new Date(NOW), canReply: true };
+}
+
+const LEDGERS = [0, 1_000, 20_000] as const;
+
+describe.each(LEDGERS)("byte-identical answers on a %i-task ledger", (n) => {
+  let dir: string;
+  let store: TaskStore;
+  let ctx: ApiContext;
+  let legacy: ApiContext;
+  let rows: TaskRecord<unknown>[];
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-api-identity-"));
+    const dbPath = join(dir, "queue.db");
+    store = new TaskStore({ dbPath });
+    seed(store, n);
+    rows = store.list();
+    ctx = context(store, dbPath);
+    legacy = context(legacyView(store), dbPath);
+  }, 120_000);
+  afterAll(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Both answers, as the bytes the server sends; also the rows each read returned. */
+  async function both(path: string, query = ""): Promise<{ body: string; rowsNew: number; rowsOld: number }> {
+    const count = (s: TaskStore) => {
+      let total = 0;
+      const list = s.list.bind(s);
+      s.list = (f?: TaskListFilter) => {
+        const out = list(f);
+        total += out.length;
+        return out;
+      };
+      return { done: () => ((s.list = list), total) };
+    };
+    const a = count(store);
+    const fresh = await handleApi(ctx, "GET", path, new URLSearchParams(query));
+    const rowsNew = a.done();
+    const b = count(store);
+    const old = await handleApi(legacy, "GET", path, new URLSearchParams(query));
+    const rowsOld = b.done();
+    expect(fresh.status, `${path}?${query}`).toBe(old.status);
+    const body = JSON.stringify(fresh.body);
+    expect(body, `${path}?${query}`).toBe(JSON.stringify(old.body));
+    const since = new URLSearchParams(query).get("since");
+    if (path === "/api/summary" && since !== null) {
+      const finished = (fresh.body as { finished: Array<{ task_id: string }> }).finished.map((f) => f.task_id);
+      expect(finished, `literal 0.30.0 finished, since ${since}`).toEqual(oldFinished(store, Date.parse(since)));
+    }
+    return { body, rowsNew, rowsOld };
+  }
+
+  const completions = () => rows.filter((r) => r.completedAt && (r.status === "completed" || r.status === "failed")).map((r) => r.completedAt!);
+
+  it("summary without and with a cursor, at each boundary", async () => {
+    await both("/api/summary");
+    const cursors = [
+      new Date(NOW - 3_600_000).toISOString(),
+      new Date(NOW - 30 * 86_400_000).toISOString(),
+      new Date(NOW + 86_400_000).toISOString(),
+      "1970-01-01T00:00:00.000Z",
+      // Exactly at a stored completion, in its own form and as its UTC instant.
+      ...completions()
+        .filter((_, i) => i % Math.max(1, Math.floor(completions().length / (n >= 20_000 ? 4 : 12))) === 0)
+        .flatMap((c) => [c, new Date(Date.parse(c)).toISOString(), new Date(Date.parse(c) - 1).toISOString()]),
+    ];
+    for (const since of cursors) await both("/api/summary", `since=${encodeURIComponent(since)}`);
+  }, 120_000);
+
+  it("summary with a completed and a failed task finished at the same instant", async () => {
+    const finished = rows.filter((r) => r.completedAt && (r.status === "completed" || r.status === "failed"));
+    let pairs = 0;
+    for (const a of finished) {
+      const b = finished.find((x) => x.status !== a.status && x !== a && Date.parse(x.completedAt!) === Date.parse(a.completedAt!));
+      if (!b) continue;
+      await both("/api/summary", `since=${encodeURIComponent(new Date(Date.parse(a.completedAt!) - 1).toISOString())}`);
+      if (++pairs >= (n >= 20_000 ? 3 : 10)) break;
+    }
+    if (n > 0) expect(pairs).toBeGreaterThan(0);
+  }, 120_000);
+
+  it("summary with more finished tasks than the cap, ties at the cap included", async () => {
+    // From the oldest completion on: the cap and its tie rule decide the answer.
+    const oldest = completions().sort((x, y) => Date.parse(x) - Date.parse(y))[0];
+    if (oldest) {
+      const { body } = await both("/api/summary", `since=${encodeURIComponent(new Date(Date.parse(oldest) - 1).toISOString())}`);
+      expect((JSON.parse(body) as { finished: unknown[] }).finished.length).toBeGreaterThanOrEqual(Math.min(20, completions().length));
+    }
+  }, 120_000);
+
+  it("task lists: every status set, limits at and around a tie edge, kind, unread, series", async () => {
+    const sets = ["completed,failed,cancelled", "queued,scheduled,running,submitted", "completed", "failed,completed", "completed,completed", "cancelled", ""];
+    // The 20k ledger runs the shapes the clients send; the smaller ones every combination.
+    const limits = n >= 20_000 ? ["", "5", "1000"] : ["", "1", "3", "4", "5", "20", "333", "1000"];
+    for (const status of sets) {
+      for (const limit of limits) {
+        const q = new URLSearchParams();
+        if (status) q.set("status", status);
+        if (limit) q.set("limit", limit);
+        await both("/api/tasks", q.toString());
+        for (const extra of [{ unread: "1" }, { kind: "quota_reset" }, { kind: "absolute" }, { series: "w" }] as Record<string, string>[]) {
+          await both("/api/tasks", new URLSearchParams({ ...Object.fromEntries(q), ...extra }).toString());
+        }
+      }
+    }
+  }, 300_000);
+
+  it("a limit whose cutoff falls on tied enqueue times keeps the same rows", async () => {
+    const finished = rows.filter((r) => ["completed", "failed", "cancelled"].includes(r.status));
+    const sorted = [...finished].sort((a, b) => b.enqueuedAt.localeCompare(a.enqueuedAt));
+    for (let k = 1; k < Math.min(sorted.length, 60); k++) {
+      if (sorted[k]!.enqueuedAt.slice(0, 19) === sorted[k - 1]!.enqueuedAt.slice(0, 19)) {
+        await both("/api/tasks", `status=completed,failed,cancelled&limit=${k}`);
+      }
+    }
+  }, 120_000);
+
+  it("the page's finished list reads at most the limit plus its ties", async () => {
+    const { rowsNew, rowsOld } = await both("/api/tasks", "status=completed,failed,cancelled&limit=1000");
+    if (n === 20_000) {
+      expect(rowsOld).toBeGreaterThan(10_000);
+      expect(rowsNew).toBeLessThanOrEqual(1_010);
+    }
+  }, 120_000);
+
+  it("details: with children, with a parent, of a job run, of a series; the series route", async () => {
+    const ids = ["t-00004", "t-00005", "t-00008", "w~0", "t-00018", "nope"].filter((id) => id === "nope" || rows.some((r) => r.taskId === id));
+    for (const id of ids) {
+      const { body } = await both(`/api/tasks/${id}`);
+      // The 0.30.0 read of the children, literally: every row, then the parent filter.
+      const children = (JSON.parse(body) as { children?: Array<{ task_id: string }> }).children?.map((c) => c.task_id);
+      if (id !== "nope") expect(children).toEqual(store.list().filter((c) => c.parentTaskId === id).map((c) => c.taskId));
+    }
+    if (rows.some((r) => r.seriesId === "w")) await both("/api/series/w");
+  }, 120_000);
+
+  it("summary reads only open rows and the rows finished since a day before the cursor", async () => {
+    if (n !== 20_000) return;
+    const { rowsNew, rowsOld } = await both("/api/summary", `since=${encodeURIComponent(new Date(NOW - 3_600_000).toISOString())}`);
+    const open = rows.filter((r) => r.status === "queued" || r.status === "scheduled").length;
+    const recent = rows.filter((r) => (r.status === "completed" || r.status === "failed") && r.completedAt && r.completedAt >= new Date(NOW - 3_600_000 - 86_400_000).toISOString()).length;
+    expect(rowsOld).toBeGreaterThan(15_000);
+    expect(rowsNew).toBeLessThanOrEqual(open + recent);
+  }, 120_000);
+});
+
+describe("access: every short-cut path checks the token first", () => {
+  const TOKEN = "identity-page-token-0123456789";
+  let dir: string;
+  let ui: UiServer;
+  let ext: string;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-api-access-"));
+    const assetDir = join(dir, "ui");
+    mkdirSync(assetDir);
+    writeFileSync(join(assetDir, "index.html"), "<!doctype html><title>tidegap</title>");
+    writeFileSync(join(assetDir, "app.js"), "export {};\n".repeat(200));
+    const registry = new ClientRegistry(dir);
+    ext = registry.add({ name: "Chrome", kind: "extension" }).token;
+    ui = await startUiServer({ token: TOKEN, dbPath: join(dir, "queue.db"), stateDir: dir, assetDir, feed: mockGridFeed(), defaultRegion: "FR", quota: () => ({}), daemonStatus: () => "unknown" });
+  });
+  afterAll(async () => {
+    await ui.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("the narrowed API routes answer 401 without a token or with a wrong one, before any read", async () => {
+    for (const path of ["api/summary?since=2026-12-07T00:00:00.000Z", "api/tasks?status=completed&limit=5", "api/tasks/t-1", "api/series/w", "api/events"]) {
+      for (const auth of [undefined, "Bearer nope", `Bearer ${TOKEN}x`, `bearer ${TOKEN}`]) {
+        const res = await fetch(`${ui.url}${path}`, { headers: auth ? { authorization: auth } : {} });
+        expect([path, auth, res.status]).toEqual([path, auth, 401]);
+        expect(await res.text()).toBe('{"error":"unauthorized"}');
+      }
+    }
+  });
+
+  it("a cached static file: never to an extension origin or a foreign origin, whatever the token or encoding", async () => {
+    const gzip = { "accept-encoding": "gzip" };
+    // Warm the cache and its gzip copy first.
+    expect((await fetch(`${ui.url}app.js`, { headers: gzip })).status).toBe(200);
+    for (const headers of [
+      { ...gzip, origin: "chrome-extension://abcdefghijklmnop", authorization: `Bearer ${ext}` },
+      { ...gzip, origin: "chrome-extension://abcdefghijklmnop", authorization: `Bearer ${TOKEN}` },
+      { ...gzip, origin: "https://evil.example" },
+      { ...gzip, origin: "null" },
+    ]) {
+      const res = await fetch(`${ui.url}app.js`, { headers });
+      expect(res.status).toBe(403);
+      expect(res.headers.get("content-encoding")).toBeNull();
+    }
+  });
+});
