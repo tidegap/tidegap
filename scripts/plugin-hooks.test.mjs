@@ -24,11 +24,25 @@ const START = join(PLUGIN, "hooks/session-start.sh");
 const WRAPPER = join(PLUGIN, "scripts/tidegap");
 
 /** Run a hook script with `input` on stdin; returns exit code, stdout and wall time in ms. */
-function run(script, input) {
+function runOnce(script, input, env = {}) {
   const t0 = process.hrtime.bigint();
-  const r = spawnSync("/bin/sh", [script], { input, encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+  const r = spawnSync("/bin/sh", [script], { input, encoding: "utf8", env: { PATH: "/usr/bin:/bin", ...env } });
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, ms };
+}
+
+/**
+ * As `runOnce`. The cron guard runs twice, with its early exit and with the
+ * full parse only (TIDEGAP_GUARD_FULL=1), and both must answer the same, so
+ * every guard case in this file also checks the early exit.
+ */
+function run(script, input) {
+  const r = runOnce(script, input);
+  if (script === GUARD) {
+    const full = runOnce(script, input, { TIDEGAP_GUARD_FULL: "1" });
+    assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: full.code, stdout: full.stdout }, `early exit differs from the full parse: ${input.slice(0, 300)}`);
+  }
+  return r;
 }
 
 const prompt = (text) => JSON.stringify({ session_id: "abc12345", cwd: "/tmp/cron-tools", hook_event_name: "UserPromptSubmit", prompt: text });
@@ -397,6 +411,140 @@ test("cron guard: a long command stays well inside the hook timeout", () => {
     assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "ask");
     // Generous against CI load; the hook timeout is 5 s.
     assert.ok(r.ms < 4500, `${cmd.length} bytes: ${r.ms.toFixed(0)} ms`);
+  }
+});
+
+test("cron guard: the early exit answers as the full parse for rule words in any quoting, split or hidden in data", () => {
+  // Each word whole, and split by each kind of quoting the shell joins, by a
+  // line continuation, and by quoted data with a space in it, which the full
+  // parse drops (so the two sides join in its view): the first three at every
+  // letter, the rest in the middle.
+  const forms = (w) => {
+    const out = [w, `"${w}"`, `'${w}'`, `\\${w}`];
+    for (let i = 1; i < w.length; i++) {
+      const [a, b] = [w.slice(0, i), w.slice(i)];
+      out.push(`${a}"${b}"`, `${a}"x y"${b}`, `${a}\\\n${b}`);
+    }
+    const [a, b] = [w.slice(0, w.length >> 1), w.slice(w.length >> 1)];
+    out.push(`${a}'${b}'`, `"${a}"${b}`, `${a}""${b}`, `${a}\\${b}`, `${a}'x y'${b}`);
+    return out;
+  };
+  // The commands each word can make ask, plus text that never runs.
+  const shapes = {
+    crontab: (f) => [`${f} -e`, `sudo ${f} -r`],
+    launchctl: (f) => [`${f} load x.plist`],
+    systemctl: (f) => [`${f} --user enable x.timer`],
+    tidegap: (f) => [`${f} jobs add --command x --daily`, `${f} queue add --runner shell --by 1h x`],
+    jobs: (f) => [`tidegap ${f} add --command x --daily`, `$T ${f} add --command x`, `echo $T ${f} add --command x`],
+    queue: (f) => [`tidegap ${f} add --runner shell --by 1h x`, `$T ${f} add --runner shell x`, `git commit -m $T ${f} add --runner shell x`],
+  };
+  let asks = 0;
+  for (const [w, shape] of Object.entries(shapes)) {
+    for (const f of forms(w)) {
+      for (const cmd of shape(f)) if (guard(cmd, "default")) asks++;
+    }
+    for (const cmd of [`cat <<'EOF'\n${w} add --command x\nEOF`, `ls # ${w} -e`]) guard(cmd, "default");
+  }
+  // The corpus reaches the rules: many of its commands ask.
+  assert.ok(asks > 100, `${asks} asks`);
+  // Data the full parse drops joins the two sides: both answer ask.
+  assert.equal(decision('echo $X jo"a b"bs add --command x', "default"), "ask");
+  // The cases the plan names: quoted words, a continued line, a variable
+  // binary, quoted subcommands, a heredoc that holds a rule word.
+  for (const cmd of [
+    "cron\\\ntab -e",
+    "\"crontab\" -e",
+    "'launchctl' load x.plist",
+    'B=tidegap; $B jobs add --command x --daily',
+    'tidegap queue "add" --runner command x',
+    "cat > a.md <<'EOF'\ncrontab -e\nEOF",
+    "cat > a.md <<'EOF'\nqueue\nEOF\nls",
+    "crontab -l",
+    "ls -la && git status",
+  ]) guard(cmd, "default");
+  assert.equal(decision("crontab -e", "default"), "ask");
+  assert.equal(guard("crontab -l", "default"), "");
+});
+
+test("cron guard: the early exit answers as the full parse for words split by $'', empty quotes, substitutions, tabs and escapes", () => {
+  const forms = (w) => {
+    const [a, b] = [w.slice(0, 2), w.slice(2)];
+    return [
+      `$'${w}'`, `$'${a}'${b}`, `${a}$'${b}'`, `${a}""${b}`, `${a}''${b}`, `"${a}"'${b}'`, `${a}\\\\${b}`,
+      `${a}\${X}${b}`, `${a}$(true)${b}`, `${a}\`true\`${b}`, `${a}\t${b}`, `${a}\n${b}`, `${a}\r\n${b}`, w.toUpperCase(),
+      `${a}\\"x y\\"${b}`, `${a}"x\ny"${b}`, `${a}'x\ty'${b}`,
+    ];
+  };
+  const shapes = {
+    crontab: (f) => [`${f} -e`, `echo x;${f} -e`, `echo x\n${f}`],
+    launchctl: (f) => [`${f} load x.plist`],
+    systemctl: (f) => [`${f} --user enable x.timer`],
+    tidegap: (f) => [`${f} jobs add --command x`, `${f} queue add --runner shell x`],
+    jobs: (f) => [`tidegap ${f} add --command x`, `echo $T ${f} add --file x`, `$T ${f} secrets set k`],
+    queue: (f) => [`$T ${f} add --runner shell x`, `git commit -m $T ${f} add --runner shell x`, `tidegap ${f}`],
+  };
+  let asks = 0;
+  for (const [w, shape] of Object.entries(shapes)) for (const f of forms(w)) for (const cmd of shape(f)) if (guard(cmd, "default")) asks++;
+  // A rule word at the very start and the very end, and after 100 KB.
+  for (const cmd of ["crontab", "ls; crontab", "tidegap jobs add --command", "x; $T queue add --runner", `${"a ".repeat(51200)}crontab -e`, `${"a ".repeat(51200)}echo $T jo"x y"bs add --command x`])
+    if (guard(cmd, "default")) asks++;
+  // The hook JSON as sent: \u escapes (NUL included) and bytes that are not UTF-8.
+  for (const json of [
+    '{"permission_mode":"default","tool_input":{"command":"cron\\u0000tab -e; tidegap jobs\\u0009add --command x"}}',
+    '{"permission_mode":"default","tool_input":{"command":"\\u0063rontab -e; jo\\"a b\\"bs"}}',
+    '{"permission_mode":"default","tool_input":{"command":"echo \\\\\\"x y\\\\\\" && $T q\\"a b\\"ueue add --runner shell x"}}',
+  ])
+    if (run(GUARD, json).stdout) asks++;
+  for (const bytes of [Buffer.from([0xff, 0xfe]), Buffer.from([0xc3]), Buffer.from([0x80, 0x80])]) {
+    const [head, tail] = bash("echo $T jo#bs add --command x; crontab -e", "default").split("#");
+    if (run(GUARD, Buffer.concat([Buffer.from(head), bytes, Buffer.from(tail)])).stdout) asks++;
+  }
+  assert.ok(asks > 30, `${asks} asks`);
+});
+
+test("cron guard: 200 KB of text with and without a rule word answers as the full parse", () => {
+  const plain = "abc ".repeat(50000);
+  for (const cmd of [`echo ${plain}`, `echo ${plain}; crontab -e`, `echo ${plain}\ntidegap queue add --runner shell x`, `ls ${"x".repeat(200000)}`]) {
+    const r = run(GUARD, bash(cmd, "default"));
+    assert.equal(r.code, 0);
+    assert.ok(r.ms < 4500, `${cmd.length} bytes: ${r.ms.toFixed(0)} ms`);
+  }
+});
+
+test("cron guard: a command with no rule word starts at most 8 programs and never the full parse", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-progs-"));
+  try {
+    const log = join(dir, "log");
+    for (const p of ["head", "tr", "sed", "grep", "awk", "printf", "cat"]) {
+      const real = ["/usr/bin", "/bin"].map((d) => join(d, p)).find((f) => existsSync(f));
+      if (!real) continue;
+      writeFileSync(join(dir, p), `#!/bin/sh\necho ${p} >> "${log}"\nexec ${real} "$@"\n`);
+      chmodSync(join(dir, p), 0o755);
+    }
+    const cmd = "git status --short && git diff --stat HEAD~1 -- packages/cli/src && ls -la packages/cli/test | head -20 && echo done with the check";
+    const r = spawnSync("/bin/sh", [GUARD], { input: bash(cmd, "default"), encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, "");
+    const progs = readFileSync(log, "utf8").trim().split("\n");
+    assert.ok(progs.length <= 8, progs.join(" "));
+    assert.ok(!progs.includes("awk"), progs.join(" "));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cron guard: an early-exit grep that fails goes on to the full parse", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-grep-"));
+  try {
+    const real = ["/usr/bin/grep", "/bin/grep"].find((f) => existsSync(f));
+    // Exit 2 (an error) for the early exit's pattern only.
+    writeFileSync(join(dir, "grep"), `#!/bin/sh\ncase "$*" in *"queu)"*) exit 2 ;; esac\nexec ${real} "$@"\n`);
+    chmodSync(join(dir, "grep"), 0o755);
+    const r = spawnSync("/bin/sh", [GUARD], { input: bash("crontab -e", "default"), encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
+    assert.equal(r.status, 0);
+    assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "ask");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

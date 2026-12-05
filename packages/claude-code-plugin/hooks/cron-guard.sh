@@ -24,6 +24,10 @@
 # every rule is off and the guard exits 0 with no output. The user chose a
 # session without questions, and an ask would stop it there anyway.
 #
+# Early exit: every rule needs a rule word (crontab, launchctl, systemctl,
+# tidegap, jobs, queue), and the parse only removes text, so a command
+# without one passes before the parse. TIDEGAP_GUARD_FULL=1 turns this off.
+#
 # Rules: POSIX sh, no jq, no network, no file writes, always exit 0. Reads
 # only permission_mode and tool_input.command from the hook JSON on stdin.
 
@@ -43,6 +47,14 @@ raw=$(printf '%s' "$input" |
     -e 's/\\[bf]/ /g' -e 's/\\u[0-9A-Fa-f]\{4\}/ /g' -e 's/\\\//\//g' \
     -n -e 's/.*"command"[[:space:]]*:[[:space:]]*"\([^"]*\).*/\1/p' | tr "$BS$DQ$NL$TB" '\\"\n\t')
 [ -n "$raw" ] || exit 0
+# Quoted data the parse drops can join its two sides into one word
+# (`$X jo"a b"bs`), hence the check for a word start before a quote. Only
+# "no match" (1) exits; a grep that failed (2) goes on to the parse.
+if [ "${TIDEGAP_GUARD_FULL:-}" != 1 ]; then
+  printf '%s' "$raw" | tr -d '\\\n' |
+    grep -Eq "crontab|launchctl|systemctl|tidegap|jobs|queue|(j|jo|job|q|qu|que|queu)[\"']"
+  [ $? -eq 1 ] && exit 0
+fi
 
 # The same text without heredoc bodies, comments and quoted data (see the
 # header). One line at a time; the quote and heredoc state carries over.

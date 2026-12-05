@@ -158,7 +158,10 @@ task through Tidegap instead of dispatching synchronously.
   comment, the quoted text of `echo "..."` or `-m '...'`) never makes it
   ask; text a shell runs still counts (`sh -c '...'`, a heredoc fed to
   `sh`, `echo '...' | bash`). In a session with `--permission-mode bypassPermissions`
-  the guard asks nothing: it is a reminder, not a sandbox.
+  the guard asks nothing: it is a reminder, not a sandbox. A command that
+  names none of `crontab`, `launchctl`, `systemctl`, `tidegap`, `jobs` or
+  `queue` passes after a short text check; `TIDEGAP_GUARD_FULL=1` in the
+  environment that starts `claude` runs the full check on every command.
 
 The scripts are POSIX `sh`, read only the prompt, the command, the
 permission mode or the session id from the hook input, use no network,
