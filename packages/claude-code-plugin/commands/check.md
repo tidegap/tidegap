@@ -1,5 +1,6 @@
 ---
 description: Show Tidegap tasks — the list, or one task's status, result and carbon receipt. Use it when the user asks whether a task finished or what it returned; it changes no task's status, and marks a finished task read.
+argument-hint: "[task_id | --all: every task]"
 allowed-tools: Bash(sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue list:*), Bash(sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue show:*), Bash(sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" jobs list:*)
 ---
 
@@ -11,25 +12,28 @@ Check the status of one or all Tidegap deferred tasks.
 
 - If `$ARGUMENTS` looks like a single task id (letters, digits, `-`, `_`
   and `~` only, e.g. `t-1a2b…` or `job-1a2b3c4d~3`), check that one task.
-- If `$ARGUMENTS` is empty, list every known task — the list always
-  includes queued, scheduled, running, completed, failed and cancelled
-  tasks (there is no age cutoff), including tasks persisted by previous
-  sessions.
-- `--all` / `all` is accepted for compatibility and behaves the same as an
-  empty argument.
+  `queue show` finds any task, however old, also one the list leaves out.
+- If `$ARGUMENTS` is empty, list the tasks of this and earlier sessions:
+  every open task (queued, scheduled, running, submitted) and the 20 newest
+  finished ones (completed, failed, cancelled). When older finished tasks
+  were left out, the list ends with a counts line and a line that says how
+  many and names `--all`.
+- `--all` / `all` lists every task: `queue list --all`. Use it also when
+  the user asks about an older task whose id you do not have and the list
+  left finished tasks out.
 
 ## What to do
 
 1. Run one Bash call:
    - one task: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue show <task_id>`
-   - the list: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue list`, and also `sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" jobs list` when the user asks
+   - the list: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue list` (add `--all` for `--all` / `all`), and also `sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" jobs list` when the user asks
      about recurring jobs.
 2. Render the result compactly — never paste a wide table as it is. For the
    list, per task:
    - `task_id` (last 8 chars suffice)
    - `title`
-   - `status` — `queued`, `scheduled`, `running`, `completed`, `failed`,
-     `cancelled`
+   - `status` — `queued`, `scheduled`, `running`, `submitted`, `completed`,
+     `failed`, `cancelled`
    - `scheduled_for` — relative time ("in 2h", "yesterday 14:30")
    - `region`
 3. If exactly one task is requested, show its `title`, `status`, `origin`,
@@ -52,6 +56,8 @@ Check the status of one or all Tidegap deferred tasks.
    `tidegap queue unread <task_id>`.
 4. For the list view, relay the `last tick:` line: it shows when the
    dispatcher last ran ("never recorded" means nothing has dispatched yet).
+   Relay the counts line and the "older finished tasks not shown" line under
+   it when they are there.
 5. End with a short hint line:
    - If anything is `queued` or `scheduled`: "The next tick runs due tasks
      (if the `tidegap tick` daemon is installed — `tidegap status` says;
@@ -87,5 +93,5 @@ What those run:
 ```bash
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue list
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue show t-7f3a2b9e
-sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue list
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue list --all
 ```

@@ -116,7 +116,7 @@ Automatic:
 
 You do:
 
-- Read the result: `/tidegap:check <id>` (`tidegap queue show <id>`).
+- Read the result: `/tidegap:check <id>` (`tidegap queue show <id>`): it finds any task, however old.
 - Block on a task in a Bash call, with `--timeout` under the Bash call's own
   limit. With the default 2-minute limit, run
   `tidegap queue wait <id> --timeout 1m`. With the call's timeout set to 600000
@@ -208,7 +208,7 @@ What each command runs:
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue add --by 24h -                   # /tidegap:defer (one-off)
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" jobs add --daily --window 22:00-08:00 --prompt -   # /tidegap:defer --repeat daily
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" plan --by 12h                          # /tidegap:plan
-sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue list                             # /tidegap:check
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue list                             # /tidegap:check (open + 20 newest finished; --all: every task)
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue show t-abc                       # /tidegap:check t-abc
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue cancel t-abc                     # /tidegap:cancel (--series, --all)
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue run-now t-abc                    # /tidegap:expedite
