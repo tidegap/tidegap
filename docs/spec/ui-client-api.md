@@ -265,7 +265,7 @@ No body. Retries a failed task by hand (`actions.retry`): the task is `scheduled
 
 ### `GET /api/events`
 
-Server-sent events. `hello` on connect, then `tasks` with `{"ids": [...]}` when tasks change. When a job row changes (created, edited, paused, resumed, removed, or a run recorded), the event carries `"jobs": true` (`ids` may then be empty): refetch `/api/jobs` too. Refetch the summary on `tasks`, and on `hello` after a reconnect. A stream opened with a client token ends when that token is revoked (the server checks it before each event and each keep-alive); the reconnect then gets 401.
+Server-sent events. `hello` on connect, then `tasks` with `{"ids": [...]}` when tasks change. When a job row changes (created, edited, paused, resumed, removed, or a run recorded), the event carries `"jobs": true` (`ids` may then be empty): refetch `/api/jobs` too. The same shape, empty `ids` with `"jobs": true`, also comes once after a stream opens when the ledger changed after a recent API answer and the server cannot name the changes: refetch everything. Refetch the summary on `tasks`, and on `hello` after a reconnect. A stream opened with a client token ends when that token is revoked (the server checks it before each event and each keep-alive); the reconnect then gets 401.
 
 ### `GET /api/tasks/<id>`: `events[]`
 
