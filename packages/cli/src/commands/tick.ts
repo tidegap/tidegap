@@ -80,7 +80,7 @@ import { channelScrubValues, channelSecretsPath } from "../channels/secrets.js";
 import { readEnvCredentials, readTelegramEnv, readUsageEnv, underTest, type ProviderCredentials } from "../env.js";
 import { ClaudeCodeAdapter, type LimitReset } from "../providers/claude-code.js";
 import { CommandAdapter } from "../providers/command.js";
-import { attachmentsRoot, sweepAttachments } from "../jobs/attachments.js";
+import { ATTACHMENTS_SWEPT_META_KEY, attachmentSweepDue, attachmentsRoot, sweepAttachments } from "../jobs/attachments.js";
 import { FORCED_STOP_GAP_MS } from "../jobs/run-shell.js";
 import { jobSecretsPath, readJobSecrets } from "../jobs/secrets.js";
 import { nextCleanWindow } from "../ui/summary.js";
@@ -487,53 +487,61 @@ function recordTickEvidence(dbPath: string, snapshot: TickRunnersSnapshot, by: T
 }
 
 /**
- * The result files after a tick pass (`handoff/results.ts`), before the
- * notice markers, so a notice can name a written file. Also on the
- * no-adapter return: it covers tasks another writer (the Python core)
- * finished. Best-effort, with its own ledger handle.
+ * The tick's housekeeping after a pass, also on the no-adapter return (it
+ * covers tasks another writer, the Python core, finished), on one ledger
+ * handle, best-effort, in this order:
+ * - result files (`handoff/results.ts`), before the notice markers, so a
+ *   notice can name a written file; skipped while no task or event changed
+ *   since a sweep that left nothing to retry;
+ * - the session notice markers: one per session with a finished task it was
+ *   not told about yet (`handoff/notices.ts`), and the wake markers with
+ *   nothing left to wait for; only for the default ledger, whose markers
+ *   they are;
+ * - the attachment store: a run's files go 30 days after their folder was
+ *   last written; at most once an hour, so a folder goes up to an hour late.
  */
-function sweepResultFiles(dbPath: string): void {
+function sweepHousekeeping(dbPath: string): void {
   if (dbPath === ":memory:") return;
   let store: TaskStore | undefined;
   try {
     store = new TaskStore({ dbPath });
-    resultFileSweep(store);
   } catch {
-    // unreadable ledger: the tick reports it
+    // unreadable ledger: the tick reports it; the file sweeps below still run
+  }
+  try {
+    if (store) resultFileSweep(store);
+    if (isDefaultLedger(dbPath)) {
+      try {
+        if (store) noticeSweep(store);
+        wakeSweep(store);
+      } catch {
+        // old wake markers still go
+        wakeSweep(undefined);
+      }
+    }
+    sweepAttachmentStore(dbPath, store);
   } finally {
     store?.close();
   }
 }
 
-/**
- * The attachment store after a tick pass: a run's files go 30 days after
- * their folder was last written. Also on the no-adapter return, so a
- * machine with no LLM and no command work still ages them out.
- */
-function sweepAttachmentStore(dbPath: string): void {
+/** The attachment store's sweep, when {@link attachmentSweepDue}; every time without a ledger to record it in. */
+function sweepAttachmentStore(dbPath: string, store: TaskStore | undefined): void {
   const root = attachmentsRoot(dbPath);
-  if (root) sweepAttachments(root, new Date());
-}
-
-/**
- * The session notice markers after a tick pass: one per session with a
- * finished task it was not told about yet (`handoff/notices.ts`). Also on
- * the no-adapter return, so tasks another writer finished get theirs. Wake
- * markers with nothing left to wait for go too. Only for the default
- * ledger: the markers are its own. Best-effort, with its own ledger handle.
- */
-function sweepNoticeMarkers(dbPath: string): void {
-  if (!isDefaultLedger(dbPath)) return;
-  let store: TaskStore | undefined;
+  if (!root) return;
+  const now = new Date();
+  let last: string | undefined;
   try {
-    store = new TaskStore({ dbPath });
-    noticeSweep(store);
-    wakeSweep(store);
+    last = store?.getMeta(ATTACHMENTS_SWEPT_META_KEY);
   } catch {
-    // unreadable ledger: the tick reports it; old wake markers still go
-    wakeSweep(undefined);
-  } finally {
-    store?.close();
+    last = undefined;
+  }
+  if (!attachmentSweepDue(last, now)) return;
+  sweepAttachments(root, now);
+  try {
+    store?.setMeta(ATTACHMENTS_SWEPT_META_KEY, now.toISOString());
+  } catch {
+    // unwritable meta: the next tick sweeps again
   }
 }
 
@@ -622,11 +630,23 @@ export function tickProcessRunning(tick: TickDetails, exec: ProbeExec = defaultE
   return Math.abs(Date.parse(startedAt) - recorded) <= START_TIME_TOLERANCE_MS;
 }
 
+/**
+ * This process's start time in the form {@link processStartedAt} reads it
+ * from `ps` (UTC, whole seconds), without a child process: the wall clock
+ * Node read when this process started (`performance.timeOrigin`). Not the
+ * clock minus `process.uptime()`: the uptime clock stops while the machine
+ * sleeps, so after a sleep that start time would be late by the sleep, and
+ * another tick would take this live tick's rows for a dead one's. It lands
+ * within {@link START_TIME_TOLERANCE_MS} of what `ps` reports for this pid.
+ */
+export function ownStartedAt(originMs: number = performance.timeOrigin): string {
+  return new Date(Math.floor(originMs / 1000) * 1000).toISOString();
+}
+
 /** The details of a locked tick of this process: a new id, the pid and the process start time. */
 function lockedTick(exec: ProbeExec | undefined): LockedTick {
-  const startedAt = processStartedAt(process.pid, exec);
   return {
-    tick: { id: randomUUID(), pid: process.pid, ...(startedAt ? { started_at: startedAt } : {}) },
+    tick: { id: randomUUID(), pid: process.pid, started_at: ownStartedAt() },
     isRunning: (tick) => tickProcessRunning(tick, exec),
   };
 }
@@ -786,9 +806,7 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
         ? `; pending tasks need ${missing.join(" / ")} — set them in ~/.config/tidegap/env`
         : "";
     const warnings = await emit([]);
-    sweepResultFiles(dbPath);
-    sweepNoticeMarkers(dbPath);
-    sweepAttachmentStore(dbPath);
+    sweepHousekeeping(dbPath);
     return {
       exitCode: 0,
       message:
@@ -852,9 +870,7 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
     const sleepAfter = opts.sleepNow !== undefined || Date.now() - tickStart < 60_000 ? sleepNow : readSleep();
     const postTick = (await sweepJobs(scheduler, new Date(), { sleepNow: sleepAfter })).messages;
     const channelWarnings = await emit(result.results);
-    sweepResultFiles(dbPath);
-    sweepNoticeMarkers(dbPath);
-    sweepAttachmentStore(dbPath);
+    sweepHousekeeping(dbPath);
     let msg = `tick: ${result.inspected} inspected, ${result.dispatched} dispatched, ${result.failed} failed`;
     if (result.deferred > 0) {
       const first = Math.min(

@@ -296,6 +296,24 @@ function isTaskFolder(path: string): boolean {
   return readdirSync(path, { withFileTypes: true }).every((e) => e.isFile() && STORED_NAME.test(e.name));
 }
 
+/** Ledger meta key: when the tick last swept the attachment store (ISO). */
+export const ATTACHMENTS_SWEPT_META_KEY = "attachments_swept_at";
+
+/** The tick sweeps the attachment store at most this often. */
+export const ATTACH_SWEEP_EVERY_MS = 3_600_000;
+
+/**
+ * Whether the tick sweeps the attachment store now: no sweep on record, a
+ * record it cannot read, one {@link ATTACH_SWEEP_EVERY_MS} or more ago, or one
+ * in the future (the clock went back).
+ */
+export function attachmentSweepDue(lastSweptAt: string | undefined, now: Date): boolean {
+  const last = Date.parse(lastSweptAt ?? "");
+  if (!Number.isFinite(last)) return true;
+  const age = now.getTime() - last;
+  return age >= ATTACH_SWEEP_EVERY_MS || age < 0;
+}
+
 /**
  * Remove the task folders, and the incoming folders a crashed attempt left,
  * older than `keepDays` (by modification time). Only folders shaped as this

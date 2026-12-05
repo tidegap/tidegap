@@ -6,6 +6,7 @@
  */
 
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,7 +20,7 @@ import { runQueueNotices, runQueueWait, WAIT_EXIT } from "../src/commands/queue-
 import { runTickOnce } from "../src/commands/tick.js";
 import type { SessionSources } from "../src/handoff/session.js";
 import { NOTICE_LINE_MAX_CHARS, renderNoticeBlock, renderNotices } from "../src/handoff/notices.js";
-import { resultFileSweep } from "../src/handoff/results.js";
+import { RESULT_FILES_SWEPT_META_KEY, resultFileSweep } from "../src/handoff/results.js";
 
 const SESSION = "sess-results1";
 /** The fake clock's start in the wait tests. */
@@ -177,6 +178,133 @@ describe("the result-file sweep", () => {
     s.upsert({ ...task("t-1", "completed", out), result: { items: [1, 2] } });
     resultFileSweep(s);
     expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({ items: [1, 2] });
+  });
+});
+
+/** A second connection to the ledger without the store (the shape of an older CLI or the Python core writing). */
+function rawDb(path: string): { prepare(sql: string): { run(...a: unknown[]): unknown; all(...a: unknown[]): Array<Record<string, unknown>> }; close(): void } {
+  const req = createRequire(import.meta.url);
+  try {
+    const { DatabaseSync } = req("node:sqlite") as { DatabaseSync: new (p: string) => ReturnType<typeof rawDb> };
+    return new DatabaseSync(path);
+  } catch {
+    const Database = req("better-sqlite3") as new (p: string) => ReturnType<typeof rawDb>;
+    return new Database(path);
+  }
+}
+
+describe("the result-file sweep runs only after a task or event changed", () => {
+  /** How many times the sweep read the due rows. */
+  function countReads(s: TaskStore): () => number {
+    let n = 0;
+    const read = s.listResultFilesDue.bind(s);
+    s.listResultFilesDue = (opts) => {
+      n++;
+      return read(opts);
+    };
+    return () => n;
+  }
+
+  it("skips while the change count is unchanged, also across meta writes, and runs again after a task change", () => {
+    const s = store();
+    const reads = countReads(s);
+    s.upsert(task("t-1", "completed", join(work, "one.md")));
+    expect(resultFileSweep(s).map((o) => o.taskId)).toEqual(["t-1"]);
+    expect(s.getMeta(RESULT_FILES_SWEPT_META_KEY)).toBe(String(s.ledgerChangeCount()));
+    // Nothing changed, then only meta (the tick's readiness, a heartbeat): no read.
+    expect(resultFileSweep(s)).toEqual([]);
+    s.setMeta(LAST_TICK_META_KEY, new Date().toISOString());
+    expect(resultFileSweep(s)).toEqual([]);
+    expect(reads()).toBe(1);
+    // The tick after a task completes writes its file.
+    s.upsert(task("t-2", "completed", join(work, "two.md")));
+    expect(resultFileSweep(s).map((o) => o.taskId)).toEqual(["t-2"]);
+    expect(reads()).toBe(2);
+    expect(readFileSync(join(work, "two.md"), "utf8")).toBe("the answer\n");
+  });
+
+  it("a completion another core writes on its own connection moves the count, and the next sweep writes the file", () => {
+    const s = store();
+    s.upsert(task("t-py", "running", join(work, "py.md")));
+    expect(resultFileSweep(s)).toEqual([]);
+    const reads = countReads(s);
+    expect(resultFileSweep(s)).toEqual([]);
+    expect(reads()).toBe(0);
+    const raw = rawDb(db);
+    try {
+      raw.prepare(`UPDATE tasks SET status = 'completed', completed_at = ?, result_json = ? WHERE task_id = 't-py'`).run(new Date().toISOString(), JSON.stringify({ text: "from python" }));
+    } finally {
+      raw.close();
+    }
+    expect(resultFileSweep(s)).toEqual([{ taskId: "t-py", path: join(work, "py.md"), written: true, bytes: 11 }]);
+    expect(reads()).toBe(1);
+  });
+
+  it("a sweep that hit a busy ledger leaves the state unswept, so the next sweep runs even with no other change", () => {
+    const s = store();
+    const out = join(work, "busy.md");
+    s.upsert(task("t-busy", "completed", out));
+    const record = s.recordResultFile.bind(s);
+    s.recordResultFile = () => {
+      throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+    };
+    expect(resultFileSweep(s)).toEqual([]);
+    expect(s.getMeta(RESULT_FILES_SWEPT_META_KEY)).toBeUndefined();
+    s.recordResultFile = record;
+    expect(resultFileSweep(s)).toEqual([{ taskId: "t-busy", path: out, written: true, bytes: 11 }]);
+  });
+
+  it("a write by another process during a sweep leaves the state unswept: its row is found by the next sweep", () => {
+    const s = store();
+    s.upsert(task("t-1", "completed", join(work, "one.md")));
+    s.upsert(task("t-late", "running", join(work, "late.md")));
+    const record = s.recordResultFile.bind(s);
+    s.recordResultFile = (taskId, details) => {
+      const wrote = record(taskId, details);
+      // Another process completes a task after this sweep read its rows.
+      const raw = rawDb(db);
+      try {
+        raw.prepare(`UPDATE tasks SET status = 'completed', completed_at = ?, result_json = ? WHERE task_id = 't-late'`).run(new Date().toISOString(), JSON.stringify({ text: "late" }));
+      } finally {
+        raw.close();
+      }
+      return wrote;
+    };
+    expect(resultFileSweep(s).map((o) => o.taskId)).toEqual(["t-1"]);
+    expect(s.getMeta(RESULT_FILES_SWEPT_META_KEY)).toBeUndefined();
+    s.recordResultFile = record;
+    expect(resultFileSweep(s).map((o) => o.taskId)).toEqual(["t-late"]);
+  });
+
+  it("a row the sweep leaves as it is (a result path it cannot use) does not hold the skip back", () => {
+    const s = store();
+    s.upsert({ ...task("t-empty", "completed", undefined), bodyJson: JSON.stringify({ type: "provider_call", provider: "anthropic", model: "m", prompt: "p", handoff: { resultPath: "" } }) });
+    const reads = countReads(s);
+    expect(resultFileSweep(s)).toEqual([]);
+    expect(resultFileSweep(s)).toEqual([]);
+    expect(reads()).toBe(1);
+  });
+
+  it("the skip reads two meta rows by key, and no task row", () => {
+    const raw = rawDb(db) as ReturnType<typeof rawDb> & { prepare(sql: string): { get(...a: unknown[]): unknown } };
+    const seen: string[] = [];
+    const prepare = raw.prepare.bind(raw);
+    raw.prepare = ((sql: string) => {
+      seen.push(sql);
+      return prepare(sql);
+    }) as typeof raw.prepare;
+    const s = new TaskStore({ dbPath: db, db: raw as never });
+    open.push(s);
+    s.upsert(task("t-1", "completed", join(work, "one.md")));
+    resultFileSweep(s);
+    seen.length = 0;
+    expect(resultFileSweep(s)).toEqual([]);
+    expect(seen).toHaveLength(2);
+    for (const sql of seen) {
+      expect(sql).not.toMatch(/\btasks\b|\btask_events\b/);
+      const plan = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array<null>((sql.match(/\?/g) ?? []).length).fill(null)).map((r) => String(r.detail));
+      expect(plan, sql).toEqual([expect.stringMatching(/^SEARCH meta USING INDEX /)]);
+    }
   });
 });
 
