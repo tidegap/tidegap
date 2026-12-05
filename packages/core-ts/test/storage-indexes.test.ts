@@ -184,7 +184,7 @@ describe("read indexes on a 0.29.1 ledger", () => {
     const store = new TaskStore({ dbPath });
     store.upsert({ taskId: "ts-1", status: "completed", enqueuedAt: "2026-11-02T00:00:00.000Z", completedAt: "2026-11-02T00:01:00.000Z", region: "FR" });
     expect(store.list()).toHaveLength(51);
-    expect(store.list({ status: "completed" }).map((r) => r.taskId)).toContain("ts-1");
+    expect(store.list({ status: "completed", completedSince: "2026-11-02T00:00:00.000Z" }).map((r) => r.taskId)).toEqual(["ts-1"]);
     store.close();
   });
 
@@ -243,7 +243,7 @@ describe("hot statements use the read indexes", () => {
     return rec.explain(hits[0]!);
   }
 
-  it("unread, session notices, live job runs and the claim CAS", () => {
+  it("unread, session notices, finished since, due result files, live job runs and the claim CAS", () => {
     const rec = recordingStore(dbPath);
     const { store } = rec;
     const LIVE: TaskStatus[] = ["queued", "scheduled", "running", "submitted"];
@@ -251,6 +251,18 @@ describe("hot statements use the read indexes", () => {
       ["unread", () => store.list({ unread: true }), /read_at IS NULL/, "tasks_status_read_idx"],
       ["notices, all sessions", () => store.listSessionNotices(), /FROM tasks t/, "tasks_status_completed_idx"],
       ["notices, one session", () => store.listSessionNotices({ sessionId: "s" }), /FROM tasks t/, "tasks_session_notice_idx"],
+      [
+        "finished since",
+        () => store.list({ status: "completed", completedSince: "2026-11-01T00:00:00.000Z" }),
+        /completed_at >= \?/,
+        "tasks_status_completed_idx",
+      ],
+      [
+        "due result files, bounded",
+        () => store.listResultFilesDue({ completedSince: "2026-11-01T00:00:00.000Z" }),
+        /json_type/,
+        "tasks_status_completed_idx",
+      ],
       ["live job runs", () => store.list({ jobId: "job-0000000a", status: LIVE }), /job_id = \?/, "tasks_job_status_idx"],
       ["claim CAS", () => store.claimScheduled("x"), /^UPDATE tasks/, "tasks_job_status_idx"],
     ];

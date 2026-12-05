@@ -472,6 +472,10 @@ export interface TaskListFilter {
   jobId?: string;
   /** Only the tasks queued from this Claude Code session (`origin_session_id`). */
   originSessionId?: string;
+  /** Only the children of this task (`parent_task_id`). */
+  parentTaskId?: string;
+  /** Only tasks that finished at or after this ISO time (`completed_at`; a row with none never matches). */
+  completedSince?: string;
   /** Newest first (default oldest first). */
   newestFirst?: boolean;
   /** At most this many rows. */
@@ -500,6 +504,14 @@ export const SESSION_NOTICES_SINCE_META_KEY = "session_notices_since";
 
 /** A finished task stays a session notice for this long. */
 export const SESSION_NOTICE_MAX_AGE_MS = 7 * 86_400_000;
+
+/**
+ * How far below its exact time bound a reader sets `completedSince` when the
+ * SQL filter only narrows a read whose JS filter keeps the exact bound: the
+ * text comparison then still sees a row whose `completed_at` has another ISO
+ * form or was written by a clock stepped back.
+ */
+export const COMPLETED_SINCE_SLACK_MS = 86_400_000;
 
 /**
  * The job sweep's decision on one run of a bound job (`session_notice`
@@ -1002,16 +1014,18 @@ export class TaskStore {
    * the body) and have no `result_file` event yet, oldest first, whichever
    * core finished them. A body that is not valid JSON is skipped.
    */
-  listResultFilesDue(): TaskRecord<unknown>[] {
+  listResultFilesDue(opts: { completedSince?: string } = {}): TaskRecord<unknown>[] {
+    const since = opts.completedSince;
+    const params = since !== undefined ? [since] : [];
     return this.db
       .prepare(
         `SELECT t.* FROM tasks t
-          WHERE t.status = 'completed'
+          WHERE t.status = 'completed'${since !== undefined ? " AND t.completed_at >= ?" : ""}
             AND (CASE WHEN json_valid(t.body_json) THEN json_type(t.body_json, '$.handoff.resultPath') END) = 'text'
             AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = t.task_id AND e.kind = 'result_file')
           ORDER BY t.completed_at ASC, t.rowid ASC`,
       )
-      .all()
+      .all(...params)
       .map(rowToRecord);
   }
 
@@ -1125,37 +1139,7 @@ export class TaskStore {
   }
 
   list(filter?: TaskListFilter): TaskRecord<unknown>[] {
-    const where: string[] = [];
-    const params: unknown[] = [];
-    if (typeof filter?.status === "string") {
-      where.push(`status = ?`);
-      params.push(filter.status);
-    } else if (filter?.status) {
-      where.push(`status IN (${filter.status.map(() => "?").join(", ") || "NULL"})`);
-      params.push(...filter.status);
-    }
-    if (filter?.unread) {
-      where.push(`status IN ('completed', 'failed') AND read_at IS NULL`);
-    }
-    if (filter?.deadlineKind === "absolute") {
-      where.push(`(deadline_kind IS NULL OR deadline_kind = 'absolute')`);
-    } else if (filter?.deadlineKind) {
-      where.push(`deadline_kind = ?`);
-      params.push(filter.deadlineKind);
-    }
-    if (filter?.seriesId) {
-      where.push(`series_id = ?`);
-      params.push(filter.seriesId);
-    }
-    if (filter?.jobId) {
-      where.push(`job_id = ?`);
-      params.push(filter.jobId);
-    }
-    if (filter?.originSessionId) {
-      where.push(`origin_session_id = ?`);
-      params.push(filter.originSessionId);
-    }
-    const clause = where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "";
+    const { clause, params } = listWhere(filter);
     const order = filter?.newestFirst ? "enqueued_at DESC, rowid DESC" : "enqueued_at ASC";
     let limit = "";
     if (filter?.limit !== undefined) {
@@ -1166,6 +1150,19 @@ export class TaskStore {
       .prepare(`SELECT * FROM tasks${clause} ORDER BY ${order}${limit}`)
       .all(...params)
       .map(rowToRecord);
+  }
+
+  /**
+   * How many tasks match `filter` (its `newestFirst` and `limit` ignored),
+   * per status; a status no task has is absent.
+   */
+  countByStatus(filter?: TaskListFilter): Partial<Record<TaskStatus, number>> {
+    const { clause, params } = listWhere(filter);
+    const out: Partial<Record<TaskStatus, number>> = {};
+    for (const row of this.db.prepare(`SELECT status, COUNT(*) AS n FROM tasks${clause} GROUP BY status`).all(...params)) {
+      out[row.status as TaskStatus] = Number(row.n);
+    }
+    return out;
   }
 
   /**
@@ -1638,6 +1635,49 @@ function rowToEvent(row: Record<string, unknown>, kind: TaskEventKind): TaskEven
     actor: normalizeActor(row.actor),
     details: details && typeof details === "object" && !Array.isArray(details) ? (details as Record<string, unknown>) : {},
   };
+}
+
+/** The WHERE clause (with its leading space) and parameters of a {@link TaskListFilter}. */
+function listWhere(filter: TaskListFilter | undefined): { clause: string; params: unknown[] } {
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (typeof filter?.status === "string") {
+    where.push(`status = ?`);
+    params.push(filter.status);
+  } else if (filter?.status) {
+    where.push(`status IN (${filter.status.map(() => "?").join(", ") || "NULL"})`);
+    params.push(...filter.status);
+  }
+  if (filter?.unread) {
+    where.push(`status IN ('completed', 'failed') AND read_at IS NULL`);
+  }
+  if (filter?.deadlineKind === "absolute") {
+    where.push(`(deadline_kind IS NULL OR deadline_kind = 'absolute')`);
+  } else if (filter?.deadlineKind) {
+    where.push(`deadline_kind = ?`);
+    params.push(filter.deadlineKind);
+  }
+  if (filter?.seriesId) {
+    where.push(`series_id = ?`);
+    params.push(filter.seriesId);
+  }
+  if (filter?.jobId) {
+    where.push(`job_id = ?`);
+    params.push(filter.jobId);
+  }
+  if (filter?.originSessionId) {
+    where.push(`origin_session_id = ?`);
+    params.push(filter.originSessionId);
+  }
+  if (filter?.parentTaskId) {
+    where.push(`parent_task_id = ?`);
+    params.push(filter.parentTaskId);
+  }
+  if (filter?.completedSince !== undefined) {
+    where.push(`completed_at >= ?`);
+    params.push(filter.completedSince);
+  }
+  return { clause: where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "", params };
 }
 
 function rowToRecord(row: Record<string, unknown>): TaskRecord<unknown> {
