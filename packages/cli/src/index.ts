@@ -1080,7 +1080,8 @@ function registerJobs(program: Command, collect: (v: string, prev?: string[]) =>
     .command("snippet")
     .description(`Print the block that makes a coding agent schedule through Tidegap, not cron (--host: ${AGENT_HOSTS.join(", ")})`)
     .option("--host <name>", "Agent host (default generic)")
-    .action((opts: { host?: string }) => jobsOut(() => runJobsSnippet(opts)));
+    .option("--cli", "For an agent that runs shell commands: the block uses the tidegap CLI, and no MCP server entry is printed")
+    .action((opts: { host?: string; cli?: boolean }) => jobsOut(() => runJobsSnippet(opts)));
   jobs
     .command("history <job-id>")
     .description("Past runs, newest first, with receipt ids (tidegap verify <id>)")

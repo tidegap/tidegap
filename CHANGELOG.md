@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`tidegap jobs snippet --cli` prints the agent rules block for an agent that runs shell commands.** The block queues prompt jobs with `tidegap jobs add --provider <p> --prompt -` and one-off tasks with `tidegap queue add --runner <p> --by <when> -`, with the prompt in a quoted heredoc, reads results with `tidegap queue show` and `tidegap queue list`, and leaves command tasks to the user. It prints no MCP server entry: with `--host codex`, `cursor`, `gemini` or `opencode` it gives the host's rules file (and OpenCode's bash rules) only. `--host claude --cli` prints the Claude Code block. `tidegap install` now prints the CLI block and names `tidegap jobs snippet` for the MCP variant.
+
 ## [0.29.0] — 2026-12-05
 
 ### Added

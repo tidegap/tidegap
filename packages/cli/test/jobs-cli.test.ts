@@ -409,6 +409,16 @@ describe("tidegap jobs edit | pause | resume | run | remove | history | list", (
     expect(runJobsSnippet({ host: "Claude-Code" })).toBe(renderAgentSnippet("claude"));
   });
 
+  it("snippet --cli: the CLI variant for a shell host, with no MCP entry", () => {
+    expect(runJobsSnippet({ cli: true })).toBe(renderAgentSnippet("generic", { cli: true }));
+    const codex = runJobsSnippet({ host: "codex", cli: true });
+    expect(codex).toBe(renderAgentSnippet("codex", { cli: true }));
+    expect(codex).toContain("tidegap jobs add --provider <p> --prompt -");
+    expect(codex).not.toContain("config.toml");
+    const opts = buildProgram().commands.find((c) => c.name() === "jobs")!.commands.find((c) => c.name() === "snippet")!.options;
+    expect(opts.map((o) => o.long)).toEqual(["--host", "--cli"]);
+  });
+
   it("snippet: an unknown host is a usage error (exit 2) that lists the hosts", async () => {
     const r = await refusal(() => runJobsSnippet({ host: "vim" }));
     expect(r.exitCode).toBe(2);

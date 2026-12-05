@@ -782,7 +782,8 @@ export {
   AGENT_HOSTS,
   AGENTS_BLOCK,
   agentSnippet,
+  CLI_AGENTS_BLOCK,
   isAgentHost,
   renderAgentSnippet,
 } from "./agent-snippet.js";
-export type { AgentHost, AgentSnippet, AgentSnippetFile } from "./agent-snippet.js";
+export type { AgentHost, AgentSnippet, AgentSnippetFile, AgentSnippetOptions } from "./agent-snippet.js";

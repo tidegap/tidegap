@@ -34,7 +34,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { AGENT_HOSTS, AGENTS_BLOCK, resolveTidegapHome, TaskStore, TIDEGAP_HOME_DIR } from "@tidegap/core";
+import { AGENT_HOSTS, CLI_AGENTS_BLOCK, resolveTidegapHome, TaskStore, TIDEGAP_HOME_DIR } from "@tidegap/core";
 import { readEnvCredentials } from "../env.js";
 import {
   currentPlatform,
@@ -296,10 +296,11 @@ async function statusBlock(
 function agentBlock(opts: InstallOptions): string {
   if (opts.dryRun) return "";
   return (
-    `\nMake your agent prefer Tidegap over cron: add this to AGENTS.md (or GEMINI.md).\n\n` +
-    AGENTS_BLOCK +
+    `\nMake your agent prefer Tidegap over cron: add this to AGENTS.md (or GEMINI.md). The agent runs the tidegap CLI.\n\n` +
+    CLI_AGENTS_BLOCK +
     `\nClaude Code: the Tidegap plugin already does this; without it, tidegap jobs snippet --host claude prints the block for CLAUDE.md.\n` +
-    `\nFor a host's own files: tidegap jobs snippet --host <${AGENT_HOSTS.join("|")}>\n`
+    `For an agent that uses the MCP server instead: tidegap jobs snippet prints the MCP variant.\n` +
+    `\nFor a host's own files: tidegap jobs snippet --host <${AGENT_HOSTS.join("|")}> [--cli]\n`
   );
 }
 
