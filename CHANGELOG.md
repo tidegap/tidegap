@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Custom redaction patterns behave the same in Node and Python.** A `redactInReceipt` pattern is read as JavaScript reads it, in both cores. In Python, `\d`, `\w` and `\b` now match ASCII characters only, and `\s` matches the JavaScript space set. A pattern with an inline flag such as `(?i)` or `(?i:...)` is skipped in both cores, as are the groups only Python knows (`(?P<name>...)`, `(?#...)`). Before, Python applied `(?i)`, and Node 24 and later applied `(?i:...)`. Python also reads a JavaScript named group, `[^]` and a `-` next to `\w` in a class as Node does. Both cores. Python still skips a pattern `re` cannot compile, such as a lookbehind of variable width, where Node applies it.
 - **Session notices name `/tidegap:check` first.** The notice on the next prompt and the session start block told the session to read a result with the MCP tool `check_queue_status`, which a plugin in CLI mode does not have. They now say "Read one with: /tidegap:check <id> (or tidegap queue show <id>)." The Handoff page quotes the new line.
 - **The agent rules block has a Claude Code variant.** `tidegap jobs snippet --host claude` now prints a `CLAUDE.md` block that queues a prompt job with `/tidegap:defer <task> --repeat ...`, or with `tidegap jobs add --prompt` without the plugin, and names no MCP tool. The block for the other hosts says `schedule_task` is an MCP tool. `tidegap install` and the install box on the site offer that block for AGENTS.md and GEMINI.md, and send Claude Code users to the plugin or `--host claude`.
+- **The site names the Claude Code plugin in CLI mode, and MCP for the other hosts.** The site description, the best-window box, the About page and the queue page presented the MCP tools as the way every agent uses Tidegap. The stats and queue pages now count 11 slash commands, not 8 and ten. They now say that in Claude Code the plugin's commands run the `tidegap` CLI, and that other hosts, or Claude Code with the MCP opt-in, call the MCP tools.
+
+### Fixed
+
+- **install.md no longer says `tidegap install` needs `--laptop` or `--server`.** Without a flag the command picks one and prints why: `--laptop` on a Mac with a battery, else `--server`.
 
 ## [0.28.0] — 2026-12-03
 

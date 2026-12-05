@@ -12,6 +12,7 @@
 
 import type { Metadata } from "next";
 import Link from "next/link";
+import { MCP_TOOL_COUNT } from "@tidegap/core/tool-surface";
 import type { LucideIcon } from "lucide-react";
 import { BatteryCharging, CalendarCheck, Globe, MapPinned, Sprout, Target, Zap } from "lucide-react";
 
@@ -184,7 +185,7 @@ tidegap verify <task_id>`}
             <Link href="/docs" className="text-accent hover:underline">
               /docs
             </Link>{" "}
-            — all 8 slash commands + 12 MCP tools + install matrix.
+            — all 11 slash commands + {MCP_TOOL_COUNT} MCP tools + install matrix.
           </li>
           <li>
             <Link href="/plan" className="text-accent hover:underline">

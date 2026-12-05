@@ -182,7 +182,8 @@ tidegap install --laptop
   sleeping Mac wakes for a task (it needs one sudoers line, which the
   command output explains). Use `--server` on a machine that never
   sleeps.
-- `tidegap install` requires one of the two flags.
+- Without a flag, `tidegap install` picks one and prints why:
+  `--laptop` on a Mac with a battery, else `--server`.
 - Without a global install: `npx -y @tidegap/cli install --laptop`.
   The daemon then runs the copy in the npx cache, so a global install
   is the stable choice.
