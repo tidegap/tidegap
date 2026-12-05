@@ -339,11 +339,9 @@ function runQueueHook(opts: QueueListOptions): QueueListResult {
   if (dbPath !== ":memory:" && !existsSync(dbPath)) return { rows: [], rendered: "" };
   let store: TaskStore | undefined;
   try {
-    store = new TaskStore({ dbPath });
-    const s = store;
+    const s = new TaskStore({ dbPath });
+    store = s;
     const session = hookSessionId(opts.hookInput);
-    // Every unread task counted in SQL; full rows only for this session's, which the block names. One
-    // read transaction, so a task that finishes meanwhile is in both reads or in neither.
     // A run of a bound job is named to its session only when the job sweep made it a notice (KTD10).
     const [unread, mine] = s.snapshot(() => [s.countUnread(), session ? s.listUnreadForSession(session) : []] as const);
     const rendered = [renderSessionHookBlock(mine), renderHookLine(unread - mine.length)].filter(Boolean).join("\n");

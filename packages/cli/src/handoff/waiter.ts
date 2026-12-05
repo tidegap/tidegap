@@ -431,9 +431,8 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   try {
     store = opts.openStore ? opts.openStore(dbPath) : new TaskStore({ dbPath });
     let version: number | undefined;
-    // The ledger state the last complete read started from, and when it ran.
-    let readFrom: string | undefined;
-    let readAt = 0;
+    let lastReadState: string | undefined;
+    let lastReadAt = 0;
     /** A commit came since the last read and was not read for. */
     let skipped = false;
     let unknown = 0;
@@ -472,23 +471,22 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
         v = undefined;
       }
       let nextMs = pollMs;
-      const stale = elapsed - readAt >= TIME_CHECK_MS;
+      const stale = elapsed - lastReadAt >= TIME_CHECK_MS;
       if (v === undefined || v !== version || (skipped && stale)) {
         // Read before the rows, so a commit that lands during the read moves it again for the next poll.
         const state = ledgerState(store);
-        if (state !== undefined && state === readFrom && !stale) {
+        if (state !== undefined && state === lastReadState && !stale) {
           version = v;
           skipped = true;
         } else {
           // Neither a notice before the floor nor a failed read records the read, so the next poll reads again.
           const done = await check(store, elapsed);
           if (done === "too-early") {
-            // Look again at the floor, or at the next poll if that comes first.
             nextMs = Math.min(pollMs, minWakeMs - elapsed);
           } else if (done !== "read-failed") {
             version = v;
-            readFrom = state;
-            readAt = elapsed;
+            lastReadState = state;
+            lastReadAt = elapsed;
             skipped = false;
             if (done) return done;
           }

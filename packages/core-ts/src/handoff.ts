@@ -606,12 +606,10 @@ export function wakeTasksToCome(store: TaskStore, sessionId: string | undefined,
   return [...openWakeTasks(store, sessionId), ...wakeTasksAwaitingFile(store, sessionId, now)];
 }
 
-/** The unfinished wake tasks of {@link wakeTasksToCome}. */
 function openWakeTasks(store: TaskStore, sessionId: string | undefined): TaskRecord<unknown>[] {
   return store.list({ ...(sessionId === undefined ? {} : { originSessionId: sessionId }), status: OPEN }).filter(isWakeTask);
 }
 
-/** The completed wake tasks of {@link wakeTasksToCome} that wait for their result file. */
 function wakeTasksAwaitingFile(store: TaskStore, sessionId: string | undefined, now: Date): TaskRecord<unknown>[] {
   const oldest = now.getTime() - SESSION_NOTICE_MAX_AGE_MS;
   return store
@@ -645,7 +643,6 @@ export function sessionHasWaitWork(
   if (store.listJobs({ status: "active" }).some((j) => j.wake && j.originSessionId === sessionId && after(j.wake.boundAt))) return true;
   if ((opts.notices ?? store.listSessionNotices({ sessionId, now })).some(noticeWakes)) return true;
   const counts = (t: TaskRecord<unknown>) => since === undefined || (t.jobId === undefined && after(t.enqueuedAt));
-  // An open wake task answers without the read of every session's tasks that wait for a result file.
   return openWakeTasks(store, sessionId).some(counts) || wakeTasksAwaitingFile(store, sessionId, now).some(counts);
 }
 
