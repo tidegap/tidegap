@@ -31,7 +31,7 @@
       "workload": "pack-mcp",
       "ledger": "-",
       "metric": "tarballBytes",
-      "max": 37647
+      "max": 38521
     },
     {
       "workload": "pack-mcp",

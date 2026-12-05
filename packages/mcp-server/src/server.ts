@@ -461,14 +461,17 @@ export function ledgerReadiness(
   now: Date = new Date(),
 ): Readiness {
   const snapshot = store ? readTickRunners(store) : null;
-  const tasks = listKnownTasks(scheduler);
+  const pendingByProvider = scheduler.ledger()?.pendingProviderCounts() ?? {};
+  // Core picks the pending statuses; only tasks of the status it asks for are looked up in the ledger.
+  const extra = pendingProvidersFromStore({ list: ({ status }) => memoryOnlyTasks(scheduler, (t) => t.status === status) });
+  for (const [provider, n] of Object.entries(extra)) pendingByProvider[provider] = (pendingByProvider[provider] ?? 0) + n;
   return assessReadiness({
     daemon: "unknown",
     lastTickAt: scheduler.lastTickAt() ?? null,
     tickIntervalS: LEDGER_TICK_INTERVAL_S,
     runners:
       snapshot && snapshotIsFresh(snapshot, now, LEDGER_TICK_INTERVAL_S) ? runnersFromSnapshot(snapshot) : null,
-    pendingByProvider: pendingProvidersFromStore({ list: ({ status }) => tasks.filter((t) => t.status === status) }),
+    pendingByProvider,
     now,
   });
 }
@@ -1488,13 +1491,11 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
         // Persisted ledger first (audit §0.10: the in-memory map is empty
         // after an MCP-host restart while queue.db still holds scheduled
         // tasks); in-memory fallback when the scheduler has no store.
-        const allTasks = listKnownTasks(scheduler);
-        const targets = allTasks.filter(
-          (t): t is NonNullable<typeof t> =>
-            !!t &&
-            (t.status === "queued" || t.status === "scheduled") &&
-            (!parsed.status || t.status === parsed.status),
-        );
+        const statuses: TaskStatus[] = parsed.status ? [parsed.status] : ["queued", "scheduled"];
+        const persisted = scheduler.listPersistedTasks({ status: statuses });
+        // A task already listed needs no ledger lookup to know it is persisted.
+        const ids = new Set(persisted.map((t) => t.taskId));
+        const targets = [...persisted, ...memoryOnlyTasks(scheduler, (t) => statuses.includes(t.status) && !ids.has(t.taskId))];
         let cancelled = 0;
         const errors: string[] = [];
         for (const t of targets) {

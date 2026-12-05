@@ -3,19 +3,28 @@
  * quota_reset deadlines, mark-read on single-task status, last_tick_at.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
+  assessReadiness,
   loadQuotaResetConfig,
   mockGridFeed,
+  pendingProvidersFromStore,
+  type Readiness,
+  readTickRunners,
   resolveQuotaDeadline,
+  runnersFromSnapshot,
+  Scheduler,
+  snapshotIsFresh,
   TaskStore,
+  type TaskStatus,
+  TICK_RUNNERS_META_KEY,
 } from "@tidegap/core";
-import { afterEach, describe, expect, it } from "vitest";
-import { createEbbServer, formatQueueSummary } from "../src/server.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEbbServer, formatQueueSummary, ledgerReadiness, readinessReplyLine } from "../src/server.js";
 
 type TextResult = { content: Array<{ type: string; text: string }>; isError?: boolean };
 
@@ -30,7 +39,7 @@ function tmp(): { dbPath: string; configPath: string } {
   return { dbPath: join(dir, "queue.db"), configPath: join(dir, "config") };
 }
 
-async function connect(dbPath: string, quotaConfigPath: string) {
+async function connect(dbPath: string | undefined, quotaConfigPath: string) {
   const built = createEbbServer({ feed: mockGridFeed(), dbPath, quotaConfigPath });
   const client = new Client({ name: "visibility-test", version: "0.0.0" });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
@@ -367,5 +376,280 @@ describe("check_queue_status summary: open tasks and the 20 newest finished", ()
     const reply = text(await call("check_queue_status", { task_id: "t-0001" }));
     expect(reply).toContain("t-0001");
     expect(reply).toMatch(/completed/);
+  });
+});
+
+describe("readiness line and cancel_all read only pending rows, answers unchanged", () => {
+  /** The 0.31.0 readiness: every known task read, then filtered per pending status. */
+  function readinessBefore(scheduler: Scheduler, store: Pick<TaskStore, "getMeta"> | undefined, now: Date): Readiness {
+    const snapshot = store ? readTickRunners(store) : null;
+    const persisted = scheduler.listPersistedTasks();
+    const ids = new Set(persisted.map((t) => t.taskId));
+    const tasks = [...persisted, ...scheduler.listTasks().filter((t) => !ids.has(t.taskId))];
+    return assessReadiness({
+      daemon: "unknown",
+      lastTickAt: scheduler.lastTickAt() ?? null,
+      tickIntervalS: 300,
+      runners: snapshot && snapshotIsFresh(snapshot, now, 300) ? runnersFromSnapshot(snapshot) : null,
+      pendingByProvider: pendingProvidersFromStore({ list: ({ status }) => tasks.filter((t) => t.status === status) }),
+      now,
+    });
+  }
+
+  /** The 0.31.0 `cancel_all` handler: every known task read, then filtered. */
+  function cancelAllBefore(scheduler: Scheduler, status?: "queued" | "scheduled"): string {
+    const persisted = scheduler.listPersistedTasks();
+    const ids = new Set(persisted.map((t) => t.taskId));
+    const all = [...persisted, ...scheduler.listTasks().filter((t) => !ids.has(t.taskId))];
+    const targets = all.filter((t) => (t.status === "queued" || t.status === "scheduled") && (!status || t.status === status));
+    let cancelled = 0;
+    const errors: string[] = [];
+    for (const t of targets) {
+      try {
+        const rec = scheduler.cancelTask(t.taskId, { expectedStatus: ["queued", "scheduled"] });
+        if (rec.status !== "cancelled") {
+          errors.push(`${t.taskId}: it is ${rec.status} now, not cancelled`);
+          continue;
+        }
+        cancelled++;
+      } catch (err) {
+        errors.push(`${t.taskId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const lines = [`Cancelled ${cancelled} of ${targets.length} ${status ?? "queued or scheduled"} tasks.`];
+    if (errors.length > 0) lines.push("", "Errors:", ...errors.map((e) => `  ${e}`));
+    return lines.join("\n");
+  }
+
+  const STATUSES: TaskStatus[] = ["queued", "scheduled", "submitted", "running", "completed", "failed", "cancelled"];
+  const BODIES: Array<string | undefined> = [
+    JSON.stringify({ provider: "anthropic" }),
+    JSON.stringify({ provider: "command", summarize: { provider: "openai" } }),
+    JSON.stringify({ provider: "command" }),
+    JSON.stringify({ provider: "claude-code" }),
+    JSON.stringify({ provider: 42 }),
+    "not json",
+    JSON.stringify({ provider: "gemini" }),
+    undefined,
+    JSON.stringify({ provider: "ollama", summarize: { provider: "anthropic" } }),
+    JSON.stringify({ provider: "openai" }),
+    JSON.stringify({ provider: "command", summarize: { provider: 7 } }),
+  ];
+
+  /** `n` tasks over every status and body shape; pairs share an enqueue time, so rowid breaks the tie. */
+  function seedMixed(dbPath: string, n: number): void {
+    const store = new TaskStore({ dbPath });
+    for (let i = 0; i < n; i++) {
+      const status = STATUSES[i % STATUSES.length]!;
+      const bodyJson = BODIES[i % BODIES.length];
+      store.upsert({
+        taskId: `m-${String(i).padStart(4, "0")}`,
+        status,
+        enqueuedAt: new Date(Date.UTC(2026, 10, 1, 0, Math.floor(i / 2))).toISOString(),
+        region: "DE",
+        deadline: new Date(Date.UTC(2030, 0, 1)).toISOString(),
+        ...(bodyJson !== undefined ? { bodyJson } : {}),
+        ...(status === "completed" || status === "failed" ? { completedAt: new Date(Date.UTC(2026, 10, 2, 0, i)).toISOString() } : {}),
+      });
+    }
+    store.close();
+  }
+
+  function setTick(dbPath: string, tickAt: Date | undefined, providers?: string[], lookup: "done" | "skipped" = "done"): void {
+    const store = new TaskStore({ dbPath });
+    if (tickAt) store.setMeta("last_tick_at", tickAt.toISOString());
+    else store.deleteMeta("last_tick_at");
+    if (providers) store.setMeta(TICK_RUNNERS_META_KEY, JSON.stringify({ at: (tickAt ?? new Date()).toISOString(), providers, claude_lookup: lookup }));
+    else store.deleteMeta(TICK_RUNNERS_META_KEY);
+    store.close();
+  }
+
+  it("the readiness is the 0.31.0 one in every state, and still warns where it warned", async () => {
+    const { dbPath, configPath } = tmp();
+    seedMixed(dbPath, 140);
+    const { scheduler } = await connect(dbPath, configPath);
+    const now = new Date();
+    const states: Array<{ name: string; tick?: Date; providers?: string[]; lookup?: "done" | "skipped"; warns: boolean }> = [
+      { name: "no tick daemon", warns: true },
+      { name: "stale tick", tick: new Date(now.getTime() - 3 * 3_600_000), providers: ["anthropic", "openai", "command", "claude-code", "gemini", "ollama"], warns: true },
+      { name: "ready", tick: new Date(now.getTime() - 60_000), providers: ["anthropic", "openai", "command", "claude-code", "gemini", "ollama"], warns: false },
+      { name: "no runner for openai", tick: new Date(now.getTime() - 60_000), providers: ["anthropic", "command", "claude-code", "gemini", "ollama"], warns: true },
+      { name: "no runner, claude lookup skipped", tick: new Date(now.getTime() - 60_000), providers: ["openai", "command", "gemini"], lookup: "skipped", warns: true },
+      { name: "fresh tick, no snapshot", tick: new Date(now.getTime() - 60_000), warns: false },
+    ];
+    const store = new TaskStore({ dbPath });
+    try {
+      for (const s of states) {
+        setTick(dbPath, s.tick, s.providers, s.lookup);
+        const after = ledgerReadiness(scheduler, store, now);
+        expect(after, s.name).toEqual(readinessBefore(scheduler, store, now));
+        expect(!after.ready, s.name).toBe(s.warns);
+        if (s.warns) expect(after.line, s.name).toMatch(/^Tasks (will|may) not run/);
+        const record = scheduler.loadPersistedTask("m-0001")!;
+        expect(readinessReplyLine(after, record, now)).toBe(readinessReplyLine(readinessBefore(scheduler, store, now), record, now));
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("without a ledger the in-memory tasks count for the readiness exactly as before", async () => {
+    const { configPath } = tmp();
+    const { call, scheduler } = await connect(undefined, configPath);
+    for (const provider of ["anthropic", "openai", "anthropic"]) {
+      expect((await call("schedule_task", { prompt: "memory", deadline: inSixHours(), region: "DE", provider })).isError).toBeFalsy();
+    }
+    expect(scheduler.ledger()).toBeUndefined();
+    const now = new Date();
+    const after = ledgerReadiness(scheduler, undefined, now);
+    expect(after).toEqual(readinessBefore(scheduler, undefined, now));
+    expect(after.line).toBe("Tasks will not run: no tick daemon. Run `tidegap install`.");
+    // With a runner snapshot from a separate meta store, the in-memory tasks name the provider without a runner.
+    const meta = { getMeta: (key: string) => (key === TICK_RUNNERS_META_KEY ? JSON.stringify({ at: now.toISOString(), providers: ["anthropic"], claude_lookup: "done" }) : undefined) };
+    const withRunners = ledgerReadiness(scheduler, meta, now);
+    expect(withRunners).toEqual(readinessBefore(scheduler, meta, now));
+    expect(withRunners.problems.map((p) => p.code)).toEqual(["no_daemon", "no_runner"]);
+  });
+
+  it("in-memory tasks count by core's pending statuses, every status included", async () => {
+    const { configPath } = tmp();
+    const { call, scheduler } = await connect(undefined, configPath);
+    const providers = ["anthropic", "openai", "gemini", "ollama", "anthropic", "openai", "gemini"];
+    for (const provider of providers) {
+      expect((await call("schedule_task", { prompt: "memory", deadline: inSixHours(), region: "DE", provider })).isError).toBeFalsy();
+    }
+    const now = new Date();
+    const meta = { getMeta: (key: string) => (key === TICK_RUNNERS_META_KEY ? JSON.stringify({ at: now.toISOString(), providers: [], claude_lookup: "done" }) : undefined) };
+    // One in-memory task per status, so a status the server counted apart from core's list changes a count.
+    scheduler.listTasks().forEach((t, i) => {
+      (t as { status: TaskStatus }).status = STATUSES[i % STATUSES.length]!;
+    });
+    const after = ledgerReadiness(scheduler, meta, now);
+    expect(after).toEqual(readinessBefore(scheduler, meta, now));
+    expect(after.problems.filter((p) => p.code === "no_runner").map((p) => [p.provider, p.tasks])).toEqual([
+      ["anthropic", 1],
+      ["gemini", 1],
+      ["openai", 1],
+    ]);
+  });
+
+  it("schedule_task (one-off and repeat) closes with the 0.31.0 readiness line", async () => {
+    const { dbPath, configPath } = tmp();
+    seedMixed(dbPath, 70);
+    setTick(dbPath, new Date(Date.now() - 60_000), ["anthropic", "command"]);
+    const { call, scheduler } = await connect(dbPath, configPath);
+    const store = new TaskStore({ dbPath });
+    try {
+      const args = [
+        { prompt: "Digest", deadline: inSixHours(), region: "DE" },
+        { prompt: "Digest", repeat: "weekly" },
+        { prompt: "Poll", repeat: "every_n_hours", every_hours: 6 },
+      ];
+      for (const arg of args) {
+        const reply = text(await call("schedule_task", arg));
+        const id = /^(?:first_)?task_id: (\S+)/m.exec(reply)?.[1];
+        expect(id, reply).toBeDefined();
+        const record = scheduler.loadPersistedTask(id!)!;
+        // The line warns: openai and the rest have no runner in this snapshot.
+        expect(reply.split("\n").at(-1)).toBe(readinessReplyLine(readinessBefore(scheduler, store, new Date()), record));
+        expect(reply.split("\n").at(-1)).toMatch(/^Tasks will not run: \d+ \S+ tasks? ha(s|ve) no runner\. Fix: /);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  const anyId = (v: string) => v.replace(/t-[0-9a-f-]{36}/g, "t-<id>");
+
+  for (const ledger of [true, false]) {
+    for (const status of [undefined, "queued", "scheduled"] as const) {
+      it(`cancel_all${status ? ` status ${status}` : ""}${ledger ? "" : " without a ledger"} cancels the same set with the same reply as 0.31.0`, async () => {
+        const a = tmp();
+        const b = tmp();
+        if (ledger) {
+          seedMixed(a.dbPath, 210);
+          copyFileSync(a.dbPath, b.dbPath);
+        }
+        const before = await connect(ledger ? a.dbPath : undefined, a.configPath);
+        const after = await connect(ledger ? b.dbPath : undefined, b.configPath);
+        for (const side of [before, after]) {
+          for (let i = 0; i < 3; i++) await side.call("schedule_task", { prompt: `new ${i}`, deadline: inSixHours(), region: "DE" });
+          if (!ledger) side.scheduler.cancelTask(side.scheduler.listTasks()[1]!.taskId);
+        }
+        const expected = cancelAllBefore(before.scheduler, status);
+        const reply = text(await after.call("cancel_all", status ? { status } : {}));
+        expect(anyId(reply)).toBe(anyId(expected));
+        expect(reply).toMatch(/^Cancelled \d+ of \d+ /);
+        const statuses = (side: { scheduler: Scheduler }) =>
+          [...side.scheduler.listPersistedTasks(), ...side.scheduler.listTasks()].map((t) => anyId(`${t.taskId}:${t.status}`));
+        expect(statuses(after)).toEqual(statuses(before));
+        if (ledger) expect(after.scheduler.listPersistedTasks({ status: status ?? ["queued", "scheduled"] })).toEqual([]);
+        else expect(after.scheduler.listTasks().filter((t) => (status ? [status] : ["queued", "scheduled"]).includes(t.status))).toEqual([]);
+      });
+    }
+  }
+
+  const races: Array<{ name: string; moves: Record<string, TaskStatus>; lines: string[] }> = [
+    { name: "claims", moves: { "m-0001": "running", "m-0007": "running" }, lines: ["  m-0001: it is running now, not cancelled", "  m-0007: it is running now, not cancelled"] },
+    // A row another process finished is reported; one it cancelled counts as cancelled, as in 0.31.0.
+    { name: "completes or cancels", moves: { "m-0001": "completed", "m-0007": "cancelled" }, lines: ["  m-0001: it is completed now, not cancelled"] },
+  ];
+  for (const race of races) {
+    it(`cancel_all: a task another process ${race.name} after the read gets the 0.31.0 reply, never a second cancel`, async () => {
+      const a = tmp();
+      const b = tmp();
+      seedMixed(a.dbPath, 70);
+      copyFileSync(a.dbPath, b.dbPath);
+      const before = await connect(a.dbPath, a.configPath);
+      const after = await connect(b.dbPath, b.configPath);
+      // An older writer moves m-0001 (scheduled) and m-0007 (queued) between the read and the first cancel.
+      const hook = (side: { scheduler: Scheduler }, dbPath: string) => {
+        const original = side.scheduler.cancelTask.bind(side.scheduler);
+        let moved = false;
+        side.scheduler.cancelTask = ((id: string, opts?: Parameters<Scheduler["cancelTask"]>[1]) => {
+          if (!moved) {
+            moved = true;
+            const other = new TaskStore({ dbPath });
+            for (const [taskId, status] of Object.entries(race.moves)) other.upsert({ ...other.get(taskId)!, status });
+            other.close();
+          }
+          return original(id, opts);
+        }) as Scheduler["cancelTask"];
+      };
+      hook(before, a.dbPath);
+      hook(after, b.dbPath);
+      const expected = cancelAllBefore(before.scheduler);
+      const reply = text(await after.call("cancel_all", {}));
+      expect(reply).toBe(expected);
+      for (const line of race.lines) expect(reply).toContain(line);
+      expect(reply.split("\n").filter((l) => l.startsWith("  "))).toHaveLength(race.lines.length);
+      const store = new TaskStore({ dbPath: b.dbPath });
+      try {
+        for (const [taskId, status] of Object.entries(race.moves)) {
+          expect(store.get(taskId)!.status).toBe(status);
+          expect(store.listTaskEvents(taskId).filter((e) => e.kind === "cancelled")).toHaveLength(0);
+        }
+        expect(store.list({ status: ["queued", "scheduled"] })).toEqual([]);
+        expect(store.listTaskEvents("m-0000").filter((e) => e.kind === "cancelled")).toHaveLength(1);
+      } finally {
+        store.close();
+      }
+    });
+  }
+
+  it("the readiness line reads counts, no task row; cancel_all reads only the pending rows", async () => {
+    const { dbPath, configPath } = tmp();
+    seedMixed(dbPath, 700);
+    const { call, scheduler } = await connect(dbPath, configPath);
+    const store = scheduler.ledger()!;
+    const list = vi.spyOn(store, "list");
+    const get = vi.spyOn(store, "get");
+    ledgerReadiness(scheduler, store, new Date());
+    expect(list).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    const pending = store.countByStatus({ status: ["queued", "scheduled"] });
+    await call("cancel_all", {});
+    expect(list.mock.calls).toEqual([[{ status: ["queued", "scheduled"] }]]);
+    expect(list.mock.results[0]!.value).toHaveLength((pending.queued ?? 0) + (pending.scheduled ?? 0));
   });
 });
