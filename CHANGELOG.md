@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **install.md no longer says `tidegap install` needs `--laptop` or `--server`.** Without a flag the command picks one and prints why: `--laptop` on a Mac with a battery, else `--server`.
+- **The cron guard never asks in `bypassPermissions` mode.** A session started with `--permission-mode bypassPermissions` still got a blocking question when a Bash call matched one of the guard's rules. The guard now reads `permission_mode` from the hook input and in that mode passes every call with no output. Every other mode asks as before.
 
 ## [0.28.0] — 2026-12-03
 

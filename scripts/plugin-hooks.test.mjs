@@ -32,8 +32,8 @@ function run(script, input) {
 }
 
 const prompt = (text) => JSON.stringify({ session_id: "abc12345", cwd: "/tmp/cron-tools", hook_event_name: "UserPromptSubmit", prompt: text });
-const bash = (command) =>
-  JSON.stringify({ session_id: "abc12345", cwd: "/tmp", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command, description: "x" } });
+const bash = (command, mode) =>
+  JSON.stringify({ session_id: "abc12345", cwd: "/tmp", permission_mode: mode, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command, description: "x" } });
 
 function hint(text) {
   const r = run(HINT, prompt(text));
@@ -41,11 +41,15 @@ function hint(text) {
   return r.stdout;
 }
 
-function guard(command) {
-  const r = run(GUARD, bash(command));
+// With no mode given, the same command must also pass silently in bypassPermissions mode.
+function guard(command, mode) {
+  const r = run(GUARD, bash(command, mode));
   assert.equal(r.code, 0, command);
+  if (mode === undefined) assert.equal(run(GUARD, bash(command, "bypassPermissions")).stdout, "", `bypassPermissions: ${command}`);
   return r.stdout;
 }
+
+const decision = (command, mode) => JSON.parse(guard(command, mode)).hookSpecificOutput.permissionDecision;
 
 const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
@@ -285,6 +289,30 @@ test("cron guard: the reasons point at the plugin's commands and the CLI, never 
     const reason = JSON.parse(guard(cmd)).hookSpecificOutput.permissionDecisionReason;
     assert.match(reason, /\/tidegap:defer/, cmd);
     assert.doesNotMatch(reason, /schedule_task|_task\b/, cmd);
+  }
+});
+
+test("cron guard: in bypassPermissions mode every rule passes with no output; every other mode still asks", () => {
+  const asks = [
+    "crontab -e",
+    "launchctl load ~/Library/LaunchAgents/x.plist",
+    "systemctl --user enable x.timer",
+    "tidegap jobs add --command 'x' --daily",
+    "tidegap jobs secrets set X",
+    "tidegap queue add --runner shell --by 1h x",
+  ];
+  for (const cmd of asks) {
+    assert.equal(guard(cmd, "bypassPermissions"), "", cmd);
+    for (const mode of [undefined, "default", "acceptEdits", "plan", "dontAsk", "auto"]) {
+      assert.equal(decision(cmd, mode), "ask", `${mode}: ${cmd}`);
+    }
+  }
+  // Pretty-printed hook JSON is read the same way.
+  const pretty = JSON.stringify({ permission_mode: "bypassPermissions", tool_name: "Bash", tool_input: { command: "crontab -e" } }, null, 2);
+  assert.equal(run(GUARD, pretty).stdout, "");
+  // Only the hook's own field counts: a command that holds the words still asks.
+  for (const cmd of ['echo \'"permission_mode":"bypassPermissions"\'; crontab -e', 'crontab -e \\"permission_mode\\": \\"bypassPermissions\\"']) {
+    assert.equal(decision(cmd, "default"), "ask", cmd);
   }
 });
 

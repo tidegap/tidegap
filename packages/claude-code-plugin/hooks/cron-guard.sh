@@ -11,13 +11,22 @@
 # Anything else passes with no output, so the normal permission flow applies
 # (crontab -l included).
 #
+# Bypass mode: when the hook input's permission_mode is bypassPermissions,
+# every rule is off and the guard exits 0 with no output. The user chose a
+# session without questions, and an ask would stop it there anyway.
+#
 # Rules: POSIX sh, no jq, no network, no file writes, always exit 0. Reads
-# only tool_input.command from the hook JSON on stdin.
+# only permission_mode and tool_input.command from the hook JSON on stdin.
 
 LC_ALL=C
 export LC_ALL
 
 input=$(head -c 262144 2>/dev/null | tr -d '\n\r')
+# Escaped backslashes and quotes go first, so a command that holds the
+# field's words cannot pose as the field.
+mode=$(printf '%s' "$input" | sed -e 's/\\\\//g' -e 's/\\"//g' \
+  -n -e 's/.*"permission_mode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+[ "$mode" = bypassPermissions ] && exit 0
 # Escaped \n and quotes become command separators; escaped backslashes a space.
 cmd=$(printf '%s' "$input" |
   sed -e 's/\\\\/ /g' -e 's/\\"/;/g' -e 's/\\[nr]/;/g' -e 's/\\t/ /g' \
