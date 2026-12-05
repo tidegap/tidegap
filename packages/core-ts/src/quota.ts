@@ -326,7 +326,7 @@ export async function replanSweep(
   const messages: string[] = [];
   let rows;
   try {
-    rows = scheduler.listPersistedTasks({ status: "scheduled" }).filter(
+    rows = scheduler.listPersistedTasks({ status: "scheduled", unplanned: true }).filter(
       (t) =>
         t.status === "scheduled" &&
         t.bodyJson !== undefined &&

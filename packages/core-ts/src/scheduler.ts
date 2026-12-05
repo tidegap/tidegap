@@ -147,8 +147,10 @@ export interface ReplyOptions {
 export const PENDING_STATUSES: readonly TaskStatus[] = ["queued", "scheduled"];
 export const UNFINISHED_STATUSES: readonly TaskStatus[] = ["queued", "scheduled", "submitted", "running"];
 const TERMINAL: ReadonlySet<TaskStatus> = new Set(["completed", "failed", "cancelled"]);
-/** The providers whose rows may go to a Batch API ({@link Scheduler} `isBatchCandidate`). */
+/** The providers whose rows may go to a Batch API. */
 const BATCH_PROVIDERS = ["anthropic", "openai"] as const;
+/** A row goes to a Batch API only with a deadline more than this far ahead. */
+const BATCH_MIN_LEAD_MS = 24 * 60 * 60 * 1000;
 
 const DEFAULT_REGION = "US-CAL-CISO";
 const MAX_HORIZON_HOURS = 72;
@@ -1020,7 +1022,15 @@ export class Scheduler {
     // Job rows held back this tick: a due row the Batch API could take meets
     // both sweeps, and its wait is logged once.
     const waiting = new Set<string>();
-    for (const record of this.collectBatchSubmitCandidates(adapters)) {
+    // The rows this scheduler held before the tick, in cache order. Both
+    // sweeps below visit them first, then the rest in ledger order. For a
+    // scheduler's first tick (`tidegap tick`) that is the order the full
+    // read gave. A long-lived scheduler (OpenClaw) cached every scheduled row
+    // at each full read; it now caches another process's row only once a
+    // narrow read returns it, so such a row can come after a row this
+    // process queued later.
+    const known = new Set(this.tasks.keys());
+    for (const record of this.collectBatchSubmitCandidates(adapters, known)) {
       if (opts.signal?.aborted) break;
       // Reuse the scheduled→running claim so a racing tick can't submit
       // the same row twice (double-billed batch). In-memory-only mode
@@ -1063,12 +1073,13 @@ export class Scheduler {
     // persisted records (e.g. when a v0.4 `tidegap tick` opens the SQLite file).
     const seen = new Set<string>();
     const candidates: TaskRecord<unknown>[] = [];
-    if (this.store) {
-      // The ledger is the source of truth: refresh cached copies so a
-      // long-lived scheduler sees writes made by other processes.
-      for (const row of this.store.list({ status: "scheduled" })) this.cacheRow(row);
-    }
-    for (const record of this.tasks.values()) {
+    // The ledger is the source of truth: read the rows fresh and refresh
+    // their cached copies, so a long-lived scheduler (OpenClaw) sees writes
+    // made by other processes. Only rows SQL keeps for `isDue` at this same
+    // `now` (see `TaskListFilter.scheduledBy`); a cached row the ledger no
+    // longer holds as scheduled is not visited, so it gets no claim attempt.
+    const scheduled = this.store ? this.scheduledRows({ scheduledBy: new Date(now).toISOString() }, known) : this.tasks.values();
+    for (const record of scheduled) {
       if (record.status !== "scheduled") continue;
       if (!record.bodyJson) continue;
       if (!this.isDue(record, now)) continue;
@@ -1164,19 +1175,33 @@ export class Scheduler {
    * (deadline − now) > 24h. Legacy rows with no persisted deadline are
    * skipped (they fall through to the sync due-sweep), never errored.
    */
-  private collectBatchSubmitCandidates(adapters: TickAdapters): TaskRecord<unknown>[] {
-    // Without a batch-capable adapter no row qualifies (isBatchCandidate), so
-    // the scheduled rows are not read here; the due sweep reads them next.
+  private collectBatchSubmitCandidates(adapters: TickAdapters, known: ReadonlySet<string>): TaskRecord<unknown>[] {
+    // Without a batch-capable adapter no row qualifies: no read at all.
     if (!BATCH_PROVIDERS.some((p) => typeof adapters[p]?.dispatchBatch === "function")) return [];
     const now = Date.now();
-    if (this.store) {
-      for (const row of this.store.list({ status: "scheduled" })) this.cacheRow(row);
-    }
+    const scheduled = this.store ? this.scheduledRows({ deadlineAfter: new Date(now + BATCH_MIN_LEAD_MS).toISOString() }, known) : this.tasks.values();
     const out: TaskRecord<unknown>[] = [];
-    for (const record of this.tasks.values()) {
+    for (const record of scheduled) {
       if (record.status !== "scheduled") continue;
       if (this.isBatchCandidate(record, adapters, now)) out.push(record);
     }
+    return out;
+  }
+
+  /**
+   * The `scheduled` rows `filter` keeps, each merged into the cache: those
+   * `known` holds in its order, then the rest in ledger order (the order
+   * the full read gave; see the note on `known` in `tick`).
+   */
+  private scheduledRows(filter: TaskListFilter, known: ReadonlySet<string>): TaskRecord<unknown>[] {
+    const fresh = new Map<string, TaskRecord<unknown>>();
+    for (const row of this.store!.list({ ...filter, status: "scheduled" })) fresh.set(row.taskId, this.cacheRow(row));
+    const out: TaskRecord<unknown>[] = [];
+    for (const id of known) {
+      const record = fresh.get(id);
+      if (record) out.push(record);
+    }
+    for (const [id, record] of fresh) if (!known.has(id)) out.push(record);
     return out;
   }
 
@@ -1190,7 +1215,7 @@ export class Scheduler {
   private isBatchCandidate(record: TaskRecord<unknown>, adapters: TickAdapters, now: number): boolean {
     if (!record.bodyJson) return false;
     if (!record.deadline) return false; // legacy row → sync path
-    if (new Date(record.deadline).getTime() - now <= 24 * 60 * 60 * 1000) return false;
+    if (new Date(record.deadline).getTime() - now <= BATCH_MIN_LEAD_MS) return false;
     if (record.intensitySource === "expedited") return false;
     if (record.notBefore) {
       if (Date.parse(record.notBefore) > now) return false;

@@ -215,7 +215,10 @@ describe("waiter check bound (U5)", () => {
       };
       const now = wakeTasksToCome(store, session, NOW).map((r) => r.taskId);
       store.listResultFilesDue = () => unbounded();
+      const narrowList = store.list;
+      store.list = (filter) => narrowList.call(store, filter && { ...filter, mayWake: undefined });
       const old = wakeTasksToCome(store, session, NOW).map((r) => r.taskId);
+      store.list = narrowList;
       expect(now, String(session)).toEqual(old);
       expect(now.length, String(session)).toBeGreaterThan(0);
     }
@@ -303,7 +306,7 @@ describe("quota and re-plan sweeps (U4)", () => {
       };
       const narrowed = await run("new.db", false);
       const old = await run("old.db", true);
-      expect(narrowed.filters).toEqual([{ status: ["queued", "scheduled"], deadlineKind: "quota_reset" }, { status: "scheduled" }]);
+      expect(narrowed.filters).toEqual([{ status: ["queued", "scheduled"], deadlineKind: "quota_reset" }, { status: "scheduled", unplanned: true }]);
       expect(narrowed.quota).toEqual(old.quota);
       expect(narrowed.replan).toEqual(old.replan);
       expect(narrowed.state).toEqual(old.state);
@@ -419,7 +422,13 @@ function seedTickLedger(path: string, nowMs: number, rows = 160): void {
     iso(nowMs).replace("Z", "+00:00"),
     "2026-11-01T11:07:30+02:00", // = now, another offset
     "2026-11-01T09:07:30", // local time, no offset: its instant depends on the zone
+    "2026-11-01T19:07:30", // ten hours ahead, no offset: due where the zone is far east
+    "2026-10-31T23:07:30", // ten hours behind, no offset: not yet due where the zone is far west
     "2026-10-31T09:07:30", // a day before, local
+    iso(nowMs + 60_000).replace("Z", "+00:00"), // a minute ahead, Python's offset form
+    `${iso(nowMs - 1).slice(0, 23)}999+00:00`, // Python microseconds
+    iso(nowMs + 2 * 86_400_000), // two days ahead
+    `${iso(nowMs - 1000)} `, // a trailing space: SQLite reads it, JavaScript does not
     "not a time",
   ];
   const providers = ["ollama", "gemini", "anthropic", "openai", "command", "claude-code"];
@@ -442,7 +451,22 @@ function seedTickLedger(path: string, nowMs: number, rows = 160): void {
         bodyJson: body(provider),
         scheduledFor: pick(times),
         ...(rnd() < 0.4 ? { notBefore: pick(times) } : {}),
-        ...(rnd() < 0.9 ? { deadline: pick([iso(nowMs + 3_600_000), iso(nowMs + 3 * 86_400_000), iso(nowMs - 3_600_000), "2026-11-04T09:07:30+05:30"]) } : {}),
+        ...(rnd() < 0.9
+          ? {
+              deadline: pick([
+                iso(nowMs + 3_600_000),
+                iso(nowMs + 3 * 86_400_000),
+                iso(nowMs - 3_600_000),
+                iso(nowMs + 86_400_000),
+                iso(nowMs + 86_400_000 + 1),
+                "2026-11-04T09:07:30+05:30",
+                "2026-11-02T14:07:30", // a day and five hours ahead, no offset
+                "2026-11-02T04:07:30", // nineteen hours ahead, no offset
+                "",
+                "soon",
+              ]),
+            }
+          : {}),
         ...(rnd() < 0.1 ? { jobId: `job-0000000${n % 3}` } : {}),
         ...(FINISHED.has(status) ? { completedAt: iso(nowMs - 60_000) } : {}),
       });
@@ -470,57 +494,91 @@ function recordingAdapter(provider: string, order: string[], batch = false): Pro
   };
 }
 
-describe("tick sweeps: the batch step reads nothing without a batch-capable adapter", () => {
+/** The filters that narrow a read without deciding: dropped, they give the full read of 0.31.0. */
+const NARROWING = ["scheduledBy", "deadlineAfter", "unplanned", "mayWake", "providerNotIn"] as const;
+
+/** Makes `store.list` read every row its status gives (the 0.31.0 reads), and counts the reads of `scheduled` rows. */
+function fullReads(store: TaskStore, full: boolean): { scheduledReads: () => number } {
+  let n = 0;
+  const list = store.list.bind(store);
+  store.list = (filter) => {
+    if (filter?.status === "scheduled") n++;
+    if (!full || !filter) return list(filter);
+    const rest = { ...filter };
+    for (const k of NARROWING) delete rest[k];
+    return list(rest);
+  };
+  return { scheduledReads: () => n };
+}
+
+describe("tick sweeps: the due and Batch reads narrowed in SQL act on the same rows, in the same order", () => {
   /**
-   * One tick on a copy of the generated ledger. `oldRead`: an `openai`
-   * adapter that can batch, with no `openai` row the batch step could take,
-   * so the 0.31.0 batch step runs its full read and caches every scheduled
-   * row, and still submits nothing. Without it the batch step reads nothing.
+   * One tick on a copy of the generated ledger, with the narrowed reads or
+   * with the full reads of 0.31.0 (`full`). `batch`: the anthropic and
+   * openai adapters can submit batches, so the Batch step reads too.
    */
-  async function tickOnce(name: string, oldRead: boolean) {
+  async function tickOnce(name: string, full: boolean, batch: boolean) {
     const path = join(dir, name);
     seedTickLedger(path, Date.now());
-    const raw = openRawDb(path);
-    raw.prepare(`UPDATE tasks SET body_json = replace(body_json, '"openai"', '"ollama"')`).run();
-    raw.close();
     const store = openStore(name);
-    const reads: Array<TaskListFilter | undefined> = [];
-    const list = store.list.bind(store);
-    store.list = (filter) => {
-      reads.push(filter);
-      return list(filter);
-    };
+    const reads = fullReads(store, full);
     const scheduler = new Scheduler({ store, feed: mockGridFeed(), signing: false, rng: lcg(42) });
     const ran: string[] = [];
     const adapters = Object.fromEntries(
-      ["ollama", "gemini", "anthropic", "claude-code"].map((p) => [p, recordingAdapter(p, ran)]),
+      ["ollama", "gemini", "claude-code"].map((p) => [p, recordingAdapter(p, ran)]),
     );
-    adapters.openai = recordingAdapter("openai", ran, oldRead);
+    adapters.anthropic = recordingAdapter("anthropic", ran, batch);
+    adapters.openai = recordingAdapter("openai", ran, batch);
     const result = await scheduler.tick(adapters as never);
     const entries = result.results.map((e) => [e.taskId, e.status]);
     const state = store.list().map((r) => [r.taskId, r.status, r.scheduledFor, r.batchId, r.error]);
-    return { entries, state, ran, scheduledReads: reads.filter((f) => f?.status === "scheduled").length };
+    return { entries, state, ran, scheduledReads: reads.scheduledReads() };
   }
 
   for (const zone of ZONES) {
-    it(`dispatches the same rows in the same order as the full read, TZ=${zone}`, async () => {
-      await inZone(zone, async () => {
-        vi.useFakeTimers({ now: TICK_NOW, toFake: ["Date"] });
-        const narrowed = await tickOnce("new.db", false);
-        const old = await tickOnce("old.db", true);
-        expect(narrowed.entries).toEqual(old.entries);
-        expect(narrowed.state).toEqual(old.state);
-        expect(narrowed.ran).toEqual(old.ran);
-        // The batch step's read is gone; the due sweep's stays.
-        expect(old.scheduledReads).toBe(2);
-        expect(narrowed.scheduledReads).toBe(1);
-        // Not vacuous: rows ran, rows failed, and rows stayed scheduled.
-        expect(old.entries.filter(([, s]) => s === "completed").length).toBeGreaterThan(5);
-        expect(old.entries.some(([, s]) => s === "failed")).toBe(true);
-        expect(old.state.some(([, s]) => s === "scheduled")).toBe(true);
+    for (const batch of [false, true]) {
+      it(`dispatches the same rows in the same order as the full reads, ${batch ? "with" : "without"} a Batch adapter, TZ=${zone}`, async () => {
+        await inZone(zone, async () => {
+          vi.useFakeTimers({ now: TICK_NOW, toFake: ["Date"] });
+          const narrowed = await tickOnce("new.db", false, batch);
+          const old = await tickOnce("old.db", true, batch);
+          expect(narrowed.entries).toEqual(old.entries);
+          expect(narrowed.state).toEqual(old.state);
+          expect(narrowed.ran).toEqual(old.ran);
+          // Without a Batch adapter the Batch step reads nothing.
+          expect(narrowed.scheduledReads).toBe(batch ? 2 : 1);
+          // Not vacuous: rows ran, rows failed, rows stayed scheduled, and with Batch adapters rows went to a batch.
+          expect(old.entries.filter(([, s]) => s === "completed").length).toBeGreaterThan(5);
+          expect(old.entries.some(([, s]) => s === "failed")).toBe(true);
+          expect(old.state.some(([, s]) => s === "scheduled")).toBe(true);
+          if (batch) expect(old.entries.some(([, s]) => s === "submitted")).toBe(true);
+        });
       });
-    });
+    }
   }
+
+  it("visits rows the scheduler already held in its order, then the others in ledger order", async () => {
+    vi.useFakeTimers({ now: TICK_NOW, toFake: ["Date"] });
+    const store = openStore("order.db");
+    const now = Date.now();
+    const spec = JSON.stringify({ type: "provider_call", provider: "ollama", model: "m", prompt: "p" });
+    const at = (ms: number) => new Date(now + ms).toISOString();
+    const row = (taskId: string, enqueuedMs: number, scheduledMs: number) =>
+      store.upsert({ taskId, status: "scheduled", enqueuedAt: at(enqueuedMs), region: "DE", bodyJson: spec, scheduledFor: at(scheduledMs), deadline: at(3_600_000) });
+    // Held by a long-lived scheduler from an earlier tick, enqueued late to early.
+    row("held-late", -1_000, 60_000);
+    row("held-early", -9_000, 60_000);
+    const scheduler = new Scheduler({ store, feed: mockGridFeed(), signing: false });
+    const ran: string[] = [];
+    expect((await scheduler.tick({ ollama: recordingAdapter("ollama", ran) })).results).toEqual([]);
+    // Another process adds two more and everything comes due.
+    row("new-b", -5_000, -1_000);
+    row("new-a", -7_000, -1_000);
+    vi.setSystemTime(now + 120_000);
+    const result = await scheduler.tick({ ollama: recordingAdapter("ollama", ran) });
+    // The 0.31.0 order: the cache's own order (ledger order of the first read), then rows new to it in ledger order.
+    expect(result.results.map((e) => e.taskId)).toEqual(["held-early", "held-late", "new-a", "new-b"]);
+  });
 
   it("a row due exactly now runs, one a millisecond ahead waits, and a pin exactly now does not hold it", async () => {
     vi.useFakeTimers({ now: TICK_NOW, toFake: ["Date"] });
