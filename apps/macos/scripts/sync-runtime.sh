@@ -9,10 +9,12 @@
 # the dist and package.json of cli/node_modules/@tidegap/core.
 #
 # It refuses, with nothing written and nothing built, when the runtime is
-# missing, or when the repo and the runtime differ in a dependency, an optional
-# dependency or a peer dependency: only first-party code is synced, so a
-# dependency change needs a full reinstall of the runtime. devDependencies and
-# the @tidegap/core entry (workspace:* in the repo) are not compared.
+# missing, or when the repo names a dependency, an optional dependency or a
+# peer dependency that the runtime lacks or names with another range: only
+# first-party code is synced, so a dependency change needs a full reinstall of
+# the runtime. An entry only the runtime has (the repo dropped it) is no
+# reason to refuse: the new code does not load it. devDependencies and the
+# @tidegap/core entry (workspace:* in the repo) are not compared.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -52,7 +54,7 @@ for (let i = 0; i < files.length; i += 2) {
     const b = { ...runtime[field] };
     delete a["@tidegap/core"];
     delete b["@tidegap/core"];
-    for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    for (const name of Object.keys(a)) {
       if (a[name] !== b[name]) drift.push(`${name} (${field}): repo ${a[name] ?? "none"}, runtime ${b[name] ?? "none"} in ${files[i + 1]}`);
     }
   }
