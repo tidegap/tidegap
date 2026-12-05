@@ -26,7 +26,7 @@
  *   the hook's timeout ({@link WAKE_HOOK_TIMEOUT_S}, 23 days).
  * - Started by the hook (`TIDEGAP_HOOK_PID` names the hook's shell), it also
  *   stops when that shell ends: the pid is gone, runs another process, or
- *   has a new parent (the shell's own parent ended). The same `ps` reads
+ *   has a new parent (the shell's own parent ended). The same poll reads
  *   both processes, and the same 3-unreadable-looks rule applies. Without
  *   the variable (started by hand, an older plugin) this rule is off.
  * - Only a completed or failed wake task wakes; a cancel never does. A run
@@ -137,7 +137,7 @@ export interface WaiterProcess {
    */
   claudePid(): number | undefined;
   /**
-   * One look at the process table for `pids`, an answer per pid in the same
+   * One look at the process table per pid in `pids`, answers in the same
    * order: its identity, undefined when the pid does not run, null when it
    * cannot tell (the process table could not be read).
    */
@@ -158,19 +158,23 @@ function pidGone(pid: number): boolean {
 }
 
 /**
- * One `ps -o pid=,ppid=,uid=,lstart=,comm= -p <pid> -p <pid>...` for all
- * pids, whitespace collapsed (macOS and Linux). A pid missing from a `ps`
- * that ran is gone. A failed `ps` (a timeout under load, a failed fork, or
- * a pid gone, for a `ps` that exits 1 then) keeps the complete rows it
- * printed (a row cut off by the timeout has no newline and is dropped, so a
- * shortened identity never reads as another process) and is null for a pid
- * that still runs, so one bad poll does not end the wait.
+ * One `ps -o pid=,ppid=,uid=,lstart=,comm= -p <pid>` per pid (on macOS a
+ * `ps` naming several pids reads the whole process table), whitespace
+ * collapsed. A pid missing from a `ps` that ran is gone. A failed `ps` (a
+ * timeout under load, a failed fork, or a gone pid) keeps a complete row
+ * it printed (a row cut off by the timeout has no newline, so a shortened
+ * identity never reads as another process) and is null for a pid that
+ * still runs, so one bad poll does not end the wait.
  */
 export function psIdentity(pids: readonly number[]): (ProcIdentity | undefined | null)[] {
+  return pids.map(psOne);
+}
+
+function psOne(pid: number): ProcIdentity | undefined | null {
   let out: string;
   let ran = true;
   try {
-    out = execFileSync("ps", ["-o", "pid=,ppid=,uid=,lstart=,comm=", ...pids.flatMap((p) => ["-p", String(p)])], {
+    out = execFileSync("ps", ["-o", "pid=,ppid=,uid=,lstart=,comm=", "-p", String(pid)], {
       encoding: "utf8",
       timeout: 2_000,
       stdio: ["ignore", "pipe", "ignore"],
@@ -180,15 +184,14 @@ export function psIdentity(pids: readonly number[]): (ProcIdentity | undefined |
     out = typeof printed === "string" ? printed : "";
     ran = false;
   }
-  const rows = new Map<number, ProcIdentity>();
   const lines = out.split("\n");
   // A failed `ps` keeps only complete lines: the text after the last newline is a row cut off.
   if (!ran) lines.pop();
   for (const line of lines) {
     const m = /^(\d+)\s+(\d+)\s+(\S.*)$/.exec(line.trim());
-    if (m) rows.set(Number(m[1]), { ppid: Number(m[2]), id: m[3]!.replace(/\s+/g, " ") });
+    if (m && Number(m[1]) === pid) return { ppid: Number(m[2]), id: m[3]!.replace(/\s+/g, " ") };
   }
-  return pids.map((p) => rows.get(p) ?? (ran || pidGone(p) ? undefined : null));
+  return ran || pidGone(pid) ? undefined : null;
 }
 
 /**
