@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-12-05
+
 ### Added
 
 - **`tidegap queue add` takes the region, a carbon budget, an output file and a quota-reset series, and prints the plan it made.** `--region <zone>` picks the grid region (an unknown zone exits 2 with the closest ones). The LLM runners also take `--carbon-budget <grams>`, which queues nothing and exits 1 when no window inside the deadline stays under the budget (when the forecast changes between that check and the commit, the task is recorded as failed and the command still exits 1 with the reason), `--output <file>` for a JSON copy of the result and receipt, and `--repeat quota-reset` with `--by quota-reset`. The text output now names the title, the region and where it came from, the estimated carbon, the grid source (with the warning for synthetic data) and the ledger, and `--json` adds `region`, `estimated_carbon_g_co2` and `grid_source` after the keys it had. The MCP server and the CLI print the grid source line from one shared module.
@@ -2182,7 +2184,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/tidegap/tidegap/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/tidegap/tidegap/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/tidegap/tidegap/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/tidegap/tidegap/compare/v0.25.0...v0.26.0
