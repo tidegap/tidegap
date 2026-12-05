@@ -1,7 +1,7 @@
 ---
 title: TS and Python selectWindow share one JSON fixture, and snippets pin rng because the clean band is a random pick
 date: 2026-10-15
-last_updated: 2026-11-24
+last_updated: 2026-12-04
 category: best-practices
 module: packages/core-ts/test/fixtures/select-window-vectors.json, packages/core-ts/src/redact.ts (DEFAULT_REDACTION_PATTERNS), packages/core-py/src/tidegap/scheduler.py (_DEFAULT_REDACTION_PATTERNS)
 problem_type: best_practice
@@ -12,7 +12,8 @@ applies_when:
   - "Writing README or doc snippets that call recommendWindow / recommend_window and show output"
   - "Sorting or breaking a tie by a string in both cores"
   - "Writing or changing a regex that both cores hold, such as a default redaction pattern"
-tags: [parity, fixtures, select-window, rng, vitest, pytest, regex, redaction, unicode, word-boundary]
+  - "Applying a user-supplied regex (redactInReceipt) in both cores, or copying a pattern list into another package"
+tags: [parity, fixtures, select-window, rng, vitest, pytest, regex, redaction, unicode, word-boundary, custom-patterns, open-ended-length, openclaw]
 ---
 
 # TS and Python selectWindow share one JSON fixture, and snippets pin rng
@@ -42,8 +43,15 @@ A sort or tie-break that both cores sign must use a key that both runtimes compu
 The default redaction patterns exist twice: `DEFAULT_REDACTION_PATTERNS` in `packages/core-ts/src/redact.ts` and `_DEFAULT_REDACTION_PATTERNS` in `packages/core-py/src/tidegap/scheduler.py`, whose comment says it mirrors the TS list exactly. The same pattern text does not match the same strings. Python `re` compiles a `str` pattern with Unicode classes. In JS, `\d`, `\w` and `\b` are ASCII.
 
 - **Write the digits as `[0-9]` in Python.** In `re`, `\d` matches any Unicode digit, for example the Arabic-Indic `٧` (U+0667). #285 writes the Telegram bot token and the Discord webhook patterns with `[0-9]` in Python and keeps `\d` in TS. The check: both near-miss tables hold a token with Arabic-Indic digits and a Discord webhook id in Arabic-Indic digits (`test_default_patterns_leave_near_misses` in `packages/core-py/tests/test_audit_2026_07.py`, "default patterns: channel tokens" in `packages/core-ts/test/redact.test.ts`). A `\d` in the Python pattern fails the Python row.
-- **`\b`, `\s` and `/i` are written out in Python (batch 44).** In `re`, a non-ASCII letter is a word character, so a key glued to one (`éAKIA…`, `ключAKIA…`) was redacted by TS and kept by Python. `re.IGNORECASE` folded the Kelvin sign (U+212A) into `[A-Za-z]` in the Bearer body; JS `/i` without `u` does not. `re`'s `\s` adds U+001C-U+001F and U+0085 and drops U+FEFF. Python now spells each class out: `_W0` (`(?<![A-Za-z0-9_])`) for a leading `\b`; `_W1`, the full two-sided ASCII edge, for a trailing `\b`, because the Google and Slack bodies can end in `-` and `(?![A-Za-z0-9_])` alone would then match where JS does not; `_JS_SPACE` for `\s`; `[Bb][Ee][Aa][Rr][Ee][Rr]` for the Bearer `/i`. `re.ASCII` is not a drop-in fix: it also makes `\s` ASCII-only, and in JS `\s` matches U+00A0.
+- **`\b`, `\s` and `/i` are written out in Python (batch 44).** In `re`, a non-ASCII letter is a word character, so a key glued to one (`éAKIA…`, `ключAKIA…`) was redacted by TS and kept by Python. `re.IGNORECASE` folded the Kelvin sign (U+212A) into `[A-Za-z]` in the Bearer body; JS `/i` without `u` does not. `re`'s `\s` adds U+001C-U+001F and U+0085 and drops U+FEFF. Python now spells each class out: `_W0` (`(?<![A-Za-z0-9_])`) for a leading `\b`; `_W1` for a trailing `\b` (gone since #319, which dropped the trailing boundary; see below); `_JS_SPACE` for `\s`; `[Bb][Ee][Aa][Rr][Ee][Rr]` for the Bearer `/i`. `re.ASCII` is not a drop-in fix: it also makes `\s` ASCII-only, and in JS `\s` matches U+00A0.
 - **A JS lookbehind is not a consumed prefix in Python.** The TS Discord pattern finds the token after a variable-width lookbehind; `re` has none. A Python pattern that consumed the URL prefix lost the next prefix when a token ran into another webhook URL (the token body can hold `discord`), and left that second token in the clear. Python now finds each prefix with a zero-width lookahead and skips a token that starts inside the previous match, as the JS scan does (`_redact_discord_tokens` in `packages/core-py/src/tidegap/scheduler.py`).
 - **The check is one shared table.** `packages/core-ts/test/fixtures/redaction-vectors.json` holds the input and the expected output of each edge case; `packages/core-ts/test/redact.test.ts` and `packages/core-py/tests/test_redaction_parity.py` both read it. Add a row there, not to one core's table. The outputs come from the Node core: generate a new row's `output` with `redactPrompt(input, undefined)`.
 
 Rule: a pattern both cores hold spells out the class it means (`[0-9]`, `[A-Za-z0-9_]`), and its tables in both cores have one row with non-ASCII digits and one with a non-ASCII letter next to the match.
+
+## A key pattern runs to the end of the key, and a custom pattern means what Node means (#319)
+
+- **No trailing `\b`, no fixed length.** `AIza[0-9A-Za-z_\-]{35}\b` kept a Google key whose last character is `-` before a space: `\b` needs a word character on one side, and there was none. `AKIA[0-9A-Z]{16}` and `ghp_[A-Za-z0-9]{36}` matched the first N characters of a longer key and left the tail in the clear. Each vendor pattern is now the prefix, the leading boundary and the body with `{N,}`, so the match runs to the last key character. The Bearer body takes the RFC 6750 characters `~ + / =`; before, the token was cut at the first `+`, `/` or `=` and its tail stayed visible. The fixture rows that expected the old, shorter match were wrong and changed with the fix.
+- **Node is the reference for a user's `redactInReceipt` pattern.** The same text compiled differently: Python matched non-ASCII digits for `\d` and applied an inline `(?i)` that Node rejects. Both cores now skip a pattern that opens a `(?` group other than `(?:`, `(?=`, `(?!`, a lookbehind or a named group (`opensUnsupportedGroup` in `packages/core-ts/src/redact.ts`). `(?i:...)` is skipped too, because only Node 24 and later accept it and the result must not depend on the Node version. Python compiles with `re.ASCII`, gives `\s` the JS space set back, and rewrites what `re` spells another way: a named group to `(?P<name>`, a `\k<name>` reference, `[]`, `[^]` (`_compile_custom_pattern` in `packages/core-py/src/tidegap/scheduler.py`). What `re` still cannot compile (a variable-width lookbehind, a JS identity escape such as `\a`) Python skips and Node applies. Rewrite toward Node; where that is impossible, skip, and say so in the docstring.
+- **The custom cases live in the shared fixture too.** `redaction-vectors.json` has a `custom` array (`patterns`, `input`, `output`) read by both suites; the first rows failed in Python on main (7 of 10) before the fix.
+- **A pattern list copied into another package drifts.** The OpenClaw plugin kept its own notification list with the old fixed-length patterns; #319 replaced it with the core's `redactPrompt`. Import the core function; never copy the list.
