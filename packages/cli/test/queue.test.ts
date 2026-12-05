@@ -1,11 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mockGridFeed, Scheduler, TaskStore, wakeMarkerPath } from "@tidegap/core";
 import type { RunSession, TaskRecord } from "@tidegap/core";
 import {
+  hookSessionId,
   localDayBounds,
   parseLaterUntil,
   renderQueue,
@@ -20,6 +22,8 @@ import {
   runQueueShow,
   runQueueUnread,
   readStdinText,
+  renderHookLine,
+  renderSessionHookBlock,
 } from "../src/commands/queue.js";
 import { runJobsAdd } from "../src/commands/jobs.js";
 import { runQueueAdd } from "../src/commands/queue-add.js";
@@ -432,6 +436,102 @@ describe("tidegap queue list --hook (Claude Code SessionStart)", () => {
       expect(rendered).toContain("- and 2 more: run `tidegap ui`.");
       expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(400);
       expect(lines.some((l) => l.startsWith("INJECTED"))).toBe(false);
+    });
+
+    describe("from counts and this session's rows: the same bytes as the full read", () => {
+      /** The 0.31.0 hook: every unread row, then this session's in JS. */
+      function fullRead(hookInput: string | undefined): string {
+        const store = new TaskStore({ dbPath: db });
+        try {
+          const rows = store.list({ unread: true });
+          const session = hookSessionId(hookInput);
+          const mine = session ? rows.filter((r) => r.originSessionId === session && (!r.jobId || store.sessionNoticeOf(r) !== undefined)) : [];
+          return [renderSessionHookBlock(mine), renderHookLine(rows.length - mine.length)].filter(Boolean).join("\n");
+        } finally {
+          store.close();
+        }
+      }
+      /** Every row and event as stored, to prove the hook writes nothing. */
+      function dump(): string {
+        const store = new TaskStore({ dbPath: db });
+        try {
+          return JSON.stringify(store.list().map((r) => [r, store.listTaskEvents(r.taskId)]));
+        } finally {
+          store.close();
+        }
+      }
+      const done = (taskId: string, opts: { session?: string; status?: "completed" | "failed"; enqueuedAt?: string; jobId?: string } = {}): TaskRecord<unknown> => ({
+        taskId,
+        status: opts.status ?? "completed",
+        enqueuedAt: opts.enqueuedAt ?? "2026-06-01T10:00:00.000Z",
+        completedAt: "2026-06-01T11:00:00.000Z",
+        region: "FR",
+        ...(opts.session ? { originSessionId: opts.session } : {}),
+        ...(opts.jobId ? { jobId: opts.jobId } : {}),
+        bodyJson: JSON.stringify({ type: "provider_call", provider: "anthropic", model: "m", prompt: "p" }),
+        ...(opts.status === "failed" ? { error: "boom" } : { result: { text: "r" } }),
+      });
+
+      async function same(label: string): Promise<string> {
+        const before = dump();
+        for (const hookInput of [input(S), input(T), undefined, "not json"]) {
+          const { rendered } = await runQueueList({ db, hook: true, hookInput });
+          expect(rendered, `${label}: ${hookInput}`).toBe(fullRead(hookInput));
+        }
+        // The hook marks nothing read and writes no event, as before.
+        expect(dump(), label).toBe(before);
+        return (await runQueueList({ db, hook: true, hookInput: input(S) })).rendered;
+      }
+
+      it("0, 1, 20, 21 and 500 unread tasks of this session, beside other sessions' and unsessioned ones", async () => {
+        expect(await same("empty")).toBe("");
+        let n = 0;
+        for (const target of [1, 20, 21, 500]) {
+          const store = new TaskStore({ dbPath: db });
+          for (; n < target; n++) {
+            store.upsert(done(`s-${String(n).padStart(3, "0")}`, { session: S, status: n % 3 === 0 ? "failed" : "completed" }));
+            // Other sessions, no session, and tasks already read or still open around them.
+            if (n % 4 === 0) store.upsert(done(`t-${n}`, { session: T }));
+            if (n % 5 === 0) store.upsert(done(`x-${n}`));
+            if (n % 6 === 0) {
+              store.upsert(done(`r-${n}`, { session: S }));
+              store.markRead(`r-${n}`);
+            }
+            if (n % 7 === 0) store.upsert({ ...done(`o-${n}`, { session: S }), status: "scheduled", completedAt: undefined, result: undefined });
+          }
+          store.close();
+          const out = await same(`${target} unread`);
+          expect(out.split("\n")[0], String(target)).toBe(`${target} Tidegap ${target === 1 ? "task" : "tasks"} queued from this session finished:`);
+        }
+      });
+
+      it("job runs with and without the sweep's notice, a job id that is empty, and ties on the enqueue time", async () => {
+        const store = new TaskStore({ dbPath: db });
+        // Ties: the ledger's order (enqueue time, then insert order) decides.
+        for (const id of ["tie-c", "tie-a", "tie-b"]) store.upsert(done(id, { session: S, enqueuedAt: "2026-06-01T09:00:00.000Z" }));
+        store.upsert(done("job-1~1", { session: S, jobId: "job-1" }));
+        store.upsert(done("job-1~2", { session: S, jobId: "job-1" }));
+        store.recordSessionNotice("job-1~2", { reasons: ["matched"], wake: true });
+        store.upsert(done("job-2~1", { session: T, jobId: "job-2" }));
+        store.recordSessionNotice("job-2~1", { reasons: ["failed"], wake: false });
+        store.upsert(done("empty-job", { session: S }));
+        store.close();
+        // A writer that stores an empty job id (not one this CLI writes): the hook treats it as no job, as before.
+        const req = createRequire(import.meta.url);
+        type Raw = { prepare(sql: string): { run(): unknown }; close(): void };
+        let h: Raw;
+        try {
+          h = new (req("node:sqlite") as { DatabaseSync: new (p: string) => Raw }).DatabaseSync(db);
+        } catch {
+          h = new (req("better-sqlite3") as new (p: string) => Raw)(db);
+        }
+        h.prepare(`UPDATE tasks SET job_id = '' WHERE task_id = 'empty-job'`).run();
+        h.close();
+        const out = await same("jobs and ties");
+        expect(out).toContain("- tie-c completed\n- tie-a completed\n- tie-b completed");
+        expect(out).toContain("- job-1~2 completed");
+        expect(out).not.toContain("job-1~1");
+      });
     });
 
     it("input that is not JSON, or names no session, prints today's line", async () => {
