@@ -238,6 +238,18 @@ export function stepSelected(only, id) {
 }
 
 /**
+ * A fixed-offset zone whose local time at `now` is between 14:00 and 15:00.
+ * The jobs steps start `tidegap ui` in it: their daily jobs run between 00:00
+ * and 08:00, so the planned run is at least 9 hours off and run now is never
+ * refused as "already starting", whatever the wall clock says.
+ */
+export function afternoonZone(now = Date.now()) {
+  const offset = ((14 - new Date(now).getUTCHours() + 36) % 24) - 12;
+  // Etc/GMT names carry the inverted sign: Etc/GMT-7 is UTC+7.
+  return offset === 0 ? "Etc/UTC" : `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}`;
+}
+
+/**
  * Builds the temp home, env and shims of one stream. Ports: UI `portBase`,
  * fake Telegram `portBase + 50` (47901 → 47951), as in plan section 2, and
  * the fake channel sink `portBase + 60` (integrations plan U5) and the fake
