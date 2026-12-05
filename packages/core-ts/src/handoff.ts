@@ -603,13 +603,20 @@ export function noticeWakes(n: SessionNotice): boolean {
  * never be a notice.
  */
 export function wakeTasksToCome(store: TaskStore, sessionId: string | undefined, now: Date): TaskRecord<unknown>[] {
+  return [...openWakeTasks(store, sessionId), ...wakeTasksAwaitingFile(store, sessionId, now)];
+}
+
+/** The unfinished wake tasks of {@link wakeTasksToCome}. */
+function openWakeTasks(store: TaskStore, sessionId: string | undefined): TaskRecord<unknown>[] {
+  return store.list({ ...(sessionId === undefined ? {} : { originSessionId: sessionId }), status: OPEN }).filter(isWakeTask);
+}
+
+/** The completed wake tasks of {@link wakeTasksToCome} that wait for their result file. */
+function wakeTasksAwaitingFile(store: TaskStore, sessionId: string | undefined, now: Date): TaskRecord<unknown>[] {
   const oldest = now.getTime() - SESSION_NOTICE_MAX_AGE_MS;
-  return [
-    ...store.list({ ...(sessionId === undefined ? {} : { originSessionId: sessionId }), status: OPEN }),
-    ...store
-      .listResultFilesDue({ completedSince: new Date(oldest - COMPLETED_SINCE_SLACK_MS).toISOString() })
-      .filter((r) => (sessionId === undefined || r.originSessionId === sessionId) && Date.parse(r.completedAt ?? "") >= oldest),
-  ].filter(isWakeTask);
+  return store
+    .listResultFilesDue({ completedSince: new Date(oldest - COMPLETED_SINCE_SLACK_MS).toISOString() })
+    .filter((r) => (sessionId === undefined || r.originSessionId === sessionId) && Date.parse(r.completedAt ?? "") >= oldest && isWakeTask(r));
 }
 
 /**
@@ -637,7 +644,9 @@ export function sessionHasWaitWork(
   const after = (at: string | undefined) => since === undefined || Date.parse(at ?? "") > since;
   if (store.listJobs({ status: "active" }).some((j) => j.wake && j.originSessionId === sessionId && after(j.wake.boundAt))) return true;
   if ((opts.notices ?? store.listSessionNotices({ sessionId, now })).some(noticeWakes)) return true;
-  return wakeTasksToCome(store, sessionId, now).some((t) => since === undefined || (t.jobId === undefined && after(t.enqueuedAt)));
+  const counts = (t: TaskRecord<unknown>) => since === undefined || (t.jobId === undefined && after(t.enqueuedAt));
+  // An open wake task answers without the read of every session's tasks that wait for a result file.
+  return openWakeTasks(store, sessionId).some(counts) || wakeTasksAwaitingFile(store, sessionId, now).some(counts);
 }
 
 /**
