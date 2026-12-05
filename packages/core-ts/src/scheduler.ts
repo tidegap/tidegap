@@ -24,6 +24,7 @@ import {
   windowBounds,
   type CarbonAlert,
   type CarbonBudgetConfig,
+  type CarbonBudgetWindowKind,
 } from "./budget.js";
 import { billModelUsage, gramsForIntensity, resolveModelEnergy, singleModelCounts, type RunUsage } from "./energy.js";
 import { claudeCodeToolsError } from "./claude-tools.js";
@@ -81,7 +82,7 @@ import {
   signReceipt,
   type SigningKeyPair,
 } from "./sign.js";
-import { TaskStore } from "./storage/sqlite.js";
+import { COMPLETED_SINCE_SLACK_MS, TaskStore, type TaskListFilter } from "./storage/sqlite.js";
 import {
   PROGRESS_BUSY_MS,
   createProgressRecorder,
@@ -449,7 +450,7 @@ export class Scheduler {
     at: Date = new Date(),
   ): import("./budget.js").CarbonBudgetStatus | undefined {
     if (!this.carbonBudget || !this.store) return undefined;
-    const rows = this.store.list({ status: "completed" });
+    const rows = this.completedInWindow(this.store, this.carbonBudget.windowKind, at);
     const usage = carbonBudgetUsage(rows, this.carbonBudget.windowKind, at);
     let alerted = false;
     try {
@@ -479,6 +480,18 @@ export class Scheduler {
   }
 
   /**
+   * The completed rows that can count in the budget window of `kind`
+   * containing `at`: a run's receipt (`ranAt`) is written before its row
+   * completes, so `completed_at` is at or after the window start (less
+   * {@link COMPLETED_SINCE_SLACK_MS}). The window test on `ranAt` stays with
+   * the caller.
+   */
+  private completedInWindow(store: TaskStore, kind: CarbonBudgetWindowKind, at: Date): TaskRecord<unknown>[] {
+    const since = windowBounds(kind, at).start.getTime() - COMPLETED_SINCE_SLACK_MS;
+    return store.list({ status: "completed", completedSince: new Date(since).toISOString() });
+  }
+
+  /**
    * After a `tick()` sweep, check whether this tick's completions pushed the
    * configured rolling window over its threshold, and fire the alert hook
    * exactly once per (window, threshold). Called only from `tick` (the sync
@@ -496,7 +509,7 @@ export class Scheduler {
     const at = new Date();
     let rows: TaskRecord<unknown>[];
     try {
-      rows = this.store.list({ status: "completed" });
+      rows = this.completedInWindow(this.store, budget.windowKind, at);
     } catch {
       return;
     }
@@ -606,9 +619,9 @@ export class Scheduler {
     return this.store?.get(taskId) as TaskRecord<T> | undefined;
   }
 
-  /** Snapshot every task ever persisted (queued, running, completed, failed). */
-  listPersistedTasks(): TaskRecord<unknown>[] {
-    return this.store?.list() ?? [];
+  /** Snapshot every persisted task (queued, running, completed, failed), or those `filter` matches. */
+  listPersistedTasks(filter?: TaskListFilter): TaskRecord<unknown>[] {
+    return this.store?.list(filter) ?? [];
   }
 
   /**

@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 
 import { isValidSessionId } from "./history.js";
 import { resolveTidegapHome } from "./paths.js";
-import { SESSION_NOTICE_MAX_AGE_MS, type SessionNotice, type TaskStore } from "./storage/sqlite.js";
+import { COMPLETED_SINCE_SLACK_MS, SESSION_NOTICE_MAX_AGE_MS, type SessionNotice, type TaskStore } from "./storage/sqlite.js";
 import type { TaskRecord, TaskStatus } from "./types.js";
 
 /** A tool profile: a name for one of the existing tool sets. */
@@ -607,7 +607,7 @@ export function wakeTasksToCome(store: TaskStore, sessionId: string | undefined,
   return [
     ...store.list({ ...(sessionId === undefined ? {} : { originSessionId: sessionId }), status: OPEN }),
     ...store
-      .listResultFilesDue()
+      .listResultFilesDue({ completedSince: new Date(oldest - COMPLETED_SINCE_SLACK_MS).toISOString() })
       .filter((r) => (sessionId === undefined || r.originSessionId === sessionId) && Date.parse(r.completedAt ?? "") >= oldest),
   ].filter(isWakeTask);
 }

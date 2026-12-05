@@ -1051,8 +1051,9 @@ async def _ensure_task_visibility_columns(conn: aiosqlite.Connection) -> None:
     Adds ``title``, ``origin_host``, ``origin_cwd``, ``parent_task_id``,
     ``deadline_kind``, ``quota_provider``, the ui v2 ``series_id``,
     ``repeat``, ``origin_session_id``, ``not_before`` and ``job_id``, and ``read_at``,
-    then the ``tasks_parent_idx``, ``tasks_series_idx``, ``tasks_job_idx`` and
-    ``tasks_session_notice_idx`` indexes.
+    then the ``tasks_parent_idx``, ``tasks_series_idx``, ``tasks_job_idx``,
+    ``tasks_session_notice_idx``, ``tasks_status_read_idx``,
+    ``tasks_status_completed_idx`` and ``tasks_job_status_idx`` indexes.
     When THIS call adds ``read_at`` it also
     backfills ``read_at = completed_at`` on finished rows, so tasks that
     finished before read markers existed do not flood the inbox. Mirrors
@@ -1090,6 +1091,15 @@ async def _ensure_task_visibility_columns(conn: aiosqlite.Connection) -> None:
     await conn.execute(
         "CREATE INDEX IF NOT EXISTS tasks_session_notice_idx "
         "ON tasks(origin_session_id, completed_at)"
+    )
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS tasks_status_read_idx ON tasks(status, read_at)"
+    )
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS tasks_status_completed_idx ON tasks(status, completed_at)"
+    )
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS tasks_job_status_idx ON tasks(job_id, status)"
     )
     await conn.commit()
 
