@@ -6,7 +6,7 @@ module: packages/core-ts (scheduler.ts, grid.ts, quota.ts), packages/openclaw-pl
 problem_type: logic_error
 component: tooling
 severity: high
-last_updated: 2026-12-03
+last_updated: 2026-12-05
 applies_when:
   - "A test passes or fails depending on the hour or the time zone it runs in"
   - "Code infers a state (such as 'pinned') by comparing two timestamps"
@@ -17,7 +17,9 @@ applies_when:
   - "Code parses a date or time the user typed"
   - "A test calls an action that is refused within some minutes of a planned run (run now)"
   - "A test reads a file time (mtimeMs) and compares it with a time the test set"
-tags: [flaky-test, time-of-day, dst, utc, fake-timers, pinned-rows, shared-ledger, fixtures, zone-offsets, ci-tz, run-now, freeze-midday, mtime, linux-ci]
+  - "A browser QA step fails after a batch of merges and the newest change looks like the cause"
+  - "A QA step creates a job with a time window in the machine's zone"
+tags: [flaky-test, time-of-day, dst, utc, fake-timers, pinned-rows, shared-ledger, fixtures, zone-offsets, ci-tz, run-now, freeze-midday, mtime, linux-ci, qa-ui, bisect, browser-zone, timezoneid, clock-sweep]
 ---
 
 # Time-of-day bugs and fake-time sweeps
@@ -67,6 +69,17 @@ A test in `packages/cli/test/handoff-wake.test.ts` ("covers AE3") compared a wak
 - **Round `mtimeMs` before an exact compare, or compare with a tolerance.** The fix: `Math.round(statSync(marker()).mtimeMs)`, with a comment that says why. A tolerance (`Math.abs(mtimeMs - expected) < 1_000`) is right when the test does not need the exact value. `stat.mtime` is no fix: a `Date` truncates the fraction, so 122.9999 ms becomes 122.
 - **Whole-second times read back exactly.** `T0` in that file is a whole hour, so `utimesSync(marker, old, old)` with `old = T0 - 3 days` and `toBe(old.getTime())` holds on Linux too. The same compare with a time from `Date.now()` does not.
 - Not a check yet: a test that flags `mtimeMs` in an exact `toBe` or `toBeLessThanOrEqual` without `Math.round` would also flag the safe whole-second compares above, so it would need an allow list. Until one exists, a reviewer looks for `mtimeMs` in a new test's assertions.
+
+## A browser QA step on the wall clock: bisect before blaming the newest change (#334)
+
+`pnpm qa ui` failed S15.5 and S15.11 twice in a row on main, right after five performance PRs merged: `locator.waitFor` timed out waiting for a job row's Run now button. The obvious reading was "one of the PRs broke the page". It was the clock.
+
+- **Cause.** The S15 jobs run daily between 00:00 and 08:00 in the machine's zone. Run at about 02:30 local, inside the window, the job plans its run for the cleanest hour left; on the mock grid the current hour is often in the cleanest band, and the pick breaks ties at random. `runNowRefusal` refuses run now while the planned run starts within 5 minutes (the rule in the section above), so the row draws no Run now button. The product was right.
+- **The bisect that showed it.** At each commit, a browser-free probe created 30 jobs through `POST /api/jobs` and called run now on each: 7-14 of 30 refused on every commit, the "last known good" one included, and 0 of 30 with a zone outside the window. The browser results differed from run to run only because the pick is random.
+- **Bisect before blaming the newest change,** and use a probe that counts (refusals out of 30) instead of one browser pass or fail.
+- **"Last known good" proves little** when every earlier run happened in the daytime. Note the local time of each QA run.
+- **Set the zone of both the server and the browser context.** The job form sends the page's zone (`time_zone`), and the API falls back to the server's. #334 restarts `tidegap ui` with `TZ` set to a fixed-offset zone where it is 14:xx (`afternoonZone(now)` in `scripts/qa/env.mjs`) and opens the jobs pages in a browser context with the same `timezoneId`.
+- **Keep a clock sweep that needs no browser.** `scripts/qa/env.test.mjs` (in CI) creates the S15 job every 15 minutes across a day under a fake `Date`: in `afternoonZone()` run now is never refused, and in a fixed zone the same job is refused while its window is open, which proves the sweep can find the failure.
 
 ## Not repaired
 
