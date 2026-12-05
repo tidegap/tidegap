@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`tidegap queue add` takes the region, a carbon budget, an output file and a quota-reset series, and prints the plan it made.** `--region <zone>` picks the grid region (an unknown zone exits 2 with the closest ones). The LLM runners also take `--carbon-budget <grams>`, which queues nothing and exits 1 when no window inside the deadline stays under the budget (when the forecast changes between that check and the commit, the task is recorded as failed and the command still exits 1 with the reason), `--output <file>` for a JSON copy of the result and receipt, and `--repeat quota-reset` with `--by quota-reset`. The text output now names the title, the region and where it came from, the estimated carbon, the grid source (with the warning for synthetic data) and the ledger, and `--json` adds `region`, `estimated_carbon_g_co2` and `grid_source` after the keys it had. The MCP server and the CLI print the grid source line from one shared module.
+- **`tidegap queue cancel --all`, `queue reschedule --deadline` and text from stdin.** `queue cancel --all [--status queued|scheduled]` cancels every pending task, prints `Cancelled N of M`, names each task it could not cancel and exits 1 then, and frees the wake of each session it leaves with nothing to wait for. A task a tick started meanwhile keeps running and is named as not cancelled. The MCP tool `cancel_all` now does the same and prints the same count line. `queue reschedule <id> --deadline <when>` sets a new deadline, earlier or later, and plans the task again. `queue reply <id> -` and `jobs add --prompt -` read the text from stdin, so no text has to pass through a shell command line.
+- **`tidegap plan` and `tidegap grid`.** `tidegap plan --by <when> [--region] [--carbon-budget] [--model]` previews the window a task would get and queues nothing; a budget no window meets exits 1 with the cheapest window's cost. `tidegap grid [zone] [--hours 1-72]` prints the hourly forecast. Both print the text of the MCP tools `recommend_window` and `get_grid_forecast` (`plan` adds the region and its source first), take `--json`, and exit 2 on an unknown zone. The CLI docs page has a table of every MCP tool and its CLI command. The two formatters now live in the CLI package (`@tidegap/cli/forecast`), and the MCP server imports them, so its text is unchanged.
+
+### Changed
+
+- **`queue cancel --series` on a run of a job ends the job, and `jobs add` takes the defaults of a job queued from a session.** The run is cancelled, no further run is planned, the output says `job <id>: ended`, and the session's wake is freed when nothing else is left for it. `jobs add` with a prompt now takes the prompt's first line as the title when `--title` is not given. A prompt job added inside a Claude Code session runs in the session's project folder unless `--cwd` says otherwise, and without `--tools` a `claude-code` prompt job gets the file tools when it runs in that session folder, else the web tools (before: none); a `--cwd` elsewhere never adds the file tools by itself, and other providers keep none. Command jobs keep `~` and still need a title. A usage error of `queue cancel` now exits 2.
+
 ## [0.28.0] — 2026-12-03
 
 ### Security

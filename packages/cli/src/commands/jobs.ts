@@ -16,6 +16,8 @@
  */
 
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 
 import {
   createJob,
@@ -63,11 +65,12 @@ import {
 } from "@tidegap/core";
 
 import { assertJobSecretName, listJobSecretNames, removeJobSecret, setJobSecret } from "../jobs/secrets.js";
-import { currentSession, type SessionSources } from "../handoff/session.js";
+import { currentSession, UsageError, type SessionSources } from "../handoff/session.js";
 import { JobInputError, jobDetailView, jobInputFromJson, jobPatchFromJson, jobRuns, jobView, runView } from "../ui/jobs-api.js";
 import { EXIT } from "./channels.js";
 import { PromptCancelled, promptSecret } from "./prompt-secret.js";
-import { actionScheduler } from "./queue.js";
+import { actionScheduler, readStdinText } from "./queue.js";
+import { QUEUE_ADD_STDIN_MAX_BYTES } from "./queue-add.js";
 import { defaultDbPath } from "./tick.js";
 
 /** The line `tidegap jobs` with no command prints after the list (R36). */
@@ -99,6 +102,8 @@ export interface JobsOptions {
   sessionSources?: SessionSources;
   /** `~/.tidegap/config` override, for the notice language `show` prints (tests). */
   config?: string;
+  /** Reads `--prompt -` (tests); default stdin. */
+  readStdin?: () => string;
 }
 
 /** The flags of `add` and `edit`, as commander parses them. */
@@ -227,7 +232,7 @@ export function jobBodyFromFlags(f: JobFlags, current?: JobRecord): Record<strin
   if (f.summarize !== undefined && f.prompt !== undefined) usage("--summarize is for command jobs; a prompt job takes --prompt");
   if (f.prompt !== undefined) {
     body.runner = "prompt";
-    body.prompt = f.prompt;
+    body.prompt = f.prompt === "-" ? stdinPrompt(f) : f.prompt;
   }
   if (f.command !== undefined) {
     body.runner = "command";
@@ -276,6 +281,44 @@ export function jobBodyFromFlags(f: JobFlags, current?: JobRecord): Record<strin
   }
   if (current === undefined && body.runner === undefined) usage("a job needs --prompt <text> or --command <shell>");
   return body;
+}
+
+/** The text of `--prompt -`, read from stdin with the `queue add` cap. */
+function stdinPrompt(f: JobFlags): string {
+  let text: string;
+  try {
+    text = (f.readStdin ?? (() => readStdinText("jobs add", "--prompt -", QUEUE_ADD_STDIN_MAX_BYTES)))();
+  } catch (err) {
+    if (err instanceof UsageError) return usage(err.message);
+    throw err;
+  }
+  return text.trim() === "" ? usage("the prompt is empty") : text;
+}
+
+/**
+ * The defaults a prompt job takes when the flags and `--file` leave them
+ * out, as `schedule_task` with a repeat sets them: the prompt is the title
+ * (its first line); inside a Claude Code session the job runs in the
+ * session's project folder. Without `--tools`, a `claude-code` job gets the
+ * file tools only when it runs in that session folder, else the web tools:
+ * a `--cwd` elsewhere never adds file tools by itself. A command job keeps
+ * `~` and needs its title.
+ */
+function promptJobDefaults(body: Record<string, unknown>, f: JobFlags): void {
+  if (body.runner !== "prompt") return;
+  if (body.title === undefined) body.title = body.prompt;
+  const sessionCwd = currentSession(f.sessionSources)?.cwd;
+  if (body.cwd === undefined && sessionCwd) body.cwd = sessionCwd;
+  if (body.tools === undefined && (body.provider ?? "claude-code") === "claude-code") {
+    const inSessionFolder = sessionCwd !== undefined && typeof body.cwd === "string" && folderPath(body.cwd) === folderPath(sessionCwd);
+    body.tools = inSessionFolder ? "files" : "web";
+  }
+}
+
+/** An absolute folder path for comparing: `~` expanded, relative resolved, no trailing slash. */
+function folderPath(dir: string): string {
+  const text = dir.trim();
+  return resolve(text === "~" || text.startsWith("~/") ? join(homedir(), text.slice(1)) : text);
 }
 
 /**
@@ -488,6 +531,7 @@ function written(
 /** `tidegap jobs add`: create a job from flags and `--file`; prints it with its first run. */
 export async function runJobsAdd(flags: JobFlags): Promise<string> {
   const body = jobBodyFromFlags(flags);
+  promptJobDefaults(body, flags);
   const wake = wakeFlag(flags);
   return withScheduler(flags, async (scheduler, store) => {
     const input = { ...jobInputFromJson(body, { host: "cli" }), ...(wake ? { wake } : {}) };

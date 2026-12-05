@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mockGridFeed, TaskStore } from "@tidegap/core";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { mockGridFeed, Scheduler, TaskStore, wakeMarkerPath } from "@tidegap/core";
 import type { RunSession, TaskRecord } from "@tidegap/core";
 import {
   localDayBounds,
@@ -11,6 +11,7 @@ import {
   renderQueue,
   runQueueLater,
   runQueueCancel,
+  runQueueCancelAll,
   runQueueList,
   runQueueReply,
   runQueueReschedule,
@@ -18,7 +19,12 @@ import {
   runQueueRunNow,
   runQueueShow,
   runQueueUnread,
+  readStdinText,
 } from "../src/commands/queue.js";
+import { runJobsAdd } from "../src/commands/jobs.js";
+import { runQueueAdd } from "../src/commands/queue-add.js";
+import { defaultDbPath } from "../src/commands/tick.js";
+import { UsageError, type SessionSources } from "../src/handoff/session.js";
 import { buildProgram } from "../src/index.js";
 import { writeUsageCache } from "../src/usage/index.js";
 
@@ -532,6 +538,63 @@ describe("tidegap queue list --hook (Claude Code SessionStart)", () => {
   });
 });
 
+describe("readStdinText: the text of a - argument", () => {
+  // Reads fd 0, so the real path runs in its own node process with a piped stdin.
+  const read = (input: string, maxBytes: number) =>
+    spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { readStdinText } from ${JSON.stringify(new URL("../dist/commands/queue.js", import.meta.url).href)};
+        try { process.stdout.write(readStdinText("queue add", "text -", ${maxBytes})); } catch (e) { console.error(e.message); process.exit(e.exitCode ?? 1); }`,
+      ],
+      { encoding: "utf8", input },
+    );
+
+  it("returns the piped text up to the byte cap and refuses one byte more with exit 2", () => {
+    const ok = read("héllo", 6);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toBe("héllo");
+    const over = read("héllo!", 6);
+    expect(over.status).toBe(2);
+    expect(over.stderr.trim()).toBe("queue add: stdin holds more than 6 bytes");
+  });
+
+  it("refuses a terminal", () => {
+    const was = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    try {
+      expect(() => readStdinText("queue reply", "text -", 10)).toThrow(new UsageError("queue reply: text - reads stdin, and stdin is a terminal"));
+    } finally {
+      if (was) Object.defineProperty(process.stdin, "isTTY", was);
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
+  });
+
+  it("an empty or blank text from stdin is refused before anything is queued", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tidegap-stdin-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const db = join(dir, "queue.db");
+    for (const text of ["", "  \n"]) {
+      const err = await runQueueAdd("-", { db, feed: mockGridFeed(), region: "DE", by: "1h", workDir: dir, readStdin: () => text }).then(
+        () => undefined,
+        (e: unknown) => e as UsageError,
+      );
+      expect(err).toBeInstanceOf(UsageError);
+      expect(err!.message).toMatch(/the prompt is empty$/);
+    }
+    if (existsSync(db)) {
+      const store = new TaskStore({ dbPath: db });
+      try {
+        expect(store.list()).toHaveLength(0);
+      } finally {
+        store.close();
+      }
+    }
+  });
+});
+
 describe("actionScheduler and the EIA line", () => {
   // The line is printed once per process, so each case runs in its own node process.
   const script = (dbPath: string) => `
@@ -710,7 +773,7 @@ describe("queue write commands (ui v2)", () => {
       await seedPending("x");
       await expect(
         runQueueReschedule("x", { db, feed, afterLimitReset: true, at: "2h", usage: usage() }),
-      ).rejects.toThrow(/exactly one of --by, --at, --day or --after-limit-reset/);
+      ).rejects.toThrow(/exactly one of --by, --at, --day, --deadline or --after-limit-reset/);
     });
   });
 
@@ -863,5 +926,205 @@ describe("queue write commands (ui v2)", () => {
       provider: "anthropic",
       model: "claude-sonnet-4-6",
     });
+  });
+});
+
+describe("queue cancel --series on a job's run and --all, reschedule --deadline, reply from stdin", () => {
+  const SESSION = "5e55a0b1-2222-4333-8444-955566667777";
+  const H = 3_600_000;
+  const feed = mockGridFeed();
+  let dir: string;
+  let db: string;
+  const inside = (projectDir: string): SessionSources => ({
+    claudePid: () => 42,
+    readCapture: (pid) => (pid === 42 ? { sessionId: SESSION, pid, projectDir } : undefined),
+    envSessionId: () => undefined,
+  });
+  const marker = () => wakeMarkerPath(SESSION)!;
+  const spec = (prompt: string) => JSON.stringify({ type: "provider_call", provider: "anthropic", model: "claude-sonnet-4-6", prompt });
+  function seed(taskId: string, extra: Partial<TaskRecord> = {}, path = db): void {
+    const store = new TaskStore({ dbPath: path });
+    store.upsert({
+      taskId,
+      status: "scheduled",
+      enqueuedAt: new Date().toISOString(),
+      scheduledFor: new Date(Date.now() + 2 * H).toISOString(),
+      deadline: new Date(Date.now() + 3 * H).toISOString(),
+      region: "DE",
+      bodyJson: spec(`prompt of ${taskId}`),
+      ...extra,
+    } as TaskRecord);
+    store.close();
+  }
+  const row = (id: string, path = db) => {
+    const store = new TaskStore({ dbPath: path });
+    try {
+      return store.get(id);
+    } finally {
+      store.close();
+    }
+  };
+  const jobOf = (jobId: string, path = db) => {
+    const store = new TaskStore({ dbPath: path });
+    try {
+      return store.getJob(jobId);
+    } finally {
+      store.close();
+    }
+  };
+  async function usageError(p: Promise<unknown>): Promise<UsageError> {
+    try {
+      await p;
+    } catch (err) {
+      expect(err).toBeInstanceOf(UsageError);
+      return err as UsageError;
+    }
+    throw new Error("expected a usage error");
+  }
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-cli-parity-"));
+    db = join(dir, "queue.db");
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(join(homedir(), ".tidegap"), { recursive: true, force: true });
+  });
+
+  it("--series on a job's pending run ends the job, cancels the run and releases the session's wake marker", async () => {
+    const ledger = defaultDbPath();
+    const made = await runJobsAdd({ db: ledger, feed, title: "nightly", daily: true, prompt: "check the build", wake: "failures", sessionSources: inside(dir) });
+    const jobId = /created (job-[0-9a-f]{8})/.exec(made)![1]!;
+    expect(existsSync(marker())).toBe(true);
+    const out = await runQueueCancel(`${jobId}~1`, { db: ledger, feed, series: true });
+    expect(out.split("\n")).toContain(`job ${jobId}: ended`);
+    expect(jobOf(jobId, ledger)?.status).toBe("removed");
+    expect(row(`${jobId}~1`, ledger)?.status).toBe("cancelled");
+    expect(existsSync(marker())).toBe(false);
+  });
+
+  it("a plain cancel of a job's run skips it and keeps the job", async () => {
+    const made = await runJobsAdd({ db, feed, title: "nightly", daily: true, prompt: "check the build" });
+    const jobId = /created (job-[0-9a-f]{8})/.exec(made)![1]!;
+    const out = await runQueueCancel(`${jobId}~1`, { db, feed });
+    expect(out).not.toContain("ended");
+    expect(jobOf(jobId)?.status).toBe("active");
+  });
+
+  it("--all cancels every queued and scheduled task and prints the count; --status narrows it", async () => {
+    seed("q1", { status: "queued", scheduledFor: undefined });
+    seed("q2", { status: "queued", scheduledFor: undefined });
+    seed("s1");
+    seed("done", { status: "completed", completedAt: new Date().toISOString() });
+    const res = await runQueueCancelAll({ db, feed });
+    expect(res.rendered.split("\n")[0]).toBe("Cancelled 3 of 3 queued or scheduled tasks.");
+    expect(res.refusals).toEqual([]);
+    for (const id of ["q1", "q2", "s1"]) expect(row(id)?.status).toBe("cancelled");
+    expect(row("done")?.status).toBe("completed");
+    seed("q3", { status: "queued", scheduledFor: undefined });
+    seed("s2");
+    const only = await runQueueCancelAll({ db, feed, status: "scheduled" });
+    expect(only.rendered.split("\n")[0]).toBe("Cancelled 1 of 1 scheduled tasks.");
+    expect(row("s2")?.status).toBe("cancelled");
+    expect(row("q3")?.status).toBe("queued");
+    await usageError(runQueueCancelAll({ db, feed, status: "running" }));
+  });
+
+  it("--all leaves a task a tick claimed meanwhile running, names each task it could not cancel on stderr and exits 1", async () => {
+    seed("ok");
+    seed("claimed");
+    seed("gone");
+    const original = Scheduler.prototype.cancelTask;
+    const spy = vi.spyOn(Scheduler.prototype, "cancelTask").mockImplementation(function (this: Scheduler, taskId, opts) {
+      if (taskId === "gone") throw new Error(`cancelTask: task "gone" not found`);
+      if (taskId === "claimed") {
+        // A tick claims the row between the list and the cancel.
+        const store = new TaskStore({ dbPath: db });
+        try {
+          store.upsert({ ...store.get("claimed")!, status: "running" });
+        } finally {
+          store.close();
+        }
+      }
+      return original.call(this, taskId, opts);
+    });
+    onTestFinished(() => spy.mockRestore());
+    const res = await runQueueCancelAll({ db, feed });
+    expect(res.rendered).toBe("Cancelled 1 of 3 queued or scheduled tasks.");
+    expect(res.refusals.sort()).toEqual(["claimed: it is running now, not cancelled", 'gone: cancelTask: task "gone" not found']);
+    expect(row("ok")?.status).toBe("cancelled");
+    expect(row("claimed")?.status).toBe("running");
+
+    seed("ok2");
+    seed("claimed", { status: "scheduled" });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => {
+      log.mockRestore();
+      err.mockRestore();
+      process.exitCode = undefined;
+    });
+    await buildProgram().parseAsync(["node", "tidegap", "queue", "cancel", "--all", "--db", db]);
+    expect(process.exitCode).toBe(1);
+    expect(err.mock.calls.flat()).toEqual(expect.arrayContaining(["claimed: it is running now, not cancelled"]));
+    expect(log.mock.calls.flat().join("\n")).toMatch(/^Cancelled 1 of 3 queued or scheduled tasks\.$/m);
+  });
+
+  it("--all removes the wake marker of a session whose only wake task it cancelled", async () => {
+    const ledger = defaultDbPath();
+    await runQueueAdd("summarize the log", { db: ledger, feed, region: "DE", by: "6h", wake: true, workDir: dir, sessionSources: inside(dir) });
+    expect(existsSync(marker())).toBe(true);
+    const res = await runQueueCancelAll({ db: ledger, feed });
+    expect(res.rendered).toMatch(/^Cancelled 1 of 1 /);
+    expect(existsSync(marker())).toBe(false);
+  });
+
+  it("queue cancel takes exactly one of a task id or --all; --status and --series each go with one of them", async () => {
+    const run = (args: string[]) => {
+      const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+        throw new Error(`exit ${code}`);
+      }) as never);
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      return buildProgram()
+        .parseAsync(["node", "tidegap", "queue", "cancel", ...args, "--db", db])
+        .then(
+          () => ({ code: 0, err: err.mock.calls.flat().join(" ") }),
+          (e: Error) => ({ code: Number(/exit (\d+)/.exec(e.message)?.[1]), err: err.mock.calls.flat().join(" ") }),
+        )
+        .finally(() => {
+          exit.mockRestore();
+          err.mockRestore();
+        });
+    };
+    seed("x");
+    expect(await run(["x", "--all"])).toMatchObject({ code: 2, err: expect.stringMatching(/pass a task id or --all, not both/) });
+    expect(await run([])).toMatchObject({ code: 2, err: expect.stringMatching(/pass a task id or --all/) });
+    expect(await run(["x", "--status", "queued"])).toMatchObject({ code: 2, err: expect.stringMatching(/--status goes with --all/) });
+    expect(await run(["--all", "--series"])).toMatchObject({ code: 2, err: expect.stringMatching(/--series goes with a task id/) });
+    expect(row("x")?.status).toBe("scheduled");
+  });
+
+  it("reschedule --deadline moves the deadline earlier and replans; with --at or in the past it is refused", async () => {
+    seed("d");
+    const out = await runQueueReschedule("d", { db, feed, deadline: "1h" });
+    const r = row("d")!;
+    expect(Date.parse(r.deadline!)).toBeLessThanOrEqual(Date.now() + H + 1000);
+    expect(Date.parse(r.deadline!)).toBeGreaterThan(Date.now() + H - 60_000);
+    expect(Date.parse(r.scheduledFor!)).toBeLessThanOrEqual(Date.parse(r.deadline!));
+    expect(out.split("\n")[0]).toBe(`d: deadline moved to ${r.deadline}`);
+    await expect(runQueueReschedule("d", { db, feed, deadline: "2h", at: "1h" })).rejects.toThrow(/exactly one of --by, --at, --day, --deadline or --after-limit-reset/);
+    await expect(runQueueReschedule("d", { db, feed, deadline: "2020-01-01T00:00:00Z" })).rejects.toThrow(/--deadline .* is not in the future/);
+    await expect(runQueueReschedule("d", { db, feed, deadline: "soon" })).rejects.toThrow(/^queue reschedule: --deadline: /);
+    expect(row("d")!.deadline).toBe(r.deadline);
+  });
+
+  it("reply - reads the text from stdin; an empty stdin is refused", async () => {
+    seed("done", { status: "completed", completedAt: new Date().toISOString(), result: { text: "answer" } } as Partial<TaskRecord>);
+    const text = "and the \"$HOME\" `part`\n";
+    const out = await runQueueReply("done", "-", { db, feed, readStdin: () => text });
+    const childId = /reply queued as (\S+)/.exec(out)![1]!;
+    expect(row(childId)?.parentTaskId).toBe("done");
+    expect(JSON.parse(row(childId)!.bodyJson!).prompt).toContain(text);
+    await expect(runQueueReply("done", "-", { db, feed, readStdin: () => " \n" })).rejects.toThrow(/text must be 1 to 32000 characters/);
   });
 });

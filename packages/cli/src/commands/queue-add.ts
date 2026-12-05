@@ -11,11 +11,11 @@
  * command with a runner other than the LLM runners.
  */
 
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
 import {
+  buildDefaultGridFeed,
   COMMAND_MAX_CHARS,
   DEFAULT_MODEL_BY_PROVIDER,
   BATCH_LLM_TIMEOUT_NOTE,
@@ -28,6 +28,7 @@ import {
   runLimitsDetails,
   handoffCwdError,
   loadQuotaResetConfig,
+  outputPathError,
   parseDuration,
   profileTools,
   resolveQuotaDeadline,
@@ -39,11 +40,13 @@ import {
 import type { DeferOptions, DurationValue, ProviderCallOrigin, ProviderCallSpec, ProviderName, TaskRecord } from "@tidegap/core";
 
 import { readEnvCredentials, readUsageEnv } from "../env.js";
+import { fetchGridSource, formatGridSourceLine } from "../forecast-format.js";
 import { currentSession, requireOwnSession, UsageError, type CurrentSession, type SessionSources } from "../handoff/session.js";
 import { hostResetTarget, type HostLimitsOptions } from "../usage/index.js";
 import type { TargetResult } from "../usage/target.js";
 import { loadEnvFileIntoProcess } from "./env-file.js";
-import { actionScheduler, parseWhen, writeResult, type QueueWriteOptions } from "./queue.js";
+import { carbonBudgetGrams, requestedRegion } from "./forecast.js";
+import { actionScheduler, parseWhen, readStdinText, writeResult, type QueueWriteOptions } from "./queue.js";
 import { defaultDbPath, defaultLedgerShown, isDefaultLedger } from "./tick.js";
 
 /** The runners `queue add` takes. */
@@ -68,11 +71,22 @@ export const QUEUE_ADD_JSON_KEYS = Object.freeze([
   "wake",
   "wake_armed",
   "notes",
+  "region",
+  "estimated_carbon_g_co2",
+  "grid_source",
 ] as const);
 type QueueAddJsonKey = (typeof QUEUE_ADD_JSON_KEYS)[number];
 
-export interface QueueAddOptions extends QueueWriteOptions {
+export interface QueueAddOptions extends Omit<QueueWriteOptions, "region"> {
   runner?: string;
+  /** `--region`: a catalog zone (any case), or a zone a configured feed key serves. Unset: the resolved region. */
+  region?: string;
+  /** `--carbon-budget`: the most grams of CO2e the run may emit; no window under it refuses the task. */
+  carbonBudget?: string;
+  /** `--output`: a JSON file of the result and receipt; a regular file you own there is replaced. */
+  output?: string;
+  /** `--repeat`: `quota-reset` only, with `--by quota-reset`: the task comes back after each reset. */
+  repeat?: string;
   /** Deadline: a duration, an ISO-8601 time, or `quota-reset`. Required. */
   by?: string;
   quotaProvider?: string;
@@ -122,14 +136,6 @@ function absolute(value: string, workDir: string): string {
   const home = homedir();
   const expanded = value === "~" ? home : value.startsWith("~/") ? `${home}/${value.slice(2)}` : value;
   return resolve(workDir, expanded);
-}
-
-/** The stdin text of `-`, at most {@link QUEUE_ADD_STDIN_MAX_BYTES}. */
-function readStdinText(): string {
-  if (process.stdin.isTTY) throw usage("text - reads stdin, and stdin is a terminal");
-  const buf = readFileSync(0);
-  if (buf.length > QUEUE_ADD_STDIN_MAX_BYTES) throw usage(`stdin holds more than ${QUEUE_ADD_STDIN_MAX_BYTES} bytes`);
-  return buf.toString("utf8");
 }
 
 /** A flag in the grammar `parse` checks (the registry's); the error is its sentence. */
@@ -186,6 +192,14 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
     throw usage("--llm-timeout applies to the LLM runners, not command; use --command-timeout");
   }
   if (opts.model !== undefined && runner === "command") throw usage("--model does not apply to runner command, which runs no model");
+  for (const [flag, value] of [["--carbon-budget", opts.carbonBudget], ["--output", opts.output], ["--repeat", opts.repeat]] as const) {
+    if (value !== undefined && runner === "command") {
+      throw usage(`${flag} applies to the LLM runners, not command${flag === "--repeat" ? "; a repeating command is a job: tidegap jobs add --command" : ""}`);
+    }
+  }
+  const carbonBudgetG = opts.carbonBudget !== undefined ? carbonBudgetGrams("queue add", opts.carbonBudget) : undefined;
+  const env = readEnvCredentials();
+  const region = requestedRegion("queue add", "--region", opts.region, env);
   if (opts.wake && !session) {
     throw usage("--wake needs a Claude Code session: it wakes the session that queued the task; follow the task with tidegap queue wait instead");
   }
@@ -194,7 +208,7 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
   }
 
   // The text.
-  let text = textArg === "-" ? (opts.readStdin ?? readStdinText)() : textArg;
+  let text = textArg === "-" ? (opts.readStdin ?? (() => readStdinText("queue add", "text -", QUEUE_ADD_STDIN_MAX_BYTES)))() : textArg;
   if (Buffer.byteLength(text, "utf8") > QUEUE_ADD_STDIN_MAX_BYTES) throw usage(`the text is longer than ${QUEUE_ADD_STDIN_MAX_BYTES} bytes`);
   if (runner === "command") text = text.replace(/\n+$/, "");
   if (text.trim() === "") throw usage(runner === "command" ? "the command is empty" : "the prompt is empty");
@@ -210,7 +224,14 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
   // The deadline and the earliest start.
   if (opts.by === undefined) throw usage(`--by is required: ${QUEUE_ADD_BY_FORMS}`);
   const timing: Pick<DeferOptions, "deadline" | "deadlineKind" | "quotaProvider" | "notBefore"> = {};
-  if (opts.by.trim().toLowerCase() === "quota-reset") {
+  const byQuotaReset = opts.by.trim().toLowerCase() === "quota-reset";
+  if (opts.repeat !== undefined) {
+    if (opts.repeat.trim().toLowerCase() !== "quota-reset") {
+      throw usage(`--repeat takes quota-reset only; a daily, weekly or every-N-hours task is a job: tidegap jobs add`);
+    }
+    if (!byQuotaReset) throw usage("--repeat quota-reset needs --by quota-reset");
+  }
+  if (byQuotaReset) {
     const pick = resolveQuotaProvider(loadQuotaResetConfig(opts.config !== undefined ? { path: opts.config } : {}), opts.quotaProvider);
     if (!pick.ok) throw usage(`--by quota-reset: ${pick.error}`);
     timing.deadline = resolveQuotaDeadline(pick.schedule, now).deadline;
@@ -264,17 +285,26 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
     const refused = resultPathError(resultPath, { cwd, originCwd });
     if (refused) throw usage(refused);
   }
+  const outputPath = opts.output !== undefined ? absolute(opts.output, workDir) : undefined;
+  if (outputPath !== undefined) {
+    const refused = outputPathError(outputPath, { cwd, originCwd });
+    if (refused) throw usage(refused);
+  }
 
   const origin: ProviderCallOrigin | undefined = session ? { ...session.origin } : undefined;
   const defer: DeferOptions = {
     ...timing,
+    region: region.region,
     originHost: "cli",
     ...(originCwd ? { originCwd } : {}),
     ...(session ? { originSessionId: session.sessionId } : {}),
     ...(opts.title !== undefined ? { title: opts.title } : {}),
+    ...(carbonBudgetG !== undefined ? { carbonBudgetG } : {}),
+    ...(opts.repeat !== undefined ? { repeat: "quota_reset" as const } : {}),
   };
   const dbPath = opts.db ?? defaultDbPath();
-  const scheduler = actionScheduler({ ...opts, dbPath });
+  const feed = opts.feed ?? buildDefaultGridFeed(env.grid, { quiet: !env.verbose });
+  const scheduler = actionScheduler({ ...opts, region: region.region, feed, dbPath });
   let record: TaskRecord<unknown>;
   try {
     if (runner === "command") {
@@ -301,11 +331,20 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
         provider: runner as ProviderName,
         model: model!,
         prompt: text,
+        ...(outputPath !== undefined ? { outputPath } : {}),
         ...(Object.keys(handoff).length > 0 ? { handoff } : {}),
         ...(origin ? { origin } : {}),
         ...(caps ? { caps } : {}),
       };
+      if (carbonBudgetG !== undefined) await scheduler.previewProviderCall(spec, defer);
       record = await scheduler.enqueueProviderCall(spec, defer);
+      // The commit reads the forecast again: when it no longer meets the
+      // budget the core stores the row as failed and returns it. Never print
+      // that as a queued task.
+      const stored = scheduler.ledger()?.get(record.taskId) ?? record;
+      if (stored.status === "failed") {
+        throw new Error(`queue add: task ${record.taskId} was not queued: ${stored.error ?? "scheduling failed"}`);
+      }
     }
   } catch (err) {
     scheduler.shutdown();
@@ -318,6 +357,7 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
     caps?.llmTimeoutMs !== undefined && mayRunAsBatch(runner, Date.parse(record.deadline ?? ""), now.getTime())
       ? `llm_timeout: ${BATCH_LLM_TIMEOUT_NOTE}`
       : undefined;
+  const gridSource = await fetchGridSource(feed, record.region);
   if (opts.json) {
     scheduler.shutdown();
     const fields: Record<QueueAddJsonKey, unknown> = {
@@ -332,6 +372,9 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
       // False when the marker could not be written: the notice then waits for the next prompt.
       wake_armed: opts.wake === true && wakeProblem === undefined,
       notes: batchNote ? [batchNote] : [],
+      region: record.region,
+      estimated_carbon_g_co2: record.estimatedCarbonGCo2 ?? null,
+      grid_source: gridSource?.source ?? null,
     };
     return { record, rendered: JSON.stringify(Object.fromEntries(QUEUE_ADD_JSON_KEYS.map((k) => [k, fields[k]])), null, 2) };
   }
@@ -341,12 +384,18 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
   const runOnce = runner === "command" && limits.retries?.value !== 0 ? "; --retries 0 runs it once" : "";
   const extra = [
     `runner: ${runner}`,
+    ...(record.title ? [`title: ${stripControlChars(record.title)}`] : []),
+    ...(record.repeat && record.repeat !== "none" ? [`repeat: ${record.repeat} (series ${record.seriesId})`] : []),
+    `region: ${stripControlChars(record.region)}`,
+    `region_source: ${region.source}`,
+    `estimated_carbon_g_co2: ${record.estimatedCarbonGCo2 ?? "(not scored)"}`,
     ...(limit ? [`time limit: ${describeRunLimit(limit)}`] : []),
     ...(retries ? [`retries: ${retries}${runOnce}`] : []),
     ...(batchNote ? [batchNote] : []),
     ...(cwd ? [`cwd: ${stripControlChars(cwd)}`] : []),
     ...(profile ? [`profile: ${profile}`] : []),
     ...(resultPath ? [`result_path: ${stripControlChars(resultPath)}`] : []),
+    ...(outputPath ? [`output_path: ${stripControlChars(outputPath)}`] : []),
     ...(opts.wake
       ? [
           wakeProblem
@@ -357,6 +406,8 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
     session
       ? `origin_session: ${session.sessionId} (its next prompt gets the notice)`
       : "notices: off (not queued from a Claude Code session); follow it with tidegap queue wait",
+    formatGridSourceLine(gridSource),
+    `persisted_to: ${stripControlChars(dbPath)}`,
   ];
   return { record, rendered: writeResult(scheduler, dbPath, record, record.taskId, extra) };
 }
