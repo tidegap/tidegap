@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0] — 2026-12-05
+
 ### Changed
 
 - **`tidegap queue list` prints the open tasks and the 20 newest finished ones; `--all` prints every task.** The table listed every task the ledger ever held: 3.3 MB of text, 0.61 s and 420 MB at 20,000 tasks, and about 167 B per task in an agent's context through `/tidegap:check`. It now shows every open task (queued, scheduled, running, submitted) and the 20 newest finished ones, with any filter; when it leaves finished tasks out, it ends with the counts of every matching task and a line such as `480 older finished tasks not shown; tidegap queue list --all lists every task.` That line repeats the filters and the `--db` you gave. The counts and the rows come from one read transaction, so they agree while a tick writes. `tidegap queue show <id>` still finds any task, however old, and `/tidegap:check` takes `--all`, which before did the same as no argument. With 20 finished tasks or fewer, and with `--all`, `--json` or `--hook`, the output is unchanged. At 20,000 tasks: 3,349 KB → 179 KB of text, 20,115 → 1,139 rows read, 615 → 71 ms, 420 → 72 MB (time and memory include the bundled CLI start-up below); at 1,000: 167 KB → 12 KB. `queue show` finds a task's children through the parent index (20,120 → 70 rows, 476 → 57 ms at 20,000), and `queue cancel --all` reads only queued and scheduled tasks.
@@ -2223,7 +2225,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/tidegap/tidegap/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/tidegap/tidegap/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/tidegap/tidegap/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/tidegap/tidegap/compare/v0.28.0...v0.29.0
