@@ -10,9 +10,12 @@
 # The CLI is `tidegap` on PATH, else node with the runtime CLI under
 # ~/.tidegap/runtime (find-cli.sh). When neither nor `ebb` is found and the
 # session is new ("source" is "startup" or absent), it prints one line that
-# says task notices and wakes are off and how to fix it, naming the runtime
-# folder it looked in ($TIDEGAP_RUNTIME_DIR when set); resume, clear and
-# compact print nothing, so the line comes once per session.
+# says the /tidegap commands, task notices and wakes are off and how to fix
+# it, naming the runtime folder it looked in ($TIDEGAP_RUNTIME_DIR when set).
+# When a new session finds a CLI older than the minimum in
+# ../scripts/tidegap (the wrapper the commands run), it prints one line with
+# the update command, the line the wrapper refuses with. Resume, clear and
+# compact print neither line, so each comes once per session.
 #
 # Rules: POSIX sh, no jq, no network, no file writes, always exit 0. Reads
 # only the "source" field; the CLI gets the input on stdin.
@@ -29,19 +32,21 @@ case "$0" in */*) hooks_dir=${0%/*} ;; *) hooks_dir=. ;; esac
 [ -f "$hooks_dir/find-cli.sh" ] || exit 0
 . "$hooks_dir/find-cli.sh"
 
+src=$(printf '%s' "$input" | tr -d '\n\r' |
+  sed -n 's/.*"source"[[:space:]]*:[[:space:]]*"\([A-Za-z_-]*\)".*/\1/p')
+new_session=
+case "$src" in "" | startup) new_session=1 ;; esac
+
 if tidegap_cli_found; then
   printf '%s' "$input" | tidegap_cli queue list --unread --hook --hook-input - 2>/dev/null ||
     tidegap_cli queue list --unread --hook 2>/dev/null
+  if [ -n "$new_session" ]; then
+    min=$(sed -n 's/^TIDEGAP_MIN_CLI=\([0-9][0-9.]*\)$/\1/p' "$hooks_dir/../scripts/tidegap" 2>/dev/null)
+    [ -n "$min" ] && tidegap_cli_old_line "$min"
+  fi
 elif command -v ebb >/dev/null 2>&1; then
   ebb queue list --unread --hook 2>/dev/null
-else
-  src=$(printf '%s' "$input" | tr -d '\n\r' |
-    sed -n 's/.*"source"[[:space:]]*:[[:space:]]*"\([A-Za-z_-]*\)".*/\1/p')
-  case "$src" in
-    "" | startup)
-      runtime=${TIDEGAP_RUNTIME_DIR:-'~/.tidegap/runtime'}
-      printf 'Tidegap: no tidegap CLI found (not on this session'"'"'s PATH, and no runtime at %s with a node to run it), so task notices and wakes are off. Install it (npm install -g @tidegap/cli) or add the folders of tidegap and node to the PATH that starts claude.\n' "$runtime"
-      ;;
-  esac
+elif [ -n "$new_session" ]; then
+  tidegap_cli_missing_line
 fi
 exit 0

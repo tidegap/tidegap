@@ -2,8 +2,9 @@
 # Tidegap session wake: Claude Code Stop hook, run in the background
 # (asyncRewake: exit code 2 wakes the session, with stderr as a reminder).
 #
-# A task queued with a wake (`tidegap queue add --wake`, or schedule_task
-# with wake_session) leaves ~/.tidegap/sessions/wake/<session_id>. Without
+# A task queued with a wake (`tidegap queue add --wake`, which
+# `/tidegap:defer --wake` runs, or `tidegap jobs add --wake`) leaves
+# ~/.tidegap/sessions/wake/<session_id>. Without
 # that marker this script exits 0 at once and starts no tidegap. With it,
 # `tidegap queue notices --wait --rewake` waits for a wake task of this
 # session to finish (while this session's claude process and this shell

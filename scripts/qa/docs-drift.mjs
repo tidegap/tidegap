@@ -3,9 +3,10 @@
 // install.md, llms.txt and architecture.html and the README badge MCP-<n>%20tools
 // must state the MCP count), K6 and S11.10
 // (test-count claims against tests.generated.ts), K7 (site CLI table), K11 and S7.4
-// (every documented `tidegap` flag exists; S7.4 also checks that each slash command and
-// tool name in the skill exists and the skill names every slash command), S5.7 (Telegram /help vs the site
-// table), S7.3 (plugin commands name real tools and arguments), S8.4
+// (every documented `tidegap` flag exists; S7.4 also checks that each slash command in the
+// skill exists and the skill names every slash command), S5.7 (Telegram /help vs the site
+// table), S7.3 (plugin commands run the CLI through the wrapper and name real commands and flags),
+// K28 (the Claude Code plugin ships no MCP server and names no MCP tool outside its README's opt-in section), S8.4
 // (OpenClaw install text and version), S11.7 (K5 + K7 + K11), K12 (grid region
 // docs: source names, unknown-zone examples, approximate time zones, request template),
 // K13 (notifications docs: kinds vs the registry, quoted error codes vs code,
@@ -42,7 +43,7 @@ import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { channelsDocsProblems } from "./docs-drift-channels.mjs";
-import { commandToolProblems, examplePathProblems, listProblems, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
+import { cliCalls, commandCliProblems, commandOf, examplePathProblems, knownFlag, mcpFreeProblems, listProblems, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
 import { receiptModelsProblems } from "./docs-drift-receipts.mjs";
 import { agentTimeLimitProblems, jobLimitProblems, jobsSurfaceProblems, nightWindowProblems, noticeDocsProblems, pythonTickerProblems, runLimitsReferenceProblems } from "./docs-drift-jobs.mjs";
 import { CORE, discoverCommands, docPage, expect, missingFromSiteTable, ROOT, startStream } from "./env.mjs";
@@ -163,29 +164,15 @@ await track("K7", "site CLI docs list every command; install page names tidegap 
   expect(bad.length === 0, bad.join("; "));
 });
 
-/** `{ file, line, cmd, flag }` for each `--flag` that follows a `tidegap <command>` in a code span or block. */
-function documentedFlags(files) {
-  const found = [];
-  const paths = [...commands.keys()].sort((a, b) => b.length - a.length);
-  for (const f of files) {
-    const text = read(f);
-    const spans = [...text.matchAll(/`([^`\n]+)`/g), ...text.matchAll(/```[a-z]*\n([\s\S]*?)```/g)].flatMap((m) => m[1].split("\n"));
-    for (const span of spans) {
-      for (const m of span.matchAll(/\btidegap\s+([a-z][a-z -]*?)((?:\s+(?:<[^>]+>|\[[^\]]+\]|"[^"]*"|[^\s|#;&]+))*)/g)) {
-        const words = `${m[1]}${m[2]}`.trim().split(/\s+/);
-        const cmd = paths.find((p) => words.slice(0, p.split(" ").length).join(" ") === p);
-        if (!cmd) continue;
-        for (const flag of `${m[2]}`.match(/--[a-z][a-z-]*/g) ?? []) found.push({ f, cmd, flag });
-      }
-    }
-  }
-  return found;
-}
-const unknownFlags = (files) =>
-  documentedFlags(files).filter(({ cmd, flag }) => {
-    const opts = commands.get(cmd) ?? [];
-    return !opts.includes(flag) && !(flag.startsWith("--no-") && opts.includes(`--${flag.slice(5)}`)) && flag !== "--help" && flag !== "--version";
-  });
+/** `{ f, cmd, flag }` for each `--flag` of a `tidegap <command>` call (or the plugin's wrapper) in a code span or block. */
+const documentedFlags = (files) =>
+  files.flatMap((f) =>
+    cliCalls(read(f)).flatMap(({ words, flags }) => {
+      const cmd = commandOf(commands, words);
+      return cmd ? flags.map((flag) => ({ f, cmd, flag })) : [];
+    }),
+  );
+const unknownFlags = (files) => documentedFlags(files).filter(({ cmd, flag }) => !knownFlag(commands.get(cmd), flag));
 
 await track("K11", "every documented `tidegap … --flag` exists in the CLI", () => {
   const bad = unknownFlags(DOCS);
@@ -196,9 +183,9 @@ const SKILL = "packages/claude-code-plugin/skills/tidegap/SKILL.md";
 const PLUGIN_COMMANDS = walk("packages/claude-code-plugin/commands", /\.md$/);
 
 // S7.3 and S7.4 live in docs-drift-plugin.mjs as pure functions (tests beside it).
-await track("S7.4", "skills/tidegap/SKILL.md names only real commands, flags, slash commands and tools", () => {
+await track("S7.4", "skills/tidegap/SKILL.md names only real commands, flags and slash commands, and every slash command", () => {
   const slashCommands = PLUGIN_COMMANDS.map((f) => f.split("/").pop().replace(/\.md$/, ""));
-  const bad = skillNameProblems({ text: read(SKILL), core, commands, unknownFlags: () => unknownFlags([SKILL]), slashCommands });
+  const bad = skillNameProblems({ text: read(SKILL), commands, slashCommands });
   expect(bad.length === 0, bad.slice(0, 8).join("; "));
 });
 
@@ -213,8 +200,14 @@ await track("S5.7", `Telegram /help equals the ${TELEGRAM.name} command table`, 
   expect(onlyHelp.length + onlyDocs.length === 0, `only in /help: ${onlyHelp.join(" ") || "-"}; only in docs: ${onlyDocs.join(" ") || "-"}`);
 });
 
-await track("S7.3", "plugin commands name only real tools and arguments", () => {
-  const bad = commandToolProblems({ files: PLUGIN_COMMANDS.map((f) => ({ name: f, text: read(f) })), core });
+await track("K28", "the Claude Code plugin ships no MCP server and names no MCP tool outside the README's opt-in section", () => {
+  const files = walk("packages/claude-code-plugin", /./).map((f) => ({ name: f.slice("packages/claude-code-plugin/".length), text: read(f) }));
+  const bad = mcpFreeProblems({ files, toolNames: core.toolsForHost("mcp").map((t) => t.name) });
+  expect(bad.length === 0, bad.slice(0, 8).join("; "));
+});
+
+await track("S7.3", "plugin commands run the CLI through the wrapper and name only real commands and flags", () => {
+  const bad = commandCliProblems({ files: PLUGIN_COMMANDS.map((f) => ({ name: f, text: read(f) })), commands });
   expect(bad.length === 0, bad.slice(0, 8).join("; "));
 });
 

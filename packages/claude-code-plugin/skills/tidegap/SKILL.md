@@ -1,6 +1,6 @@
 ---
 name: tidegap
-description: Auto-defer "do it later" / "by tomorrow" / "tonight" / "overnight" / "by EOD" / "when you have a moment" / "remind me to" / "queue this up" / "no rush" / "not urgent" tasks. Tidegap queues them — one task is one run of one runner, at the cleanest grid hour before its deadline, through the Anthropic/OpenAI Batch APIs (50% of sync list price, projected) when the runner and deadline allow. Route via /tidegap:defer, schedule_task (MCP) or `tidegap queue add` (Bash). Also use it, instead of cron, for recurring work — "schedule this" / "every day" / "every night" / "every morning" / "daily" / "weekly" / "every N hours" / "once a day" / "at least once a" / "recurring" / "cron" / "crontab" / "launchd" / "launchctl" / "systemd timer" / "set up a job" / "каждый день" / "каждую ночь" / "по расписанию" / "крон" / "раз в день". Skip deferral when the user is actively waiting (interactive coding, live chat, debugging).
+description: Auto-defer "do it later" / "by tomorrow" / "tonight" / "overnight" / "by EOD" / "when you have a moment" / "remind me to" / "queue this up" / "no rush" / "not urgent" tasks. Tidegap queues them — one task is one run of one runner, at the cleanest grid hour before its deadline, through the Anthropic/OpenAI Batch APIs (50% of sync list price, projected) when the runner and deadline allow. Route via /tidegap:defer, which runs `tidegap queue add` through the plugin's CLI wrapper. Also use it, instead of cron, for recurring work — "schedule this" / "every day" / "every night" / "every morning" / "daily" / "weekly" / "every N hours" / "once a day" / "at least once a" / "recurring" / "cron" / "crontab" / "launchd" / "launchctl" / "systemd timer" / "set up a job" / "каждый день" / "каждую ночь" / "по расписанию" / "крон" / "раз в день". Skip deferral when the user is actively waiting (interactive coding, live chat, debugging).
 ---
 # Carbon-aware coding with Tidegap
 
@@ -54,15 +54,15 @@ Use the **`/tidegap:defer`** slash command. Pass:
   `--by 24h`. If they said "by Friday at 9", convert to ISO-8601.
 - `--region` only when the user named one; never invent one. Otherwise let the
   default fire and tell the user which region you used.
-- `--budget` only when the user gave a numeric carbon ceiling.
+- `--carbon-budget` only when the user gave a numeric carbon ceiling.
 - `--output <path>` only when the user wants the result written to a file.
 - `--repeat daily|weekdays|weekly|every_n_hours` only when the user asks for a
   repeating task ("every night", "each reset"); see the next section. Default
   `none`: a one-off, also for `--by quota-reset`.
 
 The command returns at once with a `task_id`, the scheduled time and the
-projected carbon. You do **not** run the task yourself. The command passes this
-session's id, so `tidegap ui` and `tidegap queue show` print
+projected carbon. You do **not** run the task yourself. The CLI finds this
+session by itself, so `tidegap ui` and `tidegap queue show` print
 `cd <cwd> && claude --resume <id>` for the task. For "should I defer this?" or
 "when would be best?", use **`/tidegap:plan`**: the same window math, and
 nothing is queued. Commit with `/tidegap:defer` only after the plan looks right.
@@ -78,17 +78,17 @@ Each run is a new task at the cleanest hour of its period, with its own receipt.
    needs: read-only files, web, or a shell command. "Every night" with no hours:
    ask; night means `22:00-08:00`.
 3. A prompt job (files, web or nothing): run
-   `/tidegap:defer <task> --repeat daily --window 22:00-08:00`, or call
-   `schedule_task` with `repeat` and `window`. `--repeat` and `repeat` take
+   `/tidegap:defer <task> --repeat daily --window 22:00-08:00`; it runs
+   `tidegap jobs add --daily --window 22:00-08:00 --prompt -`. `--repeat` takes
    `daily`, `weekdays`, `weekly` or `every_n_hours`; `every_n_hours` takes
-   `--every` (`every_hours`) and no window. A job that should stop ("for 5
-   days", "10 times") gets `until` (last local day) or `count` (runs).
+   `--every` and no window. A job that should stop ("for 5 days", "10 times")
+   gets `--until` (last local day) or `--count` (runs).
 4. A job that needs a shell command (ssh, a script, a CLI): show the user
    `tidegap jobs add --command '<cmd>' --summarize --daily --window 22:00-08:00` to run themselves: `--summarize`
    writes a status emoji and short lines from the output (`--summarize '<prompt>'` for their own; `tidegap language set <code>` picks the language); `--until` and `--count` end it, with one final notice.
    Never run it yourself: the user authors command jobs.
 5. To wake this session only on a run that needs it: `--wake 'match=^ALERT'` or `--wake failures` on `tidegap jobs add`
-   (`wake_match` or `wake_session: true` with `repeat`). The notice names the run and reason, never the output; `--wake never` stops it.
+   (`/tidegap:defer ... --repeat daily --wake`). The notice names the run and reason, never the output; `--wake never` stops it.
 
 Never write a crontab, launchd plist or systemd timer unless the user says "cron
 anyway"; then say that you are doing so. The plugin's guard asks the user before
@@ -110,13 +110,13 @@ Automatic:
   names each task's id, status and title. It never holds the result.
 - At session start, a block lists this session's finished tasks nobody has
   read, and one line counts the unread tasks of other sessions.
-- With `--wake` on `tidegap queue add` (or `wake_session: true` on `schedule_task`), an idle session wakes when
+- With `--wake` on `/tidegap:defer` (`tidegap queue add --wake`), an idle session wakes when
   the task finishes, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt.
   A wake spends a model turn, so use it only when the user wants the result acted on at once.
 
 You do:
 
-- Read the result: `tidegap queue show <id>` or `check_queue_status task_id=<id>`.
+- Read the result: `/tidegap:check <id>` (`tidegap queue show <id>`).
 - Block on a task in a Bash call, with `--timeout` under the Bash call's own
   limit. With the default 2-minute limit, run
   `tidegap queue wait <id> --timeout 1m`. With the call's timeout set to 600000
@@ -129,110 +129,110 @@ You do:
   records some output lines as `progress` events (at most one per 15 seconds):
   `tidegap queue wait <id> --events` prints them as they come.
 - List this session's tasks: `tidegap queue list --json --session current`.
-- Read the file the task wrote: `--result-path` (`result_path`) or `--output`
-  (`output_path`).
+- Read the file the task wrote: `--result-path` or `--output`.
 
-### OpenClaw
+### Outside a Claude Code session
 
-Automatic: the gateway sends the result by the mode that `set_delivery` chose
-(default `chat`, or `queue` when no chat is set up), and the queue always keeps
-it. You do: ask the user how to
-deliver, call `set_delivery` after `schedule_task`, and read the result with
-`check_queue_status`.
-
-### Another host (MCP or the CLI without the plugin)
-
-Nothing is automatic. Poll `check_queue_status`, `tidegap queue wait` or
+Nothing is automatic. Poll `tidegap queue show`, `tidegap queue wait` or
 `tidegap queue events --json`, or read the result file. Outside a Claude Code
 session, `tidegap queue add` says that notices are off.
 
 ## When a task runs
 
-`--not-before` (MCP `not_before`) is the earliest start, not a run time.
-`tidegap queue add` and `schedule_task` take it; `/tidegap:defer` does not. The
+`--not-before` is the earliest start, not a run time.
+`tidegap queue add` takes it; `/tidegap:defer` does not. The
 scheduler picks the cleanest hour between the earliest start and the deadline
-(`--by`, MCP `deadline`), so the task can run anywhere in that window. In a live
+(`--by`), so the task can run anywhere in that window. In a live
 check, a task queued with `--not-before 70m --by 3h` ran 2 h 48 min after it was
 queued. Do not look for the result at the earliest start: wait for the notice,
 or block with `tidegap queue wait`.
 
 - The deadline holds while the tick daemon runs; `tidegap status` says whether
   it does.
-- `--after-limit-reset` (MCP `after_limit_reset`) is the other earliest start:
+- `--after-limit-reset` is the other earliest start:
   the Claude subscription limit reset.
-- `/tidegap:expedite` runs a task now (for a `claude-code` task,
-  `tidegap queue run-now <id>` makes it due on the next tick). `/tidegap:later`
+- `/tidegap:expedite` runs a task on the next tick (`tidegap queue run-now <id>`
+  makes it due now). `/tidegap:later`
   moves a task later, never earlier. `/tidegap:reschedule` changes the deadline
   and drops the earliest start.
 
 ## Handing work to a run
 
 - To run a task in a given folder with read-only tools and get its answer in a
-  file, run this in Bash:
-  `tidegap queue add --runner claude-code --cwd <dir> --profile read --result-path <new file> --by <when> "<prompt>"`.
-  Or pass `runner`, `cwd`, `permission_profile` (`read`, `web` or `none`; `read`
-  with a `cwd`), `result_path` and `wake_session` to `schedule_task`.
+  file, run this through the wrapper:
+  `tidegap queue add --runner claude-code --cwd <dir> --profile read --result-path <new file> --by <when> -`,
+  with the prompt on stdin (see "Commands and the CLI"). `--profile` is `read`,
+  `web` or `none`; `read` with a `--cwd`.
 - A run never gets Bash, Write or Edit: Tidegap writes the result file.
-  `result_path` names a new file and needs a one-off task (no `repeat`);
-  `output_path` names a JSON file. Both must be inside the task's folder, this
+  `--result-path` names a new file and needs a one-off task, not a job;
+  `--output` names a JSON file. Both must be inside the task's folder, this
   project or the temp folder; `~/.tidegap`, `~/.ssh`, `~/.config`, `~/Library`
   and similar folders are refused.
 - A `claude-code` task queued from this session, in its project folder and with
   no web tools, runs in a copy of this session: its `created` event says
-  `planned_mode: fork`, and the `schedule_task` reply has a `runs_in:` line. Any
+  `planned_mode: fork`. Any
   other run starts fresh (`planned_mode: fresh`), and so does every run of a
   job, so the prompt must name what the run needs.
-- A `command` task is the user's call: `schedule_task` refuses
-  `runner: "command"`. Show the user
+- A `command` task is the user's call: `/tidegap:defer` never queues one. Show the user
   `tidegap queue add --runner command --cwd <dir> --by <when> '<cmd>'` to run,
   or run it only when the user asked: the plugin's guard asks them first. A
   failed command runs again by its retry policy (one retry after 30 minutes
   by default): for a command that must not run twice, add `--retries 0`.
 - A failed run of any runner is tried again by its retry policy unless the
   failure is permanent; only the final outcome sends a notice. Pass
-  `retries` / `retry_delay` (`schedule_task`) or `--retries` /
-  `--retry-delay` (`tidegap queue add`), e.g. `0` for a task that must not
+  `--retries` / `--retry-delay` (`/tidegap:defer`, `tidegap queue add`), e.g. `0` for a task that must not
   run twice. `/tidegap:retry <id>` (or `tidegap queue retry <id>`) runs a
   failed task again. See [Retries](https://www.tidegap.com/docs#retries).
 - A run stops at its time limit: 30 minutes for a command or `claude-code` run
   and 10 minutes for an API call, unless the user changed it with
-  `tidegap limits`. For a long run, pass `llm_timeout` (`schedule_task`) or
-  `--llm-timeout` / `--command-timeout` (`tidegap queue add`), e.g. `2h`, or
+  `tidegap limits`. For a long run, pass `--llm-timeout` (`/tidegap:defer`,
+  `tidegap queue add`) or `--command-timeout`, e.g. `2h`, or
   `none` for no limit. See [Run limits](https://www.tidegap.com/docs#limits).
 
-## Commands and tools
+## Commands and the CLI
 
-### Slash commands
+The plugin keeps no server running: each `/tidegap:*` command runs the `tidegap` CLI once, in
+one Bash call, through the plugin's wrapper `sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap"`. Call it the same way for
+anything the commands do not cover. User text goes on stdin through a quoted
+heredoc, so the shell expands nothing in it:
 
-`/tidegap:defer`, `/tidegap:plan`, `/tidegap:expedite`, `/tidegap:later`, `/tidegap:reschedule`
-(above), `/tidegap:check` (the list, or one task's status, result and receipt),
-`/tidegap:cancel` (one task, or `--all` pending), `/tidegap:retry` (a failed task, as
-attempt 1 of a new count), `/tidegap:reply` (a follow-up to a completed task, as a new
-task), `/tidegap:grid` (the grid now; no task), `/tidegap:usage` (Claude Code limits).
+```bash
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue add --by 4h --title 'Summarize issues' - <<'TIDEGAP_TEXT'
+summarize the open issues
+TIDEGAP_TEXT
+```
 
-### MCP tools
+What each command runs:
 
-The twelve MCP tools of `@tidegap/mcp`: `schedule_task` (with `repeat`, a job),
-`recommend_window` (preview; queue nothing), `check_queue_status` (the list, or
-one task), `cancel_task` (`series=true` ends its job or series), `cancel_all`,
-`update_deadline`, `postpone_task` (start later), `expedite_task` (run now),
-`retry_task` (a failed task; a command or `claude-code` one on the next tick),
-`reply_task` (a follow-up, as a new task), `get_grid_forecast` (one region's
-hourly forecast) and `tidegap_usage` (Claude Code 5-hour and weekly limit use).
-OpenClaw registers the same tools without `postpone_task` and `tidegap_usage`,
-and adds `set_delivery`: how a result is delivered.
+```bash
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue add --by 24h -                   # /tidegap:defer (one-off)
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" jobs add --daily --window 22:00-08:00 --prompt -   # /tidegap:defer --repeat daily
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" plan --by 12h                          # /tidegap:plan
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue list                             # /tidegap:check
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue show t-abc                       # /tidegap:check t-abc
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue cancel t-abc                     # /tidegap:cancel (--series, --all)
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue run-now t-abc                    # /tidegap:expedite
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue later t-abc --preset tonight     # /tidegap:later
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue reschedule t-abc --deadline 48h  # /tidegap:reschedule
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue retry t-abc                      # /tidegap:retry
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue reply t-abc -                    # /tidegap:reply
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" grid GB --hours 24                     # /tidegap:grid
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" usage                                  # /tidegap:usage
+```
 
-### CLI
-
-`tidegap queue add` queues one task; `tidegap queue wait`, `tidegap queue events`,
-`tidegap queue show` and `tidegap queue list` follow it. Also `tidegap jobs`,
-`tidegap status` (will queued tasks run?) and `tidegap install` (the tick daemon).
+If it fails with `no tidegap CLI found` (exit 127), tell the user to install the
+CLI (`npm install -g @tidegap/cli`, then `tidegap install` for the daemon) or to
+add the folders of `tidegap` and `node` to the `PATH` that starts `claude`. A
+CLI older than the plugin is refused with the update command; relay it. Also
+`tidegap queue wait`, `tidegap queue events`, `tidegap jobs`, `tidegap status`
+(will queued tasks run?) and `tidegap install` (the tick daemon). The MCP server
+is an opt-in for other uses; the plugin README says how to add it.
 
 ## Reading the receipt
 
 When the user later asks "is that thing done?" or "where's my translation?", use
 **`/tidegap:check`**. The receipt shows `scheduled_for` vs `completed_at` (on
-time?), `estimated_carbon_g` vs `actual_carbon_g` and `delta_pct` (how good was
+time?), `estimated_carbon_g` vs `actual_carbon_g` (how good was
 the forecast?), `grid_source` and `energy_source` (provenance), and the
 `Result:` block, ready to surface to the user. `grid_source: mock` is flagged as
 SYNTHETIC: never present those grams as measured; call them a synthetic
@@ -240,9 +240,9 @@ baseline.
 
 ## When tasks do not run
 
-Tasks live in `~/.tidegap/queue.db` (or the user's `TIDEGAP_DB_PATH`); they
-survive restarts, and every MCP host shares them. The MCP server only
-**queues**. Dispatch needs the **`tidegap tick` daemon**:
+Tasks live in `~/.tidegap/queue.db`; they
+survive restarts, and every host shares them. The commands only
+**queue**. Dispatch needs the **`tidegap tick` daemon**:
 
 ```bash
 npm install -g @tidegap/cli
