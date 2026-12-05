@@ -3,7 +3,7 @@
 // and a fake core.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commandToolProblems, examplePathProblems, listProblems, sentences, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
+import { cliCalls, commandCliProblems, examplePathProblems, listProblems, WRAPPER, sentences, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
 
 // TOOL_SURFACE cut down to what S7.3 and S7.4 read.
 const CORE = {
@@ -49,22 +49,37 @@ test("S7.4 fails a skill that names no tool or no slash command", () => {
   assert.deepEqual(skill("Run `tidegap status`."), ["the skill names no /tidegap: slash command", "the skill names no tool"]);
 });
 
-const commandFile = (text) => commandToolProblems({ files: [{ name: "commands/x.md", text }], core: CORE });
+const WRAP = WRAPPER;
+const commandFile = (text) => commandCliProblems({ files: [{ name: "commands/x.md", text }], commands: COMMANDS });
 
-test("S7.3 passes real tools and arguments, a tool parameter and a field suffix", () => {
-  assert.deepEqual(commandFile("Call `schedule_task` with prompt: <text> and deadline: <iso>.\nPass `retry_delay` and read `task_id` or `result_path`."), []);
+test("S7.3 passes a command that runs real commands and flags through the wrapper", () => {
+  const text = `Run:\n\n\`\`\`bash\n${WRAP} queue add --by <when> [--runner <name>] - <<'TIDEGAP_TEXT'\n<prompt>\nTIDEGAP_TEXT\n\`\`\`\n\nThen \`tidegap queue wait <id> --timeout 1m\` or \`tidegap status\`.`;
+  assert.deepEqual(commandFile(text), []);
 });
 
-test("S7.3 fails an unknown tool with its line", () => {
-  assert.deepEqual(commandFile("ok\nCall `schedule_tasks` now."), ["commands/x.md:2 unknown tool schedule_tasks"]);
+test("S7.3 fails a flag the command lacks, with its line and the flag named", () => {
+  assert.deepEqual(commandFile(`ok\n\`${WRAP} queue add --budget 1 --by 2h -\``), ["commands/x.md:2 tidegap queue add --budget"]);
+  assert.deepEqual(commandFile(`\`${WRAP} queue add --by 2h [--nope <x>] -\``), ["commands/x.md:1 tidegap queue add --nope"]);
 });
 
-test("S7.3 fails an unknown argument on a line that names a tool", () => {
-  assert.deepEqual(commandFile("Call `schedule_task` with run_mode: fast."), ["commands/x.md:1 unknown argument run_mode"]);
+test("S7.3 fails an unknown command", () => {
+  assert.deepEqual(commandFile(`\`${WRAP} queue add --by 2h -\` and \`tidegap queu list\``), ["commands/x.md:1 unknown command tidegap queu list"]);
 });
 
-test("S7.3 reads arguments only on a line that names a tool", () => {
-  assert.deepEqual(commandFile("Set run_mode: fast in the shell."), []);
+test("S7.3 fails a command that never calls the wrapper (no vacuous pass), and no file at all", () => {
+  assert.deepEqual(commandFile("Run `tidegap queue add --by 2h -`."), [`commands/x.md: no call of the wrapper ${WRAP}`]);
+  assert.deepEqual(commandCliProblems({ files: [], commands: COMMANDS }), ["no plugin command file found"]);
+});
+
+test("CLI calls end at a pipe, a redirect, a heredoc or an em dash; a group alone and other words named tidegap are no call", () => {
+  const calls = (t) => cliCalls(t).map((c) => [c.words.join(" "), c.flags.join(" ")]);
+  assert.deepEqual(calls("`tidegap queue add --by 2h - <<'X' --nope`"), [["queue add --by 2h -", "--by"]]);
+  assert.deepEqual(calls("`tidegap status --json | grep --nope`"), [["status --json", "--json"]]);
+  assert.deepEqual(calls("```\ntidegap queue wait t-1 — prose --nope\n```"), [["queue wait t-1", ""]]);
+  assert.deepEqual(calls("`/tidegap:defer x --by 2h`, `npm install -g @tidegap/cli`, `/tmp/tidegap-x.json`, `TIDEGAP_TEXT`, `the /tidegap commands need`"), []);
+  assert.deepEqual(commandFile(`\`${WRAP} status\`, \`tidegap queue\`, \`tidegap queue --help\`, \`tidegap --version\``), []);
+  assert.deepEqual(calls("```python\nfrom tidegap import recommend_window\nimport tidegap\n```"), []);
+  assert.deepEqual(calls("```\nrun tidegap queue list` on (tidegap status)\n```"), [["queue list", ""], ["status", ""]]);
 });
 
 // K22: a skill with the four facts in their sections; each test breaks one.

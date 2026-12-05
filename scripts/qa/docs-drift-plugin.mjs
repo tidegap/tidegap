@@ -1,5 +1,5 @@
-// The plugin drift rules of docs-drift.mjs, as pure functions: S7.3 (the plugin commands name
-// only real tools and arguments), S7.4 (the tidegap skill names only real commands, flags,
+// The plugin drift rules of docs-drift.mjs, as pure functions: S7.3 (each plugin command runs the
+// CLI through the wrapper and names only real commands and flags), S7.4 (the tidegap skill names only real commands, flags,
 // slash commands and tools, and every slash command), K22 (the skill states four facts in their sections), K24 (no
 // example output path under a protected home folder) and K25 (the skill's line cap). Each takes file texts and code values and returns the list of
 // problems; docs-drift.mjs reads the files and the built modules. Tests:
@@ -36,24 +36,75 @@ export function skillNameProblems({ text, core, commands, unknownFlags, slashCom
   return bad;
 }
 
+export const WRAPPER = 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap"';
+
+// A call of the CLI: `tidegap <args>` (not `/tidegap ...` or `@tidegap/...`), or the wrapper's
+// `.../scripts/tidegap" <args>`, not a Python `from tidegap import`. An argument is
+// a placeholder, a bracketed option, a quoted string or a bare word; the call ends at a pipe, `;`,
+// `&`, `#`, a redirect, a heredoc, a `)` or a backtick, and at an em dash (prose after a listed command).
+const CLI_CALL_RE = /(?:(?<![\w/@.-])(?<!\b(?:from|import)\s+)tidegap(?!\s+import\b)|\/scripts\/tidegap")((?:\s+(?:<[^>]+>|\[[^\]]+\]|"[^"]*"|'[^']*'|[^\s|#;&<>—)`]+))*)/g;
+
 /**
- * S7.3: in each plugin command file (`files`: `{ name, text }`), every tool-shaped name is a tool,
- * a tool parameter or a field, and on a line that names a tool every `snake_name:` or
- * `snake_name=` argument is a tool or a tool parameter.
+ * `{ line, words, flags }` for each CLI call in the code spans and fenced code blocks of `text`:
+ * `words` are its arguments, `flags` the `--flag` names among them (also inside `[...]`).
  */
-export function commandToolProblems({ files, core }) {
-  const tools = toolParams(core);
+export function cliCalls(text) {
+  const lineAt = (i) => text.slice(0, i).split("\n").length;
+  const spans = [];
+  for (const m of text.matchAll(/`([^`\n]+)`/g)) spans.push([m[1], lineAt(m.index)]);
+  for (const m of text.matchAll(/```[a-z]*\n([\s\S]*?)```/g)) {
+    const first = lineAt(m.index) + 1;
+    m[1].split("\n").forEach((l, i) => spans.push([l, first + i]));
+  }
+  const calls = [];
+  for (const [span, line] of spans) {
+    for (const m of span.matchAll(CLI_CALL_RE)) {
+      const words = m[1].trim().split(/\s+/).filter(Boolean);
+      if (words.length > 0) calls.push({ line, words, flags: m[1].match(/(?<=[\s[])--[a-z][a-z-]*/g) ?? [] });
+    }
+  }
+  return calls;
+}
+
+/** The longest command of `commands` (the CLI's map, keys like "queue add") that `words` start with. */
+export function commandOf(commands, words) {
+  return [...commands.keys()].sort((a, b) => b.length - a.length).find((k) => words.slice(0, k.split(" ").length).join(" ") === k);
+}
+
+/** True when the command's options `opts` take `flag`: listed, a --no- form of one, --help or --version. */
+export const knownFlag = (opts, flag) => opts.includes(flag) || (flag.startsWith("--no-") && opts.includes(`--${flag.slice(5)}`)) || flag === "--help" || flag === "--version";
+
+/**
+ * The CLI calls in `text` that name no command of `commands`, or a flag that command lacks, as
+ * `<line> <problem>`. A call of a command group alone or with only options (`tidegap queue`,
+ * `tidegap channels --help`) or of no word (`tidegap --version`) is not one.
+ */
+export function cliCallProblems(text, commands) {
+  const groups = new Set([...commands.keys()].map((k) => k.split(" ")[0]));
+  const bad = [];
+  for (const { line, words, flags } of cliCalls(text)) {
+    if (!/^[a-z]/.test(words[0])) continue;
+    const cmd = commandOf(commands, words);
+    if (!cmd) {
+      if (!groups.has(words[0]) || (words.length > 1 && /^[a-z]/.test(words[1]))) bad.push(`${line} unknown command tidegap ${words.slice(0, 2).join(" ")}`);
+      continue;
+    }
+    for (const flag of flags) if (!knownFlag(commands.get(cmd), flag)) bad.push(`${line} tidegap ${cmd} ${flag}`);
+  }
+  return bad;
+}
+
+/**
+ * S7.3: each plugin command file (`files`: `{ name, text }`) runs the CLI through WRAPPER, and
+ * every CLI call in it names a real command and real flags. No file fails, so the rule never
+ * passes on nothing.
+ */
+export function commandCliProblems({ files, commands }) {
+  if (files.length === 0) return ["no plugin command file found"];
   const bad = [];
   for (const { name, text } of files) {
-    text.split("\n").forEach((line, i) => {
-      for (const m of line.matchAll(TOOL_NAME_RE)) {
-        if (!tools.has(m[1]) && !isParam(tools, m[1]) && !FIELD_SUFFIX_RE.test(m[1])) bad.push(`${name}:${i + 1} unknown tool ${m[1]}`);
-      }
-      if (![...tools.keys()].some((t) => line.includes(t))) return;
-      for (const m of line.matchAll(/\b([a-z]+(?:_[a-z]+)+)\s*[:=]\s/g)) {
-        if (!tools.has(m[1]) && !isParam(tools, m[1])) bad.push(`${name}:${i + 1} unknown argument ${m[1]}`);
-      }
-    });
+    if (!text.includes(WRAPPER)) bad.push(`${name}: no call of the wrapper ${WRAPPER}`);
+    bad.push(...cliCallProblems(text, commands).map((p) => `${name}:${p}`));
   }
   return bad;
 }

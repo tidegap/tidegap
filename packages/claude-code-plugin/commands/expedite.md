@@ -1,11 +1,12 @@
 ---
 description: Run a queued Tidegap task now, outside its carbon window. Use it only when the user wants the result before the planned time; /tidegap:later moves a task later instead.
+allowed-tools: Bash(sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue run-now:*)
 ---
 
-Run a deferred Tidegap task right now instead of waiting for the cleanest
-grid window the scheduler picked. The resulting receipt is tagged
-`intensitySource=expedited` so it's clear the dispatch decision was
-caller-overridden rather than scheduler-chosen.
+Run a deferred Tidegap task now instead of waiting for the cleanest grid
+window the scheduler picked. The CLI marks the task due, and the tick
+daemon runs it on its next tick (within a minute by default). The dispatch
+decision is then the caller's, not the scheduler's.
 
 Use this when:
 - The user changed their mind and wants the result before the deadline.
@@ -20,27 +21,51 @@ shouldn't have deferred.
 
 `$ARGUMENTS`
 
-Expected: a single `task_id`. If empty, list candidates first via
-`check_queue_status` and ask which to expedite.
+Expected: a single `task_id`. If empty, list candidates first with
+`/tidegap:check` and ask which to expedite.
 
 ## What to do
 
-1. Call the `tidegap` MCP server's **`expedite_task`** tool with `task_id`.
-2. Report the resulting status and any error (that is all the tool
-   returns: `status` plus an `error` line on failure).
-3. To show the user the actual LLM response and the carbon receipt, follow
-   up with `/tidegap:check <task_id>` — the detail view carries the
-   `Result:` block once the dispatch completed.
-4. Remind the user that this dispatch bypassed the carbon-aware window —
-   the receipt's `intensity_source` will read `expedited`.
+1. Run one Bash call:
 
-If the tool fails with "no provider API key set", tell the user that
-expedite requires `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`) in the MCP
-server's env config — and that without a key, the only path is to wait
-for the `tidegap tick` daemon (if configured) to dispatch normally.
+   ```bash
+   sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue run-now <task_id>
+   ```
+
+2. Report the reply: `<id>: marked to run now`, its `status` and
+   `scheduled_for`, and the last line, which says whether a tick will run
+   it (`runs on the next tick`, with when the last tick ran). Relay that
+   line verbatim: when the tick daemon does not run, the task waits until
+   it does (`tidegap install`, or `tidegap tick --once` by hand).
+3. To show the user the actual LLM response and the carbon receipt, follow
+   up with `/tidegap:check <task_id>` after the tick — the detail view
+   carries the `Result:` block once the dispatch completed.
+4. Remind the user that this run bypassed the carbon-aware window.
+
+## When the wrapper fails
+
+On a non-zero exit, show the CLI's output (stdout and stderr) to the user
+verbatim and stop: do not retry with other flags.
+
+- `no tidegap CLI found` (exit 127): the CLI is not installed or not on the
+  `PATH` that starts `claude`; the line names the fix
+  (`npm install -g @tidegap/cli`).
+- `older than the ... the /tidegap commands need`, `unknown option` or
+  `unknown command`: the CLI is older than this plugin. Tell the user to
+  run `npm install -g @tidegap/cli@latest`.
+- A write under `~/.tidegap` refused (`EPERM`, `EACCES`, `read-only`,
+  `Operation not permitted`): the Bash tool runs in a sandbox. Tell the user
+  to allow `~/.tidegap` in the sandbox settings, or to use the opt-in MCP
+  server that the plugin README describes.
 
 ## Examples
 
 ```
-/tidegap:expedite 7f3a2b9e
+/tidegap:expedite t-7f3a2b9e
+```
+
+What it runs:
+
+```bash
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue run-now t-7f3a2b9e
 ```
