@@ -51,6 +51,8 @@ export async function withLlmTimeout<T>(
   const unlimited = timeoutMs === "none";
   const limited = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0;
   if (!limited && !unlimited && !signal) return call(undefined);
+  // Before the timers: the first limit imports undici, and a timer that fired meanwhile would reject unobserved.
+  const dispatcher = await limitDispatcher(timeoutMs);
   if (signal?.aborted) throw cancelledError(provider);
   const controller = new AbortController();
   const limit = limited ? Math.min(timeoutMs, MAX_TIMER_MS) : undefined;
@@ -74,7 +76,6 @@ export async function withLlmTimeout<T>(
     }
   });
   try {
-    const dispatcher = limitDispatcher(timeoutMs);
     const request: LlmRequestOptions = {
       signal: controller.signal,
       ...(sdkTimeout !== undefined ? { timeout: sdkTimeout } : {}),

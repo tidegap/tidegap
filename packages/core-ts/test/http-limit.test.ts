@@ -5,8 +5,15 @@
  * the limit (none for `none`). The tests stand in for the 300 s default with
  * a short global dispatcher and a local server that delays its headers.
  */
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import ts from "typescript";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Agent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
@@ -55,6 +62,13 @@ describe("a call under an LLM time limit carries its own dispatcher", () => {
     expect(result.text).toBe("late answer");
   });
 
+  it("the limit applies to the first and the second request alike", async () => {
+    for (const _ of [1, 2]) {
+      const result = await gemini().dispatch("gemini-x", "hi", { timeoutMs: 60_000 });
+      expect(result.text).toBe("late answer");
+    }
+  });
+
   it("with a limit shorter than the delay the call stops at the labelled time limit", async () => {
     const err = await gemini()
       .dispatch("gemini-x", "hi", { timeoutMs: 500 })
@@ -71,9 +85,9 @@ describe("a call under an LLM time limit carries its own dispatcher", () => {
     const adapter = new AnthropicAdapter({ apiKey: "test", client: { messages: { create } } });
     await adapter.dispatch("claude-x", "hi", { timeoutMs: "none" });
     await adapter.dispatch("claude-x", "hi", { timeoutMs: 120_000 });
-    expect((seen[0] as { fetchOptions?: { dispatcher?: unknown } }).fetchOptions?.dispatcher).toBe(limitDispatcher("none"));
-    expect((seen[1] as { fetchOptions?: { dispatcher?: unknown } }).fetchOptions?.dispatcher).toBe(limitDispatcher(120_000));
-    expect(limitDispatcher(undefined)).toBeUndefined();
+    expect((seen[0] as { fetchOptions?: { dispatcher?: unknown } }).fetchOptions?.dispatcher).toBe(await limitDispatcher("none"));
+    expect((seen[1] as { fetchOptions?: { dispatcher?: unknown } }).fetchOptions?.dispatcher).toBe(await limitDispatcher(120_000));
+    expect(await limitDispatcher(undefined)).toBeUndefined();
   });
 });
 
@@ -106,5 +120,42 @@ describe("an SDK file upload goes through the global fetch", () => {
     expect(upload?.type).toMatch(/^multipart\/form-data/);
     expect(upload?.body).toContain("tidegap-0");
     expect(upload?.body).not.toContain("[object FormData]");
+  });
+});
+
+describe("undici loads on first use", () => {
+  /**
+   * `http.ts` compiled into a folder where `undici` cannot be resolved,
+   * beside a module that imports it statically, the 0.29.1 form.
+   */
+  let dir: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-no-undici-"));
+    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../src/providers/http.ts"), "utf8");
+    const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+    writeFileSync(join(dir, "http.mjs"), js);
+    writeFileSync(join(dir, "static.mjs"), 'import "undici";\n');
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  const node = (script: string) => {
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: dir, encoding: "utf8" });
+    return r.stdout.trim().split(dir).join("<dir>");
+  };
+  const report = "(e) => console.log(JSON.stringify({ code: e.code, message: e.message.replace(/static|http/, 'M') }))";
+
+  it("a failed import raises the error the static import raised, and never falls back to Node's fetch", () => {
+    const eager = node(`await import("./static.mjs").catch(${report});`);
+    expect(JSON.parse(eager).code).toBe("ERR_MODULE_NOT_FOUND");
+    // Loading the module needs no undici; a call under a limit raises the import's error, twice.
+    expect(node(`const m = await import("./http.mjs"); await m.limitDispatcher(1000).catch(${report}); await m.limitDispatcher("none").catch(${report});`)).toBe(`${eager}\n${eager}`);
+    const fetchScript = `globalThis.fetch = async () => { console.log("node fetch"); return new Response("x"); };
+      const m = await import("./http.mjs");
+      await m.httpFetch("http://127.0.0.1:9/", { dispatcher: {} }).catch(${report});`;
+    expect(node(fetchScript)).toBe(eager);
+  });
+
+  it("a call without a limit loads no undici", () => {
+    expect(node(`const m = await import("./http.mjs"); console.log(String(await m.limitDispatcher(undefined)));`)).toBe("undefined");
   });
 });

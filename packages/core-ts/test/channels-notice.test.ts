@@ -214,3 +214,32 @@ describe("noticeStatus", () => {
     expect(noticeStatus(rec({ bodyJson, result: { text: "r", summary: "ATTENTION: s" } }))).toBe("done");
   });
 });
+
+describe("headWithin's grapheme segmenter", () => {
+  it("is built on the first cut, once, not when the module loads; clusters stay whole", async () => {
+    const Real = Intl.Segmenter;
+    let built = 0;
+    const Counted = class extends Real {
+      constructor(...args: ConstructorParameters<typeof Real>) {
+        super(...args);
+        built++;
+      }
+    };
+    vi.stubGlobal("Intl", Object.assign(Object.create(Intl) as typeof Intl, { Segmenter: Counted }));
+    try {
+      vi.resetModules();
+      const { headWithin } = await import("../src/channels/notice.js");
+      expect(built).toBe(0);
+      expect(headWithin("short", 10)).toBe("short");
+      expect(built).toBe(0);
+      const family = "\u{1F468}‍\u{1F469}‍\u{1F467}";
+      expect(headWithin(`ab${family}cd`, 4)).toBe("ab");
+      expect(headWithin("ab\u{1F1FA}\u{1F1E6}c", 3)).toBe("ab");
+      expect(headWithin("ééé", 3)).toBe("é");
+      expect(headWithin(`ab${family}cd`, 10, true)).toBe(`ab${family}`);
+      expect(built).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

@@ -14,13 +14,25 @@
  * A bundle that leaves `undici` out (the OpenClaw plugin, whose bundle may
  * read no environment, which undici does) aliases it to an empty module:
  * then Node's own `fetch` applies, with its 300-second header wait.
+ *
+ * `undici` (110 modules) is imported on the first call that needs it and
+ * kept for the process, so a command that makes no model call never loads
+ * it. A failed import rejects that call with the import's own error; it
+ * never falls back to Node's `fetch`.
  */
 
-import * as undici from "undici";
+import type * as undici from "undici";
 import type { Dispatcher } from "undici";
 
 /** The `undici` package, or nothing in a bundle that leaves it out. */
-const lib: Partial<typeof undici> = undici;
+type Lib = Partial<typeof undici>;
+
+let loading: Promise<Lib> | undefined;
+
+/** The `undici` package, imported once per process on first use. */
+function loadUndici(): Promise<Lib> {
+  return (loading ??= import("undici"));
+}
 
 /**
  * Margin on top of the limit: the labelled time limit of `withLlmTimeout`
@@ -37,7 +49,7 @@ const nodeFetch = globalThis.fetch;
  * send as the text `[object FormData]` (an SDK file upload, such as the
  * OpenAI Batch input file).
  */
-function foreignFormData(body: unknown): boolean {
+function foreignFormData(lib: Lib, body: unknown): boolean {
   return typeof FormData !== "undefined" && body instanceof FormData && !(lib.FormData && body instanceof lib.FormData);
 }
 
@@ -52,9 +64,12 @@ function foreignFormData(body: unknown): boolean {
  * and so is a call with a global `FormData` body (file uploads, which run
  * under no time limit).
  */
-export const httpFetch = ((input: Parameters<typeof undici.fetch>[0], init?: Parameters<typeof undici.fetch>[1]) => {
+export const httpFetch = (async (input: Parameters<typeof undici.fetch>[0], init?: Parameters<typeof undici.fetch>[1]) => {
   const { dispatcher, ...rest } = init ?? {};
-  if (dispatcher && lib.fetch && globalThis.fetch === nodeFetch && !foreignFormData(rest.body)) return lib.fetch(input, init);
+  if (dispatcher) {
+    const lib = await loadUndici();
+    if (lib.fetch && globalThis.fetch === nodeFetch && !foreignFormData(lib, rest.body)) return lib.fetch(input, init);
+  }
   return (globalThis.fetch as unknown as typeof undici.fetch)(input, rest);
 }) as typeof undici.fetch;
 
@@ -68,11 +83,14 @@ const MAX_DISPATCHERS = 16;
 /**
  * The dispatcher of a call under `timeoutMs`: header and body timeouts of
  * the limit plus a margin, or none for `"none"`. Undefined without a limit
- * (a direct library call): Node's default applies.
+ * (a direct library call): Node's default applies. Undefined too in a
+ * bundle that leaves `undici` out. Imports `undici` on the first limit.
  */
-export function limitDispatcher(timeoutMs: number | "none" | undefined): Dispatcher | undefined {
-  if (timeoutMs === undefined || !lib.Agent) return undefined;
+export async function limitDispatcher(timeoutMs: number | "none" | undefined): Promise<Dispatcher | undefined> {
+  if (timeoutMs === undefined) return undefined;
   if (timeoutMs !== "none" && !(Number.isFinite(timeoutMs) && timeoutMs > 0)) return undefined;
+  const lib = await loadUndici();
+  if (!lib.Agent) return undefined;
   const cached = dispatchers.get(timeoutMs);
   if (cached) return cached;
   const timeout = timeoutMs === "none" ? 0 : timeoutMs + DISPATCHER_MARGIN_MS;
