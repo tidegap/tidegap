@@ -36,6 +36,19 @@ describe("InstallBox server markup", () => {
     expect(host?.desc).not.toContain("auto-wires");
   });
 
+  it("recommends the CLI first for hosts whose agent runs shell commands, the MCP server second", () => {
+    const codex = HOSTS.find((h) => h.id === "codex")!;
+    expect(codex.command).toBe("npm install -g @tidegap/cli\ntidegap install\ntidegap jobs snippet --host codex --cli");
+    expect(codex.followup).toContain("codex mcp add tidegap -- npx -y @tidegap/mcp");
+    const cursor = HOSTS.find((h) => h.id === "cursor")!;
+    expect(cursor.desc).toMatch(/^Recommended: the CLI\. Run npm install -g @tidegap\/cli, tidegap install, then tidegap jobs snippet --host cursor --cli/);
+    expect(cursor.command).toContain("@tidegap/mcp");
+    // The repo's docs do not say these hosts' agents run shell commands, so the MCP server stays first.
+    for (const id of ["claude-desktop", "windsurf", "cline", "goose", "continue", "zed", "mcphost-cli"]) {
+      expect(HOSTS.find((h) => h.id === id)!.desc, id).not.toContain("Recommended: the CLI");
+    }
+  });
+
   it("keeps a data-host id for every non-library host", () => {
     for (const host of HOSTS.filter((h) => h.group !== "lib")) {
       expect(html, host.id).toContain(`data-host="${host.id}"`);
@@ -66,6 +79,8 @@ describe("InstallBox server markup", () => {
     expect(text).toContain("tidegap jobs snippet --host <name>");
     expect(text).toContain("Make your agent prefer Tidegap over cron");
     expect(text).toContain("In Claude Code the Tidegap plugin already does this");
+    expect(text).toContain("For an agent that runs shell commands, add");
+    expect(text).toContain("--cli</code>: the block then uses the tidegap CLI");
     expect(text).not.toContain("AGENTS.md, CLAUDE.md or GEMINI.md");
   });
 });

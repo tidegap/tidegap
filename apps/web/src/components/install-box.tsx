@@ -81,6 +81,9 @@ export function InstallBox() {
             <code className="rounded bg-bg px-1 font-mono text-[12px] text-fg">tidegap jobs snippet --host &lt;name&gt;</code>.
             In Claude Code the Tidegap plugin already does this; without it,{" "}
             <code className="rounded bg-bg px-1 font-mono text-[12px] text-fg">--host claude</code> prints the block for CLAUDE.md.
+            For an agent that runs shell commands, add{" "}
+            <code className="rounded bg-bg px-1 font-mono text-[12px] text-fg">--cli</code>: the block then uses the tidegap CLI
+            and no MCP server.
           </Then>
         </div>
       );

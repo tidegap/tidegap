@@ -21,7 +21,8 @@ Tidegap takes the LLM tasks your agent does not need right now, runs them at the
 npm install @tidegap/core                                  # TypeScript / Node
 pip install "tidegap[anthropic,openai,signing]"            # Python 3.11+
 claude plugin marketplace add tidegap/tidegap && claude plugin install tidegap   # Claude Code
-npx -y @tidegap/mcp                                        # any other MCP host
+npm install -g @tidegap/cli && tidegap install && tidegap jobs snippet --cli   # any other agent with a shell
+npx -y @tidegap/mcp                                        # a host with no shell (MCP)
 ```
 
 ```ts
@@ -46,7 +47,7 @@ Without `rng`, Tidegap picks at random among the cleanest band of near-equal hou
 
 **Proof:** one real run (GB, 2026-09-30, live National Grid ESO forecast). Forecast peak 183 gCO2/kWh, recommended window 88 gCO2/kWh: about 52 % lower, for this run only (forecast, projected). The test task had a 5-minute deadline, so it ran at once; its signed receipt records 158 gCO2/kWh (measured). [Raw output and reproducer](docs/examples/2026-09-30-GB-tick/) · [every number and its source](docs/claims.md)
 
-**In an agent:** in Claude Code, `/tidegap:defer "Summarize today's notifications" --by 4h`. In any other MCP host, the agent calls `recommend_window` and `schedule_task` (12 MCP tools, 12 hosts — [host configs](https://www.tidegap.com/docs#install)).
+**In an agent:** use the CLI wherever the agent can run shell commands. Use the MCP server where it cannot: a chat client with no shell, or a shell sandbox that cannot write `~/.tidegap`. In Claude Code, `/tidegap:defer "Summarize today's notifications" --by 4h`. Another agent with a shell runs `tidegap queue add --by 4h -` with the prompt on stdin. In a host with no shell, the agent calls `recommend_window` and `schedule_task` (12 MCP tools, 12 hosts — [host configs](https://www.tidegap.com/docs#install)).
 
 ## Renamed from Ebb AI
 
@@ -180,9 +181,9 @@ Windsurf, OpenClaw, OpenAI Codex CLI, Pi). The agent asks
 > always-on `tidegap tick` CLI with macOS launchd + Linux systemd +
 > pmset/rtcwake wake events, full control surface (`cancel_task` /
 > `expedite_task` / `update_deadline` / `retry_task` / `cancel_all`),
-> receipt redaction, file output, retry-with-backoff. <!-- tests:start -->**5,168 automated tests** (1885 core-ts + 1910 cli + 165 mcp-server + 122 openclaw-plugin + 118 extension + 17 web + 951 core-py) across 7 packages<!-- tests:end -->. See [QUICKSTART.md](./QUICKSTART.md).
+> receipt redaction, file output, retry-with-backoff. <!-- tests:start -->**5,174 automated tests** (1889 core-ts + 1911 cli + 165 mcp-server + 122 openclaw-plugin + 118 extension + 18 web + 951 core-py) across 7 packages<!-- tests:end -->. See [QUICKSTART.md](./QUICKSTART.md).
 
-<!-- tests-badge:start -->[![Tests](https://img.shields.io/badge/tests-5168%20automated-22c55e)](#tests)<!-- tests-badge:end -->
+<!-- tests-badge:start -->[![Tests](https://img.shields.io/badge/tests-5174%20automated-22c55e)](#tests)<!-- tests-badge:end -->
 [![MCP tools](https://img.shields.io/badge/MCP-12%20tools-5eead4)](https://www.tidegap.com/docs)
 [![Hosts](https://img.shields.io/badge/MCP%20hosts-12-5eead4)](https://www.tidegap.com/docs#install)
 [![Website](https://img.shields.io/badge/website-tidegap.com-5eead4)](https://www.tidegap.com)
@@ -250,7 +251,7 @@ right now."
 | `@tidegap/mcp` | Model Context Protocol server. Drop-in for Claude Desktop, Claude Code, OpenClaw, Cursor. `schedule_task` with `repeat` creates a recurring job that runs at the cleanest hour of each period. |
 | `tidegap` (Python) | Python 3.11+ port. `asyncio` scheduler, `aiosqlite` persistence, Anthropic + OpenAI + Gemini + Ollama adapters, mirrored `tidegap.energy` module. |
 | `apps/web` | Next.js 15 website at https://www.tidegap.com — install picker (12 hosts), live carbon-intensity map, best-window planner, docs. |
-| `packages/claude-code-plugin` | Claude Code plugin tree (11 `/tidegap:*` slash commands + auto-invocation skill + MCP wiring). |
+| `packages/claude-code-plugin` | Claude Code plugin tree (11 `/tidegap:*` slash commands + auto-invocation skill + hooks), in CLI mode: the commands run the `tidegap` CLI. |
 | `packages/openclaw-plugin` | OpenClaw plugin (`@vitalini/tidegap-ai` on ClawHub). Native OpenClaw tools mirroring the MCP surface. |
 | `docs/spec` | Upstream MCP spec proposal for `priority`, `deadline`, `carbon_budget` fields. |
 
@@ -283,8 +284,10 @@ claude plugin install tidegap
 
 That ships eleven slash commands (`/tidegap:defer`, `/tidegap:plan`,
 `/tidegap:check`, `/tidegap:cancel`, `/tidegap:expedite`, `/tidegap:reschedule`,
-`/tidegap:retry`, `/tidegap:reply`, `/tidegap:grid`, `/tidegap:later`, `/tidegap:usage`), an `tidegap` skill, and auto-wires the
-`@tidegap/mcp` MCP server. Full plugin reference: **[`packages/claude-code-plugin/README.md`](./packages/claude-code-plugin/README.md)**.
+`/tidegap:retry`, `/tidegap:reply`, `/tidegap:grid`, `/tidegap:later`, `/tidegap:usage`) and a `tidegap` skill.
+It runs in CLI mode: each command runs the `tidegap` CLI once, so install
+the CLI too (`npm install -g @tidegap/cli`). No MCP server stays running.
+Full plugin reference: **[`packages/claude-code-plugin/README.md`](./packages/claude-code-plugin/README.md)**.
 
 ```
 > /tidegap:defer "Summarize today's GitHub notifications" --by 4h
@@ -298,11 +301,37 @@ Full command surface: `/tidegap:{defer, plan, check, cancel, expedite,
 reschedule, retry, grid}`. Tasks persist to `~/.tidegap/queue.db` and
 survive Claude Code restarts.
 
-### As an MCP server (Claude Desktop / Cursor / Cline / Zed)
+### As a CLI (any agent with a shell)
+
+Use the CLI wherever the agent can run shell commands. Use the MCP
+server where it cannot: a chat client with no shell, or a shell
+sandbox that cannot write `~/.tidegap`. A CLI call is one short-lived
+process; an MCP server is a resident process in every session. The
+table for each host is in [Which path to use](https://www.tidegap.com/docs#which-path-to-use).
+
+```bash
+npm install -g @tidegap/cli
+tidegap install                          # the tick daemon
+tidegap jobs snippet --cli               # the agent rules block
+```
+
+Add the printed block to the agent's rules file, such as `AGENTS.md`
+(`--host codex|cursor|gemini|opencode` names the file). The agent then
+queues work with `tidegap queue add --by <when> -` and the prompt on
+stdin, and reads results with `tidegap queue show <id>` and
+`tidegap queue list`.
+
+### As an MCP server (a host with no shell, such as Claude Desktop)
 
 ```bash
 npm install -g @tidegap/mcp     # or run via npx -y @tidegap/mcp
 ```
+
+With the global install, start the server as one `node` process:
+command = the absolute path of `node`, args = the absolute path of
+`$(npm root -g)/@tidegap/mcp/dist/server.js`
+([MCP server for daily use](https://www.tidegap.com/docs#mcp-server-for-daily-use)).
+`npx -y @tidegap/mcp` is the quick way to try it.
 
 Then add to Claude Desktop's MCP config
 (`~/Library/Application Support/Claude/claude_desktop_config.json` on

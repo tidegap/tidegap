@@ -25,10 +25,11 @@ export const HOSTS: Host[] = [
     installHeading: SHARED_MCP_HEADING,
     label: "MCP server (generic)",
     group: "mcp",
-    desc: "Universal — add tidegap-mcp to any host that speaks Model Context Protocol.",
+    desc: "For a host with no shell: add tidegap-mcp to any host that speaks Model Context Protocol. An agent that runs shell commands uses the CLI.",
     command: "npx -y @tidegap/mcp",
     lang: "bash",
-    followup: "Add it to your host's MCP config; the snippets for specific hosts are in the list.",
+    followup:
+      "Add it to your host's MCP config; the snippets for specific hosts are in the list. For daily use, start it as one node process: see install.md.",
   },
   {
     id: "claude-code",
@@ -46,10 +47,11 @@ export const HOSTS: Host[] = [
     installHeading: "OpenAI Codex CLI",
     label: "OpenAI Codex CLI",
     group: "agent",
-    desc: "Register the MCP server with the Codex CLI in one line.",
-    command: "codex mcp add tidegap -- npx -y @tidegap/mcp",
+    desc: "Recommended: Codex runs the tidegap CLI in its shell, so no MCP server stays running. Add the printed block to ~/.codex/AGENTS.md.",
+    command: "npm install -g @tidegap/cli\ntidegap install\ntidegap jobs snippet --host codex --cli",
     lang: "bash",
-    followup: "Start a new Codex session. The config.toml form is in install.md.",
+    followup:
+      "Start a new Codex session. The MCP server instead, for example when the sandbox cannot write ~/.tidegap: codex mcp add tidegap -- npx -y @tidegap/mcp (see install.md).",
   },
   {
     id: "claude-desktop",
@@ -73,7 +75,8 @@ export const HOSTS: Host[] = [
     installHeading: SHARED_MCP_HEADING,
     label: "Cursor",
     group: "ide",
-    desc: "Settings → MCP → Add new MCP server. Or edit ~/.cursor/mcp.json directly.",
+    desc:
+      "Recommended: the CLI. Run npm install -g @tidegap/cli, tidegap install, then tidegap jobs snippet --host cursor --cli and add the printed rule to .cursor/rules/tidegap.mdc. The MCP server below is the alternative: Settings → MCP → Add new MCP server. Or edit ~/.cursor/mcp.json directly.",
     command: `{
   "mcpServers": {
     "tidegap": {

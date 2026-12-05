@@ -15,7 +15,7 @@ A job is one of two kinds:
 
 Each run is an ordinary task with a carbon receipt. `tidegap verify <run-id>` checks it. A job keeps one planned run at a time. When a run ends, the next one is planned. `tidegap jobs run` adds one extra run beside it (see [Run now](#jobs-run-now)). A job has no region of its own: each run uses the [default grid region](#region) of the computer that ticks it.
 
-Create and edit jobs on the **Jobs** page (`tidegap ui`, then Jobs) or with [`tidegap jobs`](#cli-commands). Agents create prompt jobs only: in Claude Code with `/tidegap:defer <task> --repeat ...` (it runs `tidegap jobs add --prompt -`), in other MCP hosts through `schedule_task` with `repeat` (see [Agents](#jobs-agents)).
+Create and edit jobs on the **Jobs** page (`tidegap ui`, then Jobs) or with [`tidegap jobs`](#cli-commands). Agents create prompt jobs only: in Claude Code with `/tidegap:defer <task> --repeat ...` (it runs `tidegap jobs add --prompt -`), in another agent with a shell with `tidegap jobs add --provider <p> --prompt -` (the block from `tidegap jobs snippet --cli`), and in an MCP host through `schedule_task` with `repeat` (see [Agents](#jobs-agents)).
 
 ### Cadence and windows {#jobs-cadence}
 
@@ -218,7 +218,7 @@ A job rejects per-task options such as `region`, `carbon_budget_g` and `candidat
 
 The older `repeat: quota_reset` (with `deadline_kind: quota_reset`) still starts a series that follows the quota reset. It is not a job.
 
-To make your agent choose Tidegap instead of cron, open the **Agent rules** tab in the [install box](/#install) on the home page, or run `tidegap jobs snippet --host claude|opencode|codex|cursor|gemini`. The Claude Code plugin also asks before a command that edits the crontab, loads a launchd job or enables a systemd user unit, and hints at `/tidegap:defer` when a prompt asks for recurring work.
+To make your agent choose Tidegap instead of cron, open the **Agent rules** tab in the [install box](/#install) on the home page, or run `tidegap jobs snippet --host claude|opencode|codex|cursor|gemini`. Add `--cli` for an agent that runs shell commands: its block uses the `tidegap` CLI, not the MCP server. The Claude Code plugin also asks before a command that edits the crontab, loads a launchd job or enables a systemd user unit, and hints at `/tidegap:defer` when a prompt asks for recurring work.
 
 ### Surfaces {#jobs-surfaces}
 

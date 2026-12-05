@@ -7,8 +7,13 @@ Short answers. Each one names the file it rests on.
 
 ### Is it safe for my agent to install?
 
-<!-- source: apps/web/public/install.md ("What this is", "What the install does") -->
-Yes. Tidegap is open source (Apache-2.0), and install.md is plain text that the agent can read before it runs anything. In Claude Code, the install adds the plugin and the `tidegap` CLI. In another MCP host, it adds one MCP server entry to the host's config. To run tasks on time, every host also needs the tick daemon, which `tidegap install` adds as a launchd job (macOS) or a systemd user timer (Linux).
+<!-- source: apps/web/public/install.md ("What this is", "What the install does", "Which path to use") -->
+Yes. Tidegap is open source (Apache-2.0), and install.md is plain text that the agent can read before it runs anything. In Claude Code, the install adds the plugin and the `tidegap` CLI. In another host whose agent has a shell, it adds the CLI and a rules block in the agent's rules file. In a host with no shell, it adds one MCP server entry to the host's config. To run tasks on time, every host also needs the tick daemon, which `tidegap install` adds as a launchd job (macOS) or a systemd user timer (Linux).
+
+### CLI or MCP?
+
+<!-- source: apps/web/public/install.md ("Which path to use") -->
+Use the CLI wherever the agent can run shell commands. Use the MCP server where it cannot: a chat client with no shell, or a shell sandbox that cannot write `~/.tidegap`. A CLI call is one short-lived process; an MCP server is a resident process in every session. Claude Code gets the CLI through the plugin. In another host with a shell, install the CLI and add the block from `tidegap jobs snippet --cli` to the agent's rules file. The table for each host is in [Which path to use](#which-path-to-use).
 
 ### Why does the plugin not start an MCP server any more?
 

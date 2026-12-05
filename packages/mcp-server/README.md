@@ -6,7 +6,9 @@
 
 **MCP server that lets your agent run non-urgent LLM tasks at the cleanest grid hour before a deadline.**
 
-Add it to any MCP host. When a user says "do this tonight" or "by tomorrow", the agent calls `schedule_task`. Tidegap then runs the task at the lowest-carbon grid hour before the deadline, and through the provider Batch API when the deadline allows.
+Add it to an MCP host whose agent cannot run shell commands. When a user says "do this tonight" or "by tomorrow", the agent calls `schedule_task`. Tidegap then runs the task at the lowest-carbon grid hour before the deadline, and through the provider Batch API when the deadline allows.
+
+**Who should use it.** Use the CLI wherever the agent can run shell commands. Use the MCP server where it cannot: a chat client with no shell, or a shell sandbox that cannot write `~/.tidegap`. A CLI call is one short-lived process; an MCP server is a resident process in every session. Claude Code uses the Tidegap plugin, which runs the CLI. In Codex CLI, Cursor and other agents with a shell, install `@tidegap/cli` and run `tidegap jobs snippet --cli` for the agent rules block ([Which path to use](https://www.tidegap.com/docs#which-path-to-use)).
 
 - 12 MCP tools (measured), among them `recommend_window`, `schedule_task`, `check_queue_status`, `get_grid_forecast`, `cancel_task`, `postpone_task`, `update_deadline`.
 - Live 72-hour forecast. GB needs no key; other regions use free keys (EIA, ENTSO-E, WattTime, Electricity Maps).
@@ -30,7 +32,9 @@ Proof: one real GB run, 2026-09-30. Forecast peak 183 gCO2/kWh vs recommended wi
 npx -y @tidegap/mcp
 ```
 
-The server speaks MCP over stdio. To wire it into an agent client:
+The server speaks MCP over stdio. `npx` is the quick way to try it, but it keeps an `npm` process running beside the server in every session. For daily use, install the server once with `npm install -g @tidegap/mcp` and start it as one `node` process, with absolute paths in place of `npx` in the configs below: [MCP server for daily use](https://www.tidegap.com/docs#mcp-server-for-daily-use).
+
+To wire it into an agent client:
 
 ### Claude Desktop
 
