@@ -134,7 +134,7 @@ describe("queue notices --hook", () => {
         "Tidegap: 2 tasks queued from this session finished:",
         '- t-n1 completed "Nightly test run" result_path: /tmp/tg-result.txt',
         '- t-n2 failed "Review the API change"',
-        "Read one with: tidegap queue show <id> (or check_queue_status task_id=<id>).",
+        "Read one with: /tidegap:check <id> (or tidegap queue show <id>).",
       ].join("\n"),
     ]);
     expect(claimed).toEqual(["t-n1", "t-n2"]);

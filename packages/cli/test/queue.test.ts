@@ -375,7 +375,7 @@ describe("tidegap queue list --hook (Claude Code SessionStart)", () => {
       expect(lines[0]).toBe("2 Tidegap tasks queued from this session finished:");
       expect(rendered).toContain(`- s-fork completed, ran in fork f1a2b3c4 of 11111111; open it: cd /work/app && claude --resume ${FORK}`);
       expect(rendered).toContain("- s-fresh completed, ran in fresh (too-large, about 620k tokens)");
-      expect(rendered).toContain("Read a result with check_queue_status task_id=<id>.");
+      expect(rendered).toContain("Read a result with: /tidegap:check <id> (or tidegap queue show <id>).");
       expect(lines.at(-1)).toBe("1 unread Tidegap task, run `tidegap ui` to read them.");
       expect(rendered).not.toContain("MARKER");
       const store = new TaskStore({ dbPath: db });
@@ -404,7 +404,7 @@ describe("tidegap queue list --hook (Claude Code SessionStart)", () => {
       expect(rendered.split("\n")).toEqual([
         "1 Tidegap task queued from this session finished:",
         "- job-3f9a1c2e~2 completed",
-        "Read a result with check_queue_status task_id=<id>.",
+        "Read a result with: /tidegap:check <id> (or tidegap queue show <id>).",
         "1 unread Tidegap task, run `tidegap ui` to read them.",
       ]);
       expect(rendered).not.toContain("MARKER");

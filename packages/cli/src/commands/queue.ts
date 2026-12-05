@@ -290,7 +290,7 @@ export function renderSessionHookBlock(rows: readonly TaskRecord<unknown>[]): st
     lines.push(`- ${r.taskId} ${r.status}${ran}${open ? `; open it: ${open}` : ""}`);
   }
   if (rows.length > HOOK_BLOCK_MAX_TASKS) lines.push(`- and ${rows.length - HOOK_BLOCK_MAX_TASKS} more: run \`tidegap ui\`.`);
-  lines.push("Read a result with check_queue_status task_id=<id>.");
+  lines.push("Read a result with: /tidegap:check <id> (or tidegap queue show <id>).");
   return lines.map((l) => stripControlChars(l).slice(0, HOOK_LINE_MAX_CHARS)).join("\n");
 }
 
