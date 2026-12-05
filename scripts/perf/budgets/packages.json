@@ -1,6 +1,6 @@
 {
   "area": "packages",
-  "note": "npm pack size and file count per published package; tarball bytes carry 2 % for compression differences between Node versions.",
+  "note": "npm pack size and file count per published package; tarball bytes carry 2 % for compression differences between Node versions. install-unpacked-cli: the exact names of the packages that npm install --omit=dev puts inside the unpacked CLI tarball (the runtime folder shape), without the optional better-sqlite3 tree; its files and bytes are reported only.",
   "baseline": "0.29.1",
   "budgets": [
     {
@@ -50,6 +50,12 @@
       "ledger": "-",
       "metric": "files",
       "max": 5
+    },
+    {
+      "workload": "install-unpacked-cli",
+      "ledger": "-",
+      "metric": "installPackageNames",
+      "equals": "@tidegap/core, undici"
     }
   ]
 }

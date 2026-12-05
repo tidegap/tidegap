@@ -108,7 +108,8 @@ export function loadBudgets(dir) {
 /**
  * Checks `results` against the budget files. Returns the failure lines
  * (empty when everything passes) and the notes (wall metrics a budget names,
- * which are never enforced). A missing result or a missing metric fails, and
+ * which are never enforced). A budget has a `max`, or an `equals` value the
+ * metric must match exactly. A missing result or a missing metric fails, and
  * so does `n/a` on an enforced metric: a probe that cannot measure is no pass.
  * `processOnly` leaves the Node trace metrics out (a note each), for a
  * program in another language that writes no trace.
@@ -139,7 +140,9 @@ export function checkBudgets(results, budgetFiles, { processOnly = false } = {})
       }
       const v = r.metrics[b.metric];
       if (v === null || v === undefined) failures.push(`${name}: n/a (the probe cannot measure it for this workload)`);
-      else if (v > b.max) failures.push(`${name}: ${v} > ${b.max}`);
+      else if ("equals" in b) {
+        if (v !== b.equals) failures.push(`${name}: ${v} != ${b.equals}`);
+      } else if (v > b.max) failures.push(`${name}: ${v} > ${b.max}`);
     }
   }
   return { failures, notes };

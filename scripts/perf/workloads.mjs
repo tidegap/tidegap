@@ -26,7 +26,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -516,6 +516,18 @@ function packageWorkloads() {
     pack("mcp", "packages/mcp-server"),
     pack("openclaw", "packages/openclaw-plugin"),
     {
+      id: "install-unpacked-cli",
+      area: "packages",
+      title: "npm install --omit=dev inside the unpacked @tidegap/cli tarball (the runtime folder shape)",
+      ledgers: ["-"],
+      node: false,
+      timedRuns: 0,
+      async run(ctx, home, _ledger, { mode, env }) {
+        if (mode === "time") return { metrics: {}, notes: [] };
+        return installUnpackedCli(ctx.root, join(home.home, "install-unpacked-cli"), { ...env, PATH: process.env.PATH ?? "" });
+      },
+    },
+    {
       id: "install-scripts",
       area: "install",
       title: "dependencies with install scripts (core, cli, mcp: production tree)",
@@ -577,6 +589,60 @@ export function alwaysLoadedBytes(pluginDir) {
     for (const m of front.matchAll(/^(description|argument-hint):[ \t]*(.*(?:\n[ \t]+.*)*)/gm)) bytes += Buffer.byteLength(m[2].trim());
   }
   return bytes;
+}
+
+/**
+ * Packs the core and the CLI with pnpm (as the release does), unpacks the
+ * CLI and runs `npm install --omit=dev` inside it with the core tarball, so
+ * third-party packages come from the registry and ours from this checkout.
+ * Names the packages reached from it through `dependencies` and
+ * `peerDependencies`, never `optionalDependencies`: the core's optional
+ * better-sqlite3 tree stays only where its native build succeeds, so it
+ * depends on the machine (`--ignore-scripts` leaves it unbuilt). The names
+ * are the budgeted metric; files and bytes are reported only, since the CLI
+ * and core tarball budgets already cover what this checkout ships.
+ */
+export function installUnpackedCli(root, dir, env) {
+  const failed = (note) => ({ metrics: { installPackageNames: null, installPackages: null, installFiles: null, installBytes: null }, notes: [note] });
+  const packs = join(dir, "packs");
+  mkdirSync(packs, { recursive: true });
+  const tgz = {};
+  for (const [id, pkgDir] of [["core", "packages/core-ts"], ["cli", "packages/cli"]]) {
+    const r = spawnSync("pnpm", ["pack", "--pack-destination", packs], { cwd: join(root, pkgDir), env, encoding: "utf8", timeout: 120_000 });
+    if (r.status !== 0) return failed(`pnpm pack ${pkgDir} failed: ${(r.stderr || "").trim().split("\n").pop()}`);
+    tgz[id] = join(packs, readdirSync(packs).find((f) => f.startsWith(`tidegap-${id}-`) && f.endsWith(".tgz")));
+  }
+  spawnSync("tar", ["-xzf", tgz.cli, "-C", dir], { encoding: "utf8" });
+  const pkg = join(dir, "package");
+  const r = spawnSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts", "--no-save", tgz.core], { cwd: pkg, env, encoding: "utf8", timeout: 300_000 });
+  if (r.status !== 0) return failed(`npm install failed: ${(r.stderr || "").trim().split("\n").pop()}`);
+  let files = 0;
+  let bytes = 0;
+  const count = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.name === "node_modules") continue;
+      const p = join(d, e.name);
+      if (e.isDirectory()) count(p);
+      else if (e.isFile()) {
+        files += 1;
+        bytes += statSync(p).size;
+      }
+    }
+  };
+  const reached = new Map();
+  const visit = (dir) => {
+    count(dir);
+    const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    for (const name of Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies })) {
+      const found = findDependency(dir, name);
+      if (!found || !found.startsWith(`${pkg}/`) || reached.has(found)) continue;
+      reached.set(found, name);
+      visit(found);
+    }
+  };
+  visit(pkg);
+  const names = [...new Set(reached.values())].sort();
+  return { metrics: { installPackageNames: names.join(", "), installPackages: names.length, installFiles: files, installBytes: bytes }, notes: [] };
 }
 
 /** Names of the packages in `pkgDir`'s production dependency tree that run an install step. */
