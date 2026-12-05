@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadNoticeLanguage, NoticeLanguageError, parseNoticeLanguage } from "../src/index.js";
 
@@ -41,5 +41,29 @@ describe("loadNoticeLanguage", () => {
     expect(loadNoticeLanguage(config).ignored?.value).toBe("en-u-ca-buddhist");
     writeFileSync(config, "TIDEGAP_NOTICE_LANGUAGE=??\n");
     expect(loadNoticeLanguage(config)).toEqual({ ignored: { key: "TIDEGAP_NOTICE_LANGUAGE", value: "??", reason: "not a language code with a name" } });
+  });
+});
+
+describe("the language names", () => {
+  it("are built on the first parse, once, not when the module loads", async () => {
+    const Real = Intl.DisplayNames;
+    let built = 0;
+    const Counted = class extends Real {
+      constructor(...args: ConstructorParameters<typeof Real>) {
+        super(...args);
+        built++;
+      }
+    };
+    vi.stubGlobal("Intl", Object.assign(Object.create(Intl) as typeof Intl, { DisplayNames: Counted }));
+    try {
+      vi.resetModules();
+      const fresh = await import("../src/notice-language.js");
+      expect(built).toBe(0);
+      expect(fresh.parseNoticeLanguage("de")).toEqual({ code: "de", name: "German" });
+      expect(fresh.parseNoticeLanguage("pt-br")).toEqual({ code: "pt-BR", name: "Brazilian Portuguese" });
+      expect(built).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

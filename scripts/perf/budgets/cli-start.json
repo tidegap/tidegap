@@ -1,103 +1,103 @@
 {
   "area": "cli-start",
-  "note": "Modules and bytes loaded per CLI start, and node starts per plugin wrapper call.",
+  "note": "Modules and bytes loaded per CLI start, and node starts per plugin wrapper call. Module counts are exact; byte maximums carry 3 % over the measured value.",
   "baseline": "0.29.1",
   "budgets": [
     {
       "workload": "cli-version",
       "ledger": "-",
       "metric": "modules",
-      "max": 287
+      "max": 1
     },
     {
       "workload": "cli-version",
       "ledger": "-",
       "metric": "moduleBytes",
-      "max": 3076048
+      "max": 2573
     },
     {
       "workload": "cli-plan",
       "ledger": "-",
       "metric": "modules",
-      "max": 287
+      "max": 4
     },
     {
       "workload": "cli-plan",
       "ledger": "-",
       "metric": "moduleBytes",
-      "max": 3076048
+      "max": 1044641
     },
     {
       "workload": "cli-grid",
       "ledger": "-",
       "metric": "modules",
-      "max": 287
+      "max": 4
     },
     {
       "workload": "cli-grid",
       "ledger": "-",
       "metric": "moduleBytes",
-      "max": 3076048
+      "max": 1044641
     },
     {
       "workload": "cli-usage",
       "ledger": "-",
       "metric": "modules",
-      "max": 287
+      "max": 4
     },
     {
       "workload": "cli-usage",
       "ledger": "-",
       "metric": "moduleBytes",
-      "max": 3076048
+      "max": 1044641
     },
     {
       "workload": "cli-status",
       "ledger": "1k",
       "metric": "modules",
-      "max": 287
+      "max": 4
     },
     {
       "workload": "cli-status",
       "ledger": "1k",
       "metric": "moduleBytes",
-      "max": 3076048
+      "max": 1044641
     },
     {
       "workload": "queue-show",
       "ledger": "1k",
       "metric": "modules",
-      "max": 287
+      "max": 4
     },
     {
       "workload": "queue-show",
       "ledger": "1k",
       "metric": "moduleBytes",
-      "max": 3076048
+      "max": 1044641
     },
     {
       "workload": "hook-unread",
       "ledger": "1k",
       "metric": "modules",
-      "max": 287
+      "max": 4
     },
     {
       "workload": "hook-unread",
       "ledger": "1k",
       "metric": "moduleBytes",
-      "max": 3076048
+      "max": 1044641
     },
     {
       "workload": "hook-notices",
       "ledger": "1k",
       "metric": "modules",
-      "max": 287
+      "max": 4
     },
     {
       "workload": "hook-notices",
       "ledger": "1k",
       "metric": "moduleBytes",
-      "max": 3076048
+      "max": 1044641
     },
     {
       "workload": "wrapper",

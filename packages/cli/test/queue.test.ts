@@ -25,7 +25,7 @@ import { runJobsAdd } from "../src/commands/jobs.js";
 import { runQueueAdd } from "../src/commands/queue-add.js";
 import { defaultDbPath } from "../src/commands/tick.js";
 import { UsageError, type SessionSources } from "../src/handoff/session.js";
-import { buildProgram } from "../src/index.js";
+import { buildProgram } from "../src/program.js";
 import { writeUsageCache } from "../src/usage/index.js";
 
 function rec(status: string): TaskRecord {

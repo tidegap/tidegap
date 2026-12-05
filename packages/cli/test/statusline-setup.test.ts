@@ -38,7 +38,7 @@ import {
   registerHook,
   removeHook,
 } from "../src/commands/statusline-setup.js";
-import { buildProgram } from "../src/index.js";
+import { buildProgram } from "../src/program.js";
 
 // The install action's own work is stubbed; only its statusLine question runs.
 vi.mock("../src/commands/install.js", async (importOriginal) => ({

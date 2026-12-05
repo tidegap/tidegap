@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { runGrid, runPlan } from "../src/commands/forecast.js";
 import { formatRecommendation } from "../src/forecast-format.js";
 import { UsageError } from "../src/handoff/session.js";
-import { buildProgram } from "../src/index.js";
+import { buildProgram } from "../src/program.js";
 
 /** An instant whose mock curve has no 0 g hour in the next 6 h, which would meet any budget. */
 const NOW = new Date("2026-06-10T09:30:00.000Z");

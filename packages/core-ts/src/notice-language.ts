@@ -29,7 +29,12 @@ export interface NoticeLanguageSetting {
   ignored?: { key: string; value: string; reason: string };
 }
 
-const NAMES = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
+let names: Intl.DisplayNames | undefined;
+
+/** English language names, built on first use. */
+function languageNames(): Intl.DisplayNames {
+  return (names ??= new Intl.DisplayNames(["en"], { type: "language", fallback: "none" }));
+}
 
 /** Most characters of a stored code: a language, script, region and variant fit (RFC 5646 section 4.4.1). */
 const NOTICE_LANGUAGE_MAX_CHARS = 35;
@@ -51,10 +56,11 @@ export function parseNoticeLanguage(input: string): NoticeLanguage {
   const text = input.trim();
   let code: string | undefined;
   let name: string | undefined;
+  const displayNames = languageNames();
   try {
     // DisplayNames throws a RangeError for some valid tags (extensions, long private use).
     code = text.length <= NOTICE_LANGUAGE_MAX_CHARS && !SINGLETON.test(text) ? Intl.getCanonicalLocales(text)[0] : undefined;
-    name = code && !NOT_A_LANGUAGE.has(code.split("-")[0]!) ? NAMES.of(code) : undefined;
+    name = code && !NOT_A_LANGUAGE.has(code.split("-")[0]!) ? displayNames.of(code) : undefined;
   } catch {
     name = undefined;
   }

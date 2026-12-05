@@ -37,8 +37,13 @@ export interface StructuredSummary {
   bullets: string[];
 }
 
-/** Grapheme clusters, where the runtime has `Intl.Segmenter`; cuts fall back to code points where it has not. */
-const GRAPHEMES = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : undefined;
+let graphemes: Intl.Segmenter | undefined;
+
+/** Grapheme clusters, where the runtime has `Intl.Segmenter` (built on first use); cuts fall back to code points where it has not. */
+function graphemeSegmenter(): Intl.Segmenter | undefined {
+  if (typeof Intl.Segmenter !== "function") return undefined;
+  return (graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" }));
+}
 
 function codePoints(text: string): number {
   let n = 0;
@@ -73,7 +78,8 @@ export function headWithin(text: string, max: number, utf16 = false): string {
     }
     return kept;
   };
-  const clusters = GRAPHEMES ? Array.from(GRAPHEMES.segment(window), (s) => s.segment) : window;
+  const segmenter = graphemeSegmenter();
+  const clusters = segmenter ? Array.from(segmenter.segment(window), (s) => s.segment) : window;
   return text.slice(0, fit(clusters) || fit(window));
 }
 

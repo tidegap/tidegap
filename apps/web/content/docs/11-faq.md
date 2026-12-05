@@ -44,7 +44,7 @@ No. There is no Tidegap account. Provider and grid API keys are optional and sta
 
 ### Do tasks run while my computer sleeps?
 
-<!-- source: packages/cli/src/index.ts (install --laptop, register-wake), QUICKSTART.md step 3 -->
+<!-- source: packages/cli/src/program.ts (install --laptop, register-wake), QUICKSTART.md step 3 -->
 Not while it is asleep. On macOS, `tidegap install --laptop` adds a wake event 30 s before a task's window. Otherwise the tick runs every due task on its first pass after the computer wakes.
 
 ### How much carbon does it save?

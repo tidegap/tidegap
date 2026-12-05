@@ -50,7 +50,7 @@ The harness never reads or writes the real HOME: every process gets a temp HOME,
 ### Adding or tightening a budget
 
 1. Make the change, `pnpm build`, then `pnpm perf --only <ids> --compare scripts/perf/baseline/0.29.1.json` and put the before → after table in the PR description.
-2. Lower `max` in your area's file to the new measured value; that is the acceptance number. Add an entry for a new workload or metric the same way. Edit only your area's file.
+2. Lower `max` in your area's file to the new measured value; that is the acceptance number. Counts stay exact (`modules`, programs, statements, rows): a count is the precise guard against a new eager import or query. Byte maximums (`moduleBytes`) get 3 % over the measured value, so the next PR that adds a line of code does not fail them; tarball bytes keep their 2 %. Add an entry for a new workload or metric the same way. Edit only your area's file.
 3. A new workload goes in `workloads.mjs`; a new shape of hot statement in `hot-queries.mjs` (the plans are budgeted as `{"workload": "hot-queries", "ledger": "20k", "metric": "hotQueryScans", "max": 0}` in `ledger.json`).
 4. `pnpm perf --check` must print `PASS`. A budget is raised only with the reason in the PR description.
 5. The baseline file is never edited. A release commits its own (`baseline/<version>.json`).

@@ -33,14 +33,27 @@
     "tidegap": "./dist/index.js"
   },
   "files": [
-    "dist",
+    "dist/index.js",
+    "dist/index.d.ts",
+    "dist/program.js",
+    "dist/THIRD-PARTY-NOTICES.txt",
+    "dist/forecast-format.js",
+    "dist/forecast-format.d.ts",
+    "dist/atomic-file.js",
+    "dist/env.js",
+    "dist/providers/macos-privacy.js",
+    "dist/providers/macos-privacy.d.ts",
+    "dist/session/*.js",
+    "dist/session/*.d.ts",
+    "dist/usage/*.js",
+    "dist/usage/*.d.ts",
     "!dist/**/*.map",
     "ui",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && chmod +x dist/index.js",
+    "build": "tsc -p tsconfig.json && node scripts/bundle.mjs && chmod +x dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "clean": "rm -rf dist"
@@ -62,9 +75,12 @@
     }
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "^0.137.0",
+    "@types/node": "^22.20.7",
+    "esbuild": "^0.28.2",
+    "openai": "^7.65.0",
     "typescript": "^5.6.3",
-    "vitest": "^4.1.12",
-    "@types/node": "^22.20.7"
+    "vitest": "^4.1.12"
   },
   "repository": {
     "type": "git",

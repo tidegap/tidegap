@@ -3,7 +3,7 @@ id: apps
 label: UI & apps
 ---
 
-<!-- source: packages/cli/src/index.ts (ui, clients), packages/cli/ui/region-card.js, docs/spec/ui-client-api.md, apps/extension/README.md, apps/macos/README.md -->
+<!-- source: packages/cli/src/program.ts (ui, clients), packages/cli/ui/region-card.js, docs/spec/ui-client-api.md, apps/extension/README.md, apps/macos/README.md -->
 `tidegap ui` is a local page for your queue: timeline, inbox, task detail and actions. The browser extension and the Mac app are clients of the same local server.
 
 ### tidegap ui {#ui}

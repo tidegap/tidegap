@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { readCliVersion, buildProgram } from "../src/index.js";
+import { readCliVersion, buildProgram } from "../src/program.js";
 
 const pkg = JSON.parse(
   readFileSync(
