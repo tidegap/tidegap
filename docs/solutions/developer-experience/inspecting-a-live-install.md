@@ -1,6 +1,7 @@
 ---
 title: "Inspect a live install without reading secrets: CLI first, then the session markers, the waiter process and scrubbed logs"
 date: 2026-12-03
+last_updated: 2026-12-04
 category: developer-experience
 module: packages/cli/src/commands/queue.ts (runQueueShow), packages/cli/src/handoff/waiter.ts, packages/cli/src/handoff/notices.ts, ~/.tidegap/sessions, ~/.tidegap/logs
 problem_type: developer_experience
@@ -10,7 +11,8 @@ applies_when:
   - "A user reports that a task, a job or a session wake did not happen on a real machine"
   - "An agent must check a user's real install, not a test sandbox"
   - "Deciding whether a missed notice is a bug or the design working"
-tags: [runbook, live-install, inspection, wake, waiter, session-markers, logs, secrets, read-at]
+  - "Every git push, gh call or sudo on the machine fails at once with user-lookup or certificate errors"
+tags: [runbook, live-install, inspection, wake, waiter, session-markers, logs, secrets, read-at, eia, mock-grid, macos, directory-service, x509]
 ---
 
 # Inspect a live install without reading secrets
@@ -37,6 +39,17 @@ Separate these from faults before you call something a bug:
 - **A run of a match job that wakes nothing.** In the 2026-12-03 inspection the job's runs printed `OK:` lines, which its pattern does not match, so those runs correctly woke nothing; only the run that matched was a missed wake. Read each run's result text and look for its `session_notice` event before you blame the waiter.
 - **`ui-tick.log` is old.** Only the page's Start dispatcher button writes it, and only when no tick daemon runs (`packages/cli/src/ui/dispatcher.ts`).
 - **`channels.log` holds Telegram network errors.** One line per failed cycle, with backoff. They are network faults outside Tidegap.
+- **`tick.log` says "no EIA API key configured — using mock data".** A configuration state, not a fault: a US region then runs on the deterministic mock curve, `tidegap plan` and `queue add` report `grid_source: mock`, and the plugin's `/tidegap:plan`, `/tidegap:defer` and `/tidegap:check` must repeat that caveat. The fix is the user's: `TIDEGAP_EIA_API_KEY` in `~/.config/tidegap/env` (the Config page, Environment), which the tick and the CLI read.
+
+## The machine, not Tidegap: a macOS directory-service outage
+
+Seen in batch 45 on the developer's Mac. Every push and every `gh` call failed at once, in several sessions:
+
+- `id -un` prints the numeric uid instead of the name, and tools say `No user exists for uid <uid>`.
+- `gh` fails TLS with an x509 error, status `-26276`.
+- Node's `os.userInfo()` throws `ENOENT`; `sudo` refuses.
+
+The system can no longer look up the logged-in user. Nothing in the repo, the network or GitHub causes it; in batch 45 retries and a new token did not fix it, and a reboot did. Recognise it by `id -un` first, stop the batch, write the journal, and resume after the reboot from the pushed branches.
 
 ## Why This Matters
 

@@ -1,7 +1,7 @@
 ---
 title: "Merge conflict in generated test counts (README and tests.generated.ts): take main's, regenerate, commit"
 date: 2026-10-20
-last_updated: 2026-12-03
+last_updated: 2026-12-04
 category: workflow-issues
 module: README.md, apps/web/src/lib/tests.generated.ts, scripts (gen:tests)
 problem_type: workflow_issue
@@ -11,6 +11,7 @@ applies_when:
   - "A merge of main into a feature branch conflicts in README.md and apps/web/src/lib/tests.generated.ts"
   - "Several PRs of one batch merge into main one after another and each conflicts in CHANGELOG.md"
   - "A script waits for the CI of a branch that was just pushed"
+  - "A script decides from gh pr checks output whether a PR is green"
 tags: [merge, conflict, generated, gen-tests, gen-docs, changelog, parallel-prs, gh-pr-checks, zsh]
 ---
 
@@ -41,5 +42,9 @@ Batch 44 ran three streams at once, seven PRs. Every PR after the first conflict
 3. Generated files: take main's side and regenerate, as in the recipe above (`pnpm gen:tests`, and `pnpm gen:docs` when a docs source changed on either side). Commit, then run the gate.
 4. Push, then wait for the CI of the new head before the merge. `gh pr checks --watch` right after a push exits at once with the old head's result, or with "no checks", because GitHub has not created the new runs yet. First poll `gh run list --branch <branch> --json headSha,status` until a run with the pushed `headSha` exists, then watch that run (`gh run watch <id> --exit-status`).
 5. Merge, then repeat from step 1 for the next PR: the merge just made is the next PR's conflict.
+
+Batch 45 ran five streams; again every PR after the first conflicted in `CHANGELOG.md` and the generated files, and the same loop resolved each one. A branch that is rebased instead of merged gets the same resolution, folded into the commit that conflicted (`git commit --amend` during the rebase), then a force push.
+
+**Do not count non-pass lines in `gh pr checks --watch` output.** `--watch` prints the whole table again on every refresh, so the captured output holds the early `pending` rows next to the final `pass` rows. A script that counted lines other than `pass` in it reported a green PR as not green. After the watch exits, run `gh pr checks <n>` once more without `--watch` and decide from that table (or from `--json name,bucket`, where `bucket` is `pass`, `fail`, `pending`, `skipping` or `cancel`).
 
 A shell loop over a list of files in zsh: `for f in $files` does not split a newline- or space-separated `$files` into words (zsh does not word-split unquoted parameters), so the loop runs once with the whole list. Use `printf '%s\n' "$files" | while IFS= read -r f; do …; done`, which works the same in bash and zsh.

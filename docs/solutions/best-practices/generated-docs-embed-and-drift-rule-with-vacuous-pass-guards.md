@@ -6,7 +6,7 @@ module: scripts/build-docs.mjs, scripts/qa/docs-drift.mjs, scripts/qa/docs-drift
 problem_type: best_practice
 component: documentation
 severity: medium
-last_updated: 2026-11-09
+last_updated: 2026-12-04
 applies_when:
   - "A docs page repeats facts that live in code (a zone table, per-kind steps, error sentences, CLI help)"
   - "A QA script compares docs with code by scanning the docs for patterns"
@@ -16,7 +16,7 @@ applies_when:
   - "A checked fact also appears in an encoded form (a badge URL, a table cell, a code block)"
   - "A docs page lists the members of a code constant (a folder list, JSON keys)"
   - "A skill or another agent-facing file must keep a fact in a named section"
-tags: [docs, drift, generated, embed, qa, vacuous-pass, mutation-check, jobs, parse-back, tool-surface, constants, copy-paste-examples, partial-parse, badge, url-encoding, k5, k22, skill, sections, s7-4]
+tags: [docs, drift, lazy-quantifier, known-bad-fixture, k11, s7-3, generated, embed, qa, vacuous-pass, mutation-check, jobs, parse-back, tool-surface, constants, copy-paste-examples, partial-parse, badge, url-encoding, k5, k22, skill, sections, s7-4]
 ---
 
 # Generated docs embeds and drift rules
@@ -106,6 +106,14 @@ The `tidegap` skill is the agent contract (`../best-practices/agent-facing-text-
 - **K25 caps the skill at 260 lines** (`SKILL_MAX_LINES`). The cap pushes cuts, and the cheap cut is a trap: #244 turned a table of commands and tools into a list and lost the purpose of seven entries (`/tidegap:cancel --all`, `check_queue_status`, `get_grid_forecast` and others; review P2). No rule sees a lost purpose. Compare each entry's purpose before and after a cut by hand, or point to the section that states it.
 - **K24: no example output path under a protected home folder.** A concrete path after `--output`, `--result-path`, `output_path` or `result_path` fails when it starts with `~/`, `$HOME/`, `${HOME}/`, `/Users/<name>/` or `/home/<name>/` followed by a core `PROTECTED_HOME_DIRS` entry (`.tidegap`, `.claude`, `Library` and others). An agent copies the example, and the handoff refuses that path. A `<...>` placeholder is skipped. The first version read `${HOME}/` as no path (#244 review, fixed with a test).
 - **Known gaps.** The splitter folds whitespace, so a sentence never ends before a bullet or a heading: two facts in adjacent bullets can read as one sentence. K22 checks four facts. The other sentences of the skill have no rule: the claims lens of the review checks them.
+
+## K11, S7.4 and S7.3: a rule that never checked anything (#320)
+
+K11 ("every documented `tidegap … --flag` exists") and S7.4 passed on every run since they were written. Their call pattern was `\btidegap\s+([a-z][a-z -]*?)(...)`: the lazy `*?` stopped after one letter, so the command was `q`, `j` or `p`. No command has that name, the loop hit `continue`, and no flag was ever compared with the CLI. Measured on main after the fix: the old pattern resolves 0 commands across the docs, the READMEs and the plugin files; the shared parser (`cliCalls` in `scripts/qa/docs-drift-plugin.mjs`) finds about 600 calls there. #320 found it while moving S7.3 onto the same kind of parse. The earlier S7.4 mutation checks (above) broke tool and slash-command names, never a flag, so they did not reach the broken part.
+
+- **A rule needs a test that fails on a known-bad fixture.** A rule with no such test is decoration: "the gate is green" says nothing about it. `docs-drift-plugin.test.mjs` now feeds `tidegap frobnicate` and `tidegap queue add --nope` to S7.4 and a misspelled `tidegap queu list` to S7.3, and expects each problem by name.
+- **Silent `continue` is a vacuous pass per item.** The parse that skipped every call is the K18 lesson again: a skipped item looks like a passed item. Here an unknown command now fails (`unknown command tidegap …`) instead of being skipped, unless it is a group name alone or with only options (`tidegap queue`, `tidegap channels --help`).
+- **One parser for every rule that reads CLI calls.** K11 and S7.4 read calls with an inline function in `docs-drift.mjs` that had no test of its own. They now share `cliCalls`, `commandOf` and `knownFlag`.
 
 ## What the rules caught
 
