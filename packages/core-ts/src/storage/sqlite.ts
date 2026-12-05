@@ -509,6 +509,8 @@ export interface TaskListFilter {
   parentTaskId?: string;
   /** Only tasks that finished at or after this ISO time (`completed_at`; a row with none never matches). */
   completedSince?: string;
+  /** Only tasks enqueued at or after this ISO time (`enqueued_at`). */
+  enqueuedSince?: string;
   /** Newest first (default oldest first). */
   newestFirst?: boolean;
   /** At most this many rows. */
@@ -1268,6 +1270,117 @@ export class TaskStore {
     return Number(row?.n ?? 0);
   }
 
+  /**
+   * Every task's change fingerprint, keyed by task id: what the page
+   * server's change feed builds from `list()` records
+   * (`status|readAt|scheduledFor|deadline|repeat`, empty for none), read from
+   * those six columns only.
+   */
+  taskFingerprints(): Map<string, string> {
+    const out = new Map<string, string>();
+    const rows = this.db
+      .prepare(`SELECT task_id, status, read_at, scheduled_for, deadline, repeat FROM tasks ORDER BY enqueued_at ASC, rowid ASC`)
+      .all();
+    for (const r of rows) {
+      const repeat = REPEAT_RULES.has(r.repeat as string) ? (r.repeat as string) : "";
+      out.set(r.task_id as string, `${r.status}|${r.read_at ?? ""}|${r.scheduled_for ?? ""}|${r.deadline ?? ""}|${repeat}`);
+    }
+    return out;
+  }
+
+  /**
+   * Pending tasks (queued, scheduled, submitted) per provider, in one
+   * statement: what `pendingProvidersFromStore` counts from the full rows. A
+   * body that is not valid JSON is skipped, a provider that is not a string
+   * is ignored, and a `command` body's `summarize.provider` counts too. Keys
+   * come in the order that function first meets them. Differences, only for
+   * bodies no Tidegap writer produces: with a repeated JSON key SQLite reads
+   * the first value and `JSON.parse` the last; a lone surrogate becomes
+   * U+FFFD; a body nested over 1,000 levels is skipped; a provider named like
+   * an `Object` method (`constructor`) counts from 1, not from the function.
+   */
+  pendingProviderCounts(): Record<string, number> {
+    const rows = this.db
+      .prepare(
+        `WITH pending AS (
+           SELECT CASE status WHEN 'queued' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END AS rank,
+                  enqueued_at, rowid AS rid, body_json
+             FROM tasks
+            WHERE status IN ('queued', 'scheduled', 'submitted') AND json_valid(body_json)
+              AND json_type(body_json, '$.provider') = 'text'
+         ), named AS (
+           SELECT rank, enqueued_at, rid, 0 AS sub, json_extract(body_json, '$.provider') AS provider FROM pending
+           UNION ALL
+           SELECT rank, enqueued_at, rid, 1, json_extract(body_json, '$.summarize.provider') FROM pending
+            WHERE json_extract(body_json, '$.provider') = 'command'
+              AND json_type(body_json, '$.summarize.provider') = 'text'
+         ), seen AS (
+           SELECT provider, ROW_NUMBER() OVER (ORDER BY rank, enqueued_at, rid, sub) AS seq FROM named
+         )
+         SELECT provider, COUNT(*) AS n FROM seen GROUP BY provider ORDER BY MIN(seq)`,
+      )
+      .all();
+    const out: Record<string, number> = {};
+    for (const r of rows) out[r.provider as string] = Number(r.n);
+    return out;
+  }
+
+  /** How many tasks `list({ ...filter, unread: true })` returns, counted in SQL (`newestFirst` and `limit` ignored). */
+  countUnread(filter: TaskListFilter = {}): number {
+    const { clause, params } = listWhere({ ...filter, unread: true });
+    return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM tasks${clause}`).get(...params)?.n ?? 0);
+  }
+
+  /**
+   * The finished unread tasks queued from `sessionId` that the session-start
+   * hook names one by one, in its order (the ledger's): a run of a job only
+   * when the job sweep made it a notice of its session. Reads that session's
+   * rows only. `limit`: at most this many (default all; the hook's count of
+   * the session's tasks is the length without a limit).
+   */
+  listUnreadForSession(sessionId: string, limit?: number): TaskRecord<unknown>[] {
+    const rows = this.db
+      .prepare(
+        `SELECT t.*,
+           (SELECT e.details FROM task_events e
+             WHERE e.task_id = t.task_id AND e.kind = 'session_notice'
+               AND json_extract(e.details, '$.completed_at') = t.completed_at || ''
+             ORDER BY e.id DESC LIMIT 1) AS notice_job
+           FROM tasks t
+          WHERE t.status IN ('completed', 'failed') AND t.read_at IS NULL AND t.origin_session_id = ?
+          ORDER BY t.enqueued_at ASC, t.rowid ASC`,
+      )
+      .all(sessionId);
+    const out: TaskRecord<unknown>[] = [];
+    const max = limit === undefined ? Infinity : Math.max(0, Math.floor(limit));
+    for (const row of rows) {
+      if (out.length >= max) break;
+      if (row.job_id && (!row.completed_at || jobNoticeOf(row.notice_job) === undefined)) continue;
+      out.push(rowToRecord(row));
+    }
+    return out;
+  }
+
+  /**
+   * The `enqueued_at` of the `n`-th newest task with one of `statuses` that
+   * `filter` also keeps (undefined when fewer match), so a caller reads every
+   * row at or after it (`enqueuedSince`), ties included, instead of the
+   * whole set. Without a filter it reads the `(status, enqueued_at)` index
+   * only; with several statuses it sorts their index entries.
+   */
+  newestCutoff(
+    statuses: readonly TaskStatus[],
+    n: number,
+    filter: Omit<TaskListFilter, "status" | "newestFirst" | "limit"> = {},
+  ): string | undefined {
+    if (statuses.length === 0 || !(n >= 1)) return undefined;
+    const { clause, params } = listWhere({ ...filter, status: statuses });
+    const row = this.db
+      .prepare(`SELECT enqueued_at FROM tasks${clause} ORDER BY enqueued_at DESC LIMIT 1 OFFSET ?`)
+      .get(...params, Math.floor(n) - 1);
+    return row?.enqueued_at as string | undefined;
+  }
+
   /** Read one ledger-wide meta value (e.g. `last_tick_at`). */
   getMeta(key: string): string | undefined {
     const row = this.db
@@ -1741,6 +1854,10 @@ function listWhere(filter: TaskListFilter | undefined): { clause: string; params
   if (filter?.completedSince !== undefined) {
     where.push(`completed_at >= ?`);
     params.push(filter.completedSince);
+  }
+  if (filter?.enqueuedSince !== undefined) {
+    where.push(`enqueued_at >= ?`);
+    params.push(filter.enqueuedSince);
   }
   return { clause: where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "", params };
 }

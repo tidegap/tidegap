@@ -514,7 +514,7 @@ Waits on: PR3 merged.
 - **Files:** `packages/cli/src/ui/summary.ts`, `packages/cli/src/ui/api.ts`, `packages/cli/src/ui/jobs-api.ts`, `packages/cli/test/ui-summary.test.ts`, `ui-api-identity.test.ts` (new), `ui-jobs-api.test.ts`, `scripts/perf/budgets/ui.json`.
 - **Approach:** KTD4.
   - Summary: counts from `countByStatus`, `unread` from `countUnread`, `next_run` from the scheduled and queued rows (unchanged read; they are open rows), `finished` from `list({ status: ["completed", "failed"], completedSince: since − 1 day })` and the same JS filter, sort and cap.
-  - `listTasks` with `limit`: `newestCutoff(statuses, limit)`, then every row at or after it (ties included) in today's listed order, then today's JS sort and slice. Without `limit`: unchanged.
+  - `listTasks` with `limit`: `newestCutoff(statuses, limit, filter)` with the request's `kind`, `unread` and `series` filter, then `list({ ...filter, status, enqueuedSince: cutoff })` (ties included) in today's listed order, then today's JS sort and slice (the cutoff is in SQLite's order, the slice in `localeCompare` order: the byte-identity tests cover mixed time renderings). Without `limit`: unchanged.
   - Detail children: `list({ parentTaskId })`.
   - `listSummary`'s job title lookup: one `getJob` per distinct job per request (a request-local map) instead of one per row.
   - Jobs list: measure first with `ui-app-poll`; change only a read that returns rows it drops.
@@ -600,7 +600,7 @@ Waits on: PR3, PR4 and #333 merged (PR4 first because this PR edits `cli-start.j
 
 - **Goal:** R9; rank 17 (the unread target missed in wave 1).
 - **Files:** `packages/cli/src/commands/queue.ts` (the `--unread --hook` path only), `packages/cli/test/queue.test.ts`, `scripts/perf/budgets/cli-start.json` (`hook-unread` rows).
-- **Approach:** the line's numbers come from `countUnread`, the named tasks from `listUnreadForSession(session, 10)`; the text, order and the 10-task cap are unchanged.
+- **Approach:** the line's numbers come from `countUnread`, the named tasks from `listUnreadForSession(session)` without a limit (the block's count and the `rest` sum need every one of the session's tasks; the block itself names 10); the text, order and the 10-task cap are unchanged.
 - **Before:** `hook-unread` rows 65 / 155 / 1,865; 51.7 / 55.3 / 161.2 ms.
 - **Acceptance:** enforced: `hook-unread` rows ≤ 20 at every size. Reported: ≤ 60 ms at 20k.
 - **Test scenarios:** byte-identical output to 0.30.0 for 0 unread, unread only from other sessions, this session's 1, 10 and 11 unread tasks, mixed statuses, ties on completion time.

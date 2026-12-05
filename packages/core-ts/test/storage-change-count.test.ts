@@ -344,6 +344,11 @@ describe("what moves the counter", () => {
     store.countByStatus();
     store.listJobs();
     store.listTaskEvents("a");
+    store.taskFingerprints();
+    store.pendingProviderCounts();
+    store.countUnread();
+    store.listUnreadForSession("s");
+    store.newestCutoff(["completed"], 1);
     store.setMeta("last_tick_at", "2026-11-02T00:00:00.000Z");
     store.setMetaIf("lock", undefined, "1");
     store.deleteMeta("lock");

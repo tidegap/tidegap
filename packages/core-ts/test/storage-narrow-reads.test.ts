@@ -1,0 +1,332 @@
+/**
+ * The narrow store reads that the page server, the tick, the hooks and the
+ * MCP server will use in place of a full read: each one equals the full read
+ * plus the JavaScript its callers run today, on ledgers with odd values in
+ * every column it reads (null, empty, unknown), ties on enqueue time, bodies
+ * that are not JSON or not the expected shape, and job runs with and without
+ * a session notice.
+ */
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { pendingProvidersFromStore, TaskStore } from "../src/index.js";
+import type { TaskListFilter, TaskStatus } from "../src/index.js";
+
+interface RawDb {
+  exec(sql: string): void;
+  prepare(sql: string): { run(...a: unknown[]): unknown };
+  close(): void;
+}
+
+const requireFn = createRequire(import.meta.url);
+
+function openRawDb(path: string): RawDb {
+  try {
+    const { DatabaseSync } = requireFn("node:sqlite") as { DatabaseSync: new (p: string) => RawDb };
+    return new DatabaseSync(path);
+  } catch {
+    const Database = requireFn("better-sqlite3") as new (p: string) => RawDb;
+    return new Database(path);
+  }
+}
+
+const STATUSES: TaskStatus[] = ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"];
+const FINISHED: TaskStatus[] = ["completed", "failed", "cancelled"];
+
+/** Bodies as a writer may have left them: what `pendingProvidersFromStore` parses. */
+const BODIES: Array<string | null> = [
+  '{"type":"provider_call","provider":"anthropic","model":"m"}',
+  '{"provider":"openai"}',
+  " \n{\"provider\":\"gemini\"} ",
+  "not json",
+  "",
+  null,
+  '{"provider":5}',
+  '{"provider":null}',
+  "[1,2]",
+  '"anthropic"',
+  "null",
+  '{"provider":"command","summarize":{"provider":"openai"}}',
+  '{"provider":"command"}',
+  '{"provider":"command","summarize":{"provider":7}}',
+  '{"provider":"command","summarize":"anthropic"}',
+  '{"provider":"command","summarize":[{"provider":"x"}]}',
+  '{"provider":"ollama","summarize":{"provider":"anthropic"}}',
+  '{"provider":""}',
+  '{"provider":"anthr\\u006fpic"}',
+  '{"nested":{"provider":"anthropic"}}',
+];
+
+/** Values a fingerprint column may hold. */
+const ODD = [null, "", "2026-11-05T10:00:00.000Z", "2026-11-05T10:00:00Z", " "];
+const REPEATS = [null, "", "daily", "weekly", "none", "quota_reset", "bogus", "DAILY"];
+
+/** Enqueue times with many ties (and two writers' renderings of one instant). */
+const enqueuedAt = (i: number) =>
+  i % 9 === 8 ? "2026-11-01T00:03:00Z" : new Date(Date.UTC(2026, 10, 1, 0, Math.floor(i / 3))).toISOString();
+
+/**
+ * A mixed ledger of `n` tasks written with raw SQL (so every odd value
+ * lands as written), plus session notice events for some job runs.
+ */
+function seedMixed(path: string, n: number): void {
+  new TaskStore({ dbPath: path }).close();
+  const raw = openRawDb(path);
+  const insert = raw.prepare(
+    `INSERT INTO tasks (task_id, status, enqueued_at, completed_at, region, scheduled_for, deadline, read_at, repeat, body_json, origin_session_id, job_id, receipt_json, result_json)
+     VALUES (?, ?, ?, ?, 'FR', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const event = raw.prepare(`INSERT INTO task_events (task_id, at, kind, actor, details) VALUES (?, 'x', ?, 'tick', ?)`);
+  raw.exec("BEGIN");
+  for (let i = 0; i < n; i++) {
+    const id = `t${String(i).padStart(4, "0")}`;
+    const status = STATUSES[(i * 5) % STATUSES.length]!;
+    const finished = FINISHED.includes(status);
+    // A finished row usually has a completion time; some (hand-edited) have none or an empty one.
+    const completedAt = !finished || i % 11 === 0 ? null : i % 13 === 0 ? "" : `2026-11-02T0${i % 10}:00:00.000Z`;
+    const session = i % 4 === 0 ? "sess-a" : i % 4 === 1 ? "sess-b" : i % 4 === 2 ? null : "";
+    const jobId = i % 3 === 0 ? `job-${String(i % 4).padStart(8, "0")}` : null;
+    insert.run(
+      id,
+      status,
+      enqueuedAt(i),
+      completedAt,
+      ODD[i % ODD.length],
+      ODD[(i + 1) % ODD.length],
+      // read_at: unread (null) for most finished rows, empty or set for others.
+      i % 7 === 0 ? "" : i % 5 === 0 ? "2026-11-03T00:00:00.000Z" : null,
+      REPEATS[i % REPEATS.length],
+      BODIES[i % BODIES.length],
+      session,
+      jobId,
+      finished ? `{"taskId":"${id}","region":"FR"}` : null,
+      finished ? `{"text":"result ${i}"}` : null,
+    );
+    if (jobId) {
+      const details = (reasons: unknown, at: string | null) => JSON.stringify({ completed_at: at, reasons });
+      switch (i % 5) {
+        case 0:
+          event.run(id, "session_notice", details(["failed"], completedAt));
+          break;
+        case 1:
+          event.run(id, "session_notice", details(["unknown-reason"], completedAt));
+          break;
+        case 2:
+          // Valid, then a newer one that is not: the newest decides.
+          event.run(id, "session_notice", details(["matched"], completedAt));
+          event.run(id, "session_notice", details("matched", completedAt));
+          break;
+        case 3:
+          event.run(id, "session_notice", details(["ended"], "2020-01-01T00:00:00.000Z"));
+          break;
+        default:
+          event.run(id, "result_file", "{}");
+      }
+    }
+  }
+  if (n > 0) {
+    // A job run with an empty completion time and a notice that names the same
+    // empty time: the hook does not count it as a notice.
+    insert.run("edge-empty", "completed", enqueuedAt(0), "", null, null, null, null, null, "sess-a", "job-00000000", null, null);
+    event.run("edge-empty", "session_notice", JSON.stringify({ completed_at: "", reasons: ["failed"] }));
+    // An empty job id is no job for the hook: named without a notice.
+    insert.run("edge-empty-job", "failed", enqueuedAt(1), "2026-11-02T00:00:00.000Z", null, null, null, null, null, "sess-a", "", null, null);
+  }
+  raw.exec("COMMIT");
+  raw.close();
+}
+
+/** The change feed's fingerprints, as `packages/cli/src/ui/events.ts` builds them from `list()`. */
+function feedFingerprints(store: TaskStore): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const r of store.list()) {
+    out.set(r.taskId, `${r.status}|${r.readAt ?? ""}|${r.scheduledFor ?? ""}|${r.deadline ?? ""}|${r.repeat ?? ""}`);
+  }
+  return out;
+}
+
+/** The session-start hook's own rows, as `tidegap queue list --unread --hook` picks them from the full unread list. */
+function hookRows(store: TaskStore, session: string) {
+  return store
+    .list({ unread: true })
+    .filter((r) => r.originSessionId === session && (!r.jobId || store.sessionNoticeOf(r) !== undefined));
+}
+
+let dir: string;
+let dbPath: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "tidegap-narrow-"));
+  dbPath = join(dir, "queue.db");
+});
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+for (const n of [0, 1, 7, 240]) {
+  describe(`narrow reads on a mixed ledger of ${n} tasks`, () => {
+    let store: TaskStore;
+    beforeEach(() => {
+      seedMixed(dbPath, n);
+      store = new TaskStore({ dbPath });
+    });
+    afterEach(() => store.close());
+
+    it("ledgerChangeCount: the counter the seed's writes moved", () => {
+      // Every task row and every event row the seed inserted counts once.
+      const raw = openRawDb(dbPath) as unknown as { prepare(s: string): { get(): Record<string, unknown> } };
+      const rows = raw.prepare(`SELECT (SELECT COUNT(*) FROM tasks) + (SELECT COUNT(*) FROM task_events) AS n`).get();
+      (raw as unknown as RawDb).close();
+      expect(store.ledgerChangeCount()).toBe(Number(rows.n));
+    });
+
+    it("taskFingerprints equals the change feed's fingerprints of every row", () => {
+      const narrow = store.taskFingerprints();
+      expect([...narrow.entries()]).toEqual([...feedFingerprints(store).entries()]);
+    });
+
+    it("pendingProviderCounts equals pendingProvidersFromStore, keys in the same order", () => {
+      expect(Object.entries(store.pendingProviderCounts())).toEqual(Object.entries(pendingProvidersFromStore(store)));
+    });
+
+    it("countUnread equals the length of the unread list, for every filter shape", () => {
+      const filters: TaskListFilter[] = [
+        {},
+        { originSessionId: "sess-a" },
+        { originSessionId: "" },
+        { status: "completed" },
+        { status: ["failed", "cancelled"] },
+        { jobId: "job-00000000" },
+        { completedSince: "2026-11-02T05:00:00.000Z" },
+        { newestFirst: true, limit: 2 },
+      ];
+      for (const f of filters) expect(store.countUnread(f), JSON.stringify(f)).toBe(store.list({ ...f, unread: true, newestFirst: undefined, limit: undefined }).length);
+    });
+
+    it("listUnreadForSession equals the hook's own rows, whole records, in order, at any limit", () => {
+      for (const session of ["sess-a", "sess-b", "", "sess-none"]) {
+        const full = hookRows(store, session);
+        expect(store.listUnreadForSession(session), session).toEqual(full);
+        for (const limit of [0, 1, 3, 10, 1000]) expect(store.listUnreadForSession(session, limit)).toEqual(full.slice(0, limit));
+      }
+    });
+
+    it("countUnread and listUnreadForSession write nothing: no read mark, no counter move", () => {
+      const before = { count: store.ledgerChangeCount(), rows: store.list() };
+      store.countUnread();
+      for (const session of ["sess-a", "sess-b", ""]) store.listUnreadForSession(session);
+      expect(store.ledgerChangeCount()).toBe(before.count);
+      expect(store.list()).toEqual(before.rows);
+    });
+
+    it("newestCutoff is the enqueue time of the n-th newest row; reading from it returns those rows plus ties", () => {
+      const sets: TaskStatus[][] = [["completed"], FINISHED, ["queued", "scheduled"], STATUSES, []];
+      for (const statuses of sets) {
+        for (const k of [0, 1, 2, 3, 5, 20, 10_000]) {
+          const newest = store.list({ status: statuses, newestFirst: true, limit: Math.max(k, 0) });
+          const want = k >= 1 && statuses.length > 0 && newest.length === k ? newest[k - 1]!.enqueuedAt : undefined;
+          const cutoff = store.newestCutoff(statuses, k);
+          expect(cutoff, `${statuses.join(",")} ${k}`).toBe(want);
+          if (cutoff === undefined) continue;
+          const from = store.list({ status: statuses, enqueuedSince: cutoff });
+          expect(from).toEqual(store.list({ status: statuses }).filter((r) => r.enqueuedAt >= cutoff));
+          const ids = new Set(from.map((r) => r.taskId));
+          for (const r of newest) expect(ids.has(r.taskId)).toBe(true);
+        }
+      }
+    });
+
+    it("newestCutoff with a filter: the n-th newest of the rows the same filter lists", () => {
+      const filters = [{ unread: true }, { deadlineKind: "absolute" as const }, { seriesId: "none" }, { originSessionId: "sess-a", unread: true }];
+      for (const filter of filters) {
+        for (const statuses of [["completed"], FINISHED, STATUSES] as TaskStatus[][]) {
+          for (const k of [1, 2, 5, 20]) {
+            const newest = store.list({ ...filter, status: statuses, newestFirst: true, limit: k });
+            const want = newest.length === k ? newest[k - 1]!.enqueuedAt : undefined;
+            const cutoff = store.newestCutoff(statuses, k, filter);
+            expect(cutoff, `${JSON.stringify(filter)} ${statuses.join(",")} ${k}`).toBe(want);
+            if (cutoff === undefined) continue;
+            const ids = new Set(store.list({ ...filter, status: statuses, enqueuedSince: cutoff }).map((r) => r.taskId));
+            for (const r of newest) expect(ids.has(r.taskId)).toBe(true);
+          }
+        }
+      }
+    });
+  });
+}
+
+describe("narrow reads read less", () => {
+  it("taskFingerprints reads six columns; listUnreadForSession reads only that session's rows", () => {
+    seedMixed(dbPath, 240);
+    type Stmt = { all(...a: unknown[]): Array<Record<string, unknown>>; get(...a: unknown[]): unknown; run(...a: unknown[]): unknown };
+    const db = openRawDb(dbPath) as unknown as { prepare(sql: string): Stmt; close(): void };
+    const seen: Array<{ sql: string; rows: Array<Record<string, unknown>> }> = [];
+    const prepare = db.prepare.bind(db);
+    db.prepare = (sql: string): Stmt => {
+      const stmt = prepare(sql);
+      return {
+        all: (...a) => {
+          const rows = stmt.all(...a);
+          seen.push({ sql, rows });
+          return rows;
+        },
+        get: (...a) => stmt.get(...a),
+        run: (...a) => stmt.run(...a),
+      };
+    };
+    const store = new TaskStore({ dbPath, db: db as never });
+    seen.length = 0;
+    store.taskFingerprints();
+    expect(Object.keys(seen[0]!.rows[0]!).sort()).toEqual(["deadline", "read_at", "repeat", "scheduled_for", "status", "task_id"]);
+    seen.length = 0;
+    store.listUnreadForSession("sess-a");
+    const sessions = new Set(seen[0]!.rows.map((r) => r.origin_session_id));
+    expect([...sessions]).toEqual(["sess-a"]);
+    store.close();
+  });
+
+  it("each helper's statement reads tasks through an index", () => {
+    seedMixed(dbPath, 240);
+    type Stmt = { all(...a: unknown[]): Array<Record<string, unknown>> };
+    const db = openRawDb(dbPath) as unknown as { prepare(sql: string): Stmt; close(): void };
+    const prepare = db.prepare.bind(db);
+    const seen: string[] = [];
+    db.prepare = (sql: string) => {
+      seen.push(sql);
+      return prepare(sql);
+    };
+    const store = new TaskStore({ dbPath, db: db as never });
+    /** The plan lines of the one statement `fn` prepares. */
+    const planOf = (fn: () => unknown): string[] => {
+      seen.length = 0;
+      fn();
+      expect(seen).toHaveLength(1);
+      const sql = seen[0]!;
+      const params = Array<null>((sql.match(/\?/g) ?? []).length).fill(null);
+      return prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map((r) => String(r.detail));
+    };
+    const noTaskScan = (plan: string[]) => expect(plan.filter((l) => /\bSCAN (tasks|t)\b/.test(l)), plan.join(" / ")).toEqual([]);
+
+    expect(planOf(() => store.ledgerChangeCount())).toEqual([expect.stringMatching(/^SEARCH meta USING INDEX /)]);
+    // Every row by design, in index order: no sort.
+    expect(planOf(() => store.taskFingerprints())).toEqual(["SCAN tasks USING INDEX tasks_enqueued_idx"]);
+    noTaskScan(planOf(() => store.pendingProviderCounts()));
+    for (const f of [{}, { originSessionId: "sess-a" }, { status: "completed" as const }]) {
+      const plan = planOf(() => store.countUnread(f));
+      noTaskScan(plan);
+      expect(plan.some((l) => /^SEARCH tasks USING (COVERING )?INDEX /.test(l)), plan.join(" / ")).toBe(true);
+    }
+    const session = planOf(() => store.listUnreadForSession("sess-a"));
+    noTaskScan(session);
+    expect(session[0]).toMatch(/^SEARCH t USING INDEX /);
+    expect(planOf(() => store.newestCutoff(["completed"], 20))).toEqual([expect.stringMatching(/^SEARCH tasks USING COVERING INDEX tasks_status_enqueued_idx /)]);
+    const several = planOf(() => store.newestCutoff(FINISHED, 20));
+    expect(several[0]).toMatch(/^SEARCH tasks USING COVERING INDEX tasks_status_enqueued_idx /);
+    store.close();
+  });
+});

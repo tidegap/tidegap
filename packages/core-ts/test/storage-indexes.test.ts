@@ -274,6 +274,7 @@ describe("hot statements use the read indexes", () => {
         /^SELECT \* FROM tasks WHERE status = \?/,
         "tasks_status_enqueued_idx",
       ],
+      ["newest cutoff", () => store.newestCutoff(["completed"], 20), /^SELECT enqueued_at FROM tasks/, "tasks_status_enqueued_idx"],
     ];
     for (const [label, run, match, index] of cases) {
       const plan = planOf(rec, run, match);
