@@ -1,7 +1,8 @@
 // Tests for the Claude Code plugin hooks prompt-hint.sh, cron-guard.sh
 // (jobs U14, R30-R32, AE13, AE14, and the queue add runner rule),
-// session-notice.sh, session-wake.sh and session-start.sh, and the CLI
-// finder find-cli.sh they share (batch 39 U7-U9, R10, R11, AE6). Pipes hook JSON
+// session-notice.sh, session-wake.sh and session-start.sh, the CLI
+// finder find-cli.sh they share (batch 39 U7-U9, R10, R11, AE6), and the
+// wrapper scripts/tidegap that the commands and the skill run. Pipes hook JSON
 // into each script with /bin/sh and an empty environment, so no network and
 // no real config: the notice and wake hooks get a temp HOME and a stub `tidegap`.
 // Run: node --test scripts/plugin-hooks.test.mjs
@@ -20,6 +21,7 @@ const GUARD = join(PLUGIN, "hooks/cron-guard.sh");
 const NOTICE = join(PLUGIN, "hooks/session-notice.sh");
 const WAKE = join(PLUGIN, "hooks/session-wake.sh");
 const START = join(PLUGIN, "hooks/session-start.sh");
+const WRAPPER = join(PLUGIN, "scripts/tidegap");
 
 /** Run a hook script with `input` on stdin; returns exit code, stdout and wall time in ms. */
 function run(script, input) {
@@ -53,11 +55,12 @@ test("prompt hint: a cron request gets the Tidegap context line, as valid hook J
   assert.equal(json.hookSpecificOutput.hookEventName, "UserPromptSubmit");
   const ctx = json.hookSpecificOutput.additionalContext;
   assert.match(ctx, /Tidegap/);
-  // The three R31 steps: propose, ask one question, then schedule_task or tidegap jobs add.
+  // The three R31 steps: propose, ask one question, then /tidegap:defer --repeat or tidegap jobs add.
   assert.match(ctx, /Propose it in one line/);
   assert.match(ctx, /ask one question/);
-  assert.match(ctx, /schedule_task with repeat/);
+  assert.match(ctx, /\/tidegap:defer <task> --repeat/);
   assert.match(ctx, /tidegap jobs add --command/);
+  assert.doesNotMatch(ctx, /schedule_task/);
   assert.match(ctx, /cron anyway/);
   assert.match(ctx, /22:00-08:00/);
   // Conditional: a one-off "later" task or a question about cron code is told to ignore it.
@@ -256,13 +259,42 @@ test("cron guard: queue add with a runner other than an LLM runner asks, fail-cl
   }
 });
 
+test("cron guard: the plugin's wrapper asks like tidegap; a prompt on stdin passes (AE4)", () => {
+  for (const [cmd, reason] of [
+    ["sh \"/p/scripts/tidegap\" queue add --runner command --by 2h 'ls'", /shell command task/],
+    ["sh \"/p/scripts/tidegap\" jobs add --command 'ls' --daily", /authored by the user/],
+    ["sh \"${CLAUDE_PLUGIN_ROOT}/scripts/tidegap\" queue add --runner=command --by 2h ls", /shell command task/],
+    ["sh '/p q/scripts/tidegap' jobs add --file job.json", /authored by the user/],
+  ]) {
+    const json = JSON.parse(guard(cmd));
+    assert.equal(json.hookSpecificOutput.permissionDecision, "ask", cmd);
+    assert.match(json.hookSpecificOutput.permissionDecisionReason, reason, cmd);
+  }
+  for (const cmd of [
+    "sh \"/p/scripts/tidegap\" queue add --by 2h - <<'TIDEGAP_TEXT'\nsummarize the README\nTIDEGAP_TEXT",
+    "sh \"/p/scripts/tidegap\" jobs add --prompt - --daily --window 22:00-08:00 <<'TIDEGAP_TEXT'\ncheck new issues\nTIDEGAP_TEXT",
+    "sh \"/p/scripts/tidegap\" queue add --runner claude-code --by 2h -",
+    "sh \"/p/scripts/tidegap\" queue show t-1",
+  ]) {
+    assert.equal(guard(cmd), "", cmd);
+  }
+});
+
+test("cron guard: the reasons point at the plugin's commands and the CLI, never at an MCP tool", () => {
+  for (const cmd of ["crontab -e", "tidegap jobs add --command x --daily", "tidegap queue add --runner command --by 1h x"]) {
+    const reason = JSON.parse(guard(cmd)).hookSpecificOutput.permissionDecisionReason;
+    assert.match(reason, /\/tidegap:defer/, cmd);
+    assert.doesNotMatch(reason, /schedule_task|_task\b/, cmd);
+  }
+});
+
 test("cron guard: never denies, and malformed input exits 0 with no output", () => {
   for (const input of ["", "nope", "{", JSON.stringify({ tool_name: "Bash", tool_input: {} })]) {
     const r = run(GUARD, input);
     assert.equal(r.code, 0);
     assert.equal(r.stdout, "");
   }
-  for (const f of [HINT, GUARD, NOTICE, WAKE]) assert.doesNotMatch(readFileSync(f, "utf8"), /"deny"|curl|wget|nc /);
+  for (const f of [HINT, GUARD, NOTICE, WAKE, WRAPPER]) assert.doesNotMatch(readFileSync(f, "utf8"), /"deny"|curl|wget|nc /);
 });
 
 test("both hooks finish inside the latency budget (median of 5 runs under 100 ms)", () => {
@@ -623,7 +655,8 @@ test("session-wake.sh: a session id with a slash or dots never reaches a path, a
 // ── find-cli.sh: tidegap on PATH, else node with the runtime CLI ──────────────
 
 const NO_CLI_LINE =
-  "Tidegap: no tidegap CLI found (not on this session's PATH, and no runtime at ~/.tidegap/runtime with a node to run it), so task notices and wakes are off. Install it (npm install -g @tidegap/cli) or add the folders of tidegap and node to the PATH that starts claude.";
+  "Tidegap: no tidegap CLI found (not on this session's PATH, and no runtime at ~/.tidegap/runtime with a node to run it), so the /tidegap commands, task notices and wakes are off. Install it (npm install -g @tidegap/cli) or add the folders of tidegap and node to the PATH that starts claude.";
+const OLD_CLI_LINE = (version) => `Tidegap: the tidegap CLI is ${version}, older than the 0.29.0 the /tidegap commands need. Update it: npm install -g @tidegap/cli@latest`;
 const UNREAD = "2 unread Tidegap tasks, run `tidegap ui` to read them.";
 const sq = (text) => text.replace(/'/g, "'\\''");
 
@@ -632,7 +665,9 @@ const sq = (text) => text.replace(/'/g, "'\\''");
  * `node`, `ebb`, or a pinned node elsewhere) that logs "<name> <args>" and its
  * stdin, then acts as STUB_MODE says: `wake` (the notice on stderr, exit 2),
  * `old` (an older CLI that rejects --hook-input), else the notice or the
- * unread line on stdout. `runtime(dir)` writes a stub runtime CLI file.
+ * unread line on stdout. `--version` prints STUB_VERSION (default 0.29.0),
+ * and STUB_EXIT sets the exit code of the other calls. `runtime(dir)` writes
+ * a stub runtime CLI file.
  */
 function finderSandbox() {
   // A space in every path (HOME, the runtime, the stubs) checks the quoting.
@@ -649,6 +684,7 @@ function finderSandbox() {
       path,
       `#!/bin/sh
 printf '%s\\n' "${name} $*" >> "${log}"
+case "$*" in *--version) printf '%s\\n' "\${STUB_VERSION:-0.29.0}"; exit 0 ;; esac
 cat > "${stdin}"
 case "\${STUB_MODE:-}" in
   wake) printf '%s\\n' '${sq(WAKE_NOTICE)}' >&2; exit 2 ;;
@@ -658,6 +694,7 @@ case "$*" in
   *"queue list"*) printf '%s\\n' '${sq(UNREAD)}' ;;
   *) printf '%s\\n' '${sq(STUB_OUT)}' ;;
 esac
+exit "\${STUB_EXIT:-0}"
 `,
     );
     chmodSync(path, 0o755);
@@ -864,12 +901,12 @@ test("session-start.sh with a CLI prints the unread line and passes the hook inp
     const r = box.run(START, startInput("startup"));
     assert.equal(r.code, 0);
     assert.equal(r.stdout, `${UNREAD}\n`);
-    assert.deepEqual(box.calls(), ["tidegap queue list --unread --hook --hook-input -"]);
+    assert.deepEqual(box.calls(), ["tidegap queue list --unread --hook --hook-input -", "tidegap --version"]);
     assert.equal(box.stdin(), startInput("startup"));
     // An older tidegap without --hook-input gets the plain form.
     const old = box.run(START, startInput("startup"), { STUB_MODE: "old" });
     assert.equal(old.stdout, `${UNREAD}\n`);
-    assert.deepEqual(box.calls().slice(1), ["tidegap queue list --unread --hook --hook-input -", "tidegap queue list --unread --hook"]);
+    assert.deepEqual(box.calls().slice(2), ["tidegap queue list --unread --hook --hook-input -", "tidegap queue list --unread --hook", "tidegap --version"]);
   } finally {
     box.dispose();
   }
@@ -908,6 +945,30 @@ test("session-start.sh with no CLI prints the one line on startup or without a s
   }
 });
 
+test("session-start.sh with a CLI older than the wrapper's minimum prints the update line on a new session only (AE5)", () => {
+  const box = finderSandbox();
+  try {
+    box.stub("tidegap");
+    for (const source of ["startup", undefined]) {
+      const r = box.run(START, startInput(source), { STUB_VERSION: "0.28.0" });
+      assert.equal(r.code, 0, String(source));
+      assert.equal(r.stdout, `${UNREAD}\n${OLD_CLI_LINE("0.28.0")}\n`, String(source));
+    }
+    for (const source of ["resume", "clear", "compact"]) {
+      assert.equal(box.run(START, startInput(source), { STUB_VERSION: "0.28.0" }).stdout, `${UNREAD}\n`, source);
+    }
+    // Equal, newer and a two-digit part: no version line. An unreadable version stays silent.
+    for (const version of ["0.29.0", "0.30.1", "1.0.0", "tidegap 0.100.2", "nonsense"]) {
+      assert.equal(box.run(START, startInput("startup"), { STUB_VERSION: version }).stdout, `${UNREAD}\n`, version);
+    }
+    assert.equal(box.run(START, startInput("startup"), { STUB_VERSION: "0.9.9" }).stdout, `${UNREAD}\n${OLD_CLI_LINE("0.9.9")}\n`);
+    // The minimum is read from the wrapper the commands run.
+    assert.match(readFileSync(WRAPPER, "utf8"), /^TIDEGAP_MIN_CLI=0\.29\.0$/m);
+  } finally {
+    box.dispose();
+  }
+});
+
 test("session-start.sh with no CLI names the TIDEGAP_RUNTIME_DIR folder it looked in", () => {
   const box = finderSandbox();
   try {
@@ -937,7 +998,8 @@ test("the hooks.json description and the no-CLI line say the same fix", () => {
   const description = JSON.parse(readFileSync(join(PLUGIN, "hooks/hooks.json"), "utf8")).description;
   assert.match(description, /runtime CLI under ~\/\.tidegap\/runtime/);
   assert.match(description, /notices and wakes are off/);
-  assert.match(readFileSync(START, "utf8"), /npm install -g @tidegap\/cli/);
+  assert.match(description, /older than the plugin needs/);
+  assert.match(readFileSync(join(PLUGIN, "hooks/find-cli.sh"), "utf8"), /npm install -g @tidegap\/cli/);
 });
 
 test("session-start.sh with no CLI and the notice and wake hooks with a runtime but no marker stay inside the latency budget", () => {
@@ -954,6 +1016,92 @@ test("session-start.sh with no CLI and the notice and wake hooks with a runtime 
       const times = Array.from({ length: 5 }, () => box.run(script, input).ms);
       assert.ok(median(times) < 100, times.map((t) => t.toFixed(1)).join(", "));
     }
+    assert.deepEqual(box.calls(), []);
+  } finally {
+    box.dispose();
+  }
+});
+
+// ── scripts/tidegap: the wrapper the commands and the skill run ──────────────
+
+test("the wrapper passes the arguments, stdin, stdout, stderr and the exit code through", () => {
+  const box = finderSandbox();
+  try {
+    box.stub("tidegap");
+    const text = "say $HOME `x` 'q' \"d\"\n";
+    const r = box.run(WRAPPER, text, { STUB_EXIT: "3" });
+    assert.equal(r.code, 3);
+    assert.equal(r.stdout, `${STUB_OUT}\n`);
+    assert.equal(r.stderr, "");
+    assert.equal(box.stdin(), text);
+    // A spawn with arguments: the wrapper is `sh <wrapper> <args>`.
+    const spawned = spawnSync("/bin/sh", [WRAPPER, "queue", "add", "--title", "a 'b' c", "--by", "2h", "-"], { input: "p", encoding: "utf8", env: { PATH: `${join(box.root, "bin")}:/usr/bin:/bin`, HOME: box.home } });
+    assert.equal(spawned.status, 0);
+    assert.deepEqual(box.calls().slice(-2), ["tidegap --version", "tidegap queue add --title a 'b' c --by 2h -"]);
+  } finally {
+    box.dispose();
+  }
+});
+
+test("the wrapper with no tidegap on PATH runs the runtime CLI with node", () => {
+  const box = finderSandbox();
+  try {
+    box.stub("node");
+    const main = box.runtime();
+    const r = spawnSync("/bin/sh", [WRAPPER, "queue", "show", "t-1"], { input: "", encoding: "utf8", env: { PATH: `${join(box.root, "bin")}:/usr/bin:/bin`, HOME: box.home } });
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, `${STUB_OUT}\n`);
+    assert.deepEqual(box.calls(), [`node ${main} --version`, `node ${main} queue show t-1`]);
+  } finally {
+    box.dispose();
+  }
+});
+
+test("the wrapper with no CLI exits 127 with the one install line on stderr (AE5)", () => {
+  const box = finderSandbox();
+  try {
+    const r = box.run(WRAPPER, "");
+    assert.equal(r.code, 127);
+    assert.equal(r.stdout, "");
+    assert.equal(r.stderr, `${NO_CLI_LINE}\n`);
+    assert.match(r.stderr, /npm install -g @tidegap\/cli/);
+  } finally {
+    box.dispose();
+  }
+});
+
+test("the wrapper refuses a CLI older than its minimum before the subcommand runs (AE5)", () => {
+  const box = finderSandbox();
+  try {
+    box.stub("tidegap");
+    const r = spawnSync("/bin/sh", [WRAPPER, "queue", "reply", "t-1", "-"], { input: "more", encoding: "utf8", env: { PATH: `${join(box.root, "bin")}:/usr/bin:/bin`, HOME: box.home, STUB_VERSION: "0.28.0" } });
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, "");
+    assert.equal(r.stderr, `${OLD_CLI_LINE("0.28.0")}\n`);
+    assert.deepEqual(box.calls(), ["tidegap --version"]);
+    // A version that cannot be read is refused too: the subcommand never runs.
+    const junk = box.run(WRAPPER, "", { STUB_VERSION: "nonsense" });
+    assert.equal(junk.code, 1);
+    assert.match(junk.stderr, /printed no version/);
+    assert.deepEqual(box.calls(), ["tidegap --version", "tidegap --version"]);
+    for (const version of ["0.29.0", "0.30.1", "0.29.0-rc.1", "1.0.0"]) {
+      assert.equal(box.run(WRAPPER, "", { STUB_VERSION: version }).code, 0, version);
+    }
+  } finally {
+    box.dispose();
+  }
+});
+
+test("the wrapper without the plugin's find-cli.sh exits 127 and runs nothing", () => {
+  const box = finderSandbox();
+  try {
+    box.stub("tidegap");
+    const lone = join(box.root, "lone scripts");
+    mkdirSync(lone);
+    copyFileSync(WRAPPER, join(lone, "tidegap"));
+    const r = box.run(join(lone, "tidegap"), "");
+    assert.equal(r.code, 127);
+    assert.match(r.stderr, /reinstall the plugin/);
     assert.deepEqual(box.calls(), []);
   } finally {
     box.dispose();

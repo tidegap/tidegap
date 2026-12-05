@@ -49,7 +49,7 @@ flat=$(printf '%s' "$input" |
 if printf '%s' "$flat" | grep -Eq "(^|[^a-z-])($T|$V)$S+jobs$S+secrets$S+(set|$V)($S|$)" ||
   { printf '%s' "$flat" | grep -Eq "(^|[^a-z-])($T|$V)$S+jobs$S+(add|edit|$V)($S|$)" &&
     printf '%s' "$flat" | grep -Eq -- "$S--(command|file)($S|=|$)"; }; then
-  ask "Command jobs are authored by the user: Tidegap runs this shell command unattended on every run. Show the tidegap jobs add command to the user to run, or schedule a prompt job with schedule_task. Continue only if the user asked for this."
+  ask "Command jobs are authored by the user: Tidegap runs this shell command unattended on every run. Show the tidegap jobs add command to the user to run, or schedule a prompt job with /tidegap:defer --repeat. Continue only if the user asked for this."
 fi
 
 # A one-off task with --runner: each value, with quotes, separators and
@@ -60,7 +60,7 @@ if printf '%s' "$flat" | grep -Eq "(^|[^a-z-])($T|$V)$S+queue$S+(add|$V)($S|$)" 
   runners=$(printf '%s' "$flat" | grep -Eo -- "--runner(=[^[:space:]]*|$S+[^[:space:]]*|$)" |
     sed -e 's/^--runner//' -e "s/^=//" -e "s/^$S*//" | tr -d "\"';\\\\")
   if printf '%s\n' "$runners" | grep -Evxq '(claude-code|anthropic|openai|gemini|ollama)'; then
-    ask "A shell command task runs unattended in the Tidegap daemon, outside this session's sandbox. Show the tidegap queue add command to the user to run, or queue a prompt with schedule_task. Continue only if the user asked for this."
+    ask "A shell command task runs unattended in the Tidegap daemon, outside this session's sandbox. Show the tidegap queue add command to the user to run, or queue a prompt with /tidegap:defer. Continue only if the user asked for this."
   fi
 fi
 
@@ -78,7 +78,7 @@ segments=$(printf '%s' "$cmd" | tr ';&|()`{}"'"'" '\n\n\n\n\n\n\n\n\n\n' |
     -e "s/^xargs$S\{1,\}//" -e 'ta' \
     -e "s/^[^[:space:]]*\/\([a-z]\)/\1/" -e 'ta')
 
-reason="This installs a system scheduler entry. Tidegap can run it at the cleanest hour with receipts: tidegap jobs add ... (or schedule_task with repeat for a prompt). Continue with cron?"
+reason="This installs a system scheduler entry. Tidegap can run it at the cleanest hour with receipts: tidegap jobs add ... (or /tidegap:defer --repeat for a prompt). Continue with cron?"
 if printf '%s\n' "$segments" | grep -E "^crontab($S|$)" |
   grep -Evq "^crontab($S+-u$S+[^[:space:]]+)?$S+-l$S*([0-9]?>.*)?$"; then
   ask "$reason"

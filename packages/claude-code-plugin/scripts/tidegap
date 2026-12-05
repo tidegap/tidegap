@@ -1,0 +1,37 @@
+#!/bin/sh
+# Tidegap CLI wrapper: the plugin's commands and skill run the CLI through it.
+#
+#   sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" <tidegap arguments>
+#
+# It finds the CLI as the hooks do (../hooks/find-cli.sh: `tidegap` on PATH,
+# else the runtime CLI with a node), refuses a CLI older than
+# TIDEGAP_MIN_CLI (exit 1, one update line on stderr), then runs the CLI with
+# the arguments, passing stdin, stdout, stderr and the exit code through.
+# With no CLI it prints one install line on stderr and exits 127. An older
+# CLI would take `-` (read stdin) as the literal text of a prompt or reply,
+# so the version check comes first.
+#
+# Rules: POSIX sh, no file writes, never writes or loads a LaunchAgent.
+# session-start.sh reads the minimum version from the next line.
+TIDEGAP_MIN_CLI=0.29.0
+
+case "$0" in */*) _wrapper_dir=${0%/*} ;; *) _wrapper_dir=. ;; esac
+if [ ! -f "$_wrapper_dir/../hooks/find-cli.sh" ]; then
+  echo "Tidegap: the plugin has no hooks/find-cli.sh next to scripts/tidegap; reinstall the plugin." >&2
+  exit 127
+fi
+. "$_wrapper_dir/../hooks/find-cli.sh"
+
+if ! tidegap_cli_found; then
+  tidegap_cli_missing_line >&2
+  exit 127
+fi
+tidegap_cli_old_line "$TIDEGAP_MIN_CLI" >&2
+case $? in
+  0) exit 1 ;;
+  2)
+    echo "Tidegap: tidegap --version printed no version, so the CLI cannot be checked. Reinstall it: npm install -g @tidegap/cli@latest" >&2
+    exit 1
+    ;;
+esac
+tidegap_cli "$@"

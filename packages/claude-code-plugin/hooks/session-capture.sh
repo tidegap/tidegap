@@ -5,9 +5,9 @@
 #   session-capture.sh end     <hook JSON on stdin>
 #
 # `start` writes ~/.tidegap/sessions/claude-<pid>.json, where <pid> is the
-# nearest ancestor process named `claude` that runs as this user. The Tidegap MCP server of the same
-# Claude Code process reads that file when a task is queued, so the task
-# knows which session asked for it (also after /clear and /resume, which fire
+# nearest ancestor process named `claude` that runs as this user. The tidegap
+# CLI that a Bash call of the same Claude Code process runs reads that file
+# when a task is queued, so the task knows which session asked for it (also after /clear and /resume, which fire
 # SessionStart again). `end` deletes the file when it still names the ending
 # session.
 #
