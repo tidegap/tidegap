@@ -4,7 +4,7 @@ label: MCP tools
 ---
 
 <!-- source: packages/core-ts/src/tool-surface.ts (toolsForHost("mcp")); region: packages/mcp-server/src/server.ts, packages/openclaw-plugin/src/index.ts; handoff: packages/core-ts/src/handoff.ts, packages/core-ts/src/schedule-job.ts -->
-Every MCP host gets the same tools. Each tool's JSON schema documents its parameters.
+Every MCP host gets the same tools. Each tool's JSON schema documents its parameters. These tools are for a host whose agent cannot run shell commands; an agent with a shell uses the CLI, and [MCP tools in the CLI](#cli-mcp-map) names the command for each tool.
 
 In Claude Code, the plugin runs in CLI mode: each `/tidegap` command runs the `tidegap` CLI once, and no MCP server stays running. [MCP tools in the CLI](#cli-mcp-map) names the CLI command for each tool. Since 0.29.0, `/tidegap:expedite` and `/tidegap:retry` act on the next tick, not at once. To use these tools in Claude Code as well, add the MCP opt-in ([Claude Code install](#claude-code)).
 

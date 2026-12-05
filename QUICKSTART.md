@@ -1,21 +1,43 @@
 # Quick start
 
-**One command. Thirty seconds. Carbon-aware AI scheduling in any MCP host.**
+**Carbon-aware AI scheduling for your agent: the CLI where the agent has a shell, the MCP server where it has none.**
 
 ---
 
 ## Step 1 — Install in your AI host
 
-### Claude Code (one line)
+Use the CLI wherever the agent can run shell commands. Use the MCP
+server where it cannot: a chat client with no shell, or a shell
+sandbox that cannot write `~/.tidegap`. The table for each host is in
+[Which path to use](https://www.tidegap.com/docs#which-path-to-use).
+
+### Claude Code
 
 ```
-/plugin marketplace add tidegap/tidegap
-/plugin install tidegap
+npm install -g @tidegap/cli
+tidegap install
+claude plugin marketplace add tidegap/tidegap
+claude plugin install tidegap
 ```
 
-Auto-wires the MCP server and adds eight `/tidegap:*` slash commands.
+The plugin adds eleven `/tidegap:*` slash commands and runs in CLI
+mode: each command runs the `tidegap` CLI once, and no MCP server
+stays running.
 
-### Cursor · Claude Desktop · any other MCP host
+### Codex CLI · Cursor · Gemini CLI · OpenCode · another agent with a shell
+
+```bash
+npm install -g @tidegap/cli
+tidegap install                 # the tick daemon (Step 3)
+tidegap jobs snippet --cli      # the agent rules block
+```
+
+Add the printed block to the agent's rules file, such as `AGENTS.md`.
+For Codex, Cursor, Gemini CLI and OpenCode,
+`tidegap jobs snippet --host <codex|cursor|gemini|opencode> --cli`
+names the file.
+
+### Claude Desktop · another host with no shell (MCP server)
 
 Add the MCP server to your host's config:
 
@@ -32,8 +54,10 @@ Add the MCP server to your host's config:
 
 Locations:
 - **Claude Desktop:** `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) · `%APPDATA%\Claude\claude_desktop_config.json` (Windows)
-- **Cursor:** `~/.cursor/mcp.json` or Settings → MCP
-- **Cline / Windsurf / Zed / Continue / Goose / OpenClaw:** see the host-specific snippets at <https://www.tidegap.com/docs#install>
+- **Windsurf / Cline / Zed / Continue / Goose / OpenClaw:** see the host-specific snippets at <https://www.tidegap.com/docs#install>
+
+`npx` is the quick way to try it. For daily use, start the server as
+one `node` process: [MCP server for daily use](https://www.tidegap.com/docs#mcp-server-for-daily-use).
 
 ### Python library (no MCP)
 
@@ -66,7 +90,7 @@ The agent picks up the trigger automatically and queues the task at
 the cleanest electricity-grid hour inside the deadline. You get a
 `task_id` immediately; the actual LLM call fires later.
 
-Equivalent explicit form:
+Equivalent explicit form in Claude Code:
 
 ```
 /tidegap:defer "summarize my GitHub notifications" --by tomorrow 6pm
@@ -76,7 +100,7 @@ Equivalent explicit form:
 
 ## Step 3 — Run the tick daemon (for actual dispatch)
 
-The MCP server **queues** tasks but doesn't run a clock. To actually
+The plugin, the CLI and the MCP server **queue** tasks but run no clock. To actually
 dispatch at the chosen window, install the CLI's tick daemon once:
 
 ```bash
@@ -121,7 +145,7 @@ stack still works end-to-end (useful for demos and CI).
 ## Where to go next
 
 - **Live carbon map + planner:** <https://www.tidegap.com/>
-- **Full docs (all 8 commands + 12 MCP tools + install matrix):** <https://www.tidegap.com/docs>
+- **Full docs (11 slash commands + 12 MCP tools + install matrix):** <https://www.tidegap.com/docs>
 - **Why it exists:** <https://www.tidegap.com/about>
 - **Architecture:** <https://www.tidegap.com/architecture>
 - **Source / issues / CHANGELOG:** <https://github.com/tidegap/tidegap>

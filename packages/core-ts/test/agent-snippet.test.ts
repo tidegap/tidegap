@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { AGENT_HOSTS, AGENTS_BLOCK, agentSnippet, isAgentHost, renderAgentSnippet } from "../src/index.js";
+import { AGENT_HOSTS, AGENTS_BLOCK, agentSnippet, CLI_AGENTS_BLOCK, isAgentHost, renderAgentSnippet } from "../src/index.js";
 
 /** The YAML frontmatter keys of a Markdown file, or undefined when it has none. */
 function frontmatter(md: string): Record<string, string> | undefined {
@@ -119,6 +119,53 @@ describe("agentSnippet", () => {
     const generic = agentSnippet("generic").intro;
     expect(generic).not.toContain("CLAUDE.md");
     expect(generic).toContain("--host claude");
+    expect(generic).toContain("tidegap jobs snippet --cli");
+  });
+});
+
+describe("CLI variant (--cli)", () => {
+  it("CLI_AGENTS_BLOCK: at most 12 lines, the CLI for prompt jobs, one-off tasks and results, no MCP tool", () => {
+    const lines = CLI_AGENTS_BLOCK.trimEnd().split("\n");
+    expect(lines.length).toBeLessThanOrEqual(12);
+    expect(lines[0]).toBe("## Scheduling (Tidegap)");
+    // A quoted heredoc keeps the prompt literal; a prompt job defaults to claude-code, so the block names the provider.
+    expect(CLI_AGENTS_BLOCK).toContain(`"tidegap jobs add --provider <p> --prompt - --daily --window 22:00-08:00 <<'TIDEGAP_TEXT'", the prompt, then TIDEGAP_TEXT`);
+    expect(CLI_AGENTS_BLOCK).toContain(`"tidegap queue add --runner <p> --by <when> - <<'TIDEGAP_TEXT'"`);
+    expect(CLI_AGENTS_BLOCK).toContain("<p>: the user's provider, anthropic, openai, gemini, ollama or claude-code.");
+    expect(CLI_AGENTS_BLOCK).toContain('"tidegap queue show <id>" and "tidegap queue list"');
+    expect(CLI_AGENTS_BLOCK).toContain("Never queue a command task yourself.");
+    expect(CLI_AGENTS_BLOCK).not.toContain("schedule_task");
+    expect(CLI_AGENTS_BLOCK).not.toContain("MCP");
+    for (const line of AGENTS_BLOCK.trimEnd().split("\n").filter((l) => !l.startsWith("3. "))) expect(CLI_AGENTS_BLOCK, line).toContain(line);
+  });
+
+  it("every host but Claude Code carries the CLI block and no MCP server entry", () => {
+    for (const host of AGENT_HOSTS) {
+      const s = agentSnippet(host, { cli: true });
+      if (host === "claude") {
+        expect(s).toEqual(agentSnippet("claude"));
+        continue;
+      }
+      expect(s.intro, host).toContain("npm install -g @tidegap/cli");
+      for (const f of s.files) {
+        expect(f.content, `${host} ${f.path}`).not.toContain("@tidegap/mcp");
+        if (f.format === "markdown") expect(f.content, `${host} ${f.path}`).toContain(CLI_AGENTS_BLOCK.trimEnd());
+      }
+    }
+    expect(agentSnippet("codex", { cli: true }).files.map((f) => f.path)).toEqual(["~/.codex/AGENTS.md"]);
+    expect(agentSnippet("cursor", { cli: true }).files.map((f) => f.path)).toEqual([".cursor/rules/tidegap.mdc"]);
+    expect(agentSnippet("gemini", { cli: true }).files.map((f) => f.path)).toEqual(["~/.gemini/GEMINI.md"]);
+  });
+
+  it("OpenCode keeps the bash ask rules and drops the MCP entry", () => {
+    const config = JSON.parse(agentSnippet("opencode", { cli: true }).files.find((f) => f.path.endsWith("opencode.json"))!.content);
+    expect(config.mcp).toBeUndefined();
+    expect(config.permission.bash.crontab).toBe("ask");
+  });
+
+  it("renderAgentSnippet passes the option through", () => {
+    expect(renderAgentSnippet("generic", { cli: true })).toContain(CLI_AGENTS_BLOCK.trimEnd());
+    expect(renderAgentSnippet("generic")).not.toContain(CLI_AGENTS_BLOCK.trimEnd());
   });
 });
 

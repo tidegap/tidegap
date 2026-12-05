@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`tidegap jobs snippet --cli` prints the agent rules block for an agent that runs shell commands.** The block queues prompt jobs with `tidegap jobs add --provider <p> --prompt -` and one-off tasks with `tidegap queue add --runner <p> --by <when> -`, with the prompt in a quoted heredoc, reads results with `tidegap queue show` and `tidegap queue list`, and leaves command tasks to the user. It prints no MCP server entry: with `--host codex`, `cursor`, `gemini` or `opencode` it gives the host's rules file (and OpenCode's bash rules) only. `--host claude --cli` prints the Claude Code block. `tidegap install` now prints the CLI block and names `tidegap jobs snippet` for the MCP variant.
+
+### Changed
+
+- **The docs recommend the CLI wherever the agent can run shell commands, and the MCP server where it cannot.** A CLI call is one short-lived process; an MCP server is a resident process in every session. `/install.md` and the Hosts page open with a "Which path to use" table: Claude Code uses the plugin (CLI mode), OpenClaw its own plugin, Codex CLI, Cursor, Gemini CLI and OpenCode the CLI with the agent rules block from `tidegap jobs snippet --cli`, and Claude Desktop, Windsurf, Cline, Goose, Continue, Zed and other MCP hosts the MCP server, with the CLI as the alternative where the agent can run shell commands. The MCP server gets a start for daily use, documented once in `/install.md`: install `@tidegap/mcp` globally and start `dist/server.js` with the absolute path of `node`, with no `npx`. The install box, the Install, Hosts, Jobs, MCP tools and FAQ pages, `llms.txt`, `QUICKSTART.md`, the root README and the MCP server and plugin READMEs follow.
+
 ## [0.29.0] — 2026-12-05
 
 ### Added

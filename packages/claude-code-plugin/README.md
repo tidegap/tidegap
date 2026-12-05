@@ -306,8 +306,9 @@ or Tidegap upgrade, run both lines again, and update `@tidegap/cli` and
 `@tidegap/mcp` together. `--scope local` adds it to the current project
 only. `claude mcp remove --scope user tidegap` removes it.
 
-Other MCP hosts (Claude Desktop, Cursor and others) start the same server;
-see the `@tidegap/mcp` README.
+A host with no shell, such as Claude Desktop, starts the same server; an agent
+with a shell, such as Codex CLI or Cursor, uses the CLI instead. See
+the `@tidegap/mcp` README.
 
 ## Files
 
