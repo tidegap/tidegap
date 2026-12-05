@@ -16,7 +16,6 @@ import { resolve } from "node:path";
 
 import {
   buildDefaultGridFeed,
-  checkRequestedRegion,
   COMMAND_MAX_CHARS,
   DEFAULT_MODEL_BY_PROVIDER,
   BATCH_LLM_TIMEOUT_NOTE,
@@ -38,15 +37,15 @@ import {
   stripControlChars,
   writeWakeMarker,
 } from "@tidegap/core";
-import type { DeferOptions, DurationValue, ProviderCallOrigin, ProviderCallSpec, ProviderName, RegionResolution, TaskRecord } from "@tidegap/core";
+import type { DeferOptions, DurationValue, ProviderCallOrigin, ProviderCallSpec, ProviderName, TaskRecord } from "@tidegap/core";
 
 import { readEnvCredentials, readUsageEnv } from "../env.js";
 import { fetchGridSource, formatGridSourceLine } from "../forecast-format.js";
 import { currentSession, requireOwnSession, UsageError, type CurrentSession, type SessionSources } from "../handoff/session.js";
-import { currentRegion } from "../region.js";
 import { hostResetTarget, type HostLimitsOptions } from "../usage/index.js";
 import type { TargetResult } from "../usage/target.js";
 import { loadEnvFileIntoProcess } from "./env-file.js";
+import { carbonBudgetGrams, requestedRegion } from "./forecast.js";
 import { actionScheduler, parseWhen, readStdinText, writeResult, type QueueWriteOptions } from "./queue.js";
 import { defaultDbPath, defaultLedgerShown, isDefaultLedger } from "./tick.js";
 
@@ -198,9 +197,9 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
       throw usage(`${flag} applies to the LLM runners, not command${flag === "--repeat" ? "; a repeating command is a job: tidegap jobs add --command" : ""}`);
     }
   }
-  const carbonBudgetG = opts.carbonBudget !== undefined ? gramsOf(opts.carbonBudget) : undefined;
+  const carbonBudgetG = opts.carbonBudget !== undefined ? carbonBudgetGrams("queue add", opts.carbonBudget) : undefined;
   const env = readEnvCredentials();
-  const region = regionOf(opts.region, env);
+  const region = requestedRegion("queue add", "--region", opts.region, env);
   if (opts.wake && !session) {
     throw usage("--wake needs a Claude Code session: it wakes the session that queued the task; follow the task with tidegap queue wait instead");
   }
@@ -411,21 +410,6 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
     `persisted_to: ${stripControlChars(dbPath)}`,
   ];
   return { record, rendered: writeResult(scheduler, dbPath, record, record.taskId, extra) };
-}
-
-/** `--carbon-budget` in grams: a positive decimal number. */
-function gramsOf(value: string): number {
-  const grams = /^(\d+(\.\d*)?|\.\d+)$/.test(value.trim()) ? Number(value) : NaN;
-  if (!(grams > 0) || !Number.isFinite(grams)) throw usage(`--carbon-budget must be a positive number of grams, got ${JSON.stringify(value)}`);
-  return grams;
-}
-
-/** The region of the task: `--region` checked against the catalog and the feed keys, else the resolved one. */
-function regionOf(flag: string | undefined, env: ReturnType<typeof readEnvCredentials>): RegionResolution {
-  if (flag === undefined) return currentRegion({ env: env.defaultRegion });
-  const checked = checkRequestedRegion(flag, env.grid);
-  if ("error" in checked) throw usage(`--region: ${checked.error}`);
-  return checked;
 }
 
 /** The model of a runner without `--model`: `TIDEGAP_DEFAULT_MODEL` for anthropic, else the shared default. */

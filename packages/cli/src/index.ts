@@ -15,6 +15,8 @@
  *   tidegap clients        add, list or revoke the tokens of the extension and Mac app
  *   tidegap usage          Claude subscription limits and their resets (`usage hook`: the statusLine recorder;
  *                      `usage install-hook`: register it, wrapping your own statusLine)
+ *   tidegap plan           preview the window a task would get; queues nothing
+ *   tidegap grid           the hourly carbon forecast of a region
  *   tidegap region         the grid region: show, set <zone> (or auto), detect, list
  *   tidegap limits         run time limits: show, set <setting> <value>, reset <setting>
  *   tidegap language       the language job summaries are written in: show, set <code>, reset
@@ -39,6 +41,7 @@ import {
   runChannelsServe,
 } from "./commands/channels.js";
 import { runClientsAdd, runClientsList, runClientsRevoke } from "./commands/clients.js";
+import { GRID_MAX_HOURS, runGrid, runPlan } from "./commands/forecast.js";
 import { runInstall, type InstallMode } from "./commands/install.js";
 import {
   JobsCommandError,
@@ -638,6 +641,37 @@ export function buildProgram(): Command {
       (res.exitCode === 0 ? console.log : console.error)(res.out);
       process.exitCode = res.exitCode;
     });
+
+  /** Print a forecast command's text, or its refusal: exit 2 on a usage error, else 1. */
+  const forecastOut = async (fn: () => Promise<string>): Promise<void> => {
+    try {
+      // eslint-disable-next-line no-console
+      console.log(await fn());
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error(stripControlChars((err as Error).message));
+      process.exitCode = err instanceof UsageError ? err.exitCode : 1;
+    }
+  };
+  program
+    .command("plan")
+    .description("Preview the window the scheduler would pick for a task, the recommend_window text; queues nothing")
+    .option("--by <when>", "Required. The deadline: a duration (30m, 2h, 3d, 1w) or an ISO-8601 time")
+    .option("--region <zone>", "The grid region: a catalog zone (any case) or a zone a configured feed key serves (default: the resolved region)")
+    .option("--carbon-budget <grams>", "Only windows whose estimated run stays under this many grams of CO2e; exit 1 with the cheapest one when none does")
+    .option("--model <id>", "The model the estimate and the Batch API note are for")
+    .option("--json", "Print one JSON object: region, region_source and the plan")
+    .action((opts: { by?: string; region?: string; carbonBudget?: string; model?: string; json?: boolean }) =>
+      forecastOut(() => runPlan({ ...opts, json: opts.json === true })),
+    );
+  program
+    .command("grid [zone]")
+    .description("Print the hourly carbon intensity forecast of a region (default: the resolved region), the get_grid_forecast text")
+    .option("--hours <n>", `Hours to show, 1 to ${GRID_MAX_HOURS} (default 24)`)
+    .option("--json", "Print the forecast as one JSON object, with region_source")
+    .action((zone: string | undefined, opts: { hours?: string; json?: boolean }) =>
+      forecastOut(() => runGrid({ ...(zone !== undefined ? { region: zone } : {}), hours: opts.hours, json: opts.json === true })),
+    );
 
   const report = (res: RegionCommandResult) => {
     // eslint-disable-next-line no-console

@@ -115,7 +115,6 @@ import {
   type ToolAnnotations,
   type CarbonBudgetConfig,
   type CarbonBudgetStatus,
-  type GridForecast,
   type HandoffProfile,
   type HandoffSpec,
   type JobRepeat,
@@ -155,7 +154,9 @@ import {
   resumeSettings,
   type SessionFs,
 } from "@tidegap/cli/session";
-import { fetchGridSource, formatGridSourceLine } from "@tidegap/cli/forecast";
+import { fetchGridSource, formatForecast, formatGridSourceLine, formatRecommendation, routingBlockPayload } from "@tidegap/cli/forecast";
+// Re-exported: these were part of this module's exports before they moved to the CLI package.
+export { formatForecast, formatRecommendation, routingBlockPayload } from "@tidegap/cli/forecast";
 import { readEnvCredentials, readOriginEnv, readUsageEnv, type ProviderCredentials } from "./env.js";
 import { resolveOrigin, type OriginSources, type ResolvedOrigin } from "./origin.js";
 
@@ -1538,101 +1539,6 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
   });
 
   return { server, scheduler, feed, dbPath, resolveDefaultRegion, defaultModel };
-}
-
-export function formatForecast(forecast: GridForecast): string {
-  const lines: string[] = [];
-  lines.push(`Region: ${forecast.region}`);
-  lines.push(`Source: ${forecast.source}`);
-  if (forecast.signalType === "marginal") {
-    lines.push(
-      `Signal: marginal (co2_moer — the marginal generator's rate, not the average-grid figure)`,
-    );
-  }
-  lines.push(`Generated: ${forecast.generatedAt}`);
-  lines.push("");
-  lines.push("Hour | gCO2/kWh | band");
-  lines.push("---  | ---      | ---");
-  for (const e of forecast.entries) {
-    const hour = e.datetime.slice(11, 16);
-    lines.push(
-      `${hour} | ${String(e.carbonIntensityGCo2PerKwh).padStart(4)} | ${e.band}`,
-    );
-  }
-  type Entry = (typeof forecast.entries)[number];
-  const min = forecast.entries.reduce((a: Entry, b: Entry) =>
-    a.carbonIntensityGCo2PerKwh <= b.carbonIntensityGCo2PerKwh ? a : b,
-  );
-  const max = forecast.entries.reduce((a: Entry, b: Entry) =>
-    a.carbonIntensityGCo2PerKwh >= b.carbonIntensityGCo2PerKwh ? a : b,
-  );
-  lines.push("");
-  lines.push(`Cleanest hour: ${min.datetime} (${min.carbonIntensityGCo2PerKwh} gCO2/kWh, ${min.band})`);
-  lines.push(`Dirtiest hour: ${max.datetime} (${max.carbonIntensityGCo2PerKwh} gCO2/kWh, ${max.band})`);
-  return lines.join("\n");
-}
-
-export function formatRecommendation(
-  r: Awaited<ReturnType<typeof recommendWindow>>,
-): string {
-  // Emit canonical snake_case JSON so an LLM caller can parse the result
-  // directly. The fields mirror the Python `RecommendResult.to_dict()`
-  // 1:1 — keep this in lockstep when either side adds a field.
-  const payload = {
-    scheduled_for: r.scheduledFor,
-    intensity_g_co2_per_kwh: r.intensityGCo2PerKwh,
-    band: r.band,
-    estimated_carbon_g_co2: r.estimatedCarbonGCo2,
-    estimated_savings_vs_now_pct: r.estimatedSavingsVsNowPct,
-    batch_eligible: r.batchEligible,
-    // Provenance (v0.12+): which grid feed produced the forecast this
-    // plan was scored against. "mock" = SYNTHETIC data — surface that.
-    grid_source: r.gridSource ?? null,
-    // Signal type (v0.14+): "marginal" (WattTime co2_moer) or null ⇒
-    // average. The reasoning string discloses it in prose too.
-    signal_type: r.signalType ?? null,
-    alternatives: r.alternatives.map((a) => ({
-      scheduled_for: a.scheduledFor,
-      intensity_g_co2_per_kwh: a.intensityGCo2PerKwh,
-      band: a.band,
-      estimated_carbon_g_co2: a.estimatedCarbonGCo2,
-      estimated_savings_vs_now_pct: a.estimatedSavingsVsNowPct,
-    })),
-    reasoning: r.reasoning,
-    // Non-binding cross-provider routing preview (ROADMAP item 1) — present
-    // only when >= 2 candidates were supplied. `preview: true` and the
-    // reasoning prefix disclose that the binding pick is decided at schedule
-    // time and may differ if the forecast shifts.
-    ...(r.routingPreview
-      ? { routing_preview: routingBlockPayload(r.routingPreview) }
-      : {}),
-  };
-  return JSON.stringify(payload, null, 2);
-}
-
-/**
- * snake_case JSON rendering of a routing decision/preview for the MCP text
- * payloads. Shared by recommend_window, schedule_task dry_run, and the
- * committed schedule response so the block reads identically everywhere.
- */
-export function routingBlockPayload(
-  routing: import("@tidegap/core").RoutingDecision & { preview?: true },
-): Record<string, unknown> {
-  return {
-    ...(routing.preview ? { preview: true } : {}),
-    chosen: routing.chosen,
-    ...(routing.fallbackFrom ? { fallback_from: routing.fallbackFrom } : {}),
-    weights: routing.weights,
-    considered: routing.considered.map((c) => ({
-      provider: c.provider,
-      model: c.model,
-      est_carbon_g: c.estCarbonG,
-      est_cost_usd: c.estCostUsd,
-      latency_class: c.latencyClass,
-      score: c.score,
-    })),
-    reasoning: routing.reasoning,
-  };
 }
 
 /** Longest reply text accepted by reply_task (same cap as the `tidegap ui` API). */

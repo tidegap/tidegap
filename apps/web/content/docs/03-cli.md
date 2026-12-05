@@ -44,6 +44,8 @@ In Claude Code, after `/plugin install tidegap`:
 | `tidegap queue retry <task-id>` | Retry a failed task, a command task included: it is due now, the next tick runs it as attempt 1 of a new count, and its deadline does not hold it back. A job run is refused: the job retries its runs itself. |
 | `tidegap queue reply <task-id> <text>` | Queue a follow-up with the earlier conversation plus your text (at most 32,000 characters); `-` reads the text from stdin. |
 | `tidegap queue unread <task-id>` | Mark a task unread again, so it shows in the inbox. |
+| `tidegap plan` | Preview the window a task would get, without queueing it: `--by <when>` (required), `--region <zone>`, `--carbon-budget <grams>` (exit 1 with the cheapest window's cost when no window stays under it), `--model <id>`. Prints the region and its source, then the `recommend_window` object; `--json` prints one object with all three. |
+| `tidegap grid [zone]` | The hourly carbon intensity forecast of a zone (default: the resolved region), the `get_grid_forecast` table. `--hours <n>` (1 to 72, default 24); `--json` prints the forecast with `region_source`. An unknown zone exits 2. |
 | `tidegap receipts list` | List the receipts of completed tasks. `--since <iso>` filters. |
 | `tidegap usage` | Claude subscription limits: 5-hour and weekly percent used and their resets; Codex limits. `--json`, `--spend` adds the current 5-hour window's tokens and cost estimate. |
 | `tidegap usage hook [command...]` | Claude Code statusLine command: records `rate_limits` to `~/.tidegap/usage.json`. After `--`, it runs your own statusline command. `usage install-hook` stores it guarded: the guard runs your own command itself with the same input, so a Tidegap that fails, moves or is removed never changes your status line, one that hangs is stopped within 3 seconds, and an input left open is cut after 2 seconds. |
@@ -73,6 +75,32 @@ In Claude Code, after `/plugin install tidegap`:
 Every queue command takes `--db <path>` to use a ledger other than `~/.tidegap/queue.db`.
 
 A command such as `queue add` or `jobs add` prints no warning when a US region uses mock data because `TIDEGAP_EIA_API_KEY` is not set (see [Environment](#env)); its receipt still says `mock`. Set `TIDEGAP_VERBOSE=1` to see the line. The tick, the page server and the MCP server print it once per process in their logs.
+
+### MCP tools in the CLI {#cli-mcp-map}
+
+Each tool of the [MCP server](#tools) has a CLI command that does the same job. Text is the default output; `--json` is for scripts. Inside a Claude Code session the CLI finds the session by itself, so no command takes a session id.
+
+| MCP tool | CLI command | Notes |
+| --- | --- | --- |
+| `schedule_task`, one-off | `tidegap queue add --by <when> [--title <text>] [--runner <name>] [--model <id>] [--cwd <dir>] [--profile <name>] [--result-path <file>] [--not-before <when>] [--after-limit-reset] [--llm-timeout <dur>] [--retries <n>] [--retry-delay <dur>] [--wake] -` | The prompt comes on stdin. |
+| `schedule_task`: `region`, `carbon_budget_g`, `output_path` | `tidegap queue add --region <zone> --carbon-budget <grams> --output <file>` | |
+| `schedule_task`: `deadline_kind` `quota_reset`, `quota_provider`, `repeat` `quota_reset` | `tidegap queue add --by quota-reset [--quota-provider <label>] [--repeat quota-reset]` | |
+| `schedule_task` with `repeat` `daily`, `weekdays`, `weekly` or `every_n_hours` | `tidegap jobs add --prompt - --daily` (or `--weekdays`, `--weekly <days>`, `--every <N>h`) with `--window`, `--tz`, `--until`, `--count`, `--provider`, `--model`, `--llm-timeout`, `--retries`, `--retry-delay` | Title, folder and tools default as `schedule_task` sets them. |
+| `schedule_task`: `wake_session` or `wake_match` with a repeat | `tidegap jobs add --wake failures` or `tidegap jobs add --wake 'match=<regex>'` | |
+| `schedule_task`: `dry_run` | `tidegap plan --by <when>` | The window only. |
+| `schedule_task`: `tools` | `tidegap queue add --profile <name>`; `tidegap jobs add --tools <tools>` | A free list of tools is MCP-only. |
+| `schedule_task`: `candidates`, `route_weights`, `redact_in_receipt`, `dispatch`, `deadline` with a job repeat | none | MCP-only. |
+| `check_queue_status` | `tidegap queue list`, `tidegap jobs list`; one task: `tidegap queue show <task-id>` | |
+| `cancel_task` | `tidegap queue cancel <task-id> [--series]` | On a run of a job, `--series` ends the job. |
+| `cancel_all` | `tidegap queue cancel --all [--status <status>]` | |
+| `postpone_task` | `tidegap queue later <task-id>` with `--preset <id>`, `--until <when>`, `--delay <minutes>` or `--reset-at <when>` | |
+| `update_deadline` | `tidegap queue reschedule <task-id> --deadline <when>` | |
+| `expedite_task` | `tidegap queue run-now <task-id>` | The next tick runs it. The MCP tool runs an API task at once when the server has a provider key. |
+| `retry_task` | `tidegap queue retry <task-id>` | The next tick runs it. |
+| `reply_task` | `tidegap queue reply <task-id> - [--by <when>]` | The text comes on stdin. |
+| `recommend_window` | `tidegap plan --by <when> [--region <zone>] [--carbon-budget <grams>] [--model <id>] [--json]` | The same object, after the region lines. |
+| `get_grid_forecast` | `tidegap grid [zone] [--hours <n>] [--json]` | The same table. |
+| `tidegap_usage` | `tidegap usage [--spend] [--json]` | |
 
 ### Grid region {#cli-region}
 
