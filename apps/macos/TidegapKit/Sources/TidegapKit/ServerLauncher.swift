@@ -84,6 +84,7 @@ public final class ServerLauncher {
     private let startedAt: Date
     private let killGrace: TimeInterval
     private let versionTimeout: TimeInterval
+    private let packageVersion: (String) -> String?
     private let portIsFree: (Int) -> Bool
     private let loginShellTimeout: TimeInterval
     private let now: () -> Date
@@ -104,10 +105,10 @@ public final class ServerLauncher {
     /// A login-shell query that outlived `loginShellTimeout`. The next try
     /// waits on it instead of starting another zsh.
     private var pendingShell: Task<(path: String?, tidegap: String?), Never>?
-    /// A `--version` run that outlived `versionTimeout`. The next call waits
+    /// A version read that outlived `versionTimeout`. The next call waits
     /// on it instead of starting another, so a shim that never closes stdout
     /// holds one run (its process, pipes and reader threads), not one per check.
-    private var pendingVersion: Task<CommandOutput?, Never>?
+    private var pendingVersion: Task<String?, Never>?
     /// When `adoptableServer` last sent SIGTERM to a server it replaced.
     private var lastReplaceAt: Date?
     /// The servers kept under the hold since `lastReplaceAt`, each logged once.
@@ -129,6 +130,7 @@ public final class ServerLauncher {
         startedAt: Date = Date(),
         killGrace: TimeInterval = 3,
         versionTimeout: TimeInterval = 5,
+        packageVersion: @escaping (String) -> String? = ServerLauncher.cliPackageVersion,
         portIsFree: @escaping (Int) -> Bool = ServerLauncher.loopbackPortIsFree,
         loginShellTimeout: TimeInterval = 10,
         now: @escaping () -> Date = Date.init,
@@ -148,6 +150,7 @@ public final class ServerLauncher {
         self.startedAt = startedAt
         self.killGrace = killGrace
         self.versionTimeout = versionTimeout
+        self.packageVersion = packageVersion
         self.portIsFree = portIsFree
         self.loginShellTimeout = loginShellTimeout
         self.now = now
@@ -292,13 +295,59 @@ public final class ServerLauncher {
     /// the runner's own timeout: a shim child that keeps stdout open must not
     /// hold the poll. A run that timed out is kept in `pendingVersion`; when
     /// it ends late, the next call gets its answer.
+    ///
+    /// When the command runs the CLI's own `dist/index.js` (directly, through
+    /// a symlink, or as `node <file>`), the `version` of its `package.json` is
+    /// what `--version` prints, and no process is started (KTD10).
     public func currentVersion() async -> String? {
-        let task = pendingVersion ?? Task { [self] in try? await run(["--version"]) }
+        let task = pendingVersion ?? Task { [self] in await readVersion() }
         pendingVersion = task
-        guard let result = await withTimeout(versionTimeout, { await task.value }) else { return nil }
+        guard let version = await withTimeout(versionTimeout, { await task.value }) else { return nil }
         pendingVersion = nil
-        guard let out = result, out.status == 0 else { return nil }
+        return version
+    }
+
+    /// Inside the `versionTimeout` bound, so a hung login-shell query holds
+    /// the check no longer than a hung `--version` run.
+    private func readVersion() async -> String? {
+        if let command = await resolveCommand(), let file = Self.cliFile(of: command),
+           let version = packageVersion(file) {
+            return version
+        }
+        guard let out = try? await run(["--version"]), out.status == 0 else { return nil }
         return lastNonEmptyLine(out.stdout)
+    }
+
+    /// The script `command` hands to node: `<tidegap>` or `<…/node> <file>`,
+    /// an absolute path. nil for any other form (a shim with arguments, a
+    /// relative path), which asks `--version`.
+    static func cliFile(of command: [String]) -> String? {
+        let file: String
+        switch command.count {
+        case 1: file = command[0]
+        case 2 where (command[0] as NSString).lastPathComponent == "node": file = command[1]
+        default: return nil
+        }
+        return file.hasPrefix("/") ? file : nil
+    }
+
+    /// The `version` of `<dir>/package.json` when `file`, with symlinks
+    /// resolved, is `<dir>/dist/index.js` of `@tidegap/cli`; nil otherwise
+    /// (a version-manager shim, a missing or malformed file, another package).
+    /// Read on every call, so a runtime update is seen at the next check.
+    public static func cliPackageVersion(_ file: String) -> String? {
+        guard let resolved = realpath(file, nil) else { return nil }
+        let path = String(cString: resolved)
+        free(resolved)
+        guard path.hasSuffix("/dist/index.js") else { return nil }
+        let dir = ((path as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+        guard let data = FileManager.default.contents(atPath: dir + "/package.json"),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["name"] as? String == "@tidegap/cli",
+              let version = json["version"] as? String,
+              !version.isEmpty, !version.contains(where: \.isWhitespace)
+        else { return nil }
+        return version
     }
 
     /// The ui.json record when it names a live server, on `port` when given.

@@ -366,6 +366,7 @@ export function flushDelayed() {
 // ── change stream (SSE read over fetch so the bearer header applies) ─────
 
 export async function stream() {
+  globalThis.document?.addEventListener("visibilitychange", catchUp);
   let delay = 1000;
   let reconnect = false;
   while (!state.expired) {
@@ -404,12 +405,51 @@ export async function stream() {
   }
 }
 
+// A hidden page (another tab, a closed app window) re-fetches nothing on a
+// change: it notes what it missed and catches up once when it is shown. A
+// page that is never reported hidden behaves as before.
+const missed = { any: false, ids: new Set(), jobs: false, all: false };
+
+function hidden() {
+  return globalThis.document?.hidden === true;
+}
+
+function miss(ids, jobs, all) {
+  missed.any = true;
+  for (const id of ids) missed.ids.add(id);
+  missed.jobs ||= jobs;
+  missed.all ||= all;
+}
+
+/**
+ * On becoming visible: one refresh, then the listeners hear what the hidden
+ * page missed. A refresh that failed keeps the record for the next show or
+ * the next event.
+ */
+function catchUp() {
+  if (state.expired || hidden() || !missed.any) return;
+  const ids = [...missed.ids];
+  const { jobs, all } = missed;
+  Object.assign(missed, { any: false, ids: new Set(), jobs: false, all: false });
+  void refresh().then((ok) => {
+    if (!ok && state.error) miss(ids, jobs, all);
+    // An empty list (a reconnect, an event without ids) reloads every open
+    // view, the jobs ones included, so the ids alone do not reload those too.
+    if (ids.length) emitTaskEvent(ids, jobs && !all);
+    if (all) emitTaskEvent([], true);
+  });
+}
+
 function handleEvent(msg, reconnect) {
   const event = /^event: (.+)$/m.exec(msg)?.[1];
   const data = /^data: (.*)$/m.exec(msg)?.[1];
   if (event === "hello") {
     // Changes made while the stream was down produce no event of their own.
-    if (reconnect) void refresh().then(() => emitTaskEvent([], true));
+    if (!reconnect) return;
+    if (hidden() || missed.any) {
+      miss([], false, true);
+      catchUp();
+    } else void refresh().then(() => emitTaskEvent([], true));
     return;
   }
   if (event !== "tasks") return;
@@ -427,6 +467,14 @@ function handleEvent(msg, reconnect) {
     if (op && !op.posted) op.seen = true;
   }
   const mine = ids.filter((id) => state.ops.get(id)?.posted);
+  // This page's own write is confirmed even while hidden (its fallback timer
+  // would re-fetch anyway); any other change waits until the page is shown.
+  // A shown page with a record left (a failed catch-up) folds the event in.
+  if (!mine.length && (hidden() || missed.any)) {
+    miss(ids, jobs, ids.length === 0);
+    catchUp();
+    return;
+  }
   const work = mine.length ? confirmOps(mine) : refresh();
   void work.then(() => emitTaskEvent(ids, jobs));
 }

@@ -125,6 +125,27 @@ import Testing
         #expect(shell.queries == 1)
     }
 
+    /// The version check waits on the login shell inside `versionTimeout`,
+    /// so a hung query holds the 5-minute check no longer than a hung run.
+    @Test func aHungQueryHoldsTheVersionCheckOnlyForItsTimeout() async {
+        let shell = HungLoginShell()
+        let clock = Clock()
+        let launcher = ServerLauncher(
+            runner: FakeRunner(),
+            discovery: Discovery(tidegapHome: tempDir()),
+            loginShell: { await shell.query() },
+            isExecutable: { ["/login/bin/node", "/login/bin/tidegap"].contains($0) },
+            baseEnvironment: ["PATH": "/usr/bin:/bin", "HOME": "/var/empty"],
+            versionTimeout: 0.1,
+            loginShellTimeout: 10,
+            now: { clock.now }
+        )
+        let started = Date()
+        #expect(await launcher.currentVersion() == nil)
+        #expect(Date().timeIntervalSince(started) < 5)
+        shell.answer((nil, nil))
+    }
+
     @Test func aSuccessfulQueryIsCached() async {
         let shell = LoginShell([("/login/bin:/usr/bin", "/login/bin/tidegap"), (nil, nil)])
         let clock = Clock()

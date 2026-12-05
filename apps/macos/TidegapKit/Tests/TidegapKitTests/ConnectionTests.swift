@@ -27,19 +27,23 @@ import Testing
         executables: Set<String> = ["/opt/homebrew/bin/tidegap"],
         isExecutable: ((String) -> Bool)? = nil,
         port: Int? = nil,
-        versionTimeout: TimeInterval = 5
+        versionTimeout: TimeInterval = 5,
+        tidegap: String = "/opt/homebrew/bin/tidegap",
+        override: [String]? = nil,
+        packageVersion: @escaping (String) -> String? = { _ in nil }
     ) -> ConnectionController {
         let live = runner.live
         let discovery = Discovery(tidegapHome: home, isAlive: { live.contains($0) })
         let launcher = ServerLauncher(
             runner: runner, discovery: discovery,
-            loginShell: { (path: "/usr/bin", tidegap: "/opt/homebrew/bin/tidegap") },
+            loginShell: { (path: "/usr/bin", tidegap: tidegap) },
             isExecutable: isExecutable ?? { executables.contains($0) },
             startTimeout: 1, pollInterval: 0.01,
             inspector: processes.inspector, startedAt: appStart, killGrace: 0.05,
-            versionTimeout: versionTimeout, portIsFree: ports.isFree
+            versionTimeout: versionTimeout, packageVersion: packageVersion, portIsFree: ports.isFree
         )
         launcher.port = port
+        launcher.commandOverride = override
         let transport = server.transport
         return ConnectionController(
             store: TokenStore(directory: support), launcher: launcher,
@@ -524,6 +528,38 @@ import Testing
     // MARK: Runtime update mid-session
 
     var versionRuns: Int { runner.runs.filter { $0.contains("--version") }.count }
+
+    /// An hour of 60 s polls checks the version 12 times: with the CLI's own
+    /// `dist/index.js` (as `node <file>` or through a bin symlink) it reads
+    /// `package.json` and starts no process; a shim still runs `--version`.
+    @Test(arguments: ["runtime", "symlink", "shim"])
+    func anHourOfPollsStartsNoVersionProcessForTheCLIsOwnFile(form: String) async throws {
+        let index = try cliPackage(version: "0.19.0").appendingPathComponent("dist/index.js").path
+        let c: ConnectionController
+        switch form {
+        case "runtime":
+            runner.commandLength = 2
+            c = controller(executables: ["/usr/bin/node"], override: ["node", index],
+                           packageVersion: ServerLauncher.cliPackageVersion)
+        case "symlink":
+            let link = try symlink(to: index)
+            c = controller(executables: [link], tidegap: link, packageVersion: ServerLauncher.cliPackageVersion)
+        default:
+            let shim = tempDir().appendingPathComponent("tidegap").path
+            FileManager.default.createFile(atPath: shim, contents: Data("#!/bin/sh\n".utf8))
+            c = controller(executables: [shim], tidegap: shim, packageVersion: ServerLauncher.cliPackageVersion)
+        }
+        server.set(port: 47931, status: 200)
+        await c.connect()
+        #expect(c.state == .connected(port: 47931, ownsServer: true))
+        let afterConnect = versionRuns
+        for _ in 0..<60 {
+            clock.advance(60)
+            await c.refresh()
+        }
+        #expect(versionRuns - afterConnect == (form == "shim" ? 12 : 0))
+        #expect(runner.spawns.count == 1)
+    }
 
     @Test func runtimeUpdateRestartsOwnChildOnceOnTheSamePort() async {
         let port = ServerLauncher.defaultUIPort
