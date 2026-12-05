@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { CLI, connectMcp, CORE, expect, FAKE_TG_TOKEN, ROOT, startFakeSink, startFakeTelegram, startStream, waitFor, writeEnvFile } from "./env.mjs";
+import { afternoonZone, CLI, connectMcp, CORE, expect, FAKE_TG_TOKEN, ROOT, startFakeSink, startFakeTelegram, startStream, waitFor, writeEnvFile } from "./env.mjs";
 
 const s = startStream("ui-flows", { portBase: 47901 });
 const { cli, step, home, args } = s;
@@ -1409,7 +1409,15 @@ try {
     await p.waitForSelector("#view .view-jobs li.job, #view .view-jobs .empty", { timeout: 10_000 });
   };
 
-  // S14.2 restarted the server, so the first tab's link expired: the jobs steps get their own tab.
+  // The jobs run between 00:00 and 08:00 in the zone of the page (the form) or of the server (the API).
+  // Run now is refused while the planned run starts within 5 minutes, and a job made inside its window
+  // may plan that run now: both run in a zone where it is afternoon, so the row offers Run now at any hour.
+  const jobsZone = afternoonZone();
+  await stopUi(server);
+  server = await startUi(seed, { env: { TZ: jobsZone } });
+  api = apiAs(server.token);
+  context = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: jobsZone });
+  // The restart above expired the first tab's link: the jobs steps get their own tab.
   let jp;
   await step("S15.1", "Jobs tab: the empty state offers New job; the tab is current", async () => {
     jp = await newPage(server.link);
@@ -1443,6 +1451,7 @@ try {
     expect(/between 00:00 and 08:00/.test(await jobRow(jp, jobTitle).textContent()), "the row has no guarantee");
     const jobs = await jobsList();
     expect(jobs.length === 1 && jobs[0].origin_host === "page", `jobs: ${JSON.stringify(jobs.map((j) => j.origin_host))}`);
+    expect(jobs[0].time_zone === jobsZone, `the job's zone is ${jobs[0].time_zone}, not the page's ${jobsZone}`);
     await jp.screenshot({ path: shot("jobs-list") });
   });
 

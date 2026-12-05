@@ -6,10 +6,10 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 
-import { assertNotRealHome, compareProof, createQaEnv, settingsFingerprint, launchdFingerprint, ledgerFingerprint, parseArgs, REAL_HOME, snapshotRealState, stepSelected } from "./env.mjs";
+import { afternoonZone, assertNotRealHome, compareProof, CORE, createQaEnv, settingsFingerprint, launchdFingerprint, ledgerFingerprint, parseArgs, REAL_HOME, snapshotRealState, stepSelected } from "./env.mjs";
 
 test("refuses the real home, its parents and the root", () => {
   assert.throws(() => assertNotRealHome(REAL_HOME), /refusing/);
@@ -236,4 +236,53 @@ test("--only keeps the listed cases and the groups that end in a dot", () => {
   assert.equal(stepSelected(only, "S15.13"), false);
   assert.equal(stepSelected(only, "S16.2"), true);
   assert.equal(stepSelected(only, "S1.1"), false);
+});
+
+test("afternoonZone: the local time is 14:xx at every hour of the day", () => {
+  const day = Date.parse("2026-12-05T00:00:00Z");
+  for (let m = 0; m < 24 * 60; m += 15) {
+    const now = day + m * 60_000;
+    const hour = new Intl.DateTimeFormat("en-GB", { timeZone: afternoonZone(now), hour: "2-digit", hourCycle: "h23" }).format(now);
+    assert.equal(hour, "14", new Date(now).toISOString());
+  }
+});
+
+/**
+ * Creates the jobs steps' daily 00:00-08:00 job every 15 minutes of one day,
+ * in `zoneAt(now)`, and returns the times run now refuses it: its planned run
+ * is due within 5 minutes. The scheduler picks the cleanest hour with a pinned
+ * tie-break, as when the band's random pick lands on the current hour.
+ */
+async function refusedRunNow(t, zoneAt) {
+  const core = await import(pathToFileURL(CORE).href);
+  const day = Date.parse("2026-12-05T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: day });
+  const dir = mkdtempSync(join(tmpdir(), "tidegap-qa-zone-"));
+  const s = new core.Scheduler({ dbPath: join(dir, "queue.db"), feed: core.mockGridFeed(), signing: false, rng: () => 0, defaultRegion: "FR" });
+  const refused = [];
+  try {
+    for (let m = 0; m < 24 * 60; m += 15) {
+      const now = day + m * 60_000;
+      t.mock.timers.setTime(now);
+      const job = await core.createJob(
+        s,
+        { title: `qa zone ${m}`, cadence: { kind: "daily" }, window: { start: "00:00", end: "08:00" }, timeZone: zoneAt(now), template: { runner: "prompt", prompt: "qa", provider: "anthropic", tools: "none" } },
+        { actor: "cli" },
+      );
+      if (core.runNowRefusal(s.ledger(), job, now)) refused.push(new Date(now).toISOString().slice(11, 16));
+    }
+  } finally {
+    s.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return refused;
+}
+
+test("the jobs steps' zone: run now is offered on a new 00:00-08:00 job at every hour of the day", async (t) => {
+  assert.deepEqual(await refusedRunNow(t, afternoonZone), []);
+});
+
+test("the sweep sees the break: in a fixed zone the same job is refused while its window is open", async (t) => {
+  const refused = await refusedRunNow(t, () => "UTC");
+  assert.ok(refused.length > 0 && refused.every((hm) => hm < "08:00"), `refused at ${refused.join(" ")}`);
 });
