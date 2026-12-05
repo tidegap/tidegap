@@ -1,0 +1,115 @@
+{
+  "area": "cli-start",
+  "note": "Modules and bytes loaded per CLI start, and node starts per plugin wrapper call.",
+  "baseline": "0.29.1",
+  "budgets": [
+    {
+      "workload": "cli-version",
+      "ledger": "-",
+      "metric": "modules",
+      "max": 287
+    },
+    {
+      "workload": "cli-version",
+      "ledger": "-",
+      "metric": "moduleBytes",
+      "max": 3073455
+    },
+    {
+      "workload": "cli-plan",
+      "ledger": "-",
+      "metric": "modules",
+      "max": 287
+    },
+    {
+      "workload": "cli-plan",
+      "ledger": "-",
+      "metric": "moduleBytes",
+      "max": 3073455
+    },
+    {
+      "workload": "cli-grid",
+      "ledger": "-",
+      "metric": "modules",
+      "max": 287
+    },
+    {
+      "workload": "cli-grid",
+      "ledger": "-",
+      "metric": "moduleBytes",
+      "max": 3073455
+    },
+    {
+      "workload": "cli-usage",
+      "ledger": "-",
+      "metric": "modules",
+      "max": 287
+    },
+    {
+      "workload": "cli-usage",
+      "ledger": "-",
+      "metric": "moduleBytes",
+      "max": 3073455
+    },
+    {
+      "workload": "cli-status",
+      "ledger": "1k",
+      "metric": "modules",
+      "max": 287
+    },
+    {
+      "workload": "cli-status",
+      "ledger": "1k",
+      "metric": "moduleBytes",
+      "max": 3073455
+    },
+    {
+      "workload": "queue-show",
+      "ledger": "1k",
+      "metric": "modules",
+      "max": 287
+    },
+    {
+      "workload": "queue-show",
+      "ledger": "1k",
+      "metric": "moduleBytes",
+      "max": 3073455
+    },
+    {
+      "workload": "hook-unread",
+      "ledger": "1k",
+      "metric": "modules",
+      "max": 287
+    },
+    {
+      "workload": "hook-unread",
+      "ledger": "1k",
+      "metric": "moduleBytes",
+      "max": 3073455
+    },
+    {
+      "workload": "hook-notices",
+      "ledger": "1k",
+      "metric": "modules",
+      "max": 287
+    },
+    {
+      "workload": "hook-notices",
+      "ledger": "1k",
+      "metric": "moduleBytes",
+      "max": 3073455
+    },
+    {
+      "workload": "wrapper",
+      "ledger": "0",
+      "metric": "nodeStarts",
+      "max": 2
+    },
+    {
+      "workload": "wrapper",
+      "ledger": "0",
+      "metric": "programs",
+      "max": 7
+    }
+  ]
+}

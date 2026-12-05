@@ -1,0 +1,55 @@
+{
+  "area": "packages",
+  "note": "npm pack size and file count per published package; tarball bytes carry 2 % for compression differences between Node versions.",
+  "baseline": "0.29.1",
+  "budgets": [
+    {
+      "workload": "pack-core",
+      "ledger": "-",
+      "metric": "tarballBytes",
+      "max": 400748
+    },
+    {
+      "workload": "pack-core",
+      "ledger": "-",
+      "metric": "files",
+      "max": 139
+    },
+    {
+      "workload": "pack-cli",
+      "ledger": "-",
+      "metric": "tarballBytes",
+      "max": 530762
+    },
+    {
+      "workload": "pack-cli",
+      "ledger": "-",
+      "metric": "files",
+      "max": 236
+    },
+    {
+      "workload": "pack-mcp",
+      "ledger": "-",
+      "metric": "tarballBytes",
+      "max": 37540
+    },
+    {
+      "workload": "pack-mcp",
+      "ledger": "-",
+      "metric": "files",
+      "max": 9
+    },
+    {
+      "workload": "pack-openclaw",
+      "ledger": "-",
+      "metric": "tarballBytes",
+      "max": 186204
+    },
+    {
+      "workload": "pack-openclaw",
+      "ledger": "-",
+      "metric": "files",
+      "max": 5
+    }
+  ]
+}

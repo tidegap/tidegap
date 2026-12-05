@@ -1,0 +1,13 @@
+{
+  "area": "install",
+  "note": "Packages in the production dependency tree of @tidegap/core, @tidegap/cli and @tidegap/mcp that run an install step (a native build).",
+  "baseline": "0.29.1",
+  "budgets": [
+    {
+      "workload": "install-scripts",
+      "ledger": "-",
+      "metric": "installScriptPackages",
+      "max": 1
+    }
+  ]
+}
