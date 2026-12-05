@@ -261,7 +261,7 @@ export async function sweepQuotaDeadlines(
   let tasks;
   try {
     tasks = scheduler
-      .listPersistedTasks()
+      .listPersistedTasks({ status: ["queued", "scheduled"], deadlineKind: "quota_reset" })
       .filter(
         (t) =>
           t.deadlineKind === "quota_reset" &&
@@ -324,7 +324,7 @@ export async function replanSweep(
   const messages: string[] = [];
   let rows;
   try {
-    rows = scheduler.listPersistedTasks().filter(
+    rows = scheduler.listPersistedTasks({ status: "scheduled" }).filter(
       (t) =>
         t.status === "scheduled" &&
         t.bodyJson !== undefined &&

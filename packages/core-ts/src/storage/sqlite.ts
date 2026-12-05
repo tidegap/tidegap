@@ -1140,7 +1140,7 @@ export class TaskStore {
 
   list(filter?: TaskListFilter): TaskRecord<unknown>[] {
     const { clause, params } = listWhere(filter);
-    const order = filter?.newestFirst ? "enqueued_at DESC, rowid DESC" : "enqueued_at ASC";
+    const order = filter?.newestFirst ? "enqueued_at DESC, rowid DESC" : "enqueued_at ASC, rowid ASC";
     let limit = "";
     if (filter?.limit !== undefined) {
       limit = " LIMIT ?";
