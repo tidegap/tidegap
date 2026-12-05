@@ -15,7 +15,7 @@ import {
   TaskStore,
 } from "@tidegap/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { createEbbServer } from "../src/server.js";
+import { createEbbServer, formatQueueSummary } from "../src/server.js";
 
 type TextResult = { content: Array<{ type: string; text: string }>; isError?: boolean };
 
@@ -284,5 +284,88 @@ describe("ui v2: reply_task, cancel series, repeat and session id", () => {
     expect(store.get(id)?.repeat).toBe("none");
     expect(store.get(`${id}~2`)).toBeUndefined();
     store.close();
+  });
+});
+
+describe("check_queue_status summary: open tasks and the 20 newest finished", () => {
+  /** `open` scheduled tasks spread among `finished` completed ones, one minute apart. */
+  function seed(dbPath: string, open: number, finished: number): void {
+    const store = new TaskStore({ dbPath });
+    const total = open + finished;
+    const openAt = new Set(Array.from({ length: open }, (_, k) => Math.floor((k * total) / open)));
+    for (let i = 0; i < total; i++) {
+      const isOpen = openAt.has(i);
+      store.upsert({
+        taskId: `t-${String(i).padStart(4, "0")}`,
+        status: isOpen ? "scheduled" : "completed",
+        enqueuedAt: new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString(),
+        region: "DE",
+        ...(isOpen ? {} : { completedAt: new Date(Date.UTC(2026, 10, 2, 0, i)).toISOString() }),
+        ...(i === 1 ? { parentTaskId: "t-0000" } : {}),
+      });
+    }
+    store.setMeta("last_tick_at", "2026-11-03T00:00:00.000Z");
+    store.close();
+  }
+
+  /** The 0.29.1 summary: every task. */
+  function fullSummary(dbPath: string): string {
+    const store = new TaskStore({ dbPath });
+    try {
+      return formatQueueSummary(store.list(), { lastTickAt: "2026-11-03T00:00:00.000Z", jobs: [] });
+    } finally {
+      store.close();
+    }
+  }
+
+  const ids = (reply: string) => [...reply.matchAll(/^ {2}(t-\d{4}) \|/gm)].map((m) => m[1]!);
+
+  it("3 open and 500 finished: the counts, the open tasks, the 20 newest finished and the line naming all: true", async () => {
+    const { dbPath, configPath } = tmp();
+    seed(dbPath, 3, 500);
+    const { call } = await connect(dbPath, configPath);
+    const reply = text(await call("check_queue_status", {}));
+    expect(reply).toContain("Total tasks: 503\n  scheduled: 3\n  completed: 500\nlast_tick_at: 2026-11-03T00:00:00.000Z");
+    expect(reply.split("\n").at(-1)).toBe(
+      "  480 older finished tasks not shown; call check_queue_status with all: true to list every task.",
+    );
+    const full = ids(fullSummary(dbPath));
+    const store = new TaskStore({ dbPath });
+    const open = store.list({ status: "scheduled" }).map((t) => t.taskId);
+    const newest = store.list({ status: "completed", newestFirst: true, limit: 20 }).map((t) => t.taskId);
+    store.close();
+    expect(open).toHaveLength(3);
+    expect(ids(reply)).toEqual(full.filter((id) => open.includes(id) || newest.includes(id)));
+  });
+
+  it("all: true is the 0.29.1 reply", async () => {
+    const { dbPath, configPath } = tmp();
+    seed(dbPath, 3, 500);
+    const { call } = await connect(dbPath, configPath);
+    expect(text(await call("check_queue_status", { all: true }))).toBe(fullSummary(dbPath));
+  });
+
+  it("20 finished tasks or fewer: the 0.29.1 reply, no last line", async () => {
+    const { dbPath, configPath } = tmp();
+    seed(dbPath, 2, 20);
+    const { call } = await connect(dbPath, configPath);
+    expect(text(await call("check_queue_status", {}))).toBe(fullSummary(dbPath));
+  });
+
+  it("a task id reply still names its children", async () => {
+    const { dbPath, configPath } = tmp();
+    seed(dbPath, 3, 30);
+    const { call } = await connect(dbPath, configPath);
+    expect(text(await call("check_queue_status", { task_id: "t-0000" }))).toMatch(/children: t-0001/);
+  });
+
+  it("a task id finds a finished task the summary leaves out", async () => {
+    const { dbPath, configPath } = tmp();
+    seed(dbPath, 3, 500);
+    const { call } = await connect(dbPath, configPath);
+    expect(ids(text(await call("check_queue_status", {})))).not.toContain("t-0001");
+    const reply = text(await call("check_queue_status", { task_id: "t-0001" }));
+    expect(reply).toContain("t-0001");
+    expect(reply).toMatch(/completed/);
   });
 });

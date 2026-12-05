@@ -13,7 +13,7 @@
       "workload": "pack-core",
       "ledger": "-",
       "metric": "files",
-      "max": 139
+      "max": 141
     },
     {
       "workload": "pack-cli",
@@ -31,7 +31,7 @@
       "workload": "pack-mcp",
       "ledger": "-",
       "metric": "tarballBytes",
-      "max": 37540
+      "max": 37647
     },
     {
       "workload": "pack-mcp",

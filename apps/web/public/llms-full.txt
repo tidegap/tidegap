@@ -560,7 +560,7 @@ In Claude Code, after `/plugin install tidegap`:
 | --- | --- | --- |
 | `/tidegap:defer` | `<prompt> [--by <when>] [--region <zone>] [--budget <g>]` | Queue a task for the cleanest grid hour inside the deadline. |
 | `/tidegap:plan` | `<deadline> [--region <zone>] [--budget <g>]` | Preview the window the scheduler would pick, without queueing. |
-| `/tidegap:check` | `[task_id] [--all]` | List tasks, or show one task with its carbon receipt. |
+| `/tidegap:check` | `[task_id] [--all]` | List the open tasks and the 20 newest finished ones (`--all`: every task), or show one task with its carbon receipt. |
 | `/tidegap:cancel` | `<task_id>` | Cancel a queued or scheduled task. |
 | `/tidegap:expedite` | `<task_id>` | Send a scheduled task now, skipping its window. |
 | `/tidegap:reschedule` | `<task_id> <new_deadline>` | Score a task again against a new deadline. |
@@ -577,7 +577,7 @@ In Claude Code, after `/plugin install tidegap`:
 | `tidegap tick` | Send due tasks to their provider. `--once` (default) or `--daemon --interval <sec>`. |
 | `tidegap install` | Add the OS tick job. `--laptop` adds wake events, `--server` does not. |
 | `tidegap status` | Will queued tasks run? Daemon, last tick, runners and pending tasks; exit 1 when not. `--json` prints the readiness object. |
-| `tidegap queue list` | List tasks, newest first (`--series` lists its runs in order). Filter with `--status`, `--unread`, `--series <id>`, `--session <id\|current>` (the tasks one Claude Code session queued); `--json` for scripts, oldest first. |
+| `tidegap queue list` | List tasks, newest first (`--series` lists its runs in order): every open task and the 20 newest finished ones; `--all` lists every task (see [Long ledgers](#cli-long-ledgers)). Filter with `--status`, `--unread`, `--series <id>`, `--session <id\|current>` (the tasks one Claude Code session queued); `--json` for scripts, oldest first, every task. |
 | `tidegap queue add <text>` | Queue one task and print its id on the first line: a prompt (`--runner claude-code\|anthropic\|openai\|gemini\|ollama`), or a shell command with `--runner command`. `--by <when>` is required (a duration, an ISO-8601 time or `quota-reset`). Also `--cwd`, `--profile read\|web\|none`, `--model`, `--result-path`, `--not-before`, `--after-limit-reset`, `--command-timeout`, `--llm-timeout` (the run's time limit, or `none`; see [Run limits](#limits)), `--retries` and `--retry-delay` (automatic retries of a failed run; `--retries 0` runs it once), `--wake` (wake this idle session when the task finishes; it needs the default ledger, so `--db` with another file exits 2), `--json`; `-` reads the text from stdin. The LLM runners also take `--carbon-budget <grams>` (when no window inside the deadline stays under it, nothing is queued and it exits 1), `--output <file>` (a JSON file of the result and receipt; a regular file you own there is replaced) and `--repeat quota-reset` with `--by quota-reset` (the task comes back after each reset; other repeats are [jobs](#jobs)). `--region <zone>` picks the grid region; without it the task takes the resolved one. The output names the region and its source, the estimated carbon, the grid source (with a warning when the data is synthetic) and the ledger. Exit 2 on a usage error, an unknown zone or a refused folder or path. See [Agent handoff](#handoff-queue). |
 | `tidegap queue show <task-id>` | Show the prompt (or a one-off's command), the runner, folder, profile, tools, result file, the result, the attachments with their local paths and the receipt. Marks a finished task read. |
 | `tidegap queue events <task-id>` | Print a task's events, oldest first, each with its id. `--after <event-id>` prints only newer ones; `--json` adds the task's status and timing. See [Agent handoff](#handoff-watch). |
@@ -620,6 +620,17 @@ In Claude Code, after `/plugin install tidegap`:
 
 Every queue command takes `--db <path>` to use a ledger other than `~/.tidegap/queue.db`.
 
+### Long ledgers
+
+The ledger keeps every task, so the full list grows without end. The `tidegap queue list` table and the MCP `check_queue_status` summary therefore show every open task (queued, scheduled, running, submitted) and the 20 newest finished ones (completed, failed, cancelled), with any filter you give. When they leave finished tasks out, they end with the counts of every matching task and a line that says how many were left out:
+
+```
+503 tasks: 3 scheduled, 500 completed
+480 older finished tasks not shown; tidegap queue list --all lists every task.
+```
+
+`tidegap queue list --all` and `check_queue_status` with `all: true` list every task. `tidegap queue show <task-id>` and `check_queue_status` with a `task_id` find any task, however old. `tidegap queue list --json` always lists every task: its size and memory grow with the ledger.
+
 A command such as `queue add` or `jobs add` prints no warning when a US region uses mock data because `TIDEGAP_EIA_API_KEY` is not set (see [Environment](#env)); its receipt still says `mock`. Set `TIDEGAP_VERBOSE=1` to see the line. The tick, the page server and the MCP server print it once per process in their logs.
 
 ### MCP tools in the CLI
@@ -636,7 +647,7 @@ Each tool of the [MCP server](#tools) has a CLI command that does the same job. 
 | `schedule_task`: `dry_run` | `tidegap plan --by <when>` | The window only. |
 | `schedule_task`: `tools` | `tidegap queue add --profile <name>`; `tidegap jobs add --tools <tools>` | A free list of tools is MCP-only. |
 | `schedule_task`: `candidates`, `route_weights`, `redact_in_receipt`, `dispatch`, `deadline` with a job repeat | none | MCP-only. |
-| `check_queue_status` | `tidegap queue list`, `tidegap jobs list`; one task: `tidegap queue show <task-id>` | |
+| `check_queue_status` | `tidegap queue list`, `tidegap jobs list`; one task: `tidegap queue show <task-id>` | `all: true` is `tidegap queue list --all`. |
 | `cancel_task` | `tidegap queue cancel <task-id> [--series]` | On a run of a job, `--series` ends the job. |
 | `cancel_all` | `tidegap queue cancel --all [--status <status>]` | |
 | `postpone_task` | `tidegap queue later <task-id>` with `--preset <id>`, `--until <when>`, `--delay <minutes>` or `--reset-at <when>` | |
@@ -684,7 +695,7 @@ In Claude Code, the plugin runs in CLI mode: each `/tidegap` command runs the `t
 | `get_grid_forecast` | Return the hour-by-hour grid carbon intensity forecast for one region, up to 72 hours ahead. |
 | `recommend_window` | Preview the cleanest run window before a task's deadline, without queuing it. |
 | `schedule_task` | Queue an AI task or recurring job to run at the cleanest grid hour before its deadline; long deadlines may use the provider Batch API. |
-| `check_queue_status` | Show the local queue and jobs: every task in brief or one in full. |
+| `check_queue_status` | Show the queue and jobs: tasks in brief, one in full. |
 | `tidegap_usage` | Report this machine's Claude Code limits: 5-hour and weekly percent used, reset times, and Codex limits if present. |
 | `cancel_task` | Cancel one task by task_id; for all pending, use cancel_all. |
 | `expedite_task` | Run one queued or scheduled task now, skipping its clean window. |

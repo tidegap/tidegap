@@ -418,13 +418,19 @@ exports[`tool surface — divergence canary > per-host neutral schema snapshot (
         "readOnlyHint": false,
         "title": "Show task queue",
       },
-      "description": "Show the local queue and jobs: every task in brief or one in full. Use when: the user asks what is queued or repeats, whether a task finished, or its result. Do not use to change a task (use cancel_task, postpone_task, update_deadline or retry_task) or for usage limits (tidegap_usage). Behavior: no network or login; marks a shown completed or failed task read; changes no status. Returns: without task_id, status counts, last_tick_at, a line per task and job (guarantee, next run and id, last result); with task_id, its prompt, time limits, result, receipt and events. Rejects an unknown task_id.",
+      "description": "Show the queue and jobs: tasks in brief, one in full. Use when: the user asks what is queued or repeats, whether a task finished, or its result. Do not use to change a task (use cancel_task, postpone_task, update_deadline or retry_task) or for usage limits (tidegap_usage). Behavior: no network or login; marks a shown completed or failed task read; changes no status. Returns: without task_id, status counts, last_tick_at, a line per job, open task and 20 newest finished (all: true lists all); with task_id (any age), its prompt, time limits, result, receipt and events. Rejects an unknown task_id.",
       "name": "check_queue_status",
       "params": [
         {
-          "description": "One task's id, e.g. 't-3f2a…', from schedule_task or this tool's summary, to get its full record. Omit for the summary of all tasks.",
+          "description": "One task's id, e.g. 't-3f2a…', from schedule_task, a notice or this tool's summary, to get its full record. It finds any task, however old, also one the summary leaves out. Omit for the summary.",
           "kind": "string",
           "name": "task_id",
+          "required": false,
+        },
+        {
+          "description": "List every task in the summary. Default false: open tasks and the 20 newest finished ones. Set it when the user asks about an older finished task whose id you do not have; for a known id, pass task_id.",
+          "kind": "boolean",
+          "name": "all",
           "required": false,
         },
       ],

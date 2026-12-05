@@ -197,6 +197,7 @@ export function buildProgram(): Command {
     .option("--hook-input <file>", "With --hook: the SessionStart hook JSON ('-' reads stdin), so this session's finished tasks are named")
     .option("--series <id>", "Only the occurrences of this repeating series, oldest first")
     .option("--session <id|current>", "Only the tasks queued from this Claude Code session; the JSON names session_id")
+    .option("--all", "List every task; without it the table shows open tasks and the 20 newest finished ones")
     .action(async (opts) => {
       if (opts.hook === true) {
         const res = await runQueueList({ db: opts.db, hook: true, hookInput: readHookInput(opts.hookInput) });
@@ -213,6 +214,7 @@ export function buildProgram(): Command {
           json: opts.json === true,
           series: opts.series,
           session: opts.session,
+          all: opts.all === true,
         });
         // eslint-disable-next-line no-console
         console.log(res.rendered);

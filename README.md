@@ -181,9 +181,9 @@ Windsurf, OpenClaw, OpenAI Codex CLI, Pi). The agent asks
 > always-on `tidegap tick` CLI with macOS launchd + Linux systemd +
 > pmset/rtcwake wake events, full control surface (`cancel_task` /
 > `expedite_task` / `update_deadline` / `retry_task` / `cancel_all`),
-> receipt redaction, file output, retry-with-backoff. <!-- tests:start -->**5,221 automated tests** (1911 core-ts + 1933 cli + 165 mcp-server + 122 openclaw-plugin + 118 extension + 18 web + 954 core-py) across 7 packages<!-- tests:end -->. See [QUICKSTART.md](./QUICKSTART.md).
+> receipt redaction, file output, retry-with-backoff. <!-- tests:start -->**5,240 automated tests** (1917 core-ts + 1941 cli + 170 mcp-server + 122 openclaw-plugin + 118 extension + 18 web + 954 core-py) across 7 packages<!-- tests:end -->. See [QUICKSTART.md](./QUICKSTART.md).
 
-<!-- tests-badge:start -->[![Tests](https://img.shields.io/badge/tests-5221%20automated-22c55e)](#tests)<!-- tests-badge:end -->
+<!-- tests-badge:start -->[![Tests](https://img.shields.io/badge/tests-5240%20automated-22c55e)](#tests)<!-- tests-badge:end -->
 [![MCP tools](https://img.shields.io/badge/MCP-12%20tools-5eead4)](https://www.tidegap.com/docs)
 [![Hosts](https://img.shields.io/badge/MCP%20hosts-12-5eead4)](https://www.tidegap.com/docs#install)
 [![Website](https://img.shields.io/badge/website-tidegap.com-5eead4)](https://www.tidegap.com)
@@ -366,8 +366,9 @@ The MCP server exposes twelve tools to the agent (measured, `toolsForHost("mcp")
   task for execution at the cleanest window inside the deadline;
   `deadline_kind: "quota_reset"` sets the deadline to the next configured
   quota reset minus a margin.
-- `check_queue_status(task_id?)` — lists pending tasks and any
-  completed receipts; viewing one finished task marks it read.
+- `check_queue_status(task_id?, all?)` — lists pending tasks and the
+  20 newest finished ones (`all: true`: every task) and any completed
+  receipts; viewing one finished task marks it read.
 - `cancel_task`, `expedite_task`, `update_deadline`, `retry_task`,
   `cancel_all` — control a queued task (or the whole queue).
 - `reply_task(task_id, text)` — continue a completed task as a new task.

@@ -652,7 +652,7 @@ export const TOOL_SURFACE: readonly CanonicalToolDef[] = [
     name: "check_queue_status",
     hosts: ["mcp", "openclaw"],
     description:
-      "Show the local queue and jobs: every task in brief or one in full. Use when: the user asks what is queued or repeats, whether a task finished, or its result. Do not use to change a task (use cancel_task, postpone_task, update_deadline or retry_task) or for usage limits (tidegap_usage). Behavior: no network or login; marks a shown completed or failed task read; changes no status. Returns: without task_id, status counts, last_tick_at, a line per task and job (guarantee, next run and id, last result); with task_id, its prompt, time limits, result, receipt and events. Rejects an unknown task_id.",
+      "Show the queue and jobs: tasks in brief, one in full. Use when: the user asks what is queued or repeats, whether a task finished, or its result. Do not use to change a task (use cancel_task, postpone_task, update_deadline or retry_task) or for usage limits (tidegap_usage). Behavior: no network or login; marks a shown completed or failed task read; changes no status. Returns: without task_id, status counts, last_tick_at, a line per job, open task and 20 newest finished (all: true lists all); with task_id (any age), its prompt, time limits, result, receipt and events. Rejects an unknown task_id.",
     descriptionPerHost: {
       openclaw:
         "Show the local task queue and jobs: every task in brief or one in full. Use when: the user asks what is queued or repeats, whether a task finished, or its result. Do not use to change a task (use cancel_task, update_deadline or retry_task) or to set delivery (use set_delivery). Behavior: no network or login; marks a shown completed or failed task read; never changes a status. Returns: without task_id, total, last_tick_at, tasks (task_id, title, status, scheduled_for, job_id) and jobs (guarantee, next_run, last_outcome); with task_id, its record and time limits. Throws on an unknown task_id.",
@@ -669,8 +669,25 @@ export const TOOL_SURFACE: readonly CanonicalToolDef[] = [
         name: "task_id",
         kind: "string",
         optional: true,
+        hosts: ["mcp"],
+        description:
+          "One task's id, e.g. 't-3f2a…', from schedule_task, a notice or this tool's summary, to get its full record. It finds any task, however old, also one the summary leaves out. Omit for the summary.",
+      },
+      {
+        name: "task_id",
+        kind: "string",
+        optional: true,
+        hosts: ["openclaw"],
         description:
           "One task's id, e.g. 't-3f2a…', from schedule_task or this tool's summary, to get its full record. Omit for the summary of all tasks.",
+      },
+      {
+        name: "all",
+        kind: "boolean",
+        optional: true,
+        hosts: ["mcp"],
+        description:
+          "List every task in the summary. Default false: open tasks and the 20 newest finished ones. Set it when the user asks about an older finished task whose id you do not have; for a known id, pass task_id.",
       },
     ],
   },

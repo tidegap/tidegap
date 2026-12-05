@@ -1120,6 +1120,21 @@ export class TaskStore {
   }
 
   /**
+   * Run the reads of `fn` in one read transaction (`BEGIN`, which takes no
+   * write lock), so they all see the ledger as it was at the first read
+   * while other processes write. Inside a write transaction it just runs `fn`.
+   */
+  snapshot<T>(fn: () => T): T {
+    if (this.txDepth > 0) return fn();
+    this.db.exec("BEGIN");
+    try {
+      return fn();
+    } finally {
+      this.db.exec("COMMIT");
+    }
+  }
+
+  /**
    * The receipt of `taskId` exactly as stored, in either key rendering, or
    * undefined. Signature checks read it: a Python receipt signed by v0.11 or
    * older verifies only against its original snake_case keys, which

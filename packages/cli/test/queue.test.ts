@@ -1128,3 +1128,147 @@ describe("queue cancel --series on a job's run and --all, reschedule --deadline,
     await expect(runQueueReply("done", "-", { db, feed, readStdin: () => " \n" })).rejects.toThrow(/text must be 1 to 32000 characters/);
   });
 });
+
+describe("queue list text: open tasks and the 20 newest finished", () => {
+  let dir: string;
+  let db: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-cli-bounded-"));
+    db = join(dir, "queue.db");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** Task `i` enqueued `i` minutes after the start; `finished` of them completed. */
+  function seed(open: number, finished: number, extra: Partial<TaskRecord> = {}): void {
+    const store = new TaskStore({ dbPath: db });
+    const total = open + finished;
+    // The open tasks are spread among the finished ones.
+    const openAt = new Set(Array.from({ length: open }, (_, k) => Math.floor((k * total) / open)));
+    const start = store.list().length;
+    for (let i = start; i < start + total; i++) {
+      const isOpen = openAt.has(i - start);
+      store.upsert({
+        taskId: `t-${String(i).padStart(4, "0")}`,
+        status: isOpen ? "scheduled" : "completed",
+        enqueuedAt: new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString(),
+        region: "DE",
+        title: `task ${i}`,
+        ...(isOpen ? {} : { completedAt: new Date(Date.UTC(2026, 10, 2, 0, i)).toISOString() }),
+        ...extra,
+      } as TaskRecord);
+    }
+    store.setMeta("last_tick_at", "2026-11-03T00:00:00.000Z");
+    store.close();
+  }
+
+  /** The 0.29.1 text: every matching task, newest first. */
+  function fullText(filter: Parameters<TaskStore["list"]>[0] = {}): string {
+    const store = new TaskStore({ dbPath: db });
+    try {
+      return renderQueue([...store.list(filter)].reverse(), { lastTickAt: "2026-11-03T00:00:00.000Z" });
+    } finally {
+      store.close();
+    }
+  }
+
+  const ids = (text: string) => text.split("\n").filter((l) => /^t-\d/.test(l)).map((l) => l.split(" ")[0]);
+
+  it("3 open and 500 finished: the counts, the 3 open rows, the 20 newest finished rows and the last line", async () => {
+    seed(3, 500);
+    const { rendered } = await runQueueList({ db });
+    const lines = rendered.split("\n");
+    expect(lines.at(-1)).toBe(`480 older finished tasks not shown; tidegap queue list --db ${db} --all lists every task.`);
+    expect(lines.at(-2)).toBe("503 tasks: 3 scheduled, 500 completed");
+    expect(lines.at(-3)).toBe("last tick: 2026-11-03T00:00:00.000Z");
+    const full = ids(fullText());
+    const open = ids(fullText({ status: "scheduled" }));
+    expect(open).toHaveLength(3);
+    // The full list's order, minus the finished tasks older than the 20 newest.
+    const newest = ids(fullText({ status: "completed" })).slice(0, 20);
+    expect(ids(rendered)).toEqual(full.filter((id) => open.includes(id) || newest.includes(id)));
+    // The table above the footer is the 0.29.1 table of those rows.
+    const store = new TaskStore({ dbPath: db });
+    const shown = store.list().filter((r) => ids(rendered).includes(r.taskId));
+    store.close();
+    expect(lines.slice(0, -2).join("\n")).toBe(renderQueue(shown.reverse(), { lastTickAt: "2026-11-03T00:00:00.000Z" }));
+  });
+
+  it("--all, --json and --hook are the 0.29.1 output", async () => {
+    seed(3, 500);
+    expect((await runQueueList({ db, all: true })).rendered).toBe(fullText());
+    const json = JSON.parse((await runQueueList({ db, json: true })).rendered);
+    expect(json.tasks).toHaveLength(503);
+    expect((await runQueueList({ db, hook: true })).rendered).toBe("500 unread Tidegap tasks, run `tidegap ui` to read them.");
+  });
+
+  it("15 finished tasks: the 0.29.1 text, no footer", async () => {
+    seed(2, 15);
+    expect((await runQueueList({ db })).rendered).toBe(fullText());
+    seed(0, 5); // 20 finished now: still nothing left out
+    expect((await runQueueList({ db })).rendered).toBe(fullText());
+  });
+
+  it("a filter is bounded too, and the last line repeats it", async () => {
+    seed(3, 40, { originSessionId: "session-0001" } as Partial<TaskRecord>);
+    const completed = (await runQueueList({ db, status: "completed" })).rendered.split("\n");
+    expect(ids(completed.join("\n"))).toEqual(ids(fullText({ status: "completed" })).slice(0, 20));
+    expect(completed.at(-2)).toBe("40 tasks: 40 completed");
+    expect(completed.at(-1)).toBe(
+      `20 older finished tasks not shown; tidegap queue list --db ${db} --status completed --all lists every matching task.`,
+    );
+    const session = (await runQueueList({ db, session: "session-0001" })).rendered.split("\n");
+    expect(session.at(-1)).toBe(
+      `20 older finished tasks not shown; tidegap queue list --db ${db} --session session-0001 --all lists every matching task.`,
+    );
+    expect((await runQueueList({ db, status: "completed", all: true })).rendered).toBe(fullText({ status: "completed" }));
+  });
+
+  it("--series keeps its oldest-first order on the bounded rows", async () => {
+    seed(1, 25, { seriesId: "s" } as Partial<TaskRecord>);
+    const res = await runQueueList({ db, series: "s" });
+    expect(res.rows).toHaveLength(21);
+    expect(res.rows.map((r) => r.taskId)).toEqual([...res.rows.map((r) => r.taskId)].sort());
+    expect(res.rendered.split("\n").at(-1)).toBe(
+      `5 older finished tasks not shown; tidegap queue list --db ${db} --series s --all lists every matching task.`,
+    );
+  });
+
+  it("the --all flag of `tidegap queue list` prints every task", async () => {
+    seed(3, 30);
+    const out: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((line: string) => void out.push(line));
+    try {
+      await buildProgram().parseAsync(["node", "tidegap", "queue", "list", "--db", db]);
+      await buildProgram().parseAsync(["node", "tidegap", "queue", "list", "--all", "--db", db]);
+    } finally {
+      log.mockRestore();
+    }
+    expect(out[0]).toMatch(/\n10 older finished tasks not shown; tidegap queue list --db \S+ --all lists every task\.$/);
+    expect(out[1]).toBe(fullText());
+  });
+
+  it("queue show finds a finished task the bounded list leaves out", async () => {
+    seed(3, 500);
+    expect(ids((await runQueueList({ db })).rendered)).not.toContain("t-0001");
+    const shown = (await runQueueShow("t-0001", { db, markRead: false })).rendered;
+    expect(shown).toMatch(/^task_id: t-0001$/m);
+    expect(shown).toMatch(/^status: completed$/m);
+  });
+
+  it("queue show lists children in insertion order (same-millisecond children)", async () => {
+    const store = new TaskStore({ dbPath: db });
+    for (const id of ["p", "kid-b", "other", "kid-a", "kid-c"]) {
+      store.upsert({
+        taskId: id,
+        status: "scheduled",
+        enqueuedAt: "2026-11-01T00:00:00.000Z",
+        region: "DE",
+        ...(id.startsWith("kid") ? { parentTaskId: "p" } : {}),
+      } as TaskRecord);
+    }
+    store.close();
+    const out = (await runQueueShow("p", { db, markRead: false })).rendered;
+    expect(out).toContain("children: kid-b, kid-a, kid-c");
+  });
+});
