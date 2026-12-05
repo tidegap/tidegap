@@ -30,8 +30,7 @@ See ``packages/core-py/README.md`` for the full API reference.
 
 from __future__ import annotations
 
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _pkg_version
+from typing import TYPE_CHECKING
 
 from .budget import (
     CarbonAlert,
@@ -164,12 +163,27 @@ from .types import (
     TokenCounts,
 )
 
-# The package version is declared once, in pyproject.toml. Read it back from
-# the installed metadata rather than hard-coding a second copy here.
-try:
-    __version__ = _pkg_version("tidegap")
-except PackageNotFoundError:  # pragma: no cover - source tree without install
-    __version__ = "0+unknown"
+if TYPE_CHECKING:
+    __version__: str
+else:
+
+    def __getattr__(name: str) -> str:
+        """``__version__``, read from the installed metadata on first use, not at import."""
+        if name != "__version__":
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            value = version("tidegap")
+        except PackageNotFoundError:  # pragma: no cover - source tree without install
+            value = "0+unknown"
+        globals()["__version__"] = value
+        return value
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), "__version__"})
+
 
 __all__ = [
     "DEFAULT_PUE",

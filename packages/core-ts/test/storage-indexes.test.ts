@@ -61,6 +61,7 @@ function ddl0291(ifNotExists = false): string {
 }
 
 const NEW_INDEXES = {
+  tasks_status_enqueued_idx: ["status", "enqueued_at"],
   tasks_status_read_idx: ["status", "read_at"],
   tasks_status_completed_idx: ["status", "completed_at"],
   tasks_job_status_idx: ["job_id", "status"],
@@ -142,7 +143,8 @@ describe("read indexes on a 0.29.1 ledger", () => {
     for (const [name, cols] of Object.entries(NEW_INDEXES)) expect(indexColumns(dbPath, name)).toEqual(cols);
     expect(migrated.tasks).toBe(before.tasks);
     expect(migrated.events).toBe(before.events);
-    expect(migrated.schemaRows).toBe(before.schemaRows + 3);
+    // The four indexes and the change counter's nine triggers.
+    expect(migrated.schemaRows).toBe(before.schemaRows + 4 + 9);
 
     new TaskStore({ dbPath }).close();
     expect(snapshot(dbPath)).toEqual(migrated);
@@ -188,7 +190,7 @@ describe("read indexes on a 0.29.1 ledger", () => {
     store.close();
   });
 
-  it("a fresh ledger gets the same three indexes", () => {
+  it("a fresh ledger gets the same four indexes", () => {
     new TaskStore({ dbPath }).close();
     for (const [name, cols] of Object.entries(NEW_INDEXES)) expect(indexColumns(dbPath, name)).toEqual(cols);
   });
@@ -265,11 +267,21 @@ describe("hot statements use the read indexes", () => {
       ],
       ["live job runs", () => store.list({ jobId: "job-0000000a", status: LIVE }), /job_id = \?/, "tasks_job_status_idx"],
       ["claim CAS", () => store.claimScheduled("x"), /^UPDATE tasks/, "tasks_job_status_idx"],
+      ["one status, oldest first", () => store.list({ status: "scheduled" }), /^SELECT \* FROM tasks WHERE status = \?/, "tasks_status_enqueued_idx"],
+      [
+        "one status, newest first",
+        () => store.list({ status: "completed", newestFirst: true, limit: 20 }),
+        /^SELECT \* FROM tasks WHERE status = \?/,
+        "tasks_status_enqueued_idx",
+      ],
+      ["newest cutoff", () => store.newestCutoff(["completed"], 20), /^SELECT enqueued_at FROM tasks/, "tasks_status_enqueued_idx"],
     ];
     for (const [label, run, match, index] of cases) {
       const plan = planOf(rec, run, match);
       expect(plan, label).toContain(index);
       expect(plan, label).not.toMatch(/\bSCAN (tasks|t)\b(?! USING COVERING)/);
+      // The (status, enqueued_at) index gives the order: no sort of the status set.
+      if (index === "tasks_status_enqueued_idx") expect(plan, label).not.toContain("TEMP B-TREE");
     }
     store.close();
   });

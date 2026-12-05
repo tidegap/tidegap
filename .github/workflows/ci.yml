@@ -89,6 +89,17 @@ jobs:
       - name: perf budgets
         if: matrix.node == '24'
         run: node --test scripts/perf/perf.test.mjs && pnpm perf --check --runs 1
+      # The Python core's cross-core ledger tests need the built TS core, which
+      # only this job has; the python job skips them.
+      - name: cross-core ledger tests (python + built TS core)
+        if: matrix.node == '24'
+        working-directory: packages/core-py
+        env:
+          TIDEGAP_REQUIRE_TS_CORE: "1"
+        run: |
+          python3 -m venv "$RUNNER_TEMP/core-py-venv"
+          "$RUNNER_TEMP/core-py-venv/bin/pip" install -q -e . "pytest>=8" "pytest-asyncio>=0.24"
+          "$RUNNER_TEMP/core-py-venv/bin/python" -m pytest -q tests/test_change_count.py
 
   # Time-zone coverage: the main job runs in UTC only, which hides local-time
   # bugs. Half-hour (+05:30) and far-ahead (+14:00) offsets catch floors and
