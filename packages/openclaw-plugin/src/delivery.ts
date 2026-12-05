@@ -28,7 +28,7 @@ import { createRequire } from "node:module";
 import { platform as osPlatform } from "node:os";
 import { dirname, join } from "node:path";
 
-import { osNotifyCommand, resolveTidegapHome, TelegramClient, TelegramError } from "@tidegap/core";
+import { osNotifyCommand, redactPrompt, resolveTidegapHome, TelegramClient, TelegramError } from "@tidegap/core";
 import type { CarbonAlert, CarbonReceipt, TaskRecord } from "@tidegap/core";
 
 export type DeliveryMode =
@@ -548,24 +548,6 @@ export function __setSpawnForTest(fn: SpawnFn | undefined): void {
   spawnImpl = fn ?? defaultSpawn;
 }
 
-/** Lightweight secret scrub for the notification body — the native surface is
- *  outside the queue, so strip API-key / token-looking strings defensively
- *  (mirrors core's receipt redaction set). */
-const NOTIFY_REDACTIONS: ReadonlyArray<RegExp> = [
-  /sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/g, // Anthropic / OpenAI keys
-  /\bBearer\s+[A-Za-z0-9_.-]{20,}/gi, // OAuth bearer tokens
-  /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key id
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b/g, // GitHub tokens
-  /\bAIza[0-9A-Za-z_-]{35}\b/g, // Google API key
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, // Slack tokens
-];
-
-function redactForNotification(text: string): string {
-  let out = text;
-  for (const re of NOTIFY_REDACTIONS) out = out.replace(re, "[REDACTED]");
-  return out;
-}
-
 /** A short grams-only carbon line for the notification body. */
 function carbonGrams(task: CompletedTask): string {
   const rc = task.receipt;
@@ -584,7 +566,8 @@ export function notificationContent(task: CompletedTask): {
   title: string;
   body: string;
 } {
-  const preview = redactForNotification(resultText(task))
+  // The native surface is outside the queue: core's default receipt redaction set.
+  const preview = redactPrompt(resultText(task), undefined)
     .replace(/\s+/g, " ")
     .trim();
   const short = preview.length > 140 ? `${preview.slice(0, 140)}…` : preview;

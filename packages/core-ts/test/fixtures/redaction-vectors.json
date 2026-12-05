@@ -1,5 +1,5 @@
 {
-  "description": "Default redaction patterns give the same output in both cores (batch 44 U4). Each row: the text, and what the default patterns leave. The rows hold a key glued to a non-ASCII letter (the JS \\b is ASCII), the JS \\s set (U+00A0 and U+FEFF are spaces, U+001F is not), the Bearer case rule (no Kelvin-sign fold), and a JS \\b after a dash. Read by packages/core-ts/test/redact.test.ts and packages/core-py/tests/test_redaction_parity.py.",
+  "description": "Default redaction patterns give the same output in both cores (batch 44 U4). Each row: the text, and what the default patterns leave. The rows hold a key glued to a non-ASCII letter (the JS \\b is ASCII), the JS \\s set (U+00A0 and U+FEFF are spaces, U+001F is not), the Bearer case rule (no Kelvin-sign fold), and a key with no trailing boundary (issue #307): a longer key, a key that ends in a dash or runs into a word is redacted whole, and a Bearer token takes + / ~ =. Read by packages/core-ts/test/redact.test.ts and packages/core-py/tests/test_redaction_parity.py.",
   "rows": [
     {
       "name": "glued to a Latin-1 letter before",
@@ -62,19 +62,19 @@
       "output": "[REDACTED]"
     },
     {
-      "name": "Google key ending in a dash before a space (no JS word edge)",
+      "name": "Google key ending in a dash before a space",
       "input": "AIzaSy0123456789abcdefghijklmnopqrstuv- end",
-      "output": "AIzaSy0123456789abcdefghijklmnopqrstuv- end"
+      "output": "[REDACTED] end"
     },
     {
       "name": "Google key ending in a dash before a letter",
       "input": "AIzaSy0123456789abcdefghijklmnopqrstuv-x end",
-      "output": "[REDACTED]x end"
+      "output": "[REDACTED] end"
     },
     {
       "name": "Slack token with a trailing dash",
       "input": "xoxb-abcdefghij- end",
-      "output": "[REDACTED]- end"
+      "output": "[REDACTED] end"
     },
     {
       "name": "Slack token glued to a non-ASCII letter",
@@ -100,6 +100,61 @@
       "name": "Discord app domain with an API version",
       "input": "https://discordapp.com/api/v10/webhooks/42/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-x",
       "output": "https://discordapp.com/api/v10/webhooks/42/[REDACTED]"
+    },
+    {
+      "name": "Google key 36 characters after AIza",
+      "input": "AIzaFixture0Fixture0Fixture0Fixture0_Fix end",
+      "output": "[REDACTED] end"
+    },
+    {
+      "name": "AWS key id 17 characters after AKIA",
+      "input": "id AKIAFIXTURE0FIXTURE0X end",
+      "output": "id [REDACTED] end"
+    },
+    {
+      "name": "AWS key id glued to a lowercase word after",
+      "input": "AKIAFIXTURE0FIXTURE0xyz",
+      "output": "[REDACTED]xyz"
+    },
+    {
+      "name": "GitHub token 37 characters after ghp_",
+      "input": "ghp_Fixture0Fixture0Fixture0Fixture0Fixtu end",
+      "output": "[REDACTED] end"
+    },
+    {
+      "name": "GitHub token glued to an underscore after",
+      "input": "ghp_Fixture0Fixture0Fixture0Fixture0Fixt_x",
+      "output": "[REDACTED]_x"
+    },
+    {
+      "name": "Google key glued to _id after: the tail is redacted with it",
+      "input": "AIzaFixture0Fixture0Fixture0Fixture0Fix_id end",
+      "output": "[REDACTED] end"
+    },
+    {
+      "name": "AWS key id glued to _id or -word after: the tail is kept",
+      "input": "AKIAFIXTURE0FIXTURE0_id AKIAFIXTURE0FIXTURE0-word end",
+      "output": "[REDACTED]_id [REDACTED]-word end"
+    },
+    {
+      "name": "GitHub token glued to -word after: the tail is kept",
+      "input": "ghp_Fixture0Fixture0Fixture0Fixture0Fixt-word end",
+      "output": "[REDACTED]-word end"
+    },
+    {
+      "name": "Slack token glued to an underscore after",
+      "input": "xoxb-abcdefghij_x end",
+      "output": "[REDACTED]_x end"
+    },
+    {
+      "name": "Bearer token with + / ~ and = padding",
+      "input": "Authorization: Bearer abcdefghij+klm~nop/qrstuv== next",
+      "output": "Authorization: [REDACTED] next"
+    },
+    {
+      "name": "Bearer token whose first part before + is short",
+      "input": "Bearer ab+cdefghijklmnopqrstuvwxyz",
+      "output": "[REDACTED]"
     }
   ]
 }

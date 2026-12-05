@@ -14,16 +14,20 @@ import type { ProviderCallSpec } from "./types.js";
  * a previous generic `[A-Z]{2,3}_[A-Z0-9]{6,}` catch-all mangled
  * legitimate prose (DB_PASSWORD, US-MIDA-PJM-style codes, ISO_8601)
  * while missing every real vendor key shape below.
+ *
+ * A pattern has no word boundary after the key: it is the prefix plus at
+ * least the key's body length, and the match runs to the end of the body
+ * characters, so a longer key or one that ends in `-` is redacted whole.
  */
 export const DEFAULT_REDACTION_PATTERNS: ReadonlyArray<RegExp> = [
   /sk-(?:ant-)?[A-Za-z0-9_\-]{20,}/g,               // Anthropic / OpenAI legacy
   /sk-proj-[A-Za-z0-9_\-]{20,}/g,                   // OpenAI project keys
-  /\bBearer\s+[A-Za-z0-9_\-.]{20,}/gi,              // OAuth bearer tokens
-  /\bAKIA[0-9A-Z]{16}\b/g,                          // AWS access key id
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b/g,   // GitHub tokens
-  /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g,              // GitHub fine-grained PAT
-  /\bAIza[0-9A-Za-z_\-]{35}\b/g,                    // Google API key
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,              // Slack tokens
+  /\bBearer\s+[A-Za-z0-9_\-.~+/=]{20,}/gi,          // OAuth bearer tokens (RFC 6750 token characters)
+  /\bAKIA[0-9A-Z]{16,}/g,                           // AWS access key id
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}/g,    // GitHub tokens
+  /\bgithub_pat_[A-Za-z0-9_]{22,}/g,                // GitHub fine-grained PAT
+  /\bAIza[0-9A-Za-z_\-]{35,}/g,                     // Google API key
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,                // Slack tokens
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, // JWT
   // Telegram bot token. No word boundary before it: a Bot API URL puts "bot" right in front.
   /(?<!\d)\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
@@ -42,7 +46,7 @@ export const DEFAULT_REDACTION_PATTERNS: ReadonlyArray<RegExp> = [
  */
 export const VENDOR_KEY_PREFIXES: ReadonlyArray<{ prefix: string; body: string; boundary: boolean; ignoreCase?: boolean }> = [
   { prefix: "sk-", body: "A-Za-z0-9_\\-", boundary: false },
-  { prefix: "Bearer\\s+", body: "A-Za-z0-9_\\-.", boundary: true, ignoreCase: true },
+  { prefix: "Bearer\\s+", body: "A-Za-z0-9_\\-.~+/=", boundary: true, ignoreCase: true },
   { prefix: "AKIA", body: "0-9A-Z", boundary: true },
   { prefix: "gh[pousr]_", body: "A-Za-z0-9", boundary: true },
   { prefix: "github_pat_", body: "A-Za-z0-9_", boundary: true },
@@ -62,8 +66,12 @@ const TRAILING_KEY: ReadonlyArray<RegExp> = VENDOR_KEY_PREFIXES.map(
 /** The end of a cut text the trailing-key search reads; no key shape is longer. */
 const TRAILING_WINDOW = 8 * 1024;
 
-/** A leading token this long at a cut start may be the tail of a key; it is dropped. */
-const LEADING_TOKEN = /^[A-Za-z0-9_\-.]{16,}/;
+/**
+ * A leading token this long at a cut start may be the tail of a key; it is
+ * dropped. It takes every body character of {@link VENDOR_KEY_PREFIXES}, so a
+ * Bearer tail with `+`, `/`, `~` or `=` goes whole.
+ */
+const LEADING_TOKEN = /^[A-Za-z0-9_\-.~+/=]{16,}/;
 
 /**
  * Apply the spec's redaction patterns (or the default set) to the

@@ -144,6 +144,11 @@ describe("scrubCutEdges: vendor key shapes at a cut (KTD13)", () => {
     expect(scrubCutEdges(`${tail} failed`, [], { start: true })).toBe("[redacted] failed");
   });
 
+  it("a Bearer tail with + / ~ = at a cut start is dropped whole", () => {
+    // Each part between the + / ~ = is shorter than 16 characters.
+    expect(scrubCutEdges("abc+defghij/klm~nop==; failed", [], { start: true })).toBe("[redacted]; failed");
+  });
+
   it("a key tail at a cut start is dropped even when a secret value ends with its first character", () => {
     const tail = SAMPLES["sk-"]!.slice(-20);
     // The one-character value fragment must not stand in for the longer token.
