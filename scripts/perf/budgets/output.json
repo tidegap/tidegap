@@ -1,37 +1,43 @@
 {
   "area": "output",
-  "note": "Bytes an agent reads: the queue list text, the MCP check_queue_status reply with no task id, and the MCP tools/list reply.",
+  "note": "Bytes an agent reads: the queue list text, the MCP check_queue_status reply with no task id, and the MCP tools/list reply. The two lists print every open task and the 20 newest finished ones, so their bytes and rows follow the open tasks, not the ledger. `queue list --json` and `check_queue_status` with `all: true` stay complete and unbounded by design, so they have no budget here.",
   "baseline": "0.29.1",
   "budgets": [
     {
       "workload": "queue-list",
       "ledger": "1k",
       "metric": "stdoutBytes",
-      "max": 167361
+      "max": 12195
     },
     {
       "workload": "queue-list",
       "ledger": "20k",
       "metric": "stdoutBytes",
-      "max": 3348711
+      "max": 179205
+    },
+    {
+      "workload": "queue-list",
+      "ledger": "20k",
+      "metric": "rows",
+      "max": 1139
     },
     {
       "workload": "mcp",
       "ledger": "1k",
       "metric": "checkQueueStatusBytes",
-      "max": 97006
+      "max": 6998
     },
     {
       "workload": "mcp",
       "ledger": "20k",
       "metric": "checkQueueStatusBytes",
-      "max": 1990403
+      "max": 114837
     },
     {
       "workload": "mcp",
       "ledger": "0",
       "metric": "toolsListBytes",
-      "max": 32187
+      "max": 32319
     }
   ]
 }

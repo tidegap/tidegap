@@ -1,6 +1,6 @@
 {
   "area": "ledger",
-  "note": "SQL statements, rows returned and ledger opens per idle tick (one process) and per OpenClaw sweep (one sweep in a running gateway), and the hot query shapes whose plan reads the whole tasks table (hot-queries@<ledger> hotQueryScans). The one scan left is the full list that `queue list` and `queue show` read (the bounded-lists PR removes it); the core tests pin the index each other hot statement uses.",
+  "note": "SQL statements, rows returned and ledger opens per idle tick (one process) and per OpenClaw sweep (one sweep in a running gateway), and the hot query shapes whose plan reads the whole tasks table (hot-queries@<ledger> hotQueryScans). The one scan left is the full list that `queue list --json` reads: it stays complete by design, so the budget stays at 1. The `queue list` text and `queue show` no longer read it; the core tests pin the index each other hot statement uses.",
   "baseline": "0.29.1",
   "budgets": [
     {

@@ -49,6 +49,7 @@ import {
   taskWorkShape,
   wakeShapeText,
   TaskStore,
+  boundedTaskList,
   latestResultFile,
   resultFileText,
   formatBytes,
@@ -66,6 +67,7 @@ import type {
   QuotaResetConfig,
   RescheduleTarget,
   TaskListFilter,
+  BoundedTaskList,
   TaskRecord,
   TaskRunLimitsView,
   TaskStatus,
@@ -121,6 +123,8 @@ export interface QueueListOptions {
   session?: string;
   /** Tests: where `--session current` looks for the session. */
   sessionSources?: SessionSources;
+  /** Text output: every task, not only the open ones and the newest finished ones. */
+  all?: boolean;
 }
 
 export interface QueueListResult {
@@ -150,7 +154,7 @@ function kindCell(r: TaskRecord<unknown>): string {
 
 export function renderQueue(
   rows: TaskRecord<unknown>[],
-  opts: { lastTickAt?: string } = {},
+  opts: { lastTickAt?: string; footer?: readonly string[] } = {},
 ): string {
   const header =
     fmtCol("task_id", 38) +
@@ -174,7 +178,41 @@ export function renderQueue(
   // When a ticker (`tidegap tick` or the OpenClaw loop) last ran: tells the user
   // whether scheduled tasks are actually being dispatched.
   const tick = `last tick: ${opts.lastTickAt ?? "never recorded"}`;
-  return [header, sep, ...lines, "", tick].join("\n");
+  return [header, sep, ...lines, "", tick, ...(opts.footer ?? [])].join("\n");
+}
+
+/**
+ * The two lines under a list that left finished tasks out: the counts of
+ * every matching task, then how many were left out and the command that
+ * lists them all (the same ledger and filters plus `--all`).
+ */
+function boundedFooter(opts: QueueListOptions, list: BoundedTaskList): string[] {
+  // Known statuses in their lifecycle order, then any other the ledger holds.
+  const counts = list.counts as Record<string, number | undefined>;
+  const statuses = new Set([...VALID_STATUSES, ...Object.keys(counts)]);
+  const parts = [...statuses].filter((s) => counts[s]).map((s) => `${counts[s]} ${s}`);
+  const total = Object.values(counts).reduce((n: number, c) => n + (c ?? 0), 0);
+  const filters: Array<[string, string | undefined]> = [
+    ["--status", opts.status],
+    ["--kind", opts.kind],
+    ["--unread", opts.unread ? "" : undefined],
+    ["--series", opts.series],
+    ["--session", opts.session],
+  ];
+  const given = filters.filter(([, v]) => v !== undefined).map(([flag, v]) => (v ? `${flag} ${shellWord(v)}` : flag));
+  const ledger = opts.db !== undefined ? [`--db ${shellWord(opts.db)}`] : [];
+  const command = ["tidegap queue list", ...ledger, ...given, "--all"].join(" ");
+  const noun = list.omitted === 1 ? "task" : "tasks";
+  return [
+    `${total} ${total === 1 ? "task" : "tasks"}: ${parts.join(", ")}`,
+    `${list.omitted} older finished ${noun} not shown; ${command} lists every ${given.length > 0 ? "matching " : ""}task.`,
+  ];
+}
+
+/** A filter value as one shell word (quoted unless it is plainly safe). */
+function shellWord(value: string): string {
+  const v = safe(value);
+  return /^[\w.:@%+=,/-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`;
 }
 
 /**
@@ -327,14 +365,18 @@ export async function runQueueList(
   const dbPath = opts.db ?? defaultDbPath();
   const store = new TaskStore({ dbPath });
   try {
+    // The text shows every open task and the newest finished ones unless `--all`; `--json` is complete.
+    const bounded = opts.json || opts.all ? undefined : boundedTaskList(store, filter);
+    const listed = bounded?.rows ?? store.list(filter);
     // A series lists its occurrences oldest first (by occurrence number).
-    const rows = opts.series ? sortSeries(store.list(filter)) : store.list(filter);
+    const rows = opts.series ? sortSeries(listed) : listed;
     const lastTickAt = store.getMeta(LAST_TICK_META_KEY);
     const session = filter.originSessionId !== undefined ? { session_id: filter.originSessionId } : {};
     // The text table lists the newest task first; `--json` and `rows` keep the store's order.
+    const footer = bounded && bounded.omitted > 0 ? boundedFooter(opts, bounded) : [];
     const rendered = opts.json
       ? JSON.stringify({ ...session, last_tick_at: lastTickAt ?? null, tasks: rows.map(taskSummary) }, null, 2)
-      : renderQueue(opts.series ? rows : [...rows].reverse(), { lastTickAt });
+      : renderQueue(opts.series ? rows : [...rows].reverse(), { lastTickAt, footer });
     return { rows, rendered };
   } finally {
     store.close();
@@ -570,10 +612,7 @@ export async function runQueueShow(
       };
       return { record, rendered: JSON.stringify(payload, null, 2) };
     }
-    const children = store
-      .list()
-      .filter((t) => t.parentTaskId === record!.taskId)
-      .map((t) => t.taskId);
+    const children = store.list({ parentTaskId: record.taskId }).map((t) => t.taskId);
     return { record, rendered: renderTask(record, { raw: opts.raw, quota, children, events, limits, attachmentsRoot: attachmentsRoot(dbPath), shape }) };
   } finally {
     store.close();
@@ -810,9 +849,7 @@ export async function runQueueCancelAll(
   const dbPath = opts.db ?? defaultDbPath();
   const scheduler = actionScheduler({ ...opts, dbPath });
   try {
-    const targets = scheduler
-      .listPersistedTasks()
-      .filter((t) => (CANCEL_ALL_STATUSES as readonly string[]).includes(t.status) && (status === undefined || t.status === status));
+    const targets = scheduler.listPersistedTasks({ status: status === undefined ? CANCEL_ALL_STATUSES : (status as TaskStatus) });
     const refusals: string[] = [];
     const sessions = new Set<string | undefined>();
     let cancelled = 0;
