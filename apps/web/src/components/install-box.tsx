@@ -72,13 +72,15 @@ export function InstallBox() {
       return (
         <div className="space-y-3">
           <p className="text-sm text-fg-muted">
-            Make your agent prefer Tidegap over cron: add this block to AGENTS.md, CLAUDE.md or GEMINI.md.
+            Make your agent prefer Tidegap over cron: add this block to AGENTS.md or GEMINI.md, for a host that runs the
+            Tidegap MCP server.
           </p>
           <CodeBlock lang="markdown" text={AGENTS_BLOCK} label="agent rules block" onCopy={copy} />
           <Then>
             Each host&apos;s own files ({AGENT_SNIPPET_HOSTS.join(", ")}):{" "}
             <code className="rounded bg-bg px-1 font-mono text-[12px] text-fg">tidegap jobs snippet --host &lt;name&gt;</code>.
-            The Claude Code plugin already does this.
+            In Claude Code the Tidegap plugin already does this; without it,{" "}
+            <code className="rounded bg-bg px-1 font-mono text-[12px] text-fg">--host claude</code> prints the block for CLAUDE.md.
           </Then>
         </div>
       );

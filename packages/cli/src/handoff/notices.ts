@@ -110,7 +110,7 @@ export function renderNoticeBlock(notices: readonly SessionNotice[]): NoticeBloc
   if (notices.length === 0) return { text: "", listed: 0 };
   const noun = notices.length === 1 ? "task" : "tasks";
   const first = `Tidegap: ${notices.length} ${noun} queued from this session finished:`;
-  const last = "Read one with: tidegap queue show <id> (or check_queue_status task_id=<id>).";
+  const last = "Read one with: /tidegap:check <id> (or tidegap queue show <id>).";
   const more = (n: number) => `- and ${n} more: run \`tidegap queue list --session current\`.`;
   const lines = [first];
   // Room for the first and last lines and the count line, with their newlines.

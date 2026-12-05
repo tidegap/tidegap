@@ -62,7 +62,7 @@ When a task that a session queued finishes, the next prompt of that session carr
 Tidegap: 2 tasks queued from this session finished:
 - t-3f2a completed "Nightly test run"
 - t-9b1c failed "Review the API change"
-Read one with: tidegap queue show <id> (or check_queue_status task_id=<id>).
+Read one with: /tidegap:check <id> (or tidegap queue show <id>).
 ```
 
 - Each line names the task id, the status (`completed`, `failed` or `cancelled`) and the title in quotes, cut to 60 characters. A task that asked for a result file adds `result_path: <path>`, or "result file not written". A completed task with a result file gets its notice once the file is written or failed. The path is never cut: a long one shortens the title first.

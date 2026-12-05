@@ -304,7 +304,7 @@ describe("the wake waiter", () => {
         "Tidegap: 2 tasks queued from this session finished:",
         '- t-w completed "tg wake"',
         '- t-other completed "title t-other"',
-        "Read one with: tidegap queue show <id> (or check_queue_status task_id=<id>).",
+        "Read one with: /tidegap:check <id> (or tidegap queue show <id>).",
       ].join("\n"),
     ]);
     expect(r.claimed).toEqual(["t-w", "t-other"]);

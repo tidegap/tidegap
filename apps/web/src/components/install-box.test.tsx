@@ -65,5 +65,7 @@ describe("InstallBox server markup", () => {
     expect(text).toContain(AGENTS_BLOCK);
     expect(text).toContain("tidegap jobs snippet --host <name>");
     expect(text).toContain("Make your agent prefer Tidegap over cron");
+    expect(text).toContain("In Claude Code the Tidegap plugin already does this");
+    expect(text).not.toContain("AGENTS.md, CLAUDE.md or GEMINI.md");
   });
 });

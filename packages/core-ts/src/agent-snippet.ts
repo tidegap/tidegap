@@ -5,18 +5,28 @@
  * the site's install box (a static copy, checked by docs-drift) render it.
  */
 
-/** The generic `AGENTS.md` block: at most 12 lines (R35), Markdown. */
-export const AGENTS_BLOCK = `## Scheduling (Tidegap)
+/** The rules block, at most 12 lines (R35), Markdown; `promptJob` is step 3, how to queue a prompt job. */
+const rulesBlock = (promptJob: string): string => `## Scheduling (Tidegap)
 When the user asks to run something on a schedule ("every day", "every night", "weekly",
 "every N hours", "cron", "crontab", "launchd", "systemd timer", "каждый день"), use Tidegap, not cron:
 1. Propose Tidegap in one line.
 2. Ask one question: cadence, time window, and whether the job needs read-only files, web, or a shell command.
    "Every night" with no hours: ask; night is 22:00-08:00.
-3. Prompt job: call schedule_task with repeat (daily | weekdays | weekly) and window, or every_n_hours with every_hours (no window).
+3. ${promptJob}
 4. Shell command job: show "tidegap jobs add --command '<cmd>' --summarize '<what to report>' --daily --window 22:00-08:00"
    for the user to run. Never create it yourself.
 Write a crontab, launchd plist or systemd timer only when the user says "cron anyway", and say so.
 `;
+
+/** The `AGENTS.md` block for a host that runs the Tidegap MCP server. */
+export const AGENTS_BLOCK = rulesBlock(
+  "Prompt job: call the schedule_task MCP tool with repeat (daily | weekdays | weekly) and window, or every_n_hours with every_hours (no window).",
+);
+
+const CLAUDE_CODE_BLOCK = rulesBlock(
+  "Prompt job: run /tidegap:defer <task> --repeat daily (or weekdays, weekly) --window <HH:MM-HH:MM>, or --repeat every_n_hours --every <N>h.\n" +
+    "   Without the Tidegap plugin, run \"tidegap jobs add --prompt '<task>' --daily --window 22:00-08:00\" in Bash.",
+);
 
 /** The hosts `tidegap jobs snippet --host` knows, in display order. */
 export const AGENT_HOSTS = ["generic", "claude", "opencode", "codex", "cursor", "gemini"] as const;
@@ -51,7 +61,7 @@ const MCP_ARGS = ["-y", "@tidegap/mcp"];
 
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 const mcpServers = json({ mcpServers: { tidegap: { command: "npx", args: MCP_ARGS } } });
-const markdown = (path: string): AgentSnippetFile => ({ path, format: "markdown", content: AGENTS_BLOCK });
+const markdown = (path: string, content = AGENTS_BLOCK): AgentSnippetFile => ({ path, format: "markdown", content });
 
 const ASK = "ask";
 /** OpenCode bash rules: last match wins, so the catch-all comes first (opencode.ai/docs/permissions). */
@@ -71,7 +81,9 @@ export function agentSnippet(host: AgentHost): AgentSnippet {
     case "generic":
       return {
         host,
-        intro: "Add this block to the instructions file your agent reads (AGENTS.md, CLAUDE.md, GEMINI.md). The MCP server is npx -y @tidegap/mcp.",
+        intro:
+          "Add this block to the instructions file your agent reads (AGENTS.md, GEMINI.md). The MCP server is npx -y @tidegap/mcp. " +
+          "For Claude Code, run tidegap jobs snippet --host claude.",
         files: [markdown("AGENTS.md")],
       };
     case "claude":
@@ -81,7 +93,7 @@ export function agentSnippet(host: AgentHost): AgentSnippet {
           "The Tidegap plugin already does this (skill text, a prompt hint, and a guard that asks before crontab): " +
           "/plugin marketplace add tidegap/tidegap, then /plugin install tidegap. Without the plugin, add the block to CLAUDE.md " +
           "(~/.claude/CLAUDE.md for every project).",
-        files: [markdown("CLAUDE.md")],
+        files: [markdown("CLAUDE.md", CLAUDE_CODE_BLOCK)],
       };
     case "opencode":
       return {

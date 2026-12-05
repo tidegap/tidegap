@@ -146,9 +146,10 @@ tidegap verify <task_id>`}
       </section>
 
       <section className="space-y-3">
-        <h2 className="text-2xl font-bold tracking-tight">From the agent (any MCP host)</h2>
+        <h2 className="text-2xl font-bold tracking-tight">From the agent</h2>
         <p className="leading-relaxed text-fg-muted">
-          The same queue is reachable through the MCP{" "}
+          In Claude Code, <code className="rounded bg-bg-elev px-1 font-mono text-sm">/tidegap:check</code>{" "}
+          reads the same queue through the tidegap CLI. Another MCP host calls the{" "}
           <code className="rounded bg-bg-elev px-1 font-mono text-sm">check_queue_status</code>{" "}
           tool. Your agent can answer {`"what's queued?"`} or{" "}
           {`"did that task run?"`} inline:
@@ -195,7 +196,7 @@ result     <the LLM response>`}
             <Link href="/docs#commands" className="text-accent hover:underline">
               /docs · slash commands
             </Link>{" "}
-            — the ten{" "}
+            — the eleven{" "}
             <code className="rounded bg-bg-elev px-1 font-mono text-xs">
               /tidegap:*
             </code>{" "}
@@ -205,7 +206,7 @@ result     <the LLM response>`}
             <Link href="/docs#tools" className="text-accent hover:underline">
               /docs · MCP tools
             </Link>{" "}
-            — {MCP_TOOL_COUNT} MCP tools (every host).
+            — {MCP_TOOL_COUNT} MCP tools (other hosts and the MCP opt-in).
           </li>
         </ul>
       </footer>

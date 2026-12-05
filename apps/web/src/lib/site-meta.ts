@@ -1,6 +1,6 @@
 /** The one site description, shared by the meta, Open Graph and Twitter tags. */
 export const SITE_DESCRIPTION =
-  "Open-source MCP server that runs your agent's non-urgent AI tasks at the cleanest electricity-grid hour before the deadline. Claude Code, Codex, Cursor, any MCP host.";
+  "Open-source scheduler that runs your agent's non-urgent AI tasks at the cleanest electricity-grid hour before the deadline. A Claude Code plugin, and an MCP server for Codex, Cursor and any other MCP host.";
 
 /**
  * Markdown alternate for pages an installing agent lands on. Next.js merges

@@ -190,14 +190,15 @@ function CopyHint({
         Defer it from your agent
       </h4>
       <p className="mt-1 text-xs text-fg-muted">
-        In Claude Code (with the Tidegap plugin installed), paste the slash
-        command. Any other MCP host can call the{" "}
+        In Claude Code with the Tidegap plugin, paste the slash command: it
+        runs the tidegap CLI (CLI mode). Another MCP host, or Claude Code with
+        the MCP opt-in, can call the{" "}
         <code className="rounded bg-bg px-1 font-mono">schedule_task</code>{" "}
         tool with the same arguments.
       </p>
 
       <CopyBlock label="claude code" text={slashCommand} />
-      <CopyBlock label="mcp tool call (any host)" text={mcpCall} />
+      <CopyBlock label="mcp tool call (other hosts)" text={mcpCall} />
     </div>
   );
 }

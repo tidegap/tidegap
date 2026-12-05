@@ -354,7 +354,7 @@ test("hooks.json has exactly one asyncRewake entry, on Stop: session-wake.sh wit
 // ── session-notice.sh ───────────────────────────────────────────────────────
 
 const SID = "5e551013-0000-4000-8000-00000000c0de";
-const STUB_OUT = "Tidegap: 1 task queued from this session finished:\n- t-1 completed \"qa\"\nRead one with: tidegap queue show <id> (or check_queue_status task_id=<id>).";
+const STUB_OUT = "Tidegap: 1 task queued from this session finished:\n- t-1 completed \"qa\"\nRead one with: /tidegap:check <id> (or tidegap queue show <id>).";
 
 /**
  * A temp HOME and a stub `tidegap` that logs its arguments and stdin. With
@@ -501,7 +501,7 @@ test("hooks.json registers prompt-hint.sh and session-notice.sh on UserPromptSub
 
 // ── session-wake.sh ─────────────────────────────────────────────────────────
 
-const WAKE_NOTICE = "Tidegap: 1 task queued from this session finished:\n- t-1 completed \"tg wake\"\nRead one with: tidegap queue show <id> (or check_queue_status task_id=<id>).";
+const WAKE_NOTICE = "Tidegap: 1 task queued from this session finished:\n- t-1 completed \"tg wake\"\nRead one with: /tidegap:check <id> (or tidegap queue show <id>).";
 
 /**
  * A temp HOME and a stub `tidegap` that logs its arguments and stdin, then

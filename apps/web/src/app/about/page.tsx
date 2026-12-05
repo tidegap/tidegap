@@ -62,7 +62,7 @@ const CLASS_STYLE: Record<ClaimClass, string> = {
 };
 
 /** Host labels as a reader knows them, without the "(plugin)"-style notes. */
-const HOST_NAMES = HOSTS.filter((h) => h.group !== "lib" && h.id !== "mcp").map((h) =>
+const HOST_NAMES = HOSTS.filter((h) => h.group !== "lib" && h.id !== "mcp" && h.id !== "claude-code").map((h) =>
   h.label.replace(/\s*\(.*\)$/, ""),
 );
 
@@ -141,9 +141,11 @@ export default function AboutPage() {
       <Section id="how-in-depth" eyebrow="How it works" title="From “by tomorrow” to a signed receipt.">
         <ol className={`ml-5 list-decimal space-y-3 ${P}`}>
           <li>
-            Your agent ({HOST_NAMES.join(", ")}, or any MCP host) calls one of
-            Tidegap&apos;s {MCP_TOOL_COUNT} MCP tools, for example <Code>schedule_task</Code>{" "}
-            with a prompt, a region and a deadline.
+            Your agent hands Tidegap a prompt, a region and a deadline. In Claude
+            Code, the plugin&apos;s <Code>/tidegap:defer</Code> command runs the{" "}
+            <Code>tidegap</Code> CLI (CLI mode). Other agents ({HOST_NAMES.join(", ")}, or
+            any MCP host) call one of Tidegap&apos;s {MCP_TOOL_COUNT} MCP tools, for
+            example <Code>schedule_task</Code>.
           </li>
           <li>
             Tidegap reads the carbon forecast for that region: UK National Grid
