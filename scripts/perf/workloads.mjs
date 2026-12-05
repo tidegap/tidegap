@@ -31,7 +31,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -71,6 +71,22 @@ export function overrideArgv(value) {
 const cli = (...args) => (ctx) => ["node", ctx.cli, ...args];
 const hook = (name, ...args) => (ctx) => ["sh", join(ctx.plugin, "hooks", name), ...args];
 
+/**
+ * A plugin script run with the CLI installed as `npm install -g` leaves it:
+ * `tidegap` first on PATH as a link to `dist/index.js`, run by `node` from
+ * PATH. The link is not a counting shim, so the node it starts is what counts.
+ */
+const installed = (argvOf) => (ctx, home, ...rest) => {
+  const npmBin = join(home.home, ".perf-npm-bin");
+  const link = join(npmBin, "tidegap");
+  if (!existsSync(link)) {
+    mkdirSync(npmBin, { recursive: true });
+    symlinkSync(ctx.cli, link);
+  }
+  const [, ...args] = argvOf(ctx, home, ...rest);
+  return ["sh", "-c", 'PATH="$0:$PATH"; export PATH; exec /bin/sh "$@"', npmBin, ...args];
+};
+
 /** Hook run under a parent process named `claude` (the capture hook looks for it). */
 const underClaude = (name, mode) => (ctx) => [ctx.claudeSh, "-c", `sh "$0" ${mode}; exit $?`, join(ctx.plugin, "hooks", name)];
 
@@ -109,7 +125,7 @@ function cliWorkloads() {
       title: "plugin wrapper: scripts/tidegap queue list --status scheduled",
       ledgers: ["0"],
       node: false,
-      argv: (ctx) => ["sh", join(ctx.plugin, "scripts", "tidegap"), "queue", "list", "--status", "scheduled"],
+      argv: installed((ctx) => ["sh", join(ctx.plugin, "scripts", "tidegap"), "queue", "list", "--status", "scheduled"]),
     },
   ];
 }
@@ -130,8 +146,8 @@ function hookWorkloads() {
     { id: "session-notice-idle", area: "hooks", title: "session-notice.sh, no marker", ledgers: ["-"], node: false, argv: hook("session-notice.sh"), stdin: () => sessionInput({ prompt: "next step" }) },
     noticeActive(),
     { id: "session-wake-idle", area: "hooks", title: "session-wake.sh, no marker", ledgers: ["-"], node: false, argv: hook("session-wake.sh"), stdin: () => sessionInput({ hook_event_name: "Stop" }) },
-    { id: "session-start-startup", area: "hooks", title: "session-start.sh, new session", ledgers: ["1k"], node: false, argv: hook("session-start.sh"), stdin: () => sessionInput({ hook_event_name: "SessionStart", source: "startup" }) },
-    { id: "session-start-resume", area: "hooks", title: "session-start.sh, resume", ledgers: ["1k"], node: false, argv: hook("session-start.sh"), stdin: () => sessionInput({ hook_event_name: "SessionStart", source: "resume" }) },
+    { id: "session-start-startup", area: "hooks", title: "session-start.sh, new session", ledgers: ["1k"], node: false, argv: installed(hook("session-start.sh")), stdin: () => sessionInput({ hook_event_name: "SessionStart", source: "startup" }) },
+    { id: "session-start-resume", area: "hooks", title: "session-start.sh, resume", ledgers: ["1k"], node: false, argv: installed(hook("session-start.sh")), stdin: () => sessionInput({ hook_event_name: "SessionStart", source: "resume" }) },
     captureStart(0),
     captureStart(30),
     { id: "session-capture-end", area: "hooks", title: "session-capture.sh end", ledgers: ["-"], node: false, argv: underClaude("session-capture.sh", "end"), stdin: () => sessionInput({ hook_event_name: "SessionEnd" }) },

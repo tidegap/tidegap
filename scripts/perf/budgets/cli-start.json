@@ -103,13 +103,13 @@
       "workload": "wrapper",
       "ledger": "0",
       "metric": "nodeStarts",
-      "max": 2
+      "max": 1
     },
     {
       "workload": "wrapper",
       "ledger": "0",
       "metric": "programs",
-      "max": 7
+      "max": 5
     }
   ]
 }

@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1391,4 +1391,242 @@ test("the wrapper without the plugin's find-cli.sh exits 127 and runs nothing", 
   } finally {
     box.dispose();
   }
+});
+
+// The version gate reads the installed CLI's package.json instead of starting
+// node for `--version`. Each case runs the plugin and a copy whose gate always
+// asks `--version` (the 0.31.0 path) on the same install, and compares
+// stdout, stderr and the exit code byte for byte. The CLI is the built thin
+// entry (dist/index.js, whose `--version` prints package.json's version) next
+// to a stub program.js, run by the real node through a `node` on PATH that
+// counts its starts.
+const THIN_ENTRY = join(ROOT, "packages/cli/dist/index.js");
+
+/** A copy of the plugin whose gate always asks the CLI, as 0.31.0's did. */
+function askingPlugin(root) {
+  const copy = join(root, "asking plugin");
+  for (const rel of ["hooks/find-cli.sh", "hooks/session-start.sh", "scripts/tidegap"]) {
+    mkdirSync(dirname(join(copy, rel)), { recursive: true });
+    copyFileSync(join(PLUGIN, rel), join(copy, rel));
+  }
+  const finder = join(copy, "hooks/find-cli.sh");
+  const text = readFileSync(finder, "utf8");
+  assert.ok(text.includes("_v=$(_tidegap_pkg_version) ||"));
+  writeFileSync(finder, text.replace("_v=$(_tidegap_pkg_version) ||", "_v=$(false) ||"));
+  return copy;
+}
+
+function installSandbox() {
+  const root = mkdtempSync(join(tmpdir(), "tidegap installed cli-"));
+  const home = join(root, "home");
+  const bin = join(root, "bin");
+  const pkg = join(root, "lib/node_modules/@tidegap/cli");
+  mkdirSync(home);
+  mkdirSync(bin);
+  mkdirSync(join(pkg, "dist"), { recursive: true });
+  copyFileSync(THIN_ENTRY, join(pkg, "dist/index.js"));
+  chmodSync(join(pkg, "dist/index.js"), 0o755);
+  writeFileSync(join(pkg, "dist/program.js"), `export function runCli(argv) { process.stdout.write("program " + argv.slice(2).join(" ") + "\\n"); }\n`);
+  const log = join(root, "node.log");
+  const nodeShim = join(bin, "node");
+  writeFileSync(nodeShim, `#!/bin/sh\nprintf 'node\\n' >> "${log}"\nexec '${sq(process.execPath)}' "$@"\n`);
+  chmodSync(nodeShim, 0o755);
+  // The node install's header beside bin/, as official builds, nvm and Homebrew ship it: the gate takes the node's version from it.
+  const setNodeMajor = (major) => {
+    rmSync(join(root, "include"), { recursive: true, force: true });
+    if (major === undefined) return;
+    mkdirSync(join(root, "include/node"), { recursive: true });
+    writeFileSync(join(root, "include/node/node_version.h"), `#ifndef SRC_NODE_VERSION_H_\n#define SRC_NODE_VERSION_H_\n\n#define NODE_MAJOR_VERSION ${major}\n#define NODE_MINOR_VERSION 0\n#define NODE_PATCH_VERSION 0\n`);
+  };
+  setNodeMajor(process.versions.node.split(".")[0]);
+  const setPackage = (text) => {
+    const file = join(pkg, "package.json");
+    rmSync(file, { force: true, recursive: true });
+    if (text !== undefined) writeFileSync(file, text);
+  };
+  const nodeStarts = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0);
+  const asking = askingPlugin(root);
+  const run = (plugin, which, env) => {
+    rmSync(log, { force: true });
+    const script = which === "start" ? join(plugin, "hooks/session-start.sh") : join(plugin, "scripts/tidegap");
+    const args = which === "start" ? [script] : [script, "queue", "list", "--all"];
+    const r = spawnSync("/bin/sh", args, { input: which === "start" ? startInput("startup") : "", encoding: "utf8", env: { HOME: home, ...env } });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr, nodeStarts: nodeStarts() };
+  };
+  /** The plugin and the asking copy on the same install: identical output; returns the node starts of each. */
+  const compare = (env, label) => {
+    const out = {};
+    for (const which of ["start", "wrapper"]) {
+      const now = run(PLUGIN, which, env);
+      const before = run(asking, which, env);
+      assert.deepEqual({ code: now.code, stdout: now.stdout, stderr: now.stderr }, { code: before.code, stdout: before.stdout, stderr: before.stderr }, `${label}: ${which}`);
+      out[which] = { now: now.nodeStarts, before: before.nodeStarts, stdout: now.stdout, stderr: now.stderr, code: now.code };
+    }
+    return out;
+  };
+  return { root, home, bin, pkg, setPackage, setNodeMajor, compare, dispose: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+/** What the stub program prints for the session start's unread call. */
+const PROGRAM_START = "program queue list --unread --hook --hook-input -\n";
+const pkgJson = (fields) => `${JSON.stringify({ name: "@tidegap/cli", type: "module", ...fields }, null, 2)}\n`;
+
+test("the version gate reads package.json of an installed CLI: same output as asking --version, one node start fewer (AE5)", { skip: !existsSync(THIN_ENTRY) && "build the CLI first" }, () => {
+  const box = installSandbox();
+  try {
+    // npm install -g: a relative link in a folder with a space.
+    symlinkSync("../lib/node_modules/@tidegap/cli/dist/index.js", join(box.bin, "tidegap"));
+    const env = { PATH: `${box.bin}:/usr/bin:/bin` };
+    for (const [version, older] of [["0.31.0", false], ["0.31.1", false], ["1.0.0", false], ["0.100.2", false], ["0.31.0-rc.1", false], ["0.30.0", true], ["0.30.9", true]]) {
+      box.setPackage(pkgJson({ version, type: "module", engines: { node: ">=20" } }));
+      const r = box.compare(env, version);
+      // The gate read the file: the session start and the wrapper start node once, against twice before.
+      assert.deepEqual([r.start.now, r.start.before], [1, 2], version);
+      if (older) {
+        assert.equal(r.start.stdout, `${PROGRAM_START}${OLD_CLI_LINE(version)}\n`, version);
+        assert.equal(r.wrapper.code, 1, version);
+        assert.equal(r.wrapper.stderr, `${OLD_CLI_LINE(version)}\n`, version);
+        assert.deepEqual([r.wrapper.now, r.wrapper.before], [0, 1], version);
+      } else {
+        assert.equal(r.start.stdout, PROGRAM_START, version);
+        assert.equal(r.wrapper.stdout, "program queue list --all\n", version);
+        assert.deepEqual([r.wrapper.now, r.wrapper.before], [1, 2], version);
+      }
+    }
+  } finally {
+    box.dispose();
+  }
+});
+
+test("the version gate asks --version, with the same output, for every package.json it cannot be sure of", { skip: !existsSync(THIN_ENTRY) && "build the CLI first" }, () => {
+  const box = installSandbox();
+  try {
+    symlinkSync("../lib/node_modules/@tidegap/cli/dist/index.js", join(box.bin, "tidegap"));
+    const env = { PATH: `${box.bin}:/usr/bin:/bin` };
+    const cases = {
+      missing: undefined,
+      empty: "",
+      "a folder": null,
+      truncated: pkgJson({ version: "0.31.0", type: "module" }).slice(0, -8),
+      "a trailing comma": '{ "name": "@tidegap/cli", "version": "0.31.0", }\n',
+      "a byte order mark": `﻿${pkgJson({ version: "0.31.0" })}`,
+      "single quotes": "{ 'name': '@tidegap/cli', 'version': '0.31.0' }\n",
+      "a raw tab in a string": '{ "name": "@tidegap/cli", "version": "0.31.0", "description": "a\tb" }\n',
+      "a leading zero": '{ "name": "@tidegap/cli", "version": "0.31.0", "n": 01 }\n',
+      "garbage after the object": `${pkgJson({ version: "0.31.0" })}x\n`,
+      "an array": '["@tidegap/cli", "0.31.0"]\n',
+      "another name": pkgJson({ name: "@tidegap/other", version: "0.31.0" }),
+      "no name": '{ "version": "0.31.0" }\n',
+      "an escaped name": '{ "name": "@tidegap\\/cli", "version": "0.31.0" }\n',
+      "an escaped key": '{ "name": "@tidegap/cli", "version": "0.31.0", "versio\\u006e": "0.28.0" }\n',
+      "a numeric version": '{ "name": "@tidegap/cli", "version": 31 }\n',
+      "no version": '{ "name": "@tidegap/cli" }\n',
+      "a version only inside another object": '{ "name": "@tidegap/cli", "engines": { "version": "0.31.0" } }\n',
+      "no x.y.z": pkgJson({ version: "latest" }),
+      "a version below 0.30.0": pkgJson({ version: "0.29.1" }),
+      "a repeated version, the last one older": '{ "name": "@tidegap/cli", "version": "0.31.0", "version": "0.28.0" }\n',
+      "a repeated version, the last one current": '{ "name": "@tidegap/cli", "type": "module", "version": "0.28.0", "version": "0.31.0" }\n',
+      "escapes, numbers and literals elsewhere": '{ "name": "@tidegap/cli", "type": "module", "d": "say \\"hi\\" \\u00e9\\n", "n": [-1.5e3, 0, true, false, null, {}], "version": "0.31.0" }\n',
+      "no type": '{ "name": "@tidegap/cli", "version": "0.31.0" }\n',
+      "a type node cannot load": pkgJson({ version: "0.31.0", type: 5 }),
+      "type commonjs": pkgJson({ version: "0.31.0", type: "commonjs" }),
+      "a byte that is not UTF-8": `{ "name": "@tidegap/cli", "type": "module", "version": "0.31.0", "description": "a\xffb" }\n`,
+    };
+    for (const [label, text] of Object.entries(cases)) {
+      if (text === null) {
+        box.setPackage(undefined);
+        mkdirSync(join(box.pkg, "package.json"));
+      } else {
+        box.setPackage(text);
+      }
+      const r = box.compare(env, label);
+      // Only a file JSON.parse reads the same way saves the node start of `--version`.
+      const read = label === "a repeated version, the last one current" || label === "escapes, numbers and literals elsewhere";
+      assert.equal(r.start.now, r.start.before - (read ? 1 : 0), `${label}: node starts`);
+    }
+    if (process.getuid?.() !== 0) {
+      box.setPackage(pkgJson({ version: "0.31.0" }));
+      chmodSync(join(box.pkg, "package.json"), 0o000);
+      const r = box.compare(env, "unreadable");
+      assert.equal(r.start.now, r.start.before, "unreadable: node starts");
+      chmodSync(join(box.pkg, "package.json"), 0o644);
+    }
+  } finally {
+    box.dispose();
+  }
+});
+
+test("the version gate follows link chains and the runtime, and asks --version for a shim, an unexpected folder or a missing node", { skip: !existsSync(THIN_ENTRY) && "build the CLI first" }, () => {
+  const box = installSandbox();
+  try {
+    box.setPackage(pkgJson({ version: "0.31.0" }));
+    const entry = join(box.pkg, "dist/index.js");
+    const env = { PATH: `${box.bin}:/usr/bin:/bin` };
+    // A chain: a relative link to a link that names the entry by its full path.
+    mkdirSync(join(box.root, "alt"));
+    symlinkSync(entry, join(box.root, "alt", "tidegap"));
+    symlinkSync("../alt/tidegap", join(box.bin, "tidegap"));
+    assert.equal(box.compare(env, "chain").start.now, 1);
+    // A link to the package folder: the real path decides.
+    rmSync(join(box.bin, "tidegap"));
+    symlinkSync(box.pkg, join(box.root, "linked cli"));
+    symlinkSync(join(box.root, "linked cli", "dist", "index.js"), join(box.bin, "tidegap"));
+    assert.equal(box.compare(env, "linked folder").start.now, 1);
+    // A version-manager shim: a script, not the entry.
+    rmSync(join(box.bin, "tidegap"));
+    writeFileSync(join(box.bin, "tidegap"), `#!/bin/sh\nexec node '${sq(entry)}' "$@"\n`);
+    chmodSync(join(box.bin, "tidegap"), 0o755);
+    assert.equal(box.compare(env, "shim").start.now, 2);
+    rmSync(join(box.bin, "tidegap"));
+    // The runtime under HOME: node runs it, the gate reads its package.json.
+    const runtime = join(box.home, ".tidegap", "runtime");
+    mkdirSync(runtime, { recursive: true });
+    symlinkSync(box.pkg, join(runtime, "cli"));
+    assert.equal(box.compare(env, "runtime").start.now, 1);
+    rmSync(join(runtime, "cli"));
+    // An entry outside a folder named cli: its `--version` can print nothing, so the gate asks.
+    const other = join(box.root, "tidegap-cli");
+    mkdirSync(join(other, "dist"), { recursive: true });
+    copyFileSync(entry, join(other, "dist/index.js"));
+    copyFileSync(join(box.pkg, "dist/program.js"), join(other, "dist/program.js"));
+    writeFileSync(join(other, "package.json"), pkgJson({ version: "0.31.0" }));
+    symlinkSync(join(other, "dist/index.js"), join(box.bin, "tidegap"));
+    const odd = box.compare(env, "unexpected folder");
+    assert.equal(odd.start.now, 2);
+    rmSync(join(box.bin, "tidegap"));
+    // A node older than 20 by its install's header, or one without the header, or NODE_OPTIONS that keep the link's path: the gate asks.
+    symlinkSync("../lib/node_modules/@tidegap/cli/dist/index.js", join(box.bin, "tidegap"));
+    const major = process.versions.node.split(".")[0];
+    for (const [label, header, extra] of [["node 18", "18"], ["no node header", undefined], ["a header that names no number", "x"], ["preserve-symlinks", major, { NODE_OPTIONS: "--preserve-symlinks-main" }], ["preserve_symlinks", major, { NODE_OPTIONS: "--preserve_symlinks_main" }]]) {
+      box.setNodeMajor(header);
+      assert.equal(box.compare({ ...env, ...extra }, label).start.now, 2, label);
+    }
+    box.setNodeMajor(major);
+    assert.equal(box.compare(env, "node header back").start.now, 1);
+    // A dist/package.json would decide how node loads the entry.
+    writeFileSync(join(box.pkg, "dist/package.json"), '{ "type": "commonjs" }\n');
+    const cjs = box.compare(env, "dist/package.json");
+    assert.equal(cjs.start.now, cjs.start.before);
+    rmSync(join(box.pkg, "dist/package.json"));
+    rmSync(join(box.bin, "tidegap"));
+    // A linked CLI with no node on PATH: `--version` cannot run, and the gate does not pretend it did.
+    if (!existsSync("/usr/bin/node") && !existsSync("/bin/node")) {
+      symlinkSync("../lib/node_modules/@tidegap/cli/dist/index.js", join(box.bin, "tidegap"));
+      rmSync(join(box.bin, "node"));
+      const r = box.compare(env, "no node");
+      assert.equal(r.start.stdout, "");
+      assert.equal(r.wrapper.code, 1);
+      assert.match(r.wrapper.stderr, /printed no version/);
+    }
+  } finally {
+    box.dispose();
+  }
+});
+
+test("find-cli.sh needs no jq, python, perl, node or realpath to read the version", () => {
+  const code = readFileSync(join(PLUGIN, "hooks/find-cli.sh"), "utf8")
+    .split("\n")
+    .filter((l) => !/^\s*#/.test(l))
+    .join("\n");
+  for (const tool of ["jq", "python", "python3", "perl", "realpath", "readlink -f", "stat "]) assert.ok(!new RegExp(`(^|[\\s|;(])${tool.replace(/ /g, "\\s")}`, "m").test(code), tool);
 });

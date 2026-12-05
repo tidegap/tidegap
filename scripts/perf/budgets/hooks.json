@@ -103,19 +103,19 @@
       "workload": "session-start-startup",
       "ledger": "1k",
       "metric": "programs",
-      "max": 11
+      "max": 9
     },
     {
       "workload": "session-start-startup",
       "ledger": "1k",
       "metric": "nodeStarts",
-      "max": 2
+      "max": 1
     },
     {
       "workload": "session-start-resume",
       "ledger": "1k",
       "metric": "programs",
-      "max": 6
+      "max": 5
     },
     {
       "workload": "session-start-resume",
