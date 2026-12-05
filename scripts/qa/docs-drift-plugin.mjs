@@ -1,40 +1,10 @@
 // The plugin drift rules of docs-drift.mjs, as pure functions: S7.3 (each plugin command runs the
-// CLI through the wrapper and names only real commands and flags), S7.4 (the tidegap skill names only real commands, flags,
-// slash commands and tools, and every slash command), K22 (the skill states four facts in their sections), K24 (no
+// CLI through the wrapper and names only real commands and flags), S7.4 (the tidegap skill names only
+// real commands, flags and slash commands, and every slash command), K28 (the plugin ships no MCP
+// server and names no MCP tool outside the README's opt-in section), K22 (the skill states four facts in their sections), K24 (no
 // example output path under a protected home folder) and K25 (the skill's line cap). Each takes file texts and code values and returns the list of
 // problems; docs-drift.mjs reads the files and the built modules. Tests:
 // docs-drift-plugin.test.mjs (node --test).
-
-// A tool-shaped name: a tool prefix and a snake_case rest, unless the rest ends like a field
-// (`task_id`, `result_path`) or the name is a parameter of a tool (`retry_delay`).
-const TOOL_NAME_RE = /\b((?:get|recommend|schedule|check|cancel|expedite|update|postpone|reply|retry)_[a-z_]+|tidegap_[a-z]+)\b/g;
-const FIELD_SUFFIX_RE = /_(id|at|kind|g|path|for|pct|source)$/;
-
-/** Tool name -> its parameter names, from TOOL_SURFACE. */
-const toolParams = (core) => new Map(core.TOOL_SURFACE.map((t) => [t.name, new Set(t.params.map((p) => p.name))]));
-const isParam = (tools, name) => [...tools.values()].some((ps) => ps.has(name));
-
-/**
- * S7.4: every `tidegap <command>` and its flags, every /tidegap:<name> and every tool-shaped name
- * in the skill exist, and the skill names every slash command. `commands` is the CLI's command map (keys like "queue add"), `unknownFlags`
- * returns the `{ cmd, flag }` entries of the skill that the CLI lacks, and `slashCommands` lists
- * the file names (without `.md`) in the plugin's commands folder. A skill that names no slash
- * command or no tool fails, so the rule never passes on nothing.
- */
-export function skillNameProblems({ text, core, commands, unknownFlags, slashCommands }) {
-  const bad = unknownFlags().map((b) => `tidegap ${b.cmd} ${b.flag}`);
-  const top = new Set([...commands.keys()].map((k) => k.split(" ")[0]));
-  for (const m of text.matchAll(/`tidegap ([a-z][a-z-]*)/g)) if (!top.has(m[1])) bad.push(`unknown command tidegap ${m[1]}`);
-  const slash = [...new Set([...text.matchAll(/\/tidegap:([a-z][a-z-]*)/g)].map((m) => m[1]))];
-  if (slash.length === 0) bad.push("the skill names no /tidegap: slash command");
-  for (const name of slash) if (!slashCommands.includes(name)) bad.push(`unknown slash command /tidegap:${name}`);
-  if (slash.length > 0) for (const name of slashCommands) if (!slash.includes(name)) bad.push(`the skill does not name /tidegap:${name}`);
-  const tools = toolParams(core);
-  const named = [...new Set([...text.matchAll(TOOL_NAME_RE)].map((m) => m[1]))].filter((n) => !FIELD_SUFFIX_RE.test(n) && !isParam(tools, n));
-  if (named.length === 0) bad.push("the skill names no tool");
-  for (const name of named) if (!tools.has(name)) bad.push(`unknown tool ${name}`);
-  return bad;
-}
 
 export const WRAPPER = 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap"';
 
@@ -105,6 +75,57 @@ export function commandCliProblems({ files, commands }) {
   for (const { name, text } of files) {
     if (!text.includes(WRAPPER)) bad.push(`${name}: no call of the wrapper ${WRAPPER}`);
     bad.push(...cliCallProblems(text, commands).map((p) => `${name}:${p}`));
+  }
+  return bad;
+}
+
+/**
+ * S7.4: every CLI call in the skill names a real command and real flags, every /tidegap:<name>
+ * exists, and the skill names every slash command. `commands` is the CLI's command map (keys like
+ * "queue add") and `slashCommands` lists the file names (without `.md`) in the plugin's commands
+ * folder. A skill that names no slash command or no real CLI command fails, so the rule never
+ * passes on nothing.
+ */
+export function skillNameProblems({ text, commands, slashCommands }) {
+  const bad = cliCallProblems(text, commands).map((p) => `line ${p}`);
+  if (!cliCalls(text).some(({ words }) => commandOf(commands, words))) bad.push("the skill names no tidegap command");
+  const slash = [...new Set([...text.matchAll(/\/tidegap:([a-z][a-z-]*)/g)].map((m) => m[1]))];
+  if (slash.length === 0) bad.push("the skill names no /tidegap: slash command");
+  for (const name of slash) if (!slashCommands.includes(name)) bad.push(`unknown slash command /tidegap:${name}`);
+  if (slash.length > 0) for (const name of slashCommands) if (!slash.includes(name)) bad.push(`the skill does not name /tidegap:${name}`);
+  return bad;
+}
+
+export const MCP_OPT_IN = "## MCP server (opt-in)";
+
+/**
+ * K28: the plugin keeps no MCP server. `files` (`{ name, text }`, names relative to the plugin
+ * folder) holds every file of the plugin. None is a `.mcp.json`, `.claude-plugin/plugin.json` has
+ * no `mcpServers`, and no file names an MCP tool (`toolNames`) or a `mcp__plugin_tidegap` tool id,
+ * except the README section under MCP_OPT_IN. That section must exist and must not start the
+ * server with `npx`. No file or no tool name fails, so the rule never passes on nothing.
+ */
+export function mcpFreeProblems({ files, toolNames }) {
+  if (files.length === 0) return ["no plugin file found"];
+  if (toolNames.length === 0) return ["no MCP tool name found in the code"];
+  const bad = [];
+  const named = new RegExp(`\\b(${[...toolNames, "mcp__plugin_tidegap\\w*"].join("|")})\\b`);
+  for (const { name, text } of files) {
+    if (/(^|\/)\.mcp\.json$/.test(name)) bad.push(`${name}: the plugin ships an MCP server config`);
+    if (name === ".claude-plugin/plugin.json" && /"mcpServers"/.test(text)) bad.push(`${name}: has mcpServers`);
+    let checked = text;
+    if (name === "README.md") {
+      const optIn = headingSection(text, MCP_OPT_IN);
+      if (optIn === undefined) bad.push(`README.md has no "${MCP_OPT_IN}" section`);
+      else {
+        if (/\bnpx\b/.test(optIn)) bad.push(`README.md "${MCP_OPT_IN}" starts the server with npx`);
+        checked = text.replace(optIn, optIn.replace(/[^\n]/g, ""));
+      }
+    }
+    checked.split("\n").forEach((line, i) => {
+      const m = named.exec(line);
+      if (m) bad.push(`${name}:${i + 1} names the MCP tool ${m[1]}`);
+    });
   }
   return bad;
 }

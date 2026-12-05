@@ -1,11 +1,11 @@
 // Tests for scripts/qa/docs-drift-plugin.mjs (node --test): the pass and failure paths of the
-// S7.3, S7.4, K22, K24 and K25 plugin drift rules, with each exemption, on small fixture texts
+// S7.3, S7.4, K22, K24, K25 and K28 plugin drift rules, with each exemption, on small fixture texts
 // and a fake core.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cliCalls, commandCliProblems, examplePathProblems, listProblems, WRAPPER, sentences, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
+import { cliCalls, commandCliProblems, examplePathProblems, mcpFreeProblems, WRAPPER, listProblems, sentences, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
 
-// TOOL_SURFACE cut down to what S7.3 and S7.4 read.
+// TOOL_SURFACE cut down to what K22 reads (the repeat values of schedule_task).
 const CORE = {
   TOOL_SURFACE: [
     { name: "schedule_task", params: [{ name: "prompt" }, { name: "deadline" }, { name: "retry_delay" }, { name: "repeat", values: ["none", "daily", "weekly", "quota_reset"] }] },
@@ -18,23 +18,15 @@ const COMMANDS = new Map([
   ["status", []],
 ]);
 const SLASH = ["defer", "check"];
-const skill = (text, flags = []) => skillNameProblems({ text, core: CORE, commands: COMMANDS, unknownFlags: () => flags, slashCommands: SLASH });
-const GOOD_SKILL = "Use `/tidegap:defer` or `/tidegap:check`, `schedule_task` or `tidegap queue add --by 4h`; `tidegap status` says more.";
+const skill = (text, slashCommands = SLASH) => skillNameProblems({ text, commands: COMMANDS, slashCommands });
+const GOOD_SKILL = 'Use `/tidegap:defer` or `/tidegap:check`.\n\n```bash\nsh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" queue add --by 4h -  # /tidegap:defer\n```\n\n`tidegap status` says more.';
 
-test("S7.4 passes a skill that names real commands, slash commands and tools", () => {
+test("S7.4 passes a skill that names real commands, flags and every slash command, with no tool name", () => {
   assert.deepEqual(skill(GOOD_SKILL), []);
 });
 
-test("S7.4 lets a tool parameter and a field suffix pass as tool-shaped names", () => {
-  assert.deepEqual(skill(`${GOOD_SKILL} Pass \`retry_delay\`; read \`task_id\` and \`result_path\`.`), []);
-});
-
-test("S7.4 fails an unknown tool", () => {
-  assert.deepEqual(skill(`${GOOD_SKILL} Call \`cancel_everything\`.`), ["unknown tool cancel_everything"]);
-});
-
-test("S7.4 fails an unknown tidegap command and the flags the CLI lacks", () => {
-  assert.deepEqual(skill(`${GOOD_SKILL} Run \`tidegap frobnicate\`.`, [{ cmd: "queue add", flag: "--nope" }]), ["tidegap queue add --nope", "unknown command tidegap frobnicate"]);
+test("S7.4 fails an unknown tidegap command and a flag the CLI lacks, with the line", () => {
+  assert.deepEqual(skill(`${GOOD_SKILL}\nRun \`tidegap frobnicate\` or \`tidegap queue add --nope\`.`), ["line 8 unknown command tidegap frobnicate", "line 8 tidegap queue add --nope"]);
 });
 
 test("S7.4 fails an unknown slash command", () => {
@@ -42,11 +34,49 @@ test("S7.4 fails an unknown slash command", () => {
 });
 
 test("S7.4 fails a skill that leaves out a slash command of the plugin", () => {
-  assert.deepEqual(skillNameProblems({ text: GOOD_SKILL, core: CORE, commands: COMMANDS, unknownFlags: () => [], slashCommands: [...SLASH, "reply"] }), ["the skill does not name /tidegap:reply"]);
+  assert.deepEqual(skill(GOOD_SKILL, [...SLASH, "reply"]), ["the skill does not name /tidegap:reply"]);
 });
 
-test("S7.4 fails a skill that names no tool or no slash command", () => {
-  assert.deepEqual(skill("Run `tidegap status`."), ["the skill names no /tidegap: slash command", "the skill names no tool"]);
+test("S7.4 fails a skill that names no tidegap command or no slash command", () => {
+  assert.deepEqual(skill("Run `/tidegap:defer` or `/tidegap:check`; `tidegap` alone is no command."), ["the skill names no tidegap command"]);
+  assert.deepEqual(skill("Run `tidegap status`."), ["the skill names no /tidegap: slash command"]);
+});
+
+// K28: a plugin with no MCP server; each test adds one way back.
+const TOOLS = ["schedule_task", "check_queue_status"];
+const README = "# Plugin\n\nRun `/tidegap:defer`.\n\n## MCP server (opt-in)\n\n```bash\nnpm install -g @tidegap/mcp\nclaude mcp add --scope user tidegap -- \"$(command -v node)\" \"$(npm root -g)/@tidegap/mcp/dist/server.js\"\n```\n\nIt adds `schedule_task` and `check_queue_status`.\n\n## Files\n\n- `scripts/tidegap`\n";
+const PLUGIN_FILES = [
+  { name: ".claude-plugin/plugin.json", text: '{ "name": "tidegap" }' },
+  { name: "commands/check.md", text: "Run the wrapper." },
+  { name: "README.md", text: README },
+];
+const mcp = (files, toolNames = TOOLS) => mcpFreeProblems({ files, toolNames });
+
+test("K28 passes a plugin whose README names the tools only under the opt-in heading", () => {
+  assert.deepEqual(mcp(PLUGIN_FILES), []);
+});
+
+test("K28 fails a .mcp.json and an mcpServers entry", () => {
+  assert.deepEqual(mcp([...PLUGIN_FILES, { name: ".mcp.json", text: "{}" }]), [".mcp.json: the plugin ships an MCP server config"]);
+  assert.deepEqual(mcp([{ name: ".claude-plugin/plugin.json", text: '{ "mcpServers": {} }' }, ...PLUGIN_FILES.slice(1)]), [".claude-plugin/plugin.json: has mcpServers"]);
+});
+
+test("K28 fails a command or a README line outside the opt-in section that names a tool or a tool id", () => {
+  assert.deepEqual(mcp([...PLUGIN_FILES, { name: "commands/x.md", text: "ok\nCall `check_queue_status`." }]), ["commands/x.md:2 names the MCP tool check_queue_status"]);
+  const readme = README.replace("- `scripts/tidegap`", "- `scripts/tidegap`, or mcp__plugin_tidegap_tidegap__schedule_task");
+  assert.deepEqual(mcp([...PLUGIN_FILES.slice(0, 2), { name: "README.md", text: readme }]), ["README.md:16 names the MCP tool mcp__plugin_tidegap_tidegap__schedule_task"]);
+});
+
+test("K28 fails an opt-in section that starts the server with npx, or a README without the section", () => {
+  const npx = README.replace("npm install -g @tidegap/mcp", "claude mcp add tidegap npx -- -y @tidegap/mcp");
+  assert.deepEqual(mcp([...PLUGIN_FILES.slice(0, 2), { name: "README.md", text: npx }]), ['README.md "## MCP server (opt-in)" starts the server with npx']);
+  const none = README.replace("## MCP server (opt-in)", "## MCP server");
+  assert.deepEqual(mcp([...PLUGIN_FILES.slice(0, 2), { name: "README.md", text: none }]), ['README.md has no "## MCP server (opt-in)" section', "README.md:12 names the MCP tool schedule_task"]);
+});
+
+test("K28 fails on no file or no tool name, so it never passes on nothing", () => {
+  assert.deepEqual(mcp([]), ["no plugin file found"]);
+  assert.deepEqual(mcp(PLUGIN_FILES, []), ["no MCP tool name found in the code"]);
 });
 
 const WRAP = WRAPPER;

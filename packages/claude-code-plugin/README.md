@@ -26,6 +26,14 @@ root (`.claude-plugin/marketplace.json`) points to this folder via
 /plugin install tidegap
 ```
 
+The commands run the `tidegap` CLI, so install it too (0.29.0 or later), with
+the tick daemon that runs the queued tasks:
+
+```bash
+npm install -g @tidegap/cli
+tidegap install
+```
+
 On Claude Code 2.1.275 or later, one step does both:
 `/plugin install tidegap --marketplace tidegap/tidegap`.
 
@@ -36,10 +44,20 @@ then the steps above. The commands are now `/tidegap:*`.
 
 Restart the Claude Code session — the plugin is live.
 
-The plugin auto-wires the `tidegap` MCP server via `npx -y @tidegap/mcp`
-on first invocation, so no separate `claude mcp add` step is needed.
+The plugin starts no server. Each `/tidegap:*` command runs the CLI once,
+in one Bash call, through the plugin's wrapper
+`sh "${CLAUDE_PLUGIN_ROOT}/scripts/tidegap" <command>`, and nothing keeps
+running after it. The wrapper finds the CLI as the hooks do (see "Where the
+hooks find the CLI"). With no CLI it exits 127 with one line that names
+`npm install -g @tidegap/cli`; with a CLI older than 0.29.0 it prints the
+update command and exits 1 before the command runs. A new session says the
+same once. The only Tidegap process a session keeps is the Stop hook's
+waiter, and only while a task queued with `--wake` is pending.
 
-## Slash commands (10)
+A Bash tool that runs in a sandbox must be allowed to write `~/.tidegap`,
+where the queue lives; otherwise use the opt-in MCP server below.
+
+## Slash commands (11)
 
 | Command                              | Purpose                                                |
 |--------------------------------------|--------------------------------------------------------|
@@ -47,7 +65,7 @@ on first invocation, so no separate `claude mcp add` step is needed.
 | `/tidegap:plan <task> --by <when>`    | Preview the chosen window without queueing.            |
 | `/tidegap:check [<id>\|--all]`        | List all tasks or detail one (with carbon receipt).    |
 | `/tidegap:cancel <id> \| --all`       | Cancel a queued/scheduled task. Idempotent.            |
-| `/tidegap:expedite <id>`              | Dispatch immediately, bypass the chosen window.        |
+| `/tidegap:expedite <id>`              | Run on the next tick, bypassing the chosen window.     |
 | `/tidegap:reschedule <id> --by <new>` | Change the deadline and re-score the window.           |
 | `/tidegap:retry <id>`                 | Run a failed task again, as attempt 1 of a new count.  |
 | `/tidegap:reply <id> <text>`          | Follow up on a completed task's result, as a new queued task. |
@@ -55,14 +73,14 @@ on first invocation, so no separate `claude mcp add` step is needed.
 | `/tidegap:later <id> <preset\|time>`  | Run a queued task later: 1h, tonight, tomorrow_morning, after_limit_reset, or a time. |
 | `/tidegap:usage [--spend]`            | Show Claude Code 5-hour and weekly limit use.          |
 
-Recurring work runs as a job: `schedule_task` with `repeat` creates one, and the hooks below steer agents away from cron.
+Recurring work runs as a job: `/tidegap:defer <task> --repeat daily` creates one (`tidegap jobs add`), and the hooks below steer agents away from cron.
 
 ## Auto-invocation skill
 
 `skills/tidegap/SKILL.md` is the agent contract: what a task is, when to
 defer, recurring jobs, how results come back, when a task runs, hand-offs,
-and every command and tool. Docs-drift K22 keeps its four core facts in
-place.
+and every command with the CLI call it runs. Docs-drift K22 keeps its four
+core facts in place.
 
 The skill tells the agent **when** to reach for `/tidegap:defer`
 automatically — for example when the user says any of: "do this later",
@@ -87,7 +105,7 @@ task through Tidegap instead of dispatching synchronously.
   Code process (`<pid>` is that process). The file (mode 0600, directory
   0700) holds the hook input Claude Code sends (`session_id`,
   `transcript_path`, `cwd`, `source`), `CLAUDE_PROJECT_DIR` and the time.
-  The MCP server reads it when a task is queued, so the task runs later in
+  The CLI reads it when a command queues a task, so the task runs later in
   a copy of this session, in its project directory. The script needs only
   `sh` and `ps`, prints nothing and always exits 0. At session end it
   deletes the file; a file left by a process that no longer runs is
@@ -97,7 +115,7 @@ task through Tidegap instead of dispatching synchronously.
   a cron", "crontab", "launchd", "systemd timer", "каждый день", "по
   расписанию", "крон"). On a match it adds one context line: propose
   Tidegap, ask one question (cadence, window, what the job needs), then
-  `schedule_task` with `repeat` for a prompt job or show
+  `/tidegap:defer <task> --repeat <cadence>` for a prompt job or show
   `tidegap jobs add --command ...` for a command job; no cron unless you
   say "cron anyway". It prints nothing otherwise.
 - **When you send a prompt, after a task finished:** `hooks/session-notice.sh`
@@ -115,8 +133,8 @@ task through Tidegap instead of dispatching synchronously.
 - **When a turn ends, for a task queued with a wake:** `hooks/session-wake.sh`
   (a `Stop` hook that runs in the background, `asyncRewake`, timeout 23
   days) wakes this session when such a task finishes while the session
-  sits idle. A task gets a wake from `tidegap queue add --wake` or
-  `schedule_task` with `wake_session: true`, which also writes
+  sits idle. A task gets a wake from `/tidegap:defer --wake`
+  (`tidegap queue add --wake`, or `tidegap jobs add --wake` for a job), which also writes
   `~/.tidegap/sessions/wake/<session_id>`. Without that file the script
   exits at once without starting `tidegap`. With it, it runs
   `tidegap queue notices --wait --rewake`, which waits (while this
@@ -135,7 +153,8 @@ task through Tidegap instead of dispatching synchronously.
   (`--runner command`, and also a quoted, variable or substituted value):
   shell commands are your decision, not the agent's, and they run
   unattended in the daemon. `crontab -l` and everything else pass
-  untouched. Under `bypassPermissions` the question may not stop the
+  untouched. The wrapper form (`sh ".../scripts/tidegap" queue add ...`)
+  counts as `tidegap`. Under `bypassPermissions` the question may not stop the
   call: the guard asks, it is not a sandbox.
 
 The scripts are POSIX `sh`, read only the prompt, the command or the
@@ -148,18 +167,30 @@ with a notice. The ledger write of a notice is the CLI's
 
 Claude Code often starts without the login shell's `PATH`, so the hooks
 that run the CLI (`session-start.sh`, `session-notice.sh`,
-`session-wake.sh`) find it through `hooks/find-cli.sh`: `tidegap` on
+`session-wake.sh`) and the commands' wrapper `scripts/tidegap` find it
+through `hooks/find-cli.sh`: `tidegap` on
 `PATH`, else the runtime CLI
 `~/.tidegap/runtime/cli/dist/index.js` (the Mac app's install;
 `TIDEGAP_RUNTIME_DIR` names another runtime folder) run on macOS with the
 `node` that `tidegap install` pinned in
 `~/Library/LaunchAgents/com.tidegap.tick.plist` (read only; the node the
-tick runs), else with `node` on `PATH`. With neither,
-notices and wakes are off, and a new session starts with one line:
-``Tidegap: no tidegap CLI found (...), so task notices and wakes are off.``
-(it names the runtime folder it looked in) followed by the fix: `npm install -g @tidegap/cli`, or add the folders of
-`tidegap` and `node` to the `PATH` that starts `claude`. Resume, clear and
-compact do not repeat it.
+tick runs), else with `node` on `PATH`. With neither, the commands,
+notices and wakes are off, and a new session starts with one line (with
+the runtime folder it looked in; the wrapper prints the same line and
+exits 127):
+
+```
+Tidegap: no tidegap CLI found (not on this session's PATH, and no runtime at ~/.tidegap/runtime with a node to run it), so the /tidegap commands, task notices and wakes are off. Install it (npm install -g @tidegap/cli) or add the folders of tidegap and node to the PATH that starts claude.
+```
+
+Resume, clear and compact do not repeat it. A new session that finds a CLI
+older than the wrapper's minimum (0.29.0; a pre-release such as
+`0.29.0-rc.1` counts as 0.29.0) gets this line instead, and the wrapper
+refuses with it and exits 1:
+
+```
+Tidegap: the tidegap CLI is 0.28.0, older than the 0.29.0 the /tidegap commands need. Update it: npm install -g @tidegap/cli@latest
+```
 
 See "Run in the session that asked" in the main README.
 
@@ -167,23 +198,22 @@ See "Run in the session that asked" in the main README.
 
 Tasks queued via `/tidegap:defer` are persisted to `~/.tidegap/queue.db`
 (SQLite) by default. The queue survives Claude Code restarts and is
-shared across MCP hosts (Claude Code, Claude Desktop, Cursor,
-OpenClaw, etc.) — defer on one host, check on another.
+shared by every host (Claude Code, Claude Desktop, Cursor, OpenClaw,
+etc.) — defer on one host, check on another.
 
 Inspect from the CLI:
 
 ```bash
-npx -y @tidegap/cli stats
-npx -y @tidegap/cli queue list
+tidegap stats
+tidegap queue list
 ```
 
-Override the path via `TIDEGAP_DB_PATH=/some/where/queue.db` in the
-plugin's `.mcp.json` env block. Use `TIDEGAP_DB_PATH=:memory:` to opt out
-of persistence (mainly for tests).
+The commands and the hooks use this default queue. (`TIDEGAP_DB_PATH`
+moves the queue of the MCP server only.)
 
 ## Actually dispatching tasks
 
-The MCP server **queues** tasks but does not run a clock. Actual
+The commands **queue** tasks; they do not run a clock. Actual
 dispatch at the chosen window requires the **`tidegap tick` daemon**:
 
 ```bash
@@ -211,16 +241,16 @@ The line holds only the count, never task text.
 
 When a task this session queued finishes, the next prompt carries the
 session notice (see "Session hooks"), and a task queued with `--wake`
-(`wake_session: true`) wakes an idle session. The notice names the task,
+wakes an idle session. The notice names the task,
 never its result. Three options to get the result itself:
 
-1. **Poll.** `/tidegap:check <task_id>` returns the LLM response under
-   `result` once the receipt is written.
+1. **Poll.** `/tidegap:check <task_id>` shows the LLM response under
+   `Result:` once the run completed.
 2. **File output.** Pass `--output <abs-path>` at defer time. The
    dispatcher writes `{ taskId, result, receipt }` as JSON to that
    path on completion. Pair with `tail -f` or a file-watcher. Or pass
-   `--result-path <new file>` to `tidegap queue add` (`result_path` on
-   `schedule_task`): Tidegap writes the result text to that new file.
+   `--result-path <new file>` to `tidegap queue add`: Tidegap writes the
+   result text to that new file.
 3. **Watched folder.** Point `--output` at a file in this project or the
    temp folder (`~/.tidegap` and other protected folders are refused) and
    wire a tiny `fswatch` / `entr` loop to forward to Telegram, email,
@@ -252,26 +282,36 @@ result     <the summary>
 here; see a real captured run in
 [`docs/examples/2026-09-30-GB-tick/`](../../docs/examples/2026-09-30-GB-tick/).)
 
-## Without the plugin
+## MCP server (opt-in)
 
-If you only want the MCP server (no slash commands, no skill), wire it
-directly into your MCP host. From Claude Code:
+The plugin does not start the MCP server. To have the twelve MCP tools
+(`schedule_task`, `recommend_window`, `check_queue_status`, `cancel_task`,
+`cancel_all`, `update_deadline`, `postpone_task`, `expedite_task`,
+`retry_task`, `reply_task`, `get_grid_forecast`, `tidegap_usage`) in
+Claude Code as well, for example when the Bash tool's sandbox cannot write
+`~/.tidegap`, add the published server as one `node` process:
 
 ```bash
-claude mcp add tidegap npx -- -y @tidegap/mcp
+npm install -g @tidegap/mcp
+claude mcp add --scope user tidegap -- "$(command -v node)" "$(npm root -g)/@tidegap/mcp/dist/server.js"
 ```
 
-You get the twelve MCP tools (`schedule_task`, `recommend_window`,
-`check_queue_status`, `cancel_task`, `cancel_all`, `update_deadline`,
-`postpone_task`, `expedite_task`, `retry_task`, `reply_task`,
-`get_grid_forecast`, `tidegap_usage`) and the server instructions, but not
-the slash-command shortcuts or the `tidegap` auto-invocation skill.
+Claude Code then starts one `node .../@tidegap/mcp/dist/server.js` per
+session: no package runner and no wrapper process. The two absolute paths
+work when Claude Code starts without the login shell's `PATH`. After a Node
+or Tidegap upgrade, run both lines again, and update `@tidegap/cli` and
+`@tidegap/mcp` together. `--scope local` adds it to the current project
+only. `claude mcp remove --scope user tidegap` removes it.
+
+Other MCP hosts (Claude Desktop, Cursor and others) start the same server;
+see the `@tidegap/mcp` README.
 
 ## Files
 
 - `.claude-plugin/plugin.json` — plugin manifest (name, description,
   version, auto-invocation trigger language)
-- `.mcp.json` — MCP server wiring (runs `npx -y @tidegap/mcp`)
+- `scripts/tidegap` — the wrapper the commands and the skill run the CLI
+  through (finds it, checks its version, passes everything through)
 - `commands/*.md` — the eleven slash commands
 - `skills/tidegap/SKILL.md` — the agent contract and when-to-auto-invoke skill
 - `hooks/find-cli.sh` — the CLI finder the hooks share (`PATH`, else the
@@ -280,15 +320,15 @@ the slash-command shortcuts or the `tidegap` auto-invocation skill.
   recurring-work prompt hint, the session notice, the session wake and the
   cron guard
 
-`/tidegap:defer` passes `origin_session_id: "${CLAUDE_SESSION_ID}"`, so a
-deferred task remembers the conversation it came from; `tidegap ui` and
-`tidegap queue show` print the `claude --resume` command for it. `--repeat
+The CLI finds the session a command runs in, so a deferred task remembers
+the conversation it came from; `tidegap ui` and `tidegap queue show` print
+the `claude --resume` command for it. `--repeat
 daily|weekdays|weekly|every_n_hours` makes a job (default: a one-off).
 
 ## Related packages
 
 - `@tidegap/core` — scheduling logic, grid feeds, SQLite ledger
-- `@tidegap/mcp` — MCP server (used by this plugin and any other host)
+- `@tidegap/mcp` — MCP server for other hosts, and the opt-in above
 - `@tidegap/cli` — `tidegap stats`, `tidegap tick`, `tidegap install`, `tidegap queue`
 - `@vitalini/tidegap` (OpenClaw plugin) — same surface, native OpenClaw tools
 

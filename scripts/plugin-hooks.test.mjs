@@ -1092,6 +1092,12 @@ test("the wrapper refuses a CLI older than its minimum before the subcommand run
   }
 });
 
+test("the plugin README quotes the wrapper's no-CLI and update lines word for word", () => {
+  const readme = readFileSync(join(PLUGIN, "README.md"), "utf8");
+  assert.ok(readme.includes(`\n${NO_CLI_LINE}\n`), "no-CLI line");
+  assert.ok(readme.includes(`\n${OLD_CLI_LINE("0.28.0")}\n`), "update line");
+});
+
 test("the wrapper without the plugin's find-cli.sh exits 127 and runs nothing", () => {
   const box = finderSandbox();
   try {

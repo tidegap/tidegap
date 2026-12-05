@@ -3,9 +3,10 @@
 // install.md, llms.txt and architecture.html and the README badge MCP-<n>%20tools
 // must state the MCP count), K6 and S11.10
 // (test-count claims against tests.generated.ts), K7 (site CLI table), K11 and S7.4
-// (every documented `tidegap` flag exists; S7.4 also checks that each slash command and
-// tool name in the skill exists and the skill names every slash command), S5.7 (Telegram /help vs the site
-// table), S7.3 (plugin commands run the CLI through the wrapper and name real commands and flags), S8.4
+// (every documented `tidegap` flag exists; S7.4 also checks that each slash command in the
+// skill exists and the skill names every slash command), S5.7 (Telegram /help vs the site
+// table), S7.3 (plugin commands run the CLI through the wrapper and name real commands and flags),
+// K28 (the Claude Code plugin ships no MCP server and names no MCP tool outside its README's opt-in section), S8.4
 // (OpenClaw install text and version), S11.7 (K5 + K7 + K11), K12 (grid region
 // docs: source names, unknown-zone examples, approximate time zones, request template),
 // K13 (notifications docs: kinds vs the registry, quoted error codes vs code,
@@ -42,7 +43,7 @@ import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { channelsDocsProblems } from "./docs-drift-channels.mjs";
-import { cliCalls, commandCliProblems, commandOf, examplePathProblems, knownFlag, listProblems, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
+import { cliCalls, commandCliProblems, commandOf, examplePathProblems, knownFlag, mcpFreeProblems, listProblems, SKILL_MAX_LINES, skillFactProblems, skillLengthProblems, skillNameProblems } from "./docs-drift-plugin.mjs";
 import { receiptModelsProblems } from "./docs-drift-receipts.mjs";
 import { agentTimeLimitProblems, jobLimitProblems, jobsSurfaceProblems, nightWindowProblems, noticeDocsProblems, pythonTickerProblems, runLimitsReferenceProblems } from "./docs-drift-jobs.mjs";
 import { CORE, discoverCommands, docPage, expect, missingFromSiteTable, ROOT, startStream } from "./env.mjs";
@@ -182,9 +183,9 @@ const SKILL = "packages/claude-code-plugin/skills/tidegap/SKILL.md";
 const PLUGIN_COMMANDS = walk("packages/claude-code-plugin/commands", /\.md$/);
 
 // S7.3 and S7.4 live in docs-drift-plugin.mjs as pure functions (tests beside it).
-await track("S7.4", "skills/tidegap/SKILL.md names only real commands, flags, slash commands and tools", () => {
+await track("S7.4", "skills/tidegap/SKILL.md names only real commands, flags and slash commands, and every slash command", () => {
   const slashCommands = PLUGIN_COMMANDS.map((f) => f.split("/").pop().replace(/\.md$/, ""));
-  const bad = skillNameProblems({ text: read(SKILL), core, commands, unknownFlags: () => unknownFlags([SKILL]), slashCommands });
+  const bad = skillNameProblems({ text: read(SKILL), commands, slashCommands });
   expect(bad.length === 0, bad.slice(0, 8).join("; "));
 });
 
@@ -197,6 +198,12 @@ await track("S5.7", `Telegram /help equals the ${TELEGRAM.name} command table`, 
   const onlyHelp = [...inHelp].filter((c) => !inDocs.has(c));
   const onlyDocs = [...inDocs].filter((c) => !inHelp.has(c));
   expect(onlyHelp.length + onlyDocs.length === 0, `only in /help: ${onlyHelp.join(" ") || "-"}; only in docs: ${onlyDocs.join(" ") || "-"}`);
+});
+
+await track("K28", "the Claude Code plugin ships no MCP server and names no MCP tool outside the README's opt-in section", () => {
+  const files = walk("packages/claude-code-plugin", /./).map((f) => ({ name: f.slice("packages/claude-code-plugin/".length), text: read(f) }));
+  const bad = mcpFreeProblems({ files, toolNames: core.toolsForHost("mcp").map((t) => t.name) });
+  expect(bad.length === 0, bad.slice(0, 8).join("; "));
 });
 
 await track("S7.3", "plugin commands run the CLI through the wrapper and name only real commands and flags", () => {

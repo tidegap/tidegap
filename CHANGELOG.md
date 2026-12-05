@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`queue cancel --series` on a run of a job ends the job, and `jobs add` takes the defaults of a job queued from a session.** The run is cancelled, no further run is planned, the output says `job <id>: ended`, and the session's wake is freed when nothing else is left for it. `jobs add` with a prompt now takes the prompt's first line as the title when `--title` is not given. A prompt job added inside a Claude Code session runs in the session's project folder unless `--cwd` says otherwise, and without `--tools` a `claude-code` prompt job gets the file tools when it runs in that session folder, else the web tools (before: none); a `--cwd` elsewhere never adds the file tools by itself, and other providers keep none. Command jobs keep `~` and still need a title. A usage error of `queue cancel` now exits 2.
 - **The Claude Code plugin runs the CLI and starts no MCP server.** The plugin no longer ships `.mcp.json`, so a session with it no longer keeps an `npx -y @tidegap/mcp` process (about 108 MB with its `npm` wrapper) running while it idles. Each `/tidegap:*` command runs `tidegap` once through the plugin's wrapper, in one Bash call that its `allowed-tools` pre-approves: `/tidegap:defer` runs `queue add` or `jobs add`, `/tidegap:check` runs `queue show` or `queue list`, `/tidegap:cancel` `queue cancel`, `/tidegap:plan` `plan`, `/tidegap:grid` `grid`, and so on. A prompt or reply text goes on stdin through a quoted heredoc, so the shell expands nothing in it. The CLI finds the session itself, so `--wake` arms the same wake the Stop hook waits on. `/tidegap:defer` now takes `--carbon-budget` (`--budget` still works), `--wake`, `--until` and `--count`. `/tidegap:expedite` and `/tidegap:retry` mark the task due, and the next tick runs it. The plugin needs `@tidegap/cli` 0.29.0 or later.
+- **The plugin's skill and README describe CLI mode, and the MCP server is an opt-in.** The `tidegap` skill now lists the CLI call behind each `/tidegap:*` command and names no MCP tool; the README says to install `@tidegap/cli` (and `tidegap install`) with the plugin. Who wants the MCP tools in Claude Code too, for example when the Bash tool's sandbox cannot write `~/.tidegap`, adds the published server as one `node` process, with no `npx`:
+
+  ```bash
+  npm install -g @tidegap/mcp
+  claude mcp add --scope user tidegap -- "$(command -v node)" "$(npm root -g)/@tidegap/mcp/dist/server.js"
+  ```
+
+  Run both lines again after a Node or Tidegap upgrade. A new docs check (K28) fails when the plugin ships a `.mcp.json` or an `mcpServers` entry again, or names an MCP tool outside the README's opt-in section. Running sessions keep their old plugin and its server until they restart.
 
 ## [0.28.0] — 2026-12-03
 
