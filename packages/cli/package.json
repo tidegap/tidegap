@@ -36,6 +36,8 @@
     "dist/index.js",
     "dist/index.d.ts",
     "dist/program.js",
+    "dist/entries/channels-serve.js",
+    "dist/entries/ui-server.js",
     "dist/THIRD-PARTY-NOTICES.txt",
     "dist/forecast-format.js",
     "dist/forecast-format.d.ts",

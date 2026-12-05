@@ -1,4 +1,4 @@
-/** The tarball carries the entry, the bundle, its third-party notices and every file the subpath exports reach. Needs `pnpm build` first. */
+/** The tarball carries the entry, the bundles (the program and the resident entries), their third-party notices and every file the subpath exports reach. Needs `pnpm build` first. */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +8,11 @@ import { describe, expect, it } from "vitest";
 
 const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(cliRoot, "dist");
+/** The files `scripts/bundle.mjs` writes: the program and the entries of the resident processes. */
+const BUNDLES = ["dist/program.js", "dist/entries/channels-serve.js", "dist/entries/ui-server.js"];
+
+/** The build stamp on a bundle's first line, or undefined. */
+const stampOf = (text: string) => /^\/\/ @tidegap\/cli build ([0-9a-f]{16})\n/.exec(text)?.[1];
 
 /** Files reachable from `entries` through relative imports (`.d.ts` files through their type imports). */
 function closure(entries: string[]): Set<string> {
@@ -17,8 +22,8 @@ function closure(entries: string[]): Set<string> {
     const file = stack.pop()!;
     if (seen.has(file)) continue;
     seen.add(file);
-    // The bundle's own imports are checked below.
-    if (file === join(dist, "program.js")) continue;
+    // The bundles' own imports are checked below.
+    if (BUNDLES.some((b) => file === join(cliRoot, b))) continue;
     for (const m of readFileSync(file, "utf8").matchAll(/(?:from\s+|import\s*\(\s*|import\s+)["'](\.[^"']+)["']/g)) {
       const target = resolve(dirname(file), m[1]!);
       stack.push(file.endsWith(".d.ts") ? target.replace(/\.js$/, ".d.ts") : target);
@@ -28,17 +33,20 @@ function closure(entries: string[]): Set<string> {
 }
 
 describe("published files", () => {
-  it("carry everything the entry, the bundle and the subpath exports reach", () => {
-    if (!existsSync(join(dist, "program.js"))) throw new Error("build the CLI first");
+  it("carry everything the entry, the bundles and the subpath exports reach", () => {
+    for (const b of BUNDLES) if (!existsSync(join(cliRoot, b))) throw new Error(`build the CLI first: ${b} is missing`);
     // pnpm packs the release (release.yml); its `files` matching differs from npm's.
     const out = mkdtempSync(join(tmpdir(), "tidegap-pack-"));
     let packed: Set<string>;
+    let packedStamps: (string | undefined)[];
     try {
       const r = spawnSync("pnpm", ["pack", "--pack-destination", out], { cwd: cliRoot, encoding: "utf8" });
       expect(r.status, r.stderr).toBe(0);
       const tgz = join(out, readdirSync(out).find((f) => f.endsWith(".tgz"))!);
       const list = spawnSync("tar", ["-tzf", tgz], { encoding: "utf8" });
       packed = new Set(list.stdout.split("\n").filter(Boolean).map((f) => f.replace(/^package\//, "")));
+      // The packed bundles, not only the built ones, come from one build.
+      packedStamps = BUNDLES.map((b) => stampOf(spawnSync("tar", ["-xzOf", tgz, `package/${b}`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).stdout));
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
@@ -47,16 +55,41 @@ describe("published files", () => {
       .flatMap((e) => (typeof e === "string" ? [] : [e.types, e.import ?? e.default]))
       .filter((p): p is string => typeof p === "string")
       .map((p) => p.replace(/^\.\/dist\//, ""));
-    const needed = [...closure(entries), "dist/program.js"];
+    const needed = [...closure(entries), ...BUNDLES];
     expect(needed.filter((f) => !packed.has(f))).toEqual([]);
     expect([...packed].filter((f) => f.startsWith("ui/")).length).toBeGreaterThan(0);
     expect([...packed].filter((f) => f.endsWith(".map"))).toEqual([]);
     expect(packed.has("dist/THIRD-PARTY-NOTICES.txt")).toBe(true);
+    expect(packedStamps).toEqual(BUNDLES.map((b) => stampOf(readFileSync(join(cliRoot, b), "utf8"))));
   });
 
-  it("the bundle reads no tsc file of the program at run time", () => {
-    // Its only relative import is the core's own providers file, by URL (see scripts/bundle.mjs).
-    const bundle = readFileSync(join(dist, "program.js"), "utf8");
-    expect(bundle.match(/(?:from|import)\s*\(?\s*["']\.\.?\/[^"']+["']/g) ?? []).toEqual([]);
+  it("the program and the resident entries come from one build of the same sources", () => {
+    // `scripts/bundle.mjs` stamps all three with one hash of the files they read; a bundle left from another build, or one an edit later replaced (`tsc --watch`), has another stamp or none.
+    const stamps = BUNDLES.map((b) => stampOf(readFileSync(join(cliRoot, b), "utf8")));
+    expect(stamps[0]).toMatch(/^[0-9a-f]{16}$/);
+    expect(new Set(stamps).size).toBe(1);
+  });
+
+  for (const b of BUNDLES) {
+    it(`${b} reads no tsc file of the program at run time`, () => {
+      // Its relative imports: the core's own providers file, by URL (see scripts/bundle.mjs), and for the program the entries' bundles.
+      const bundle = readFileSync(join(cliRoot, b), "utf8");
+      const relative = [...bundle.matchAll(/(?:from|import)\s*\(?\s*["'](\.\.?\/[^"']+)["']/g)].map((m) => `dist/${m[1]!.replace(/^\.\//, "")}`);
+      const allowed = b === BUNDLES[0] ? BUNDLES.slice(1) : [];
+      expect(relative.filter((f) => !allowed.includes(f))).toEqual([]);
+    });
+  }
+
+  it("the program loads the resident entries' bundles only when their command runs", () => {
+    const program = readFileSync(join(cliRoot, BUNDLES[0]!), "utf8");
+    expect([...program.matchAll(/import\(\s*"(\.\/entries\/[^"]+)"\s*\)/g)].map((m) => m[1]).sort()).toEqual(["./entries/channels-serve.js", "./entries/ui-server.js"]);
+    expect(program).not.toMatch(/from\s*"node:http"/);
+  });
+
+  it("the resident entries inline no third-party package and no command parser", () => {
+    // The notices file names what the bundles inline; only the program carries commander (its "unknown option" message).
+    expect(readFileSync(join(cliRoot, BUNDLES[0]!), "utf8")).toContain("unknown option '");
+    expect(readFileSync(join(dist, "THIRD-PARTY-NOTICES.txt"), "utf8")).toMatch(/^dist\/program\.js includes the following third-party packages\./);
+    for (const b of BUNDLES.slice(1)) expect(readFileSync(join(cliRoot, b), "utf8")).not.toContain("unknown option '");
   });
 });

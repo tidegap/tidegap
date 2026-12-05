@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 /**
- * `tidegap` — the executable. A bare `--version` or `-V` (the plugin
- * wrapper's gate, SessionStart, the Mac app) prints the version read from
- * this package's `package.json` without loading the program; any other argv
- * imports `program.ts`, where every command lives. Static imports are
- * hoisted, so the program is imported dynamically.
+ * `tidegap`. A bare `--version` or `-V` prints `package.json`'s version
+ * without the program. `channels serve` and `ui` try their resident entry
+ * (`entries/`), which runs only exact argv shapes; else `program.ts` runs.
+ * Both load by `import()`: static imports are hoisted.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -12,7 +11,7 @@ import * as nodeModule from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** True when this file is the script node runs (a global `bin` link, `node .../dist/index.js`), not a module another one imports. */
+/** True when node runs this file (a `bin` link, `node .../dist/index.js`), not when a module imports it. */
 const isDirect = (() => {
   try {
     const argv1 = process.argv[1];
@@ -23,23 +22,20 @@ const isDirect = (() => {
   }
 })();
 
-/** The bytes commander's `.version()` prints: the version of `../package.json`, else `0.0.0`. */
-function versionLine(): string {
+/** What commander's `.version()` prints: `../package.json`'s version, else `0.0.0`. */
+function cliVersion(): string {
   try {
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version?: string };
-    return `${pkg.version ?? "0.0.0"}\n`;
+    return pkg.version ?? "0.0.0";
   } catch {
-    return "0.0.0\n";
+    return "0.0.0";
   }
 }
 
 /**
- * V8's compile cache (Node 22.1+) in `~/.tidegap/cache/node-compile-cache`,
- * never Node's default under the temp folder (`/tmp` is shared between users
- * on Linux), and only where `~/.tidegap` exists, so a fresh home gets no
- * folder. Node keys each entry by the file's content and the Node version; a
- * folder it cannot write is skipped without a word. NODE_COMPILE_CACHE set by
- * the user wins; NODE_DISABLE_COMPILE_CACHE=1 turns it off.
+ * V8's compile cache in `~/.tidegap/cache/node-compile-cache` (not the shared
+ * temp folder), only where `~/.tidegap` exists; an unwritable folder is
+ * skipped. NODE_COMPILE_CACHE wins, NODE_DISABLE_COMPILE_CACHE=1 turns it off.
  */
 function enableCompileCache(): void {
   if (process.env.NODE_DISABLE_COMPILE_CACHE || typeof nodeModule.enableCompileCache !== "function") return;
@@ -54,10 +50,14 @@ function enableCompileCache(): void {
 if (isDirect) {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === "--version" || args[0] === "-V")) {
-    process.stdout.write(versionLine());
+    process.stdout.write(`${cliVersion()}\n`);
   } else {
     enableCompileCache();
-    const { runCli } = await import("./program.js");
-    runCli(process.argv);
+    const entry = args[0] === "ui" ? import("./entries/ui-server.js") : args[1] === "serve" && args[0] === "channels" ? import("./entries/channels-serve.js") : undefined;
+    // An entry that fails to load leaves the argv to the program (`--help` still works).
+    if (!(await entry?.catch(() => undefined))?.runEntry(args, cliVersion)) {
+      const { runCli } = await import("./program.js");
+      runCli(process.argv);
+    }
   }
 }

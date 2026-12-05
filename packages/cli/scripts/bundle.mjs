@@ -1,9 +1,12 @@
 /**
  * Bundles `dist/program.js` (tsc output) with `@tidegap/core` and `commander`
- * into one file; `dist/index.js` and the subpath files stay as tsc wrote them.
+ * into one file, and each resident entry (`dist/entries/*.js`, the processes
+ * that stay up) into its own file with only the code it runs; `dist/index.js`
+ * and the subpath files stay as tsc wrote them.
  */
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { build } from "esbuild";
@@ -18,15 +21,19 @@ const httpExports = Object.keys(await import(pathToFileURL(coreHttp).href));
 const posix = (p) => p.split(sep).join("/");
 const inside = (dir, file) => !relative(dir, file).startsWith("..");
 
-/** `require` for the bundled CommonJS (`commander`), and the URL a core file has in the core package the CLI resolves. */
+/** Replaced in each bundle by the build stamp (see below). */
+const STAMP = "__TIDEGAP_BUILD_STAMP__";
+
+/** The build stamp, `require` for the bundled CommonJS (`commander`), and the URL a core file has in the core package the CLI resolves. */
 const BANNER = [
+  `// @tidegap/cli build ${STAMP}`,
   'import { createRequire as __tidegapCreateRequire } from "node:module";',
   "const require = __tidegapCreateRequire(import.meta.url);",
   'const __tidegapCoreUrl = (path) => new URL(path, import.meta.resolve("@tidegap/core")).href;',
 ].join("\n");
 
-/** Each bundled module keeps the `import.meta.url` of its own tsc file, so `ui/`, `package.json` and `better-sqlite3` resolve as before. */
-const keepModuleUrls = {
+/** Each bundled module keeps the `import.meta.url` of its own tsc file, so `ui/`, `package.json` and `better-sqlite3` resolve as before; `outDir` is the folder of the bundle's own file. */
+const keepModuleUrls = (outDir) => ({
   name: "keep-module-urls",
   setup(b) {
     b.onLoad({ filter: /\.js$/ }, (args) => {
@@ -42,48 +49,79 @@ const keepModuleUrls = {
       for (const m of contents.matchAll(/\bimport\(\s*"([^".][^"]*)"\s*\)/g)) {
         if (!m[1].startsWith("node:") && !CORE_RUNTIME_IMPORTS.includes(m[1])) throw new Error(`bundle: ${args.path} imports ${m[1]} at run time; decide where the bundle resolves it`);
       }
-      const rel = `./${posix(relative(inCli ? cliDist : coreDist, args.path))}`;
+      const fromOut = posix(relative(outDir, args.path));
+      const rel = inCli ? (fromOut.startsWith("../") ? fromOut : `./${fromOut}`) : `./${posix(relative(coreDist, args.path))}`;
       const url = inCli ? `new URL(${JSON.stringify(rel)}, import.meta.url).href` : `__tidegapCoreUrl(${JSON.stringify(rel)})`;
       contents = contents.replaceAll("import.meta.url", url);
       return { contents, loader: "js" };
     });
   },
+});
+
+/** The program imports a resident entry's bundle at run time (only its command needs that code), so the entries stay out of the program's file. */
+const entriesAtRunTime = {
+  name: "entries-at-run-time",
+  setup(b) {
+    b.onResolve({ filter: /^\.\/entries\/[\w-]+\.js$/ }, (args) => (args.importer === join(cliDist, "program.js") ? { path: args.path, external: true } : undefined));
+  },
 };
 
-const result = await build({
-  entryPoints: [join(cliDist, "program.js")],
-  outfile: join(cliDist, "program.js"),
-  allowOverwrite: true,
-  bundle: true,
-  platform: "node",
-  format: "esm",
-  target: "node20",
-  // Whitespace and syntax only: names stay, so a stack trace still names its functions.
-  minifyWhitespace: true,
-  minifySyntax: true,
-  keepNames: true,
-  external: [...CORE_RUNTIME_IMPORTS, "better-sqlite3"],
-  banner: { js: BANNER },
-  plugins: [keepModuleUrls],
-  logLevel: "warning",
-  metafile: true,
-});
-// tsc's map describes the unbundled file.
-rmSync(join(cliDist, "program.js.map"), { force: true });
-
-/** The licence of every third-party package the bundle inlines (commander's MIT asks for its notice in every copy). */
-const packageDirs = new Set();
-for (const input of Object.keys(result.metafile.inputs)) {
-  const m = /^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(posix(input));
-  if (m && !m[1].includes("/@tidegap/")) packageDirs.add(m[1]);
+/**
+ * The program, then one bundle per resident entry; each replaces its tsc file,
+ * whose map no longer describes it. Nothing is written until all three are
+ * built, and each carries the same stamp: a hash of every file the three read,
+ * so the same sources give the same bundles and a bundle left from another
+ * build has another stamp (`test/package-files.test.ts`).
+ */
+const BUNDLES = ["program.js", "entries/channels-serve.js", "entries/ui-server.js"];
+const inlined = new Map();
+const outputs = [];
+const inputs = new Set();
+for (const file of BUNDLES) {
+  const out = join(cliDist, file);
+  const result = await build({
+    entryPoints: [out],
+    outfile: out,
+    write: false,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node20",
+    // Whitespace and syntax only: names stay, so a stack trace still names its functions.
+    minifyWhitespace: true,
+    minifySyntax: true,
+    keepNames: true,
+    external: [...CORE_RUNTIME_IMPORTS, "better-sqlite3"],
+    banner: { js: BANNER },
+    plugins: [entriesAtRunTime, keepModuleUrls(dirname(out))],
+    logLevel: "warning",
+    metafile: true,
+  });
+  outputs.push({ out, text: result.outputFiles[0].text });
+  for (const input of Object.keys(result.metafile.inputs)) {
+    inputs.add(resolve(input));
+    const m = /^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(posix(input));
+    if (m && !m[1].includes("/@tidegap/")) inlined.set(m[1], (inlined.get(m[1]) ?? new Set()).add(`dist/${file}`));
+  }
 }
-const notices = [...packageDirs].sort().map((dir) => {
+const hash = createHash("sha256");
+for (const input of [...inputs].sort()) hash.update(`${posix(relative(cliDist, input))}\0`).update(readFileSync(input)).update("\0");
+const stamp = hash.digest("hex").slice(0, 16);
+for (const { out, text } of outputs) {
+  if (text.split(STAMP).length !== 2) throw new Error(`bundle: ${out} must carry the stamp once`);
+  writeFileSync(out, text.replace(STAMP, stamp));
+  rmSync(`${out}.map`, { force: true });
+}
+
+/** The licence of every third-party package a bundle inlines (commander's MIT asks for its notice in every copy). */
+const notices = [...inlined.keys()].sort().map((dir) => {
   const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
   const file = readdirSync(dir).find((f) => /^licen[cs]e(\.md|\.txt)?$/i.test(f));
   if (!file) throw new Error(`bundle: ${pkg.name} has no licence file to carry`);
   return `${pkg.name}@${pkg.version} (${pkg.license})\n\n${readFileSync(join(dir, file), "utf8").trim()}\n`;
 });
+const carriers = [...new Set([...inlined.values()].flatMap((files) => [...files]))].sort();
 writeFileSync(
   join(cliDist, "THIRD-PARTY-NOTICES.txt"),
-  `dist/program.js includes the following third-party packages.\n\n${notices.join("\n---\n\n")}`,
+  `${carriers.join(" and ")} ${carriers.length > 1 ? "include" : "includes"} the following third-party packages.\n\n${notices.join("\n---\n\n")}`,
 );

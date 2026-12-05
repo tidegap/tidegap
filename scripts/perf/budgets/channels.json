@@ -7,25 +7,25 @@
       "workload": "channels-idle",
       "ledger": "-",
       "metric": "modules",
-      "max": 4
+      "max": 3
     },
     {
       "workload": "channels-idle",
       "ledger": "-",
       "metric": "moduleBytes",
-      "max": 1048251
+      "max": 480419
     },
     {
       "workload": "ui-commit",
       "ledger": "20k",
       "metric": "modules",
-      "max": 4
+      "max": 3
     },
     {
       "workload": "ui-commit",
       "ledger": "20k",
       "metric": "moduleBytes",
-      "max": 1048251
+      "max": 617325
     }
   ]
 }

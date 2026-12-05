@@ -1,8 +1,8 @@
 ---
-title: "Start-up of a Node CLI: a thin entry, lazy imports, then a single-file bundle with V8's compile cache; the packing, cache-folder and licence traps"
+title: "Start-up of a Node CLI: a thin entry, lazy imports, a bundle with V8's compile cache, and separate bundles for the resident processes; the packing, cache-folder, licence and routing traps"
 date: 2026-12-05
 category: tooling-decisions
-module: packages/cli (src/index.ts, src/program.ts, scripts/bundle.mjs, package.json files), packages/core-ts/src/providers/http.ts
+module: packages/cli (src/index.ts, src/program.ts, src/entries/, scripts/bundle.mjs, package.json files), packages/core-ts/src/providers/http.ts
 problem_type: tooling_decision
 component: tooling
 severity: medium
@@ -11,7 +11,8 @@ applies_when:
   - "Changing the files list of a published package, or how the release packs it"
   - "Moving an import from start-up to first use"
   - "Enabling a Node cache that writes to disk"
-tags: [cli, start-up, esbuild, bundle, compile-cache, lazy-import, undici, pnpm-pack, npm-pack, files-field, third-party-notices, esm-hoisting]
+  - "Adding or changing an option of `tidegap ui` or `tidegap channels serve`, or a global option"
+tags: [cli, start-up, esbuild, bundle, compile-cache, lazy-import, undici, pnpm-pack, npm-pack, files-field, third-party-notices, esm-hoisting, resident-entry, argv-routing, build-stamp, getBuiltinModule]
 ---
 
 # Bundling a Node CLI
@@ -43,6 +44,16 @@ Lazy imports per command helped less than expected: `buildProgram` reads values 
 - **A lazy import must fail with the same error as the static one.** `undici` (110 modules) is now imported on the first call that needs a time limit. With `undici` unresolvable, the call rejects with the same `ERR_MODULE_NOT_FOUND` code and message as the static import, and never falls back to Node's `fetch` (`http-limit.test.ts`).
 - **A cached import promise caches its failure.** `loading ??= import("undici")` keeps a rejected promise, so one failed import fails every later call in the process. That is the intended behaviour here (the same as a failed static import), but a lazy import that should retry must clear the cached promise on rejection.
 - **A bundled module must still find its files.** Each bundled module keeps the `import.meta.url` of its own file, so `ui/`, `package.json` and `better-sqlite3` resolve as before. The core's `providers/http.js` stays outside the bundle and is imported from the installed core, so `undici` resolves from the core's own dependencies.
+
+## Resident entries: three bundles, not one (PR #346)
+
+The two processes that stay up all day, the Telegram listener (`channels serve`) and the page server (`ui`), loaded the whole 1.0 MB program. `scripts/bundle.mjs` now writes three bundles: `dist/program.js`, `dist/entries/channels-serve.js` and `dist/entries/ui-server.js`. Each holds only the code it runs, so the core code they share is in each of them.
+
+- **The executable routes before commander parses, and only exact shapes.** `dist/index.js` (still the `bin`, the file the units and the Mac app run, and the process name `ps` and the Mac app match) imports an entry for `ui` and `channels serve`. The entry runs the argv only when every word is an option it knows, each at most once, each value a plain word (`--port` digits only); anything else (`--help`, `--opt=value`, an unknown or repeated option, a global option) goes to the program, so commander's text and exit codes stay. An entry that fails to load also leaves the argv to the program, so `ui --help` still prints. The program's own `ui` and `channels serve` import the same entry and call its action: one action on both paths. `resident-entry.test.ts` pins the program's option tables for both commands and the root's, and checks that every argv an entry accepts gives the options commander gives. An option added to the program fails that test until the entry learns it or leaves it to the program.
+- **Two copies of the core in one process are harmless only while the program runs nothing before the action.** On the program path (`tidegap ui --port=1`), the program's copy of the core is loaded and the entry's copy runs. That is safe because neither copy has a module top level with side effects (no `process.on`, no global dispatcher, no `process.title`), the program has no `preAction` hook, and only plain options cross from one copy to the other. A hook or a top-level side effect added to the program would run in a copy the entry never sees.
+- **One stamp on the three bundles.** `bundle.mjs` writes nothing until all three are built and puts one hash of every file they read on each first line (`// @tidegap/cli build <16 hex>`). The same sources give the same bundles, clean or incremental. `package-files.test.ts` checks that the built and the packed bundles carry one stamp, so a bundle left from another build (an `rsync` of part of `dist`, `tsc --watch` replacing one, an old `dist/entries` in a pack) fails it. The version is not a build-time constant: every bundle reads `package.json` at run time.
+- **Separate bundles beat code splitting here.** One esbuild build with shared chunks loaded more code in every process (channels 465 → 710 KB, `status` 4 → 7 files) and a higher listener RSS at 60 s. Separate bundles cost size on disk instead: tarball 486 → 760 KB, unpacked 1.63 → 2.57 MB, the runtime folder 4.65 → 5.59 MB; a cold start (empty compile cache) is still faster (`status` 72 → 59 ms). The two entries share 450 KB of code (the listener has only 5 KB of its own), so a shared chunk or one bundle for both would save about 450 KB unpacked, but each gives back an enforced gain: a chunk is one more file for the listener (modules 3 → 4), one bundle loads the page server's 130 KB into the listener (466 → 597 KB).
+- **Network built-ins load on first use.** `node:http`, `node:https`, `node:dns` and `node:tls` come from `process.getBuiltinModule` (Node 20.16+, the engines floor is 20.18.1) at the first send, not at start: `node:http` alone cost about 8 ms per CLI start. It is synchronous, so two first sends at once need no guard, and it bypasses ESM loader mocks, which no test uses for these modules.
 
 ## Proof that nothing changed for users
 
