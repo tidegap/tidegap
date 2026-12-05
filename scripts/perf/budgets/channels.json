@@ -1,0 +1,31 @@
+{
+  "area": "channels",
+  "note": "The code the resident processes load: the channels daemon (`channels serve` with one paired Telegram chat on the fake Telegram) 3 s after its start, and the page server (`ui-commit`) when it has printed its link. The channels daemon's window counts follow the long-poll timing and are reported only. Started at the values of main after 0.30.0; the resident-entry PR lowers them, so the page server's code budgets live here and not in ui.json.",
+  "baseline": "0.30.0",
+  "budgets": [
+    {
+      "workload": "channels-idle",
+      "ledger": "-",
+      "metric": "modules",
+      "max": 4
+    },
+    {
+      "workload": "channels-idle",
+      "ledger": "-",
+      "metric": "moduleBytes",
+      "max": 1048251
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "modules",
+      "max": 4
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "moduleBytes",
+      "max": 1048251
+    }
+  ]
+}

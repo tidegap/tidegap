@@ -1,0 +1,349 @@
+{
+  "area": "ui",
+  "note": "The page server, measured by its command line: what its start reads, what one commit by another process costs it (meta only, or a new task; without and with an SSE client; the data_version polls left out), what the Mac app's poll and the page's refresh read, and the bytes and file reads of a page open. The code the page server loads is budgeted in channels.json (the resident-entry PR lowers it). Started at the values of main after 0.30.0 (counts exact, bytes plus 3 %); the page server PRs lower them.",
+  "baseline": "0.30.0",
+  "budgets": [
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "startStatements",
+      "max": 16
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "startRows",
+      "max": 20230
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "startRowBytes",
+      "max": 111217132
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "idleMetaStatements",
+      "max": 2
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "idleMetaTaskStatements",
+      "max": 2
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "idleMetaRows",
+      "max": 20100
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "idleMetaRowBytes",
+      "max": 111215715
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "idleTaskStatements",
+      "max": 2
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "idleTaskTaskStatements",
+      "max": 2
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "idleTaskRows",
+      "max": 20102
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "idleTaskRowBytes",
+      "max": 111216352
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "clientMetaStatements",
+      "max": 2
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "clientMetaTaskStatements",
+      "max": 2
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "clientMetaRows",
+      "max": 20103
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "clientMetaRowBytes",
+      "max": 111216670
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "clientTaskStatements",
+      "max": 2
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "clientTaskTaskStatements",
+      "max": 2
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "clientTaskRows",
+      "max": 20105
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "clientTaskRowBytes",
+      "max": 111217309
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "clientMetaEvents",
+      "max": 0
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "clientTaskEvents",
+      "max": 1
+    },
+    {
+      "workload": "ui-commit",
+      "ledger": "20k",
+      "metric": "eventBytes",
+      "max": 49
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "1k",
+      "metric": "summaryStatements",
+      "max": 24
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "1k",
+      "metric": "summaryRows",
+      "max": 1235
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "1k",
+      "metric": "summaryRowBytes",
+      "max": 6165076
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "1k",
+      "metric": "summaryBytes",
+      "max": 1064
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "1k",
+      "metric": "jobsStatements",
+      "max": 1
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "1k",
+      "metric": "jobsRows",
+      "max": 0
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "1k",
+      "metric": "jobsRowBytes",
+      "max": 0
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "1k",
+      "metric": "jobsBytes",
+      "max": 976
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "20k",
+      "metric": "summaryStatements",
+      "max": 74
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "20k",
+      "metric": "summaryRows",
+      "max": 23715
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "20k",
+      "metric": "summaryRowBytes",
+      "max": 123434680
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "20k",
+      "metric": "summaryBytes",
+      "max": 1147
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "20k",
+      "metric": "jobsStatements",
+      "max": 251
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "20k",
+      "metric": "jobsRows",
+      "max": 450
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "20k",
+      "metric": "jobsRowBytes",
+      "max": 454460
+    },
+    {
+      "workload": "ui-app-poll",
+      "ledger": "20k",
+      "metric": "jobsBytes",
+      "max": 90112
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "1k",
+      "metric": "refreshStatements",
+      "max": 27
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "1k",
+      "metric": "refreshRows",
+      "max": 1115
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "1k",
+      "metric": "refreshRowBytes",
+      "max": 5575424
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "1k",
+      "metric": "refreshBytes",
+      "max": 1434146
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "1k",
+      "metric": "detailStatements",
+      "max": 7
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "1k",
+      "metric": "detailRows",
+      "max": 1955
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "1k",
+      "metric": "detailRowBytes",
+      "max": 11097691
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "1k",
+      "metric": "detailBytes",
+      "max": 3494
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "20k",
+      "metric": "refreshStatements",
+      "max": 98
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "20k",
+      "metric": "refreshRows",
+      "max": 21236
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "20k",
+      "metric": "refreshRowBytes",
+      "max": 111602588
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "20k",
+      "metric": "refreshBytes",
+      "max": 2717032
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "20k",
+      "metric": "detailStatements",
+      "max": 7
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "20k",
+      "metric": "detailRows",
+      "max": 39055
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "20k",
+      "metric": "detailRowBytes",
+      "max": 222017458
+    },
+    {
+      "workload": "ui-page-refresh",
+      "ledger": "20k",
+      "metric": "detailBytes",
+      "max": 3498
+    },
+    {
+      "workload": "ui-static",
+      "ledger": "0",
+      "metric": "staticBytes",
+      "max": 460808
+    },
+    {
+      "workload": "ui-static",
+      "ledger": "0",
+      "metric": "staticFileReads",
+      "max": 29
+    },
+    {
+      "workload": "ui-static",
+      "ledger": "0",
+      "metric": "staticFirstFileReads",
+      "max": 29
+    }
+  ]
+}

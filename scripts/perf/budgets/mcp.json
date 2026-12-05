@@ -1,0 +1,61 @@
+{
+  "area": "mcp",
+  "note": "The MCP server: the check_queue_status reply with no task id and the tools/list reply (moved from output.json), and the rows one schedule_task (its readiness line) and one cancel_all read. check_queue_status prints every open task and the 20 newest finished ones, so its bytes follow the open tasks; with `all: true` it stays complete and unbounded by design. Started at the values of main after 0.30.0 (bytes plus 3 % where new); the MCP PR lowers them.",
+  "baseline": "0.30.0",
+  "budgets": [
+    {
+      "workload": "mcp",
+      "ledger": "1k",
+      "metric": "checkQueueStatusBytes",
+      "max": 6998
+    },
+    {
+      "workload": "mcp",
+      "ledger": "20k",
+      "metric": "checkQueueStatusBytes",
+      "max": 114837
+    },
+    {
+      "workload": "mcp",
+      "ledger": "0",
+      "metric": "toolsListBytes",
+      "max": 32494
+    },
+    {
+      "workload": "mcp-schedule",
+      "ledger": "20k",
+      "metric": "scheduleStatements",
+      "max": 11
+    },
+    {
+      "workload": "mcp-schedule",
+      "ledger": "20k",
+      "metric": "scheduleRows",
+      "max": 20052
+    },
+    {
+      "workload": "mcp-schedule",
+      "ledger": "20k",
+      "metric": "scheduleRowBytes",
+      "max": 111197896
+    },
+    {
+      "workload": "mcp-schedule",
+      "ledger": "20k",
+      "metric": "cancelAllStatements",
+      "max": 5256
+    },
+    {
+      "workload": "mcp-schedule",
+      "ledger": "20k",
+      "metric": "cancelAllRows",
+      "max": 21102
+    },
+    {
+      "workload": "mcp-schedule",
+      "ledger": "20k",
+      "metric": "cancelAllRowBytes",
+      "max": 111576288
+    }
+  ]
+}
