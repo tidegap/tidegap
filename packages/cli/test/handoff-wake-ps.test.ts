@@ -43,26 +43,64 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** `ps` per pid: the row in `rows` for the one pid asked, or a failure as `fails` gives for it. */
+function psPerPid(rows: Record<number, string>, fails: Record<number, Record<string, unknown>> = {}): void {
+  ps.mockImplementation(((_cmd: string, args: readonly string[]) => {
+    const pid = Number(args[args.length - 1]);
+    const out = rows[pid] ?? "";
+    const fail = fails[pid] ?? (out ? undefined : { status: 1 });
+    if (fail) throw Object.assign(new Error("Command failed: ps"), { stdout: out, ...fail });
+    return out;
+  }) as never);
+}
+
+const HOOK_ROW = "  200   100   501 Sun Nov  1 09:00:05 2026 /bin/sh\n";
+const HOOK = { ppid: 100, id: "501 Sun Nov 1 09:00:05 2026 /bin/sh" };
+
 describe("psIdentity", () => {
-  it("reads one row per pid in one ps run; a pid missing from a ps that ran is gone", () => {
-    ps.mockReturnValue(CLAUDE_ROW);
-    expect(psIdentity([100, 200])).toEqual([CLAUDE, undefined]);
-    expect(ps).toHaveBeenCalledTimes(1);
-    expect(ps.mock.calls[0]![1]).toEqual(["-o", "pid=,ppid=,uid=,lstart=,comm=", "-p", "100", "-p", "200"]);
+  it("runs one ps per pid (a ps naming several pids scans the whole table on macOS) and answers in input order", () => {
+    psPerPid({ 100: CLAUDE_ROW, 200: HOOK_ROW });
+    expect(psIdentity([200, 100])).toEqual([HOOK, CLAUDE]);
+    expect(ps).toHaveBeenCalledTimes(2);
+    expect(ps.mock.calls.map((c) => c[1])).toEqual([
+      ["-o", "pid=,ppid=,uid=,lstart=,comm=", "-p", "200"],
+      ["-o", "pid=,ppid=,uid=,lstart=,comm=", "-p", "100"],
+    ]);
   });
 
-  it("ps that exits 1 keeps the rows it printed; a pid it left out is gone when kill says so", () => {
-    psFails(CLAUDE_ROW, { status: 1 });
+  it("a pid missing from a ps that ran is gone", () => {
+    ps.mockReturnValue("");
+    expect(psIdentity([200])).toEqual([undefined]);
+  });
+
+  it("ps that exits 1 for a gone pid: gone when kill says so; the other pid keeps its row", () => {
+    psPerPid({ 100: CLAUDE_ROW });
     alive([100]);
     expect(psIdentity([100, 200])).toEqual([CLAUDE, undefined]);
   });
 
-  it("a ps timeout keeps the complete rows; a pid still running whose row was cut off is unknown (null), not gone", () => {
-    // Cut off in the middle of the second row.
-    psFails(`${CLAUDE_ROW}  200   100   501 Sun No`, { code: "ETIMEDOUT", signal: "SIGTERM" });
+  it("a ps timeout keeps the complete row; a pid still running whose row was cut off is unknown (null), not gone", () => {
+    // Cut off in the middle of the row.
+    psPerPid({ 100: CLAUDE_ROW, 200: "  200   100   501 Sun No" }, { 200: { code: "ETIMEDOUT", signal: "SIGTERM" } });
     alive([100, 200]);
     // A cut row read as is would be a shorter identity, which compares as another process.
     expect(psIdentity([100, 200])).toEqual([CLAUDE, null]);
+  });
+
+  it("a ps timeout that printed a complete row keeps it", () => {
+    psFails(CLAUDE_ROW, { code: "ETIMEDOUT", signal: "SIGTERM" });
+    alive([100]);
+    expect(psIdentity([100])).toEqual([CLAUDE]);
+  });
+
+  it("a pid reused by another process reads with its own start time and parent, so it compares as another process", () => {
+    psPerPid({ 100: "  100    77   501 Sun Nov  1 10:30:00 2026 /usr/local/bin/claude\n" });
+    expect(psIdentity([100])).toEqual([{ ppid: 77, id: "501 Sun Nov 1 10:30:00 2026 /usr/local/bin/claude" }]);
+  });
+
+  it("a row for another pid than the one asked is not taken as its answer", () => {
+    ps.mockReturnValue("  101     1   501 Sun Nov  1 09:00:00 2026 /usr/local/bin/claude\n");
+    expect(psIdentity([100])).toEqual([undefined]);
   });
 
   it("a ps that ran keeps its last row even without a final newline", () => {
