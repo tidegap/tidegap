@@ -58,6 +58,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 import { ATTACHMENT_TYPES, taskAttachments, TaskStore } from "@tidegap/core";
 
@@ -301,6 +302,56 @@ function encodeRfc5987(name: string): string {
   return encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
+/**
+ * The page's files, read when the server starts, so a page and its API come
+ * from the same install even when an update replaces the files under a
+ * running server; a file missing at start is read per request until it exists.
+ */
+class StaticAssets {
+  private readonly raw = new Map<string, Buffer>();
+  private readonly gzipped = new Map<string, Buffer>();
+
+  constructor(private readonly dir: string) {
+    for (const { file } of Object.values(STATIC_FILES)) this.get(file);
+  }
+
+  get(file: string): Buffer | undefined {
+    let bytes = this.raw.get(file);
+    if (bytes) return bytes;
+    try {
+      bytes = readFileSync(join(this.dir, file));
+    } catch {
+      return undefined;
+    }
+    this.raw.set(file, bytes);
+    return bytes;
+  }
+
+  /** The gzip copy of a text file; undefined for an image (already compressed). */
+  gzip(file: string, type: string): Buffer | undefined {
+    if (!type.startsWith("text/")) return undefined;
+    let gz = this.gzipped.get(file);
+    if (!gz) {
+      const bytes = this.get(file);
+      if (!bytes) return undefined;
+      gz = gzipSync(bytes);
+      this.gzipped.set(file, gz);
+    }
+    return gz;
+  }
+}
+
+/** True when an `Accept-Encoding` header lists `gzip` with a non-zero `q`. */
+export function acceptsGzip(header: string | undefined): boolean {
+  if (!header) return false;
+  return header.split(",").some((part) => {
+    const [coding, ...params] = part.split(";").map((x) => x.trim().toLowerCase());
+    if (coding !== "gzip") return false;
+    const q = params.find((x) => x.startsWith("q="));
+    return q === undefined || Number(q.slice(2)) > 0;
+  });
+}
+
 function send(res: ServerResponse, status: number, body?: unknown, type = "application/json; charset=utf-8"): void {
   res.writeHead(status, { ...SECURITY_HEADERS, ...(body === undefined ? {} : { "content-type": type }) });
   if (body === undefined) res.end();
@@ -382,7 +433,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
   // Connect Claude Code stores the same launcher, with the node path that survives an upgrade.
   const statusline = opts.statusline ?? { settingsPath: claudeSettingsPath(), launcher: hookLauncher(launcher) };
   const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline };
-  const assetDir = opts.assetDir ?? defaultAssetDir();
+  const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir());
   const tokenDigest = digest(opts.token);
   /** Replies per minute, per token (the key is a digest, never the token). */
   const replyLimiter = new SlidingWindowLimiter(REPLIES_PER_MINUTE, 60_000);
@@ -502,11 +553,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       const asset = Object.hasOwn(STATIC_FILES, url.pathname) ? STATIC_FILES[url.pathname] : undefined;
       if (!asset) return send(res, 404, "not found", "text/plain; charset=utf-8");
       if (method !== "GET" && method !== "HEAD") return send(res, 405, "method not allowed", "text/plain; charset=utf-8");
-      try {
-        return send(res, 200, readFileSync(join(assetDir, asset.file)), asset.type);
-      } catch {
-        return send(res, 404, "not found", "text/plain; charset=utf-8");
-      }
+      const bytes = assets.get(asset.file);
+      if (!bytes) return send(res, 404, "not found", "text/plain; charset=utf-8");
+      const gzip = acceptsGzip(req.headers["accept-encoding"]) ? assets.gzip(asset.file, asset.type) : undefined;
+      if (!gzip) return send(res, 200, bytes, asset.type);
+      res.writeHead(200, { ...SECURITY_HEADERS, "content-type": asset.type, "content-encoding": "gzip", vary: "accept-encoding" });
+      return void res.end(gzip);
     })().catch(() => {
       // No error text in the response: it can carry paths or provider detail.
       if (!res.headersSent) send(res, 500, { error: "internal error" });

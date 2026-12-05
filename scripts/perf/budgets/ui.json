@@ -331,19 +331,19 @@
       "workload": "ui-static",
       "ledger": "0",
       "metric": "staticBytes",
-      "max": 460808
+      "max": 150399
     },
     {
       "workload": "ui-static",
       "ledger": "0",
       "metric": "staticFileReads",
-      "max": 29
+      "max": 0
     },
     {
       "workload": "ui-static",
       "ledger": "0",
       "metric": "staticFirstFileReads",
-      "max": 29
+      "max": 0
     }
   ]
 }
