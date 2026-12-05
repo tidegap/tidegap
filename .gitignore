@@ -58,6 +58,8 @@ coverage/
 
 # Temporary
 tmp/
+# pnpm perf results (scripts/perf); the committed baselines live in scripts/perf/baseline
+perf-results/
 .cache/
 development/
 

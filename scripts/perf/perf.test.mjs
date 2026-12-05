@@ -1,0 +1,155 @@
+// Tests for the perf harness: seeds, probes, the budget check and the
+// isolation. Run: node --test scripts/perf/perf.test.mjs (after pnpm build).
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, before, test } from "node:test";
+
+import { createQaEnv } from "../qa/env.mjs";
+import { createShims, programMetrics, readShimLog } from "./probes/path-shims.mjs";
+import { checkBudgets } from "./report.mjs";
+import { readTrace } from "./run.mjs";
+import { freshLedger, ledgerSummary, seedInto, templateRows } from "./seed.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(here, "../..");
+const CLI = join(ROOT, "packages/cli/dist/index.js");
+const PRELOAD = join(here, "probes/node-preload.mjs");
+const RUN = join(here, "run.mjs");
+
+let work;
+before(() => {
+  if (!existsSync(CLI)) throw new Error(`build first: ${CLI} is missing`);
+  work = mkdtempSync(join(tmpdir(), "tidegap-perf-test-"));
+});
+after(() => rmSync(work, { recursive: true, force: true }));
+
+test("seeding twice with the same arguments gives the same counts and content hash", () => {
+  const qa = createQaEnv({ stream: "perf-seed-test", portBase: 48_500, baseDir: work });
+  const ctx = { node: process.execPath, cli: CLI, env: { ...qa.env, TZ: "UTC" }, home: qa.home };
+  const tpl = templateRows(ctx);
+  const anchor = Date.parse("2026-12-05T12:00:00Z");
+  const summaries = ["a", "b"].map((n) => {
+    const path = join(work, `seed-${n}.db`);
+    freshLedger(ctx, path);
+    seedInto(path, tpl, 400, { jobs: true, anchor });
+    return ledgerSummary(path);
+  });
+  assert.deepEqual(summaries[0].statuses, { cancelled: 8, completed: 340, failed: 32, scheduled: 70 });
+  assert.equal(summaries[0].unread, 36);
+  assert.equal(summaries[0].jobs, 50);
+  for (const k of ["tasks", "statuses", "unread", "jobs", "events", "contentHash"]) assert.deepEqual(summaries[1][k], summaries[0][k], k);
+});
+
+test("the preload counts exactly 3 statements and 2 returned rows for a scripted 3-statement run", () => {
+  const trace = join(work, "trace-3.jsonl");
+  const script = [
+    "const { DatabaseSync } = require('node:sqlite');",
+    "const db = new DatabaseSync(':memory:');",
+    "db.exec('CREATE TABLE t (x INTEGER)');",
+    "db.prepare('INSERT INTO t (x) VALUES (1), (2)').run();",
+    "db.prepare('SELECT x FROM t').all();",
+  ].join("\n");
+  const r = spawnSync(process.execPath, ["--import", PRELOAD, "-e", script], { env: { ...process.env, TIDEGAP_PERF_TRACE: trace }, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const { metrics, processes } = readTrace(trace);
+  assert.equal(processes, 1);
+  assert.equal(metrics.statements, 3);
+  assert.equal(metrics.rows, 2);
+  assert.equal(metrics.ledgerOpens, 1);
+});
+
+test("the preload keeps what child_process calls return: promisify(execFile) still resolves { stdout, stderr }", () => {
+  const trace = join(work, "trace-cp.jsonl");
+  const script = "require('node:util').promisify(require('node:child_process').execFile)('/bin/echo', ['hi']).then((r) => process.stdout.write(JSON.stringify(r)));";
+  const r = spawnSync(process.execPath, ["--import", PRELOAD, "-e", script], { env: { ...process.env, TIDEGAP_PERF_TRACE: trace }, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { stdout: "hi\n", stderr: "" });
+  assert.equal(readTrace(trace).metrics.childProcesses, 1);
+});
+
+test("the PATH shims count 4 programs for a scripted sh -c 'tr | sed | grep'", () => {
+  const dir = join(work, "shims");
+  const log = join(work, "shims.log");
+  writeFileSync(log, "");
+  createShims(dir, ["/usr/bin", "/bin"]);
+  const r = spawnSync("sh", ["-c", "printf 'a\\n' | tr a b | sed s/b/c/ | grep c"], { env: { PATH: dir, TIDEGAP_PERF_SHIM_LOG: log }, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "c\n");
+  const m = programMetrics(readShimLog(log));
+  assert.equal(m.programs, 4);
+  assert.deepEqual(m.byName, { sh: 1, tr: 1, sed: 1, grep: 1 });
+});
+
+test("ps calls that name more than one pid are counted apart", () => {
+  const m = programMetrics([
+    { name: "ps", args: "-o pid=,ppid= -p 100 -p 200" },
+    { name: "ps", args: "-o uid=,ppid=,comm= -p 100" },
+    { name: "node", args: "cli.js" },
+  ]);
+  assert.equal(m.psMultiPid, 1);
+  assert.equal(m.nodeStarts, 1);
+});
+
+test("the budget check: above the maximum, a missing metric and n/a fail by name; a wall metric is never enforced", () => {
+  const results = [{ id: "w", ledger: "0", metrics: { programs: 5, modules: null, wallMs: 900 } }];
+  const budget = (metric, max, workload = "w") => [{ area: "hooks", budgets: [{ workload, ledger: "0", metric, max }] }];
+  assert.deepEqual(checkBudgets(results, budget("programs", 5)).failures, []);
+  assert.match(checkBudgets(results, budget("programs", 4)).failures[0], /hooks\/w@0 programs: 5 > 4/);
+  assert.match(checkBudgets(results, budget("statements", 10)).failures[0], /statements: missing metric/);
+  assert.match(checkBudgets(results, budget("modules", 10)).failures[0], /modules: n\/a/);
+  assert.match(checkBudgets(results, budget("programs", 5, "gone")).failures[0], /gone@0 programs: no result/);
+  const wall = checkBudgets(results, budget("wallMs", 1));
+  assert.deepEqual(wall.failures, []);
+  assert.match(wall.notes[0], /never enforced/);
+  // --process-only leaves the Node trace metrics out, for a program that writes no trace.
+  const processOnly = checkBudgets(results, [{ area: "cli-start", budgets: [{ workload: "w", ledger: "0", metric: "modules", max: 10 }, { workload: "w", ledger: "0", metric: "programs", max: 4 }] }], { processOnly: true });
+  assert.equal(processOnly.failures.length, 1);
+  assert.match(processOnly.failures[0], /programs: 5 > 4/);
+  assert.match(processOnly.notes[0], /modules: a Node trace metric, not checked/);
+});
+
+/** Every file under `dir` with its size, mtime and content hash. */
+function fingerprint(dir) {
+  const out = [];
+  const walk = (d) => {
+    for (const name of readdirSync(d).sort()) {
+      const p = join(d, name);
+      const st = statSync(p);
+      if (st.isDirectory()) walk(p);
+      else out.push(`${p} ${st.size} ${st.mtimeMs} ${createHash("sha256").update(readFileSync(p)).digest("hex")}`);
+    }
+  };
+  walk(dir);
+  return out.join("\n");
+}
+
+test("a run against a non-Node program prints n/a for Node-only metrics; --check fails on an enforced n/a by name; HOME stays untouched", () => {
+  const sentinel = join(work, "sentinel-home");
+  mkdirSync(join(sentinel, ".tidegap"), { recursive: true });
+  mkdirSync(join(sentinel, ".claude"), { recursive: true });
+  writeFileSync(join(sentinel, ".tidegap", "queue.db"), "not a ledger");
+  writeFileSync(join(sentinel, ".claude", "settings.json"), "{}");
+  const budgets = join(work, "budgets");
+  mkdirSync(budgets, { recursive: true });
+  writeFileSync(join(budgets, "hooks.json"), JSON.stringify({ area: "hooks", budgets: [{ workload: "cron-guard-167b", ledger: "-", metric: "modules", max: 100 }] }));
+  const beforeRun = fingerprint(sentinel);
+  const out = join(work, "check.json");
+  const r = spawnSync(process.execPath, [RUN, "--check", "--budgets", budgets, "--cache-dir", join(work, "cache"), "--out", out], {
+    env: { ...process.env, HOME: sentinel, USERPROFILE: sentinel },
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^FAIL hooks\/cron-guard-167b@- modules: n\/a .* results: /m);
+  const report = JSON.parse(readFileSync(out, "utf8"));
+  const res = report.results.find((x) => x.id === "cron-guard-167b");
+  assert.equal(res.metrics.modules, null);
+  assert.ok(res.metrics.programs > 0);
+  assert.equal(fingerprint(sentinel), beforeRun);
+});

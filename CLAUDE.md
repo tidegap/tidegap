@@ -25,6 +25,7 @@ pnpm build && pnpm typecheck && pnpm gen:tests:check && pnpm gen:docs:check && n
 - Swift: `cd apps/macos/TidegapKit && swift test`. The tests use Swift Testing; the XCTest line "Executed 0 tests" is a false alarm. Trust `Test run with N tests ... passed`.
 - QA flows: `pnpm qa <area>` where area is `cli | telegram | channels | mcp | release | docs | ui | all`. Add `--prefix <p>` to name the run. `ui` drives a real browser: run it alone, never beside another stream. `all` runs it last.
 - Full pre-release set: `pnpm preflight`.
+- Performance: `pnpm perf` (table and JSON; `--compare scripts/perf/baseline/0.29.1.json` prints before → after; `--check` enforces the budgets CI runs). See `scripts/perf/README.md`.
 
 ## Generated files
 
