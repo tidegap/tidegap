@@ -1263,6 +1263,24 @@ describe("Tidegap OpenClaw plugin — result delivery", () => {
     expect(body).toContain("…");
   });
 
+  it("notificationContent redacts a key whole: longer than its fixed length, ending in a dash, Bearer with + / =", () => {
+    // Built at run time: no key-shaped literal in the repo.
+    const F = "Fixture0";
+    const keys = [
+      `AKIA${F.toUpperCase().repeat(2)}X`,
+      `ghp_${F.repeat(5).slice(0, 37)}`,
+      `AIza${F.repeat(5).slice(0, 34)}-`,
+      `Bearer ab+${F.repeat(3)}/x==`,
+    ];
+    const task = {
+      ...completedTask,
+      taskId: "t-notify-keys",
+      result: { text: keys.map((k) => `${k} end`).join(" ") },
+    } as unknown as Parameters<typeof formatReport>[0];
+    const { body } = notificationContent(task);
+    expect(body.split("\n")[0]).toBe(Array(keys.length).fill("[REDACTED] end").join(" "));
+  });
+
   it("deliverResult os mode succeeds via a mocked spawn (exit 0)", async () => {
     setOsNotificationsDisabled(false); // the config has been read
     const calls: Array<{ cmd: string; args: string[] }> = [];

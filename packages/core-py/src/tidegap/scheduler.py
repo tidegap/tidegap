@@ -180,31 +180,28 @@ def _intensity_to_grams(
 #: real vendor key shape below.
 #:
 #: ``re`` classes are Unicode, the JS ones are not, so each pattern spells
-#: out the class the TS pattern means: ``_W0`` / ``_W1`` for a leading /
-#: trailing JS ``\b`` (ASCII word characters), ``_JS_SPACE`` for the JS
+#: out the class the TS pattern means: ``_W0`` for a leading JS ``\b``
+#: (ASCII word characters), ``_JS_SPACE`` for the JS
 #: ``\s``, ``[0-9]`` for ``\d``, and ``[Bb][Ee]...`` for the Bearer ``/i``
 #: (``re.IGNORECASE`` folds the Kelvin sign into ``k``). The shared vectors
 #: are ``packages/core-ts/test/fixtures/redaction-vectors.json``.
-_WORD: Final = "[A-Za-z0-9_]"
 #: A JS ``\b`` before a word character.
-_W0: Final = f"(?<!{_WORD})"
-#: A JS ``\b`` after a character that may be a word character or not.
-_W1: Final = f"(?:(?<={_WORD})(?!{_WORD})|(?<!{_WORD})(?={_WORD}))"
+_W0: Final = "(?<![A-Za-z0-9_])"
+#: The non-ASCII characters of the JS ``\s``.
+_JS_SPACE_NON_ASCII: Final = "\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 #: The JS ``\s``: ``re``'s ``\s`` adds U+001C-U+001F and U+0085, drops U+FEFF.
-_JS_SPACE: Final = (
-    "[\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
-)
+_JS_SPACE: Final = f"[\t\n\x0b\x0c\r {_JS_SPACE_NON_ASCII}]"
 _DEFAULT_REDACTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"sk-(?:ant-)?[A-Za-z0-9_\-]{20,}"),  # Anthropic / OpenAI legacy
     re.compile(r"sk-proj-[A-Za-z0-9_\-]{20,}"),  # OpenAI project keys
     re.compile(
-        _W0 + "[Bb][Ee][Aa][Rr][Ee][Rr]" + _JS_SPACE + r"+[A-Za-z0-9_\-.]{20,}"
-    ),  # OAuth bearer
-    re.compile(_W0 + r"AKIA[0-9A-Z]{16}" + _W1),  # AWS access key id
-    re.compile(_W0 + r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}" + _W1),  # GitHub tokens
-    re.compile(_W0 + r"github_pat_[A-Za-z0-9_]{22,}" + _W1),  # GitHub fine-grained PAT
-    re.compile(_W0 + r"AIza[0-9A-Za-z_\-]{35}" + _W1),  # Google API key
-    re.compile(_W0 + r"xox[baprs]-[A-Za-z0-9-]{10,}" + _W1),  # Slack tokens
+        _W0 + "[Bb][Ee][Aa][Rr][Ee][Rr]" + _JS_SPACE + r"+[A-Za-z0-9_\-.~+/=]{20,}"
+    ),  # OAuth bearer (RFC 6750 token characters)
+    re.compile(_W0 + r"AKIA[0-9A-Z]{16,}"),  # AWS access key id
+    re.compile(_W0 + r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}"),  # GitHub tokens
+    re.compile(_W0 + r"github_pat_[A-Za-z0-9_]{22,}"),  # GitHub fine-grained PAT
+    re.compile(_W0 + r"AIza[0-9A-Za-z_\-]{35,}"),  # Google API key
+    re.compile(_W0 + r"xox[baprs]-[A-Za-z0-9-]{10,}"),  # Slack tokens
     re.compile(
         _W0 + r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     ),  # JWT
@@ -241,11 +238,94 @@ def _redact_discord_tokens(text: str) -> str:
     return "".join(parts)
 
 
+#: The JS class escapes; a ``-`` next to one inside a class is a literal (Annex B).
+_CLASS_ESCAPES: Final = frozenset(("\\d", "\\D", "\\w", "\\W", "\\s", "\\S"))
+#: A JS named group, or a reference to one; ``re`` spells them ``(?P<name>`` and ``(?P=name)``.
+_JS_NAMED_GROUP: Final = re.compile(r"\(\?<(?![=!])")
+_JS_NAMED_REF: Final = re.compile(r"\\k<([A-Za-z_$][\w$]*)>")
+
+
+def _compile_custom_pattern(raw: str) -> re.Pattern[str] | None:
+    """Compile a ``redact_in_receipt`` pattern as the Node core reads it, or
+    return ``None`` when the Node core skips it.
+
+    A pattern that opens a ``(?`` group other than ``(?:``, ``(?=``, ``(?!``,
+    a lookbehind or a named group is skipped, as in the TS
+    ``opensUnsupportedGroup``: so ``(?i)``, ``(?i:...)`` and the
+    Python-only groups. ``re.ASCII`` makes ``\\d``, ``\\w`` and ``\\b`` the
+    JS classes; it narrows ``\\s``, so ``\\s`` gets the JS space set back and
+    ``\\S`` outside a class becomes its negation. ``\\S`` inside a class
+    keeps the ``re.ASCII`` meaning, which also takes the non-ASCII JS spaces:
+    in a class Python redacts more than Node, in a negated class less. The
+    JS forms ``re`` spells another way are rewritten: a named group and its
+    ``\\k`` reference, ``[]``, ``[^]``, and a ``-`` next to a class escape
+    inside a class. A pattern ``re`` still cannot compile (a lookbehind of
+    variable width, a JS identity escape such as ``\\a``) is skipped here and
+    applied by Node.
+    """
+    named = _JS_NAMED_GROUP.search(raw) is not None
+    out: list[str] = []
+    in_class = False
+    after_class_escape = False
+    i = 0
+    while i < len(raw):
+        c = raw[i]
+        if c == "\\":
+            escape = raw[i : i + 2]
+            after_class_escape = in_class and escape in _CLASS_ESCAPES
+            ref = _JS_NAMED_REF.match(raw, i) if named and not in_class else None
+            if ref:
+                out.append(f"(?P={ref.group(1)})")
+                i = ref.end()
+                continue
+            if escape == "\\s":
+                escape = (
+                    f"\\s{_JS_SPACE_NON_ASCII}"
+                    if in_class
+                    else f"[\\s{_JS_SPACE_NON_ASCII}]"
+                )
+            elif escape == "\\S" and not in_class:
+                escape = f"[^\\s{_JS_SPACE_NON_ASCII}]"
+            out.append(escape)
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+            if c == "-" and (after_class_escape or raw[i + 1 : i + 3] in _CLASS_ESCAPES):
+                c = "\\-"
+            after_class_escape = False
+        elif raw.startswith("[]", i):
+            # JS: an empty class, which never matches; ``re`` reads ``]`` as a member.
+            out.append("(?!)")
+            i += 2
+            continue
+        elif raw.startswith("[^]", i):
+            # JS: any character; ``re`` rejects it.
+            out.append("[\\s\\S]")
+            i += 3
+            continue
+        elif c == "[":
+            in_class = True
+        elif c == "(" and raw[i + 1 : i + 2] == "?":
+            if raw[i + 2 : i + 3] not in ":=!<":
+                return None
+            if named and _JS_NAMED_GROUP.match(raw, i):
+                c = "(?P"
+                i += 1
+        out.append(c)
+        i += 1
+    try:
+        return re.compile("".join(out), re.ASCII)
+    except re.error:
+        return None
+
+
 def _redact_prompt(prompt: str, patterns: list[str] | None) -> str:
     """Redact secrets from a prompt before storing it on a receipt.
 
     ``patterns is None`` applies the built-in default set; an empty list
-    disables redaction; malformed user patterns are skipped. The live
+    disables redaction; user patterns are read as the Node core reads them
+    (:func:`_compile_custom_pattern`), and malformed ones are skipped. The live
     dispatch always uses the original prompt — only the receipt copy is
     redacted. Mirrors the TS ``redactPrompt``.
     """
@@ -256,9 +336,9 @@ def _redact_prompt(prompt: str, patterns: list[str] | None) -> str:
         out = _redact_discord_tokens(out)
     elif patterns:
         for raw in patterns:
-            # Skip malformed user-supplied regexes rather than failing.
-            with contextlib.suppress(re.error):
-                out = re.sub(raw, "[REDACTED]", out)
+            pattern = _compile_custom_pattern(raw)
+            if pattern is not None:
+                out = pattern.sub("[REDACTED]", out)
     return out
 
 

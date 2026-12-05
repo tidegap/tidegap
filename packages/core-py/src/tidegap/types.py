@@ -536,7 +536,12 @@ class ProviderCallSpec:
     built-in set of vendor-shaped credential patterns; ``[]`` disables
     redaction entirely. The dispatched call always uses the original
     prompt — only the receipt's ``prompt`` field (and the terminal
-    ``body_json`` ledger copy) is redacted.
+    ``body_json`` ledger copy) is redacted. A pattern is read as a
+    JavaScript regex with no flags, as the Node core reads it: one that does
+    not compile, or that opens a ``(?`` group other than ``(?:``, ``(?=``,
+    ``(?!``, a lookbehind or a named group (so no ``(?i)``), is skipped.
+    This core skips a pattern that ``re`` cannot compile, such as a
+    lookbehind of variable width, where the Node core applies it.
     """
     candidates: list[str] | None = None
     """Cross-provider routing candidates (ROADMAP item 1): ``provider:model``

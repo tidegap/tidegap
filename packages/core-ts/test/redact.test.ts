@@ -144,6 +144,11 @@ describe("scrubCutEdges: vendor key shapes at a cut (KTD13)", () => {
     expect(scrubCutEdges(`${tail} failed`, [], { start: true })).toBe("[redacted] failed");
   });
 
+  it("a Bearer tail with + / ~ = at a cut start is dropped whole", () => {
+    // Each part between the + / ~ = is shorter than 16 characters.
+    expect(scrubCutEdges("abc+defghij/klm~nop==; failed", [], { start: true })).toBe("[redacted]; failed");
+  });
+
   it("a key tail at a cut start is dropped even when a secret value ends with its first character", () => {
     const tail = SAMPLES["sk-"]!.slice(-20);
     // The one-character value fragment must not stand in for the longer token.
@@ -218,12 +223,19 @@ describe("default patterns: channel tokens", () => {
   });
 });
 
-describe("default patterns: shared vectors with the Python core", () => {
-  const { rows } = JSON.parse(
+describe("shared vectors with the Python core", () => {
+  const { rows, custom } = JSON.parse(
     readFileSync(new URL("./fixtures/redaction-vectors.json", import.meta.url), "utf8"),
-  ) as { rows: { name: string; input: string; output: string }[] };
+  ) as {
+    rows: { name: string; input: string; output: string }[];
+    custom: { name: string; patterns: string[]; input: string; output: string }[];
+  };
 
-  it.each(rows.map((r) => [r.name, r.input, r.output]))("%s", (_name, input, output) => {
+  it.each(rows.map((r) => [r.name, r.input, r.output]))("default patterns: %s", (_name, input, output) => {
     expect(redactPrompt(input, undefined)).toBe(output);
+  });
+
+  it.each(custom.map((r) => [r.name, r.patterns, r.input, r.output] as const))("custom patterns: %s", (_name, patterns, input, output) => {
+    expect(redactPrompt(input, [...patterns])).toBe(output);
   });
 });

@@ -441,7 +441,11 @@ export interface ProviderCallSpec {
    * keys (`sk-...`, `ak_...`, OAuth bearer tokens). Pass `[]` to
    * disable redaction entirely. The receipt's `prompt` field is
    * always the redacted version; the dispatched call uses the
-   * original.
+   * original. A pattern is JavaScript regex syntax with no flags; one
+   * that does not compile, or that opens a `(?` group other than `(?:`,
+   * `(?=`, `(?!`, a lookbehind or a named group (so no `(?i)`), is skipped.
+   * The Python core skips a pattern that `re` cannot compile, such as a
+   * lookbehind of variable width, where this core applies it.
    */
   redactInReceipt?: string[];
   /**
