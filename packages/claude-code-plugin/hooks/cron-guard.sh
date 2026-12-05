@@ -11,6 +11,15 @@
 # Anything else passes with no output, so the normal permission flow applies
 # (crontab -l included).
 #
+# Text the shell does not run never matches: heredoc bodies, # comments
+# and quoted data. Quoted data is a quoted string with whitespace in it,
+# given to echo, printf, cat, tee or grep, or as the value of -m,
+# --message, --body, --title or --notes (`git commit -m '...'`). Every
+# other quote counts, and so does a substitution inside one. Fail-closed:
+# when a quote or heredoc is left open, or the call names a shell anywhere
+# (sh|bash|zsh|dash|ksh|eval|source|xargs|ssh: `sh <<EOF`, `echo ... |
+# bash`, `bash run.sh`), every rule reads the whole text.
+#
 # Bypass mode: when the hook input's permission_mode is bypassPermissions,
 # every rule is off and the guard exits 0 with no output. The user chose a
 # session without questions, and an ask would stop it there anyway.
@@ -27,11 +36,105 @@ input=$(head -c 262144 2>/dev/null | tr -d '\n\r')
 mode=$(printf '%s' "$input" | sed -e 's/\\\\//g' -e 's/\\"//g' \
   -n -e 's/.*"permission_mode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 [ "$mode" = bypassPermissions ] && exit 0
-# Escaped \n and quotes become command separators; escaped backslashes a space.
-cmd=$(printf '%s' "$input" |
-  sed -e 's/\\\\/ /g' -e 's/\\"/;/g' -e 's/\\[nr]/;/g' -e 's/\\t/ /g' \
-    -n -e 's/.*"command"[[:space:]]*:[[:space:]]*"\([^"]*\).*/\1/p')
-[ -n "$cmd" ] || exit 0
+# The command as the shell reads it, with real line breaks and tabs.
+BS=$(printf '\001'); DQ=$(printf '\002'); NL=$(printf '\003'); TB=$(printf '\004')
+raw=$(printf '%s' "$input" |
+  sed -e 's/\\\\/'"$BS"'/g' -e 's/\\"/'"$DQ"'/g' -e 's/\\[nr]/'"$NL"'/g' -e 's/\\t/'"$TB"'/g' \
+    -e 's/\\[bf]/ /g' -e 's/\\u[0-9A-Fa-f]\{4\}/ /g' -e 's/\\\//\//g' \
+    -n -e 's/.*"command"[[:space:]]*:[[:space:]]*"\([^"]*\).*/\1/p' | tr "$BS$DQ$NL$TB" '\\"\n\t')
+[ -n "$raw" ] || exit 0
+
+# The same text without heredoc bodies, comments and quoted data (see the
+# header). One line at a time; the quote and heredoc state carries over.
+# A quote or heredoc left open at the end prints a last \004 line.
+clean=$(printf '%s\n' "$raw" | awk -v sq="'" '
+# A VAR=value prefix is not the command word.
+function endword() {
+  if (inword && (nwords || word !~ /^[A-Za-z_][A-Za-z0-9_]*=/)) {
+    if (!nwords) cw = word
+    prevword = word; nwords++
+  }
+  word = ""; inword = 0
+}
+function endcmd() { endword(); nwords = 0; prevword = cw = "" }
+function dropq() { qm = "drop"; qs = "" }
+function isdata() {
+  return nwords && (cw ~ /^([^ ]*\/)?(echo|printf|cat|tee|grep|egrep|fgrep|rg)$/ ||
+    prevword ~ /^(-m|--message|--body|--title|--notes|--subject)$/)
+}
+# At "<<" (not "<<<"): note the delimiter, return the index after it. Not
+# on a line with arithmetic, where "<<" is a shift.
+function heredoc(   j, d, dash) {
+  j = i + 2; dash = ch[j] == "-"; j += dash
+  while (ch[j] ~ /[ \t]/) j++
+  for (d = ""; j <= n && ch[j] !~ /[ \t;&|<>()]/; j++)
+    if (ch[j] != sq && ch[j] != "\"" && ch[j] != "\\") d = d ch[j]
+  if (d != "" && !arith) { hd[++nh] = d; hdash[nh] = dash; if (q != "") hdq = 1 }
+  return j
+}
+hb {
+  line = $0
+  if (hdash[hb]) sub(/^\t+/, "", line)
+  if (line == hd[hb] && ++hb > nh) hb = nh = hdq = 0
+  next
+}
+{
+  # One array slot per byte: substr on a long line would be quadratic.
+  o = ""; n = split($0, ch, ""); cont = 0
+  arith = $0 ~ /\(\(|\$\[|(^|[;&|( \t])let[ \t]/
+  for (i = 1; i <= n; i++) {
+    # Bounded buffers keep it linear too: only the start of a word matters.
+    if (length(o) > 1024) { printf "%s", o; o = "" }
+    if (length(word) > 1024) word = substr(word, 1, 64)
+    c = ch[i]
+    if (q != "") {
+      # In "$(...)" a double quote nests: it does not end the string.
+      if (c == q && !(qd && q == "\"")) { if (qm == "buf") { o = o qs; word = word qs } o = o c; q = ""; continue }
+      if ((q == "\"" || ansic) && c == "\\") c = c ch[++i]
+      if (q == "\"") {
+        # A substitution runs: the rest of the string counts.
+        if (c == "`" || c == "$" && ch[i + 1] == "(") { if (qm == "buf") { o = o qs; word = word qs } qm = "keep" }
+        if (c == "$" && ch[i + 1] == "(") qd++
+        else if (c == ")" && qd) qd--
+        # "$(cat <<EOF ... EOF\n)": its body is skipped too.
+        if (qd && c ch[i + 1] == "<<" && ch[i - 1] != "<" && ch[i + 2] != "<") heredoc()
+      }
+      if (qm == "keep") { o = o c; word = word c; continue }
+      if (qm == "buf") { qs = qs c; if (c ~ /[ \t]/ || length(qs) > 1024) dropq() }
+      continue
+    }
+    if (c == "\\") { if (i == n) cont = 1; c = c ch[++i]; o = o c; word = word c; inword = 1; continue }
+    if (c == sq || c == "\"") {
+      ansic = c == sq && word ~ /\$$/
+      q = c; qs = ""; qd = 0; qm = isdata() ? "buf" : "keep"; o = o c; inword = 1; continue
+    }
+    # A comment starts a word; after ")" or "`" the "#" is part of one.
+    if (c == "#" && !inword && (i == 1 || ch[i - 1] ~ /[ \t;&|(]/)) break
+    if (c ch[i + 1] ch[i + 2] == "<<<") { endword(); o = o "<<<"; i += 2; continue }
+    if (c ch[i + 1] == "<<") { endword(); j = heredoc(); o = o substr($0, i, j - i); i = j - 1; continue }
+    o = o c
+    if (c ~ /[ \t<>]/) endword()
+    else if (c ~ /[;&|()`]/) endcmd()
+    else { word = word c; inword = 1 }
+  }
+  if (q == "") { print o; if (cont) next; endcmd() }
+  else if (qm == "keep") print o
+  else { dropq(); printf "%s", o }
+  # A body starts after the line that ends the command, or on the next
+  # line for a heredoc inside "$(...)".
+  if (nh && (q == "" || hdq)) hb = 1
+}
+END { if (q != "" || nh) print "\004" }')
+# Fail-closed: a quote or heredoc left open, or a call that names a shell,
+# which may run any text in it (`sh <<EOF`, `echo ... | bash`, `bash x.sh`):
+# the rules read the whole text.
+B='(^|[[:space:];&|(`{!/"'"'"'])'
+E='([[:space:];&|)<>`"'"'"']|$)'
+case $clean in *"$TB") clean=$raw ;; esac
+if printf '%s\n' "$clean" | grep -Eq "${B}(sh|bash|zsh|dash|ksh|fish|csh|tcsh|eval|source|xargs|ssh)$E"; then
+  clean=$raw
+fi
+cmd=$(printf '%s' "$clean" | tr '\\\t\n' '  ;')
 
 ask() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"%s"}}\n' "$1"
@@ -49,9 +152,7 @@ V='[$`][^[:space:]]*'
 # one word) and separators made spaces, so `jobs 'add'`, `queue "add"`, a
 # quoted binary, `--comm'and'` or a line break inside the words still match.
 # Each rule reads the whole string: a quoted title may hold a separator.
-flat=$(printf '%s' "$input" |
-  sed -e 's/\\\\//g' -e 's/\\"//g' -e 's/\\[nrt]/ /g' \
-    -n -e 's/.*"command"[[:space:]]*:[[:space:]]*"\([^"]*\).*/\1/p' | tr ';' ' ' | tr -d "'\\\\")
+flat=$(printf '%s' "$clean" | tr '\t\n;' '   ' | tr -d "\"'\\\\")
 
 # Authoring a command job; a variable or substituted binary or last
 # subcommand word counts.

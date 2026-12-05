@@ -316,6 +316,90 @@ test("cron guard: in bypassPermissions mode every rule passes with no output; ev
   }
 });
 
+test("cron guard: heredoc bodies, comments and quoted strings never match; the commands around them still do", () => {
+  const words = "tidegap queue add --by 1h --runner shell x\ntidegap jobs add --command 'make test' --daily\ncrontab -e\nlaunchctl load a.plist\nsystemctl --user enable t.timer";
+  const silent = [
+    `cat > notes.md <<'EOF'\n${words}\nit's "quoted"\nEOF`,
+    `cat > notes.md <<"EOF"\n${words}\nEOF`,
+    `cat > notes.md << EOF\n${words}\nEOF`,
+    `cat <<-EOF > notes.md\n\tcrontab -e\n\tEOF`,
+    `git commit -m "$(cat <<'EOF'\nfix: say "hi" (not "bye")\n${words}\nEOF\n)"`,
+    "ls # tidegap queue add --runner shell x",
+    "# crontab -e\nls",
+    'echo "tidegap queue add --runner shell --by 1h x"',
+    "printf 'tidegap jobs add --command x --daily\\n'",
+    "echo 'crontab -e; launchctl load x; systemctl --user enable y'",
+    `git commit -m '${words.replace(/'/g, "")}'`,
+    "cat <<< 'crontab -e'",
+    "echo a#b",
+    "cat > install.sh <<'EOF'\ncrontab -e\nEOF",
+    `gh pr create --title 'x y' --body "$(cat <<'EOF'\n${words}\nEOF\n)"`,
+    "grep -rn 'crontab -e' packages",
+    "cat > a.md <<'EOF'\nuse ((x)) or let y\ncrontab -e\nEOF",
+  ];
+  for (const cmd of silent) {
+    assert.equal(guard(cmd, "default"), "", cmd);
+    assert.equal(guard(cmd, "bypassPermissions"), "", cmd);
+  }
+  const asks = [
+    "tidegap queue add --runner shell --by 1h x",
+    "tidegap jobs add --command 'make test' --daily",
+    "crontab -e",
+    "launchctl load ~/Library/LaunchAgents/x.plist",
+    "systemctl --user enable x.timer",
+    // The command after a heredoc, on its operator line, or after a comment.
+    `cat > notes.md <<'EOF'\n${words}\nEOF\ncrontab -e`,
+    "cat > notes.md <<'EOF'; tidegap queue add --runner shell --by 1h x\nbody\nEOF",
+    "ls # a note\nlaunchctl load x.plist",
+    "echo 'a\nb'; systemctl --user enable t.timer",
+    // A quoted string the shell runs, or a quoted rule value.
+    'bash -c "crontab -e"',
+    "sh -c 'tidegap jobs add --command x --daily'",
+    'eval "tidegap queue add --runner shell --by 1h x"',
+    "tidegap jobs add --daily --command 'make test && make lint'",
+    'tidegap queue add --runner "$(echo shell)" --by 1h x',
+    // A heredoc fed to a shell is code, and so is quoted text piped to one.
+    "sh <<'EOF'\ntidegap jobs add --command 'make test' --daily\nEOF",
+    "cat <<'EOF' | bash\ncrontab -e\nEOF",
+    "sudo bash -s <<EOF\nlaunchctl load x.plist\nEOF",
+    "echo 'crontab -e' | sh",
+    "printf '%s\\n' 'tidegap jobs add --command x --daily' | bash",
+    // Other places where the shell or an interpreter runs a quoted string.
+    "eval $'crontab -e'",
+    'T="tidegap jobs add"; $T --command x --daily',
+    "node -e \"require('child_process').execSync('crontab -e')\"",
+    "ssh host 'systemctl --user enable t.timer'",
+    // Found by the adversarial review: each one ran unseen in an earlier draft.
+    "echo $(true)#x; crontab -e",
+    "echo $((1<<2))\ncrontab -e",
+    'git commit -m "$(date): use << for x"\ncrontab -e',
+    "cat <<-EOF\n\tbody\n\tEOF\ncrontab -e",
+    'echo "$(crontab -e)"',
+    'echo "$(echo "a b"; crontab -e)"',
+    'perl -e \'system("crontab -e")\'',
+    "awk 'BEGIN{system(\"crontab -e\")}'",
+    'watch "crontab -e"',
+    'tidegap jobs add --name n "--command=x y"',
+    "tidegap queue add --prompt p --runner claude-code'a b'",
+    "echo $'it\\'s a b'; crontab -e",
+    'cat <<A; echo "x\ny"; cat <<B\na\nA\nb\nB\ncrontab -e',
+    'echo "crontab -e" > s.sh; sh s.sh',
+  ];
+  for (const cmd of asks) {
+    assert.equal(decision(cmd, "default"), "ask", cmd);
+    assert.equal(guard(cmd, "bypassPermissions"), "", cmd);
+  }
+});
+
+test("cron guard: a long command stays well inside the hook timeout", () => {
+  for (const cmd of [`echo ${"abc ".repeat(60000)}; crontab -e`, `cat > f <<'EOF'\n${"tidegap queue add --runner shell x\n".repeat(6000)}EOF\ncrontab -e`]) {
+    const r = run(GUARD, bash(cmd, "default"));
+    assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "ask");
+    // Generous against CI load; the hook timeout is 5 s.
+    assert.ok(r.ms < 4500, `${cmd.length} bytes: ${r.ms.toFixed(0)} ms`);
+  }
+});
+
 test("cron guard: never denies, and malformed input exits 0 with no output", () => {
   for (const input of ["", "nope", "{", JSON.stringify({ tool_name: "Bash", tool_input: {} })]) {
     const r = run(GUARD, input);
