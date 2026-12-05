@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createInstallListener } from "../src/channels/telegram-setup.js";
 import { channelsLine } from "../src/commands/status.js";
-import { buildProgram } from "../src/index.js";
+import { buildProgram } from "../src/program.js";
 import { listenerUnitStatus, type ExecResult } from "../src/platform/index.js";
 
 function fakeExec(reply: (cmd: string, args: string[]) => Partial<ExecResult> = () => ({})) {

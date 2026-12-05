@@ -3,7 +3,7 @@ id: cli
 label: CLI
 ---
 
-<!-- source: packages/cli/src/index.ts (command descriptions), packages/cli/src/commands/region.ts, packages/claude-code-plugin/commands/*.md -->
+<!-- source: packages/cli/src/program.ts (command descriptions), packages/cli/src/commands/region.ts, packages/claude-code-plugin/commands/*.md -->
 The `tidegap` CLI drains the queue, inspects tasks and receipts, and serves the local UI. Claude Code also gets slash commands for the same actions.
 
 ### Slash commands {#commands}

@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { buildProgram } from "../src/index.js";
+import { buildProgram } from "../src/program.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // packages/cli/test → repo root is three levels up.
@@ -82,7 +82,7 @@ describe("docs ↔ CLI lockstep (§0.9 follow-up)", () => {
     expect(
       phantom,
       phantom.length > 0
-        ? `Documented CLI subcommand(s) not registered in packages/cli/src/index.ts:\n${phantom.join(
+        ? `Documented CLI subcommand(s) not registered in packages/cli/src/program.ts:\n${phantom.join(
             "\n",
           )}\nRegistered: ${[...registered].join(", ")}`
         : undefined,

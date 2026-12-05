@@ -20,7 +20,7 @@ import {
 } from "../src/commands/channels.js";
 import { readSecrets } from "../src/channels/secrets.js";
 import { PromptCancelled } from "../src/commands/prompt-secret.js";
-import { buildProgram } from "../src/index.js";
+import { buildProgram } from "../src/program.js";
 import { startFakeSink, type FakeSink } from "./fixtures/fake-sink.js";
 
 const HOOK = "/hook/cli-sEcReT-5521";

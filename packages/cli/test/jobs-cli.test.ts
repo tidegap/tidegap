@@ -27,7 +27,7 @@ import {
   type JobFlags,
 } from "../src/commands/jobs.js";
 import { runJobsSnippet } from "../src/commands/jobs-snippet.js";
-import { buildProgram } from "../src/index.js";
+import { buildProgram } from "../src/program.js";
 import { runLanguageSet } from "../src/language.js";
 
 const SECRET = "imap-fixture-Q7f3kLm9";
