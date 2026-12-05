@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **install.md no longer says `tidegap install` needs `--laptop` or `--server`.** Without a flag the command picks one and prints why: `--laptop` on a Mac with a battery, else `--server`.
+- **The cron guard never asks in `bypassPermissions` mode.** A session started with `--permission-mode bypassPermissions` still got a blocking question when a Bash call matched one of the guard's rules. The guard now reads `permission_mode` from the hook input and in that mode passes every call with no output. Every other mode asks as before.
+- **The cron guard no longer asks for words in text the shell does not run.** A Bash call that wrote documentation with `cat > file <<'EOF' ... EOF` made the guard ask, because the heredoc body named `tidegap queue add --runner` and `--command`. The guard now skips heredoc bodies (also inside `"$(cat <<'EOF' ... )"`), `#` comments and quoted data: a quoted string with whitespace in it given to `echo`, `printf`, `cat`, `tee` or `grep`, or as the value of `-m`, `--message`, `--body`, `--title` or `--notes`. Every other quote still counts, and so does a `$(...)` inside one. When a call names a shell anywhere (`sh <<'EOF'`, `echo '...' | bash`, `bash run.sh`, `eval`, `xargs`, `ssh`), or leaves a quote or heredoc open, the guard reads the whole text as before.
 
 ## [0.28.0] — 2026-12-03
 

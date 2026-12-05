@@ -154,12 +154,15 @@ task through Tidegap instead of dispatching synchronously.
   shell commands are your decision, not the agent's, and they run
   unattended in the daemon. `crontab -l` and everything else pass
   untouched. The wrapper form (`sh ".../scripts/tidegap" queue add ...`)
-  counts as `tidegap`. Under `bypassPermissions` the question may not stop the
-  call: the guard asks, it is not a sandbox.
+  counts as `tidegap`. Text the shell does not run (a heredoc body, a `#`
+  comment, the quoted text of `echo "..."` or `-m '...'`) never makes it
+  ask; text a shell runs still counts (`sh -c '...'`, a heredoc fed to
+  `sh`, `echo '...' | bash`). In a session with `--permission-mode bypassPermissions`
+  the guard asks nothing: it is a reminder, not a sandbox.
 
-The scripts are POSIX `sh`, read only the prompt, the command or the
-session id from the hook input, use no network, write no files and exit
-0, except a wake: `session-wake.sh` exits 2 to wake the session, and only
+The scripts are POSIX `sh`, read only the prompt, the command, the
+permission mode or the session id from the hook input, use no network,
+write no files and exit 0, except a wake: `session-wake.sh` exits 2 to wake the session, and only
 with a notice. The ledger write of a notice is the CLI's
 (`tidegap queue notices --hook` or `--wait --rewake`), never the script's.
 
