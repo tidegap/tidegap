@@ -485,6 +485,7 @@ describe("tidegap install: default mode and load", () => {
     expect(r.nextSteps).toContain("Enabled tidegap-tick.timer");
   });
 
+  const CLAUDE_LINE = "Claude Code: the Tidegap plugin already does this; without it, tidegap jobs snippet --host claude prints the block for CLAUDE.md.";
   const HOST_LINE = "For a host's own files: tidegap jobs snippet --host <generic|claude|opencode|codex|cursor|gemini>";
 
   it("ends a real install with the agent block on macOS, Linux and the Windows fallback (R36)", async () => {
@@ -492,7 +493,8 @@ describe("tidegap install: default mode and load", () => {
     const linux = await runInstall(base({ platform: "linux", mode: "server", exec: fakeExec(() => ({})).exec }));
     const windows = await runInstall(base({ platform: "windows", mode: "server" }));
     for (const r of [mac, linux, windows]) {
-      expect(r.nextSteps, r.platform).toContain(`Make your agent prefer Tidegap over cron: add this to AGENTS.md (or CLAUDE.md, GEMINI.md).\n\n${AGENTS_BLOCK}`);
+      expect(r.nextSteps, r.platform).toContain(`Make your agent prefer Tidegap over cron: add this to AGENTS.md (or GEMINI.md).\n\n${AGENTS_BLOCK}`);
+      expect(r.nextSteps, r.platform).toContain(CLAUDE_LINE);
       expect(r.nextSteps.trimEnd().endsWith(HOST_LINE), r.platform).toBe(true);
     }
   });

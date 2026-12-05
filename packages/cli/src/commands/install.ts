@@ -296,8 +296,9 @@ async function statusBlock(
 function agentBlock(opts: InstallOptions): string {
   if (opts.dryRun) return "";
   return (
-    `\nMake your agent prefer Tidegap over cron: add this to AGENTS.md (or CLAUDE.md, GEMINI.md).\n\n` +
+    `\nMake your agent prefer Tidegap over cron: add this to AGENTS.md (or GEMINI.md).\n\n` +
     AGENTS_BLOCK +
+    `\nClaude Code: the Tidegap plugin already does this; without it, tidegap jobs snippet --host claude prints the block for CLAUDE.md.\n` +
     `\nFor a host's own files: tidegap jobs snippet --host <${AGENT_HOSTS.join("|")}>\n`
   );
 }

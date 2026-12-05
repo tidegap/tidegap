@@ -25,7 +25,7 @@ describe("AGENTS_BLOCK", () => {
     const lines = AGENTS_BLOCK.trimEnd().split("\n");
     expect(lines.length).toBeLessThanOrEqual(12);
     expect(lines[0]).toBe("## Scheduling (Tidegap)");
-    expect(AGENTS_BLOCK).toContain("schedule_task");
+    expect(AGENTS_BLOCK).toContain("call the schedule_task MCP tool");
     expect(AGENTS_BLOCK).toContain("tidegap jobs add --command");
     expect(AGENTS_BLOCK).toContain("cron anyway");
     expect(AGENTS_BLOCK).toContain("22:00-08:00");
@@ -40,11 +40,12 @@ describe("AGENTS_BLOCK", () => {
 });
 
 describe("agentSnippet", () => {
-  it("covers every host, and every Markdown file carries the block", () => {
+  it("covers every host, and every Markdown file of an MCP host carries the block", () => {
     expect([...AGENT_HOSTS]).toEqual(["generic", "claude", "opencode", "codex", "cursor", "gemini"]);
     for (const host of AGENT_HOSTS) {
       const s = agentSnippet(host);
       expect(s.files.length, host).toBeGreaterThan(0);
+      if (host === "claude") continue;
       for (const f of s.files.filter((x) => x.format === "markdown")) expect(f.content, `${host} ${f.path}`).toContain(AGENTS_BLOCK.trimEnd());
     }
   });
@@ -99,6 +100,25 @@ describe("agentSnippet", () => {
     const claude = agentSnippet("claude");
     expect(claude.intro).toContain("/plugin install tidegap");
     expect(claude.files.map((f) => f.path)).toEqual(["CLAUDE.md"]);
+  });
+
+  it("Claude Code: the CLAUDE.md block names /tidegap:defer and the CLI, never an MCP tool", () => {
+    const block = agentSnippet("claude").files[0]!.content;
+    const lines = block.trimEnd().split("\n");
+    expect(lines.length).toBeLessThanOrEqual(12);
+    expect(lines[0]).toBe("## Scheduling (Tidegap)");
+    expect(block).toContain("/tidegap:defer <task> --repeat daily");
+    expect(block).toContain("--repeat every_n_hours --every <N>h");
+    expect(block).toContain("tidegap jobs add --prompt");
+    expect(block).not.toContain("schedule_task");
+    expect(block).not.toContain("MCP");
+    for (const line of AGENTS_BLOCK.trimEnd().split("\n").filter((l) => !l.startsWith("3. "))) expect(block, line).toContain(line);
+  });
+
+  it("the generic block sends Claude Code users to the plugin or --host claude", () => {
+    const generic = agentSnippet("generic").intro;
+    expect(generic).not.toContain("CLAUDE.md");
+    expect(generic).toContain("--host claude");
   });
 });
 
