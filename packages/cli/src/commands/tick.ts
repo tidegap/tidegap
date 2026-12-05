@@ -34,7 +34,6 @@ import {
   osChannel,
   osNotifyCommand,
   parseKeyValues,
-  pendingProvidersFromStore,
   prepareTick,
   sweepJobs,
   runnersFromSnapshot,
@@ -290,7 +289,7 @@ async function emitTickEvents(input: TickEmitInput): Promise<string[]> {
       daemon: "unknown",
       lastTickAt: now,
       runners: runnersFromSnapshot(input.runners),
-      pendingByProvider: pendingProvidersFromStore(store),
+      pendingByProvider: store.pendingProviderCounts(),
       now,
     });
     let send = input.opts.channelSend;
@@ -401,7 +400,7 @@ function pendingProviders(dbPath: string): Set<string> {
   try {
     store = new TaskStore({ dbPath });
     // A command job's summarize provider counts too: it needs its runner.
-    return new Set(Object.keys(pendingProvidersFromStore(store)));
+    return new Set(Object.keys(store.pendingProviderCounts()));
   } catch {
     // absent / unreadable DB — nothing to warn about.
     return new Set();
@@ -453,9 +452,10 @@ function hasCommandJobs(dbPath: string): boolean {
 export function missingProviderKeysForPending(
   dbPath: string,
   adapters: TickAdapters = {},
+  pending: ReadonlySet<string> = pendingProviders(dbPath),
 ): string[] {
   const missing = new Set<string>();
-  for (const provider of pendingProviders(dbPath)) {
+  for (const provider of pending) {
     const key = PROVIDER_KEY[provider];
     if (key && !process.env[key] && !(provider in adapters)) missing.add(key);
   }
@@ -702,11 +702,14 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
   // secrets file has been folded in), and injects the values into the
   // environment-pure core library.
   const env = readEnvCredentials();
+  // The pending providers before this tick dispatches anything, read once on first use.
+  let pendingBefore: Set<string> | undefined;
+  const pendingNow = () => (pendingBefore ??= pendingProviders(dbPath));
   let needsClaude = false;
   const claudeBin = await findClaudeBinary(
     env,
     () => {
-      const pending = pendingProviders(dbPath);
+      const pending = pendingNow();
       needsClaude = pending.has("claude-code") || (!env.anthropicApiKey && pending.has("anthropic"));
       return needsClaude;
     },
@@ -773,11 +776,11 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
       feed,
       region,
     });
-  if (llmAdapterCount === 0 && !pendingProviders(dbPath).has("command") && !hasCommandJobs(dbPath) && !hasRunningRows(dbPath)) {
+  if (llmAdapterCount === 0 && !pendingNow().has("command") && !hasCommandJobs(dbPath) && !hasRunningRows(dbPath)) {
     // Loud warning when pending provider tasks exist but no adapter is
     // configured (no ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY /
     // OLLAMA_HOST).
-    const missing = missingProviderKeysForPending(dbPath);
+    const missing = missingProviderKeysForPending(dbPath, {}, pendingNow());
     const detail =
       missing.length > 0
         ? `; pending tasks need ${missing.join(" / ")} — set them in ~/.config/tidegap/env`
@@ -796,7 +799,7 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
   }
   // Even with some keys present, warn about pending tasks needing a key
   // we do not have (e.g. OpenAI tasks queued but only ANTHROPIC set).
-  const missingForPending = missingProviderKeysForPending(dbPath, adapters);
+  const missingForPending = missingProviderKeysForPending(dbPath, adapters, pendingNow());
   // Aggregate carbon-budget alerts (ROADMAP item 4): read the local budget
   // config (env wins over ~/.tidegap/config) and log any crossing prominently.
   // Core no longer reads the environment, so the two TIDEGAP_CARBON_BUDGET_*

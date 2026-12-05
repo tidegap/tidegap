@@ -26,6 +26,7 @@ import type {
   QuotaResetSchedule,
 } from "../src/index.js";
 import type { GridFeed } from "../src/types.js";
+import { quotaResetConfigFromValues } from "../src/quota.js";
 
 const BERLIN_MON_10: QuotaResetSchedule = {
   label: "claude",
@@ -143,6 +144,39 @@ describe("loadQuotaResetConfig", () => {
 
   it("a missing file means no labels", () => {
     expect(loadQuotaResetConfig({ path: join(dir, "nope") })).toEqual({});
+  });
+
+  it("a missing zone is the system zone in every zone and locale, and the system zone is read only when an entry needs it", () => {
+    const values = { TIDEGAP_QUOTA_RESET_CLAUDE: "mon 10:00 Europe/Berlin", TIDEGAP_QUOTA_RESET_CODEX: "fri 18:30" };
+    const saved = process.env.TZ;
+    try {
+      for (const zone of ["UTC", "Europe/Berlin", "Asia/Kolkata", "Asia/Kathmandu", "Pacific/Kiritimati", "Etc/GMT+12", "America/St_Johns"]) {
+        process.env.TZ = zone;
+        const system = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        // The locale never moves the zone a format resolves to.
+        for (const locale of ["en-US", "de-DE", "ja-JP", "ar-EG", "hi-IN"]) {
+          expect(new Intl.DateTimeFormat(locale).resolvedOptions().timeZone, `${zone} ${locale}`).toBe(system);
+        }
+        const config = quotaResetConfigFromValues(values);
+        expect(config, zone).toEqual(quotaResetConfigFromValues(values, system));
+        expect(config.codex?.timeZone, zone).toBe(system);
+        expect(config.claude?.timeZone, zone).toBe("Europe/Berlin");
+      }
+    } finally {
+      if (saved === undefined) delete process.env.TZ;
+      else process.env.TZ = saved;
+    }
+    const spy = vi.spyOn(Intl, "DateTimeFormat");
+    try {
+      const systemReads = () => spy.mock.calls.filter((args) => args.length === 0).length;
+      quotaResetConfigFromValues({});
+      quotaResetConfigFromValues({ TIDEGAP_QUOTA_RESET_CLAUDE: "mon 10:00 Europe/Berlin" });
+      expect(systemReads()).toBe(0);
+      quotaResetConfigFromValues({ ...values, TIDEGAP_QUOTA_RESET_OTHER: "tue 09:00" });
+      expect(systemReads()).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

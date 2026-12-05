@@ -147,6 +147,8 @@ export interface ReplyOptions {
 export const PENDING_STATUSES: readonly TaskStatus[] = ["queued", "scheduled"];
 export const UNFINISHED_STATUSES: readonly TaskStatus[] = ["queued", "scheduled", "submitted", "running"];
 const TERMINAL: ReadonlySet<TaskStatus> = new Set(["completed", "failed", "cancelled"]);
+/** The providers whose rows may go to a Batch API ({@link Scheduler} `isBatchCandidate`). */
+const BATCH_PROVIDERS = ["anthropic", "openai"] as const;
 
 const DEFAULT_REGION = "US-CAL-CISO";
 const MAX_HORIZON_HOURS = 72;
@@ -1163,6 +1165,9 @@ export class Scheduler {
    * skipped (they fall through to the sync due-sweep), never errored.
    */
   private collectBatchSubmitCandidates(adapters: TickAdapters): TaskRecord<unknown>[] {
+    // Without a batch-capable adapter no row qualifies (isBatchCandidate), so
+    // the scheduled rows are not read here; the due sweep reads them next.
+    if (!BATCH_PROVIDERS.some((p) => typeof adapters[p]?.dispatchBatch === "function")) return [];
     const now = Date.now();
     if (this.store) {
       for (const row of this.store.list({ status: "scheduled" })) this.cacheRow(row);

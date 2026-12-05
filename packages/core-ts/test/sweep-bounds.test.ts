@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   carbonBudgetUsage,
   mockGridFeed,
+  pendingProvidersFromStore,
   replanSweep,
   Scheduler,
   sweepQuotaDeadlines,
@@ -22,6 +23,7 @@ import {
   wakeTasksToCome,
 } from "../src/index.js";
 import type { CarbonBudgetWindowKind, QuotaResetSchedule, TaskListFilter, TaskRecord, TaskStatus } from "../src/index.js";
+import type { ProviderAdapter } from "../src/providers/base.js";
 
 const STATUSES: TaskStatus[] = ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"];
 const FINISHED = new Set<TaskStatus>(["completed", "failed", "cancelled"]);
@@ -366,4 +368,259 @@ describe("carbon-budget read (U4)", () => {
       expect(full.taskCount).toBeGreaterThan(0);
     });
   }
+});
+
+/** A seeded pseudo-random source, so a generated ledger is the same on every run. */
+function lcg(seed: number): () => number {
+  let s = seed;
+  return () => (s = (s * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648;
+}
+
+/** A clock on a UTC quarter-hour midpoint, so no zone's local midnight falls near it. */
+const TICK_NOW = new Date("2026-11-01T09:07:30.000Z");
+
+/** The zones every tick differential runs in: UTC, half and quarter offsets, both ends of the range, a DST zone on its change day. */
+const ZONES = ["UTC", "Asia/Kolkata", "Asia/Kathmandu", "Pacific/Kiritimati", "Etc/GMT+12", "America/Los_Angeles", "Europe/Berlin"];
+
+/** Runs `fn` with `TZ` set to `zone`, then restores it. */
+async function inZone<T>(zone: string, fn: () => Promise<T>): Promise<T> {
+  const saved = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    return await fn();
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
+}
+
+/**
+ * A mixed ledger for the tick's due and batch sweeps: every status, and for
+ * scheduled rows every stored form of the times the sweeps read (NULL,
+ * exactly now, a millisecond either side, other ISO forms, a local time with
+ * no offset, an unparseable value), pins in the past, now and future,
+ * deadlines near and far, ties on `enqueued_at`, job rows, providers with
+ * and without an adapter, bodies that are not JSON, and rows an older CLI
+ * wrote with raw SQL (no deadline kind, an empty `not_before`).
+ */
+function seedTickLedger(path: string, nowMs: number, rows = 160): void {
+  const store = new TaskStore({ dbPath: path });
+  const rnd = lcg(7);
+  const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const times: Array<string | undefined> = [
+    undefined,
+    iso(nowMs),
+    iso(nowMs - 1),
+    iso(nowMs + 1),
+    iso(nowMs - 3_600_000),
+    iso(nowMs + 3_600_000),
+    iso(nowMs - 1000).replace(".000Z", "Z"),
+    iso(nowMs).replace("Z", "+00:00"),
+    "2026-11-01T11:07:30+02:00", // = now, another offset
+    "2026-11-01T09:07:30", // local time, no offset: its instant depends on the zone
+    "2026-10-31T09:07:30", // a day before, local
+    "not a time",
+  ];
+  const providers = ["ollama", "gemini", "anthropic", "openai", "command", "claude-code"];
+  const body = (provider: string): string | undefined => {
+    const r = rnd();
+    if (r < 0.05) return undefined;
+    if (r < 0.1) return "{not json";
+    return JSON.stringify({ type: "provider_call", provider, model: "m", prompt: "p", ...(r < 0.2 ? { preferBatch: false } : {}) });
+  };
+  const ties = [iso(nowMs - 7_200_000), iso(nowMs - 7_200_000), iso(nowMs - 3_600_000)];
+  try {
+    for (let n = 0; n < rows; n++) {
+      const status = n % 3 === 0 ? pick(STATUSES) : "scheduled";
+      const provider = pick(providers);
+      store.upsert({
+        taskId: `d${String(n).padStart(3, "0")}`,
+        status,
+        enqueuedAt: rnd() < 0.3 ? pick(ties) : iso(nowMs - 86_400_000 + n * 60_000),
+        region: "DE",
+        bodyJson: body(provider),
+        scheduledFor: pick(times),
+        ...(rnd() < 0.4 ? { notBefore: pick(times) } : {}),
+        ...(rnd() < 0.9 ? { deadline: pick([iso(nowMs + 3_600_000), iso(nowMs + 3 * 86_400_000), iso(nowMs - 3_600_000), "2026-11-04T09:07:30+05:30"]) } : {}),
+        ...(rnd() < 0.1 ? { jobId: `job-0000000${n % 3}` } : {}),
+        ...(FINISHED.has(status) ? { completedAt: iso(nowMs - 60_000) } : {}),
+      });
+    }
+  } finally {
+    store.close();
+  }
+  // Rows an older CLI wrote: no deadline kind, an empty pin.
+  const raw = openRawDb(path);
+  raw.prepare(`UPDATE tasks SET deadline_kind = NULL WHERE rowid % 5 = 0`).run();
+  raw.prepare(`UPDATE tasks SET not_before = '' WHERE rowid % 11 = 0 AND not_before IS NULL`).run();
+  raw.close();
+}
+
+/** A sync adapter that records the order it ran tasks in (the prompt is the task id). */
+function recordingAdapter(provider: string, order: string[], batch = false): ProviderAdapter {
+  return {
+    provider,
+    ready: true,
+    async dispatch(model: string) {
+      order.push(`${provider}`);
+      return { text: "ok", model, provider, raw: null, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+    },
+    ...(batch ? { dispatchBatch: async () => ({ batchId: "never", provider, size: 0 }) } : {}),
+  };
+}
+
+describe("tick sweeps: the batch step reads nothing without a batch-capable adapter", () => {
+  /**
+   * One tick on a copy of the generated ledger. `oldRead`: an `openai`
+   * adapter that can batch, with no `openai` row the batch step could take,
+   * so the 0.31.0 batch step runs its full read and caches every scheduled
+   * row, and still submits nothing. Without it the batch step reads nothing.
+   */
+  async function tickOnce(name: string, oldRead: boolean) {
+    const path = join(dir, name);
+    seedTickLedger(path, Date.now());
+    const raw = openRawDb(path);
+    raw.prepare(`UPDATE tasks SET body_json = replace(body_json, '"openai"', '"ollama"')`).run();
+    raw.close();
+    const store = openStore(name);
+    const reads: Array<TaskListFilter | undefined> = [];
+    const list = store.list.bind(store);
+    store.list = (filter) => {
+      reads.push(filter);
+      return list(filter);
+    };
+    const scheduler = new Scheduler({ store, feed: mockGridFeed(), signing: false, rng: lcg(42) });
+    const ran: string[] = [];
+    const adapters = Object.fromEntries(
+      ["ollama", "gemini", "anthropic", "claude-code"].map((p) => [p, recordingAdapter(p, ran)]),
+    );
+    adapters.openai = recordingAdapter("openai", ran, oldRead);
+    const result = await scheduler.tick(adapters as never);
+    const entries = result.results.map((e) => [e.taskId, e.status]);
+    const state = store.list().map((r) => [r.taskId, r.status, r.scheduledFor, r.batchId, r.error]);
+    return { entries, state, ran, scheduledReads: reads.filter((f) => f?.status === "scheduled").length };
+  }
+
+  for (const zone of ZONES) {
+    it(`dispatches the same rows in the same order as the full read, TZ=${zone}`, async () => {
+      await inZone(zone, async () => {
+        vi.useFakeTimers({ now: TICK_NOW, toFake: ["Date"] });
+        const narrowed = await tickOnce("new.db", false);
+        const old = await tickOnce("old.db", true);
+        expect(narrowed.entries).toEqual(old.entries);
+        expect(narrowed.state).toEqual(old.state);
+        expect(narrowed.ran).toEqual(old.ran);
+        // The batch step's read is gone; the due sweep's stays.
+        expect(old.scheduledReads).toBe(2);
+        expect(narrowed.scheduledReads).toBe(1);
+        // Not vacuous: rows ran, rows failed, and rows stayed scheduled.
+        expect(old.entries.filter(([, s]) => s === "completed").length).toBeGreaterThan(5);
+        expect(old.entries.some(([, s]) => s === "failed")).toBe(true);
+        expect(old.state.some(([, s]) => s === "scheduled")).toBe(true);
+      });
+    });
+  }
+
+  it("a row due exactly now runs, one a millisecond ahead waits, and a pin exactly now does not hold it", async () => {
+    vi.useFakeTimers({ now: TICK_NOW, toFake: ["Date"] });
+    const store = openStore("edge.db");
+    const now = Date.now();
+    const spec = JSON.stringify({ type: "provider_call", provider: "ollama", model: "m", prompt: "p" });
+    const row = (taskId: string, scheduledFor: string, notBefore?: string) =>
+      store.upsert({ taskId, status: "scheduled", enqueuedAt: new Date(now - 60_000).toISOString(), region: "DE", bodyJson: spec, scheduledFor, deadline: new Date(now + 3_600_000).toISOString(), ...(notBefore ? { notBefore } : {}) });
+    row("at-now", new Date(now).toISOString());
+    row("ahead", new Date(now + 1).toISOString());
+    row("pin-now", new Date(now - 60_000).toISOString(), new Date(now).toISOString());
+    row("pin-ahead", new Date(now - 60_000).toISOString(), new Date(now + 1).toISOString());
+    const scheduler = new Scheduler({ store, feed: mockGridFeed(), signing: false });
+    const result = await scheduler.tick({ ollama: recordingAdapter("ollama", []) });
+    expect(result.results.map((e) => e.taskId).sort()).toEqual(["at-now", "pin-now"]);
+    // The clock moves on: the next tick takes the rows that became due.
+    vi.setSystemTime(now + 1);
+    const later = new Scheduler({ store, feed: mockGridFeed(), signing: false });
+    const next = await later.tick({ ollama: recordingAdapter("ollama", []) });
+    expect(next.results.map((e) => e.taskId).sort()).toEqual(["ahead", "pin-ahead"]);
+  });
+
+  it("a long-lived scheduler sees a row another connection made due, and skips one another connection cancelled", async () => {
+    const path = join(dir, "long.db");
+    const store = openStore("long.db");
+    const other = new TaskStore({ dbPath: path });
+    const spec = JSON.stringify({ type: "provider_call", provider: "ollama", model: "m", prompt: "p" });
+    const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+    store.upsert({ taskId: "later", status: "scheduled", enqueuedAt: at(-60_000), region: "DE", bodyJson: spec, scheduledFor: at(3_600_000), deadline: at(7_200_000) });
+    store.upsert({ taskId: "doomed", status: "scheduled", enqueuedAt: at(-60_000), region: "DE", bodyJson: spec, scheduledFor: at(3_600_000), deadline: at(7_200_000) });
+    const scheduler = new Scheduler({ store, feed: mockGridFeed(), signing: false });
+    const ran: string[] = [];
+    const adapters = { ollama: recordingAdapter("ollama", ran) };
+    expect((await scheduler.tick(adapters)).results).toEqual([]);
+    try {
+      // Another process makes one row due and cancels the other.
+      other.upsert({ ...other.get("later")!, scheduledFor: at(-1000) });
+      other.upsert({ ...other.get("doomed")!, status: "cancelled", scheduledFor: at(-1000) });
+    } finally {
+      other.close();
+    }
+    const second = await scheduler.tick(adapters);
+    expect(second.results.map((e) => [e.taskId, e.status])).toEqual([["later", "completed"]]);
+    expect(ran).toEqual(["ollama"]);
+    expect(store.get("doomed")!.status).toBe("cancelled");
+  });
+});
+
+describe("pending providers counted in SQL (the tick's one read per tick)", () => {
+  /** Every status x body shape the counting reads, plus rows an older CLI wrote with raw SQL. */
+  function seed(path: string): void {
+    const store = new TaskStore({ dbPath: path });
+    const bodies: Array<string | undefined> = [
+      undefined,
+      "",
+      "{not json",
+      "null",
+      "[]",
+      JSON.stringify({ type: "provider_call", provider: "anthropic", model: "m", prompt: "p" }),
+      JSON.stringify({ type: "provider_call", provider: "ollama", model: "m", prompt: "p" }),
+      JSON.stringify({ type: "provider_call", provider: 7, model: "m", prompt: "p" }),
+      JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "" }),
+      JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "", summarize: { provider: "gemini" } }),
+      JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "", summarize: { provider: null } }),
+      JSON.stringify({ type: "provider_call", provider: "openai", summarize: { provider: "gemini" } }),
+      JSON.stringify({ provider: "claude-code", nested: { provider: "x" } }),
+    ];
+    const rnd = lcg(11);
+    let n = 0;
+    try {
+      for (let round = 0; round < 3; round++) {
+        for (const status of STATUSES) {
+          for (const bodyJson of bodies) {
+            n++;
+            store.upsert({
+              taskId: `p${String(n).padStart(4, "0")}`,
+              status,
+              // Ties and a random order of enqueue times: the keys' first-seen order follows the ledger's.
+              enqueuedAt: new Date(Date.UTC(2026, 10, 1) + Math.floor(rnd() * 40) * 60_000).toISOString(),
+              region: "FR",
+              ...(bodyJson !== undefined ? { bodyJson } : {}),
+              ...(FINISHED.has(status) ? { completedAt: "2026-11-02T00:00:00.000Z" } : {}),
+            });
+          }
+        }
+      }
+    } finally {
+      store.close();
+    }
+    const raw = openRawDb(path);
+    raw.prepare(`UPDATE tasks SET deadline_kind = NULL, body_json = ' ' || body_json WHERE rowid % 7 = 0 AND body_json IS NOT NULL`).run();
+    raw.close();
+  }
+
+  it("equals the full read of every pending status, keys in the same order", () => {
+    const path = join(dir, "p.db");
+    seed(path);
+    const store = openStore("p.db");
+    const full = pendingProvidersFromStore({ list: (f) => store.list(f) });
+    expect(Object.entries(store.pendingProviderCounts())).toEqual(Object.entries(full));
+    expect(Object.keys(full).length).toBeGreaterThan(4);
+  });
 });

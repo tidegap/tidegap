@@ -373,6 +373,27 @@ describe("missing-provider-key warning", () => {
   it("returns [] for a missing/unreadable db", () => {
     expect(missingProviderKeysForPending(join(dir, "nope.db"))).toEqual([]);
   });
+
+  it("a tick counts the pending providers in SQL once before it dispatches and once for its events, never from full rows", async () => {
+    // An Ollama host no call reaches (nothing is due) takes the tick down its full path.
+    process.env.OLLAMA_HOST = "http://127.0.0.1:9";
+    const counts = vi.spyOn(TaskStore.prototype, "pendingProviderCounts");
+    const list = vi.spyOn(TaskStore.prototype, "list");
+    try {
+      const lookup = { path: join(dir, "empty"), home: join(dir, "home"), platform: "darwin" as const, isExecutable: () => false, loginShell: async () => undefined };
+      const r = await runTickOnce({ db: dbPath, envFile: join(dir, "no-env"), notify: false, claudeLookup: lookup });
+      expect(r.message).toMatch(/^tick: 0 inspected, 0 dispatched, 0 failed/);
+      expect(r.message).toContain("!! WARNING: pending tasks need ANTHROPIC_API_KEY");
+      expect(counts).toHaveBeenCalledTimes(2);
+      // No full-row read of the pending statuses for the count: `scheduled` is read by the re-plan and due sweeps only, `queued` by nothing.
+      const statuses = list.mock.calls.map(([f]) => f?.status).filter((s) => typeof s === "string");
+      expect(statuses.filter((s) => s === "queued")).toEqual([]);
+      expect(statuses.filter((s) => s === "scheduled")).toHaveLength(2);
+    } finally {
+      counts.mockRestore();
+      list.mockRestore();
+    }
+  });
 });
 
 describe("tick receipts use the region's grid feed", () => {
