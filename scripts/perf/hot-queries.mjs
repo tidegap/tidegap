@@ -2,7 +2,8 @@
 // tick, the OpenClaw sweep, the waiter check, the session hooks, the MCP
 // status). A shape is an id and a regex over the statement text the
 // preload recorded; its query plan on a seeded ledger must not read the
-// whole tasks table ("SCAN tasks", with or without an index).
+// whole tasks table ("SCAN tasks", with or without an index). A shape with
+// `noSort` must not sort either ("USE TEMP B-TREE"): its index gives the order.
 //
 // `explainHot` runs EXPLAIN QUERY PLAN for every recorded statement that
 // matches a shape, on the ledger it ran against. Parameters stay unbound
@@ -19,17 +20,23 @@ export const HOT_QUERIES = [
   { id: "result-files-due", match: /json_type\(\s*(?:\w+\.)?body_json/i, why: "due result files (the tick and the waiter check)" },
   { id: "session-notices", match: /\bFROM tasks t\b[\s\S]*\borigin_session_id\b/i, why: "session notices (every prompt with a marker, the tick)" },
   { id: "job-tasks", match: /\bFROM tasks WHERE\b[^;]*\bjob_id = \?/i, why: "a job's occurrences (the job sweep, twice per tick per job)" },
+  { id: "newest-status", match: /^SELECT \* FROM tasks WHERE status = \? ORDER BY enqueued_at\b/i, noSort: true, why: "rows of one status in enqueue order (pending providers, newest finished)" },
   { id: "status-list", match: /^SELECT \* FROM tasks WHERE status (?:=|IN)\b/i, why: "rows of one status set" },
   { id: "completed-since", match: /\bcompleted_at\s*>=?\s*\?/i, why: "finished since a time" },
 ];
 
+/** The shape a statement text matches, or undefined. */
+function shapeOf(sql) {
+  return HOT_QUERIES.find((q) => q.match.test(sql));
+}
+
 /** The shape id a statement text matches, or undefined. */
 export function hotShape(sql) {
-  return HOT_QUERIES.find((q) => q.match.test(sql))?.id;
+  return shapeOf(sql)?.id;
 }
 
 /**
- * `[{ id, sql, plan, scansTasks }]` for every statement in `statements`
+ * `[{ id, sql, plan, scansTasks }]` (`scansTasks` also when a `noSort` shape sorts) for every statement in `statements`
  * (texts) that matches a shape and reads `tasks`, explained on `dbPath`.
  */
 export function explainHot(dbPath, statements) {
@@ -37,8 +44,8 @@ export function explainHot(dbPath, statements) {
   const out = [];
   try {
     for (const sql of statements) {
-      const id = hotShape(sql);
-      if (!id || !/\btasks\b/i.test(sql)) continue;
+      const shape = shapeOf(sql);
+      if (!shape || !/\btasks\b/i.test(sql)) continue;
       let plan;
       try {
         plan = db
@@ -49,7 +56,8 @@ export function explainHot(dbPath, statements) {
       } catch (err) {
         plan = `unexplainable: ${String(err?.message ?? err).split("\n")[0]}`;
       }
-      out.push({ id, sql: sql.slice(0, 200), plan, scansTasks: /\bSCAN tasks\b/.test(plan) });
+      const scansTasks = /\bSCAN tasks\b/.test(plan) || (!!shape.noSort && /\bTEMP B-TREE\b/.test(plan));
+      out.push({ id: shape.id, sql: sql.slice(0, 200), plan, scansTasks });
     }
   } finally {
     db.close();
@@ -57,7 +65,7 @@ export function explainHot(dbPath, statements) {
   return out;
 }
 
-/** Number of distinct hot shapes with at least one statement whose plan scans `tasks`. */
+/** Number of distinct hot shapes with at least one statement whose plan scans `tasks` (or sorts, for a `noSort` shape). */
 export function scanCount(explained) {
   return new Set(explained.filter((e) => e.scansTasks).map((e) => e.id)).size;
 }

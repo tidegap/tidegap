@@ -1,7 +1,7 @@
 """The batch 46 read indexes: same names and columns as the TS core.
 
 A ledger created by 0.29.1 (``scripts/perf/fixtures/schema-0.29.1.sql``, the
-file the TS migration test and the perf harness load) gets the three indexes
+file the TS migration test and the perf harness load) gets the four indexes
 when the Python store opens it, keeps every row and event, and stays usable
 by the other core: the TS core's index statements are read from its source,
 so a rename on one side fails here.
@@ -27,6 +27,7 @@ TS_STORE = (ROOT / "packages" / "core-ts" / "src" / "storage" / "sqlite.ts").rea
 )
 
 NEW_INDEXES = {
+    "tasks_status_enqueued_idx": ["status", "enqueued_at"],
     "tasks_status_read_idx": ["status", "read_at"],
     "tasks_status_completed_idx": ["status", "completed_at"],
     "tasks_job_status_idx": ["job_id", "status"],
@@ -88,7 +89,7 @@ def _index_columns(path: Path, name: str) -> list[str]:
 
 
 def _ts_index_statements() -> list[str]:
-    """The TS core's CREATE INDEX statements for the three read indexes."""
+    """The TS core's CREATE INDEX statements for the four read indexes."""
     found = re.findall(
         r"CREATE INDEX IF NOT EXISTS (tasks_\w+_idx) ON tasks\(([^)]*)\)", TS_STORE
     )
@@ -105,7 +106,7 @@ async def _open(path: Path) -> None:
     await store.close()
 
 
-async def test_python_open_adds_the_three_indexes_and_keeps_rows(tmp_path: Path) -> None:
+async def test_python_open_adds_the_four_indexes_and_keeps_rows(tmp_path: Path) -> None:
     db = tmp_path / "queue.db"
     _seed_0291(db)
     before = _snapshot(db)
@@ -123,7 +124,7 @@ async def test_python_open_adds_the_three_indexes_and_keeps_rows(tmp_path: Path)
 
 def test_the_ts_core_creates_the_same_names_and_columns() -> None:
     statements = _ts_index_statements()
-    assert len(statements) == 3
+    assert len(statements) == len(NEW_INDEXES)
     for stmt in statements:
         name, cols = re.findall(r"(tasks_\w+_idx) ON tasks\(([^)]*)\)", stmt)[0]
         assert [c.strip() for c in cols.split(",")] == NEW_INDEXES[name]
@@ -154,3 +155,41 @@ async def test_a_ledger_the_ts_core_migrated_opens_and_writes_in_python(tmp_path
     assert any(r.task_id == "py-1" and r.status == "completed" for r in rows)
     for name, cols in NEW_INDEXES.items():
         assert _index_columns(db, name) == cols
+
+
+def _index_names(path: Path) -> set[str]:
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+
+
+async def test_a_new_python_ledger_has_the_ts_names_of_the_status_and_enqueue_indexes(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "queue.db"
+    await _open(db)
+    names = _index_names(db)
+    assert {"tasks_status_idx", "tasks_enqueued_idx", "tasks_status_enqueued_idx"} <= names
+    assert not {"idx_tasks_status", "idx_tasks_enqueued_at"} & names
+    assert _index_columns(db, "tasks_status_idx") == ["status"]
+    assert _index_columns(db, "tasks_enqueued_idx") == ["enqueued_at"]
+
+
+async def test_an_older_python_ledger_keeps_its_old_index_names_and_gains_the_ts_ones(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "queue.db"
+    await _open(db)
+    # A ledger an older Python core created: its own names for the status and
+    # enqueue indexes. An older Python reader re-creates them, so they are
+    # never dropped.
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.executescript(
+            "DROP INDEX tasks_status_idx; DROP INDEX tasks_enqueued_idx; "
+            "DROP INDEX tasks_status_enqueued_idx; "
+            "CREATE INDEX idx_tasks_status ON tasks(status); "
+            "CREATE INDEX idx_tasks_enqueued_at ON tasks(enqueued_at);"
+        )
+    await _open(db)
+    names = _index_names(db)
+    assert {"idx_tasks_status", "idx_tasks_enqueued_at"} <= names
+    assert {"tasks_status_idx", "tasks_enqueued_idx", "tasks_status_enqueued_idx"} <= names

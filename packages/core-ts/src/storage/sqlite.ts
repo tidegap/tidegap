@@ -100,6 +100,38 @@ interface SqlitePreparedStatement {
   all(...params: unknown[]): Record<string, unknown>[];
 }
 
+/** The meta key that counts row writes to `tasks`, `task_events` and `jobs`; meta writes never move it. */
+const LEDGER_CHANGE_COUNT_META_KEY = "ledger_change_count";
+
+/**
+ * The change counter's triggers: every insert, update and delete of a row in
+ * `tasks`, `task_events` or `jobs` adds one to {@link LEDGER_CHANGE_COUNT_META_KEY}
+ * inside the writer's own transaction, whichever process, version or core
+ * wrote it. The Python core creates the same names and the same text.
+ *
+ * The body never meets a uniqueness conflict (an update, then an insert only
+ * when the key is absent): SQLite runs a trigger's statements under the
+ * conflict policy of the statement that fired it, so an `INSERT OR REPLACE`
+ * here would fail inside an upsert and do nothing inside an `INSERT OR IGNORE`.
+ * A migration that rebuilds one of these tables drops its triggers and must
+ * create them again.
+ */
+function changeCountTriggers(): string {
+  const key = `'${LEDGER_CHANGE_COUNT_META_KEY}'`;
+  return ["tasks", "task_events", "jobs"]
+    .flatMap((table) =>
+      ["INSERT", "UPDATE", "DELETE"].map(
+        (op) => `CREATE TRIGGER IF NOT EXISTS ledger_change_count_${table}_${op.toLowerCase()} AFTER ${op} ON ${table}
+BEGIN
+  UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = ${key};
+  INSERT INTO meta (key, value) SELECT ${key}, 1 WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = ${key});
+END;
+`,
+      ),
+    )
+    .join("");
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
   task_id           TEXT PRIMARY KEY,
@@ -132,6 +164,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS tasks_status_idx ON tasks(status);
 CREATE INDEX IF NOT EXISTS tasks_enqueued_idx ON tasks(enqueued_at);
+CREATE INDEX IF NOT EXISTS tasks_status_enqueued_idx ON tasks(status, enqueued_at);
 
 -- Carbon-budget alert markers (ROADMAP item 4). One row per
 -- (window_kind, window_start, threshold_g) records that the aggregate
@@ -229,7 +262,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   extra_task_id        TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status_idx ON jobs(status);
-`;
+${changeCountTriggers()}`;
 
 /**
  * Idempotent column migrations. SQLite allows `ADD COLUMN` on a
@@ -594,10 +627,12 @@ export class TaskStore {
     // no value.
     if (opts.dbPath !== ":memory:") {
       try {
-        this.db.exec("PRAGMA journal_mode = WAL");
+        // busy_timeout first: switching a new file to WAL waits for a
+        // second process opening it at the same moment instead of failing.
         const busy = opts.busyTimeoutMs;
         const busyMs = typeof busy === "number" && Number.isFinite(busy) && busy >= 0 ? Math.floor(busy) : 5000;
         this.db.exec(`PRAGMA busy_timeout = ${busyMs}`);
+        this.db.exec("PRAGMA journal_mode = WAL");
         // synchronous=NORMAL is the standard WAL companion — durable
         // across app crashes, faster than FULL, only loses the very
         // last transaction on a hard power loss. Tidegap dispatch is
@@ -608,7 +643,9 @@ export class TaskStore {
         // The store still works, just without WAL — fall through.
       }
     }
-    this.db.exec(SCHEMA);
+    // temp_store: a write to a table with triggers keeps a statement journal
+    // inside a transaction; on disk it costs a temp file per statement (~50 µs).
+    this.db.exec(`PRAGMA temp_store = MEMORY;\n${SCHEMA}`);
     ensureColumns(this.db);
     ensureJobColumns(this.db);
     // The ledger stores prompts (redacted only at terminal transitions)
@@ -1216,6 +1253,19 @@ export class TaskStore {
       | { data_version: number | bigint }
       | undefined;
     return Number(row?.data_version ?? 0);
+  }
+
+  /**
+   * The ledger's change counter: it moves on every row write to `tasks`,
+   * `task_events` or `jobs` by any process, and never on a meta write. 0
+   * before the first such write. A watcher reads it after
+   * {@link dataVersion} moved and re-reads the ledger only when it moved too.
+   */
+  ledgerChangeCount(): number {
+    const row = this.db
+      .prepare(`SELECT CAST(value AS INTEGER) AS n FROM meta WHERE key = ?`)
+      .get(LEDGER_CHANGE_COUNT_META_KEY);
+    return Number(row?.n ?? 0);
   }
 
   /** Read one ledger-wide meta value (e.g. `last_tick_at`). */

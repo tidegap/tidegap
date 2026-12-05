@@ -802,8 +802,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     deadline_kind     TEXT,
     quota_provider    TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
-CREATE INDEX IF NOT EXISTS idx_tasks_enqueued_at ON tasks(enqueued_at);
+CREATE INDEX IF NOT EXISTS tasks_status_idx ON tasks(status);
+CREATE INDEX IF NOT EXISTS tasks_enqueued_idx ON tasks(enqueued_at);
+CREATE INDEX IF NOT EXISTS tasks_status_enqueued_idx ON tasks(status, enqueued_at);
 
 -- Carbon-budget alert markers (ROADMAP item 4). One row per
 -- (window_kind, window_start, threshold_g) records that the aggregate
@@ -846,6 +847,43 @@ BEGIN
   DELETE FROM task_events WHERE task_id = OLD.task_id;
 END;
 """
+
+#: The meta key that counts row writes to ``tasks``, ``task_events`` and
+#: ``jobs`` (the TS ``LEDGER_CHANGE_COUNT_META_KEY``); meta writes never move it.
+_LEDGER_CHANGE_COUNT_META_KEY: Final = "ledger_change_count"
+
+
+def _change_count_trigger(table: str, op: str) -> str:
+    """One trigger of the ledger change counter: the TS core's text, byte for byte
+    (see ``changeCountTriggers`` there for why the body cannot conflict)."""
+    key = f"'{_LEDGER_CHANGE_COUNT_META_KEY}'"
+    return (
+        f"CREATE TRIGGER IF NOT EXISTS ledger_change_count_{table}_{op.lower()} "
+        f"AFTER {op} ON {table}\nBEGIN\n"
+        f"  UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = {key};\n"
+        f"  INSERT INTO meta (key, value) SELECT {key}, 1 "
+        f"WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = {key});\nEND;\n"
+    )
+
+
+async def _ensure_change_count_triggers(conn: aiosqlite.Connection) -> None:
+    """Idempotent migration: the change counter's nine triggers.
+
+    The ``jobs`` triggers only when the TS core created that table: this port
+    never creates it, and the TS core adds them with the table.
+    """
+    async with conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
+    ) as cur:
+        has_jobs = await cur.fetchone() is not None
+    tables = ("tasks", "task_events", "jobs") if has_jobs else ("tasks", "task_events")
+    await conn.executescript(
+        "".join(
+            _change_count_trigger(t, op) for t in tables for op in ("INSERT", "UPDATE", "DELETE")
+        )
+    )
+    await conn.commit()
+
 
 # Who the task events written in the current context are recorded as:
 # ``tick`` inside :meth:`Scheduler.tick`, else ``system``. Same actor
@@ -1145,18 +1183,22 @@ class _TaskStore:
             # no value.
             if self._db_path != ":memory:":
                 try:
-                    await conn.execute("PRAGMA journal_mode = WAL")
                     # busy_timeout makes a colliding writer queue for up to
                     # 5s instead of raising SQLITE_BUSY immediately —
                     # essential when a cron `tidegap tick` and an interactive
                     # process write the same file. Per-connection, so it is
-                    # set on every open (v0.12, mirrors the TS store).
+                    # set on every open (v0.12, mirrors the TS store), and
+                    # first, so the switch of a new file to WAL waits too.
                     await conn.execute("PRAGMA busy_timeout = 5000")
+                    await conn.execute("PRAGMA journal_mode = WAL")
                     await conn.execute("PRAGMA synchronous = NORMAL")
                 except Exception:
                     # Some FS-level configurations refuse WAL; the store
                     # still works, just back to default DELETE journaling.
                     pass
+            # A write to a table with triggers keeps a statement journal inside
+            # a transaction; on disk it costs a temp file per statement.
+            await conn.execute("PRAGMA temp_store = MEMORY")
             await conn.executescript(_SCHEMA)
             await conn.commit()
             await _ensure_body_json_column(conn)
@@ -1165,6 +1207,7 @@ class _TaskStore:
             await _ensure_batch_id_column(conn)
             await _ensure_routing_decision_column(conn)
             await _ensure_task_visibility_columns(conn)
+            await _ensure_change_count_triggers(conn)
         except BaseException:
             # A failed setup step (corrupt or locked file, bad migration,
             # cancellation) must not leave the handle and its worker thread
