@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.1] — 2026-12-05
+
 ### Added
 
 - **`tidegap jobs snippet --cli` prints the agent rules block for an agent that runs shell commands.** The block queues prompt jobs with `tidegap jobs add --provider <p> --prompt -` and one-off tasks with `tidegap queue add --runner <p> --by <when> -`, with the prompt in a quoted heredoc, reads results with `tidegap queue show` and `tidegap queue list`, and leaves command tasks to the user. It prints no MCP server entry: with `--host codex`, `cursor`, `gemini` or `opencode` it gives the host's rules file (and OpenCode's bash rules) only. `--host claude --cli` prints the Claude Code block. `tidegap install` now prints the CLI block and names `tidegap jobs snippet` for the MCP variant.
@@ -2192,7 +2194,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.29.1...HEAD
+[0.29.1]: https://github.com/tidegap/tidegap/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/tidegap/tidegap/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/tidegap/tidegap/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/tidegap/tidegap/compare/v0.26.0...v0.27.0
