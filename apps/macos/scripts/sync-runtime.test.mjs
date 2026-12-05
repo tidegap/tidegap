@@ -179,6 +179,16 @@ test("refuses when the repo adds an @tidegap package other than core", (t) => {
   assert.deepEqual(r.calls, []);
 });
 
+test("passes the check when the runtime lists a dependency the repo dropped, then builds", (t) => {
+  // The CLI dropped commander (the bundle holds it); a 0.30.0 runtime still lists and installs it.
+  const box = sandbox(t, { repoCli: { ...REPO_CLI, dependencies: { "@tidegap/core": "workspace:*" } } });
+  runtime(defaultRoot(box));
+  const r = run(box, [], { STUB_PNPM_EXIT: "7" });
+  assert.equal(r.code, 7);
+  assert.doesNotMatch(r.stderr, /differ from the repo/);
+  assert.deepEqual(r.calls, [BUILD]);
+});
+
 test("passes the check when only devDependencies differ, then builds", (t) => {
   const box = sandbox(t);
   runtime(defaultRoot(box), { cli: { ...RUNTIME_CLI, devDependencies: { vitest: "^1.0.0" } } });

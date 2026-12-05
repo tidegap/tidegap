@@ -104,6 +104,11 @@ test("the budget check: above the maximum, a missing metric and n/a fail by name
   assert.match(checkBudgets(results, budget("statements", 10)).failures[0], /statements: missing metric/);
   assert.match(checkBudgets(results, budget("modules", 10)).failures[0], /modules: n\/a/);
   assert.match(checkBudgets(results, budget("programs", 5, "gone")).failures[0], /gone@0 programs: no result/);
+  // An `equals` budget matches exactly: a list of names, not a maximum.
+  const named = [{ id: "w", ledger: "0", metrics: { names: "a, b" } }];
+  const equals = (value) => [{ area: "packages", budgets: [{ workload: "w", ledger: "0", metric: "names", equals: value }] }];
+  assert.deepEqual(checkBudgets(named, equals("a, b")).failures, []);
+  assert.match(checkBudgets(named, equals("a")).failures[0], /packages\/w@0 names: a, b != a/);
   const wall = checkBudgets(results, budget("wallMs", 1));
   assert.deepEqual(wall.failures, []);
   assert.match(wall.notes[0], /never enforced/);

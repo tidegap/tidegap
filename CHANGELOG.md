@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A runtime folder installed from the `@tidegap/cli` tarball is about 5 MB again, not 68 MB.** 0.30.0 made the `openai` and `@anthropic-ai/sdk` SDKs development dependencies of the CLI. `@tidegap/core` names them as optional peers, so npm marks them as both development and optional, and `npm install --omit=dev` inside the unpacked package (the shape of `~/.tidegap/runtime/cli`) kept them and the 5 packages they need: 6.0 MB and 601 files with 0.29.1, 67.6 MB and 8,617 files with 0.30.0, 5.4 MB and 431 files now (`@tidegap/core` and `undici`). The CLI no longer lists the SDKs as development dependencies, and no longer lists `commander`, which the bundle already holds, as a dependency. `npm install -g @tidegap/cli` and `npx` never installed the SDKs. Without the SDKs, an `anthropic` or `openai` task fails with "not installed", as in 0.29.1 and in every global install; to use these runners, install the SDK next to the CLI: `npm install -g @anthropic-ai/sdk` (or `openai`) for a global install; inside a runtime folder, `npm install --omit=dev --save-prod @anthropic-ai/sdk`, because a plain `npm install` there skips an optional peer. `pnpm perf --check` now makes this install and checks the exact names of the packages it puts there. `apps/macos/scripts/sync-runtime.sh` no longer refuses a runtime that lists a dependency the repo dropped, such as `commander` in a 0.30.0 runtime.
+
 ## [0.30.0] — 2026-12-05
 
 ### Added
