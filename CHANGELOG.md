@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A hidden app page no longer re-fetches its task lists on every task event.** The page (the Mac app's window or a browser tab) re-read the pending list, the finished list (1,000 rows, about 1.41 MB at 1,000 tasks and more) and the status on each change event, shown or not. A hidden page now notes what changed and, when it is shown again, refreshes once and updates its open views: 3 requests and about 1.41 MB per event while hidden → none, then one refresh. A page that is never reported hidden behaves as before.
+
 ## [0.31.0] — 2026-12-05
 
 ### Changed
