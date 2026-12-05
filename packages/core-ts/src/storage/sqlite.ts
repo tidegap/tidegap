@@ -273,22 +273,28 @@ function ensureColumns(db: SqliteDatabase): void {
         WHERE status IN ('completed', 'failed') AND read_at IS NULL`,
     );
   }
-  db.exec(
-    `CREATE INDEX IF NOT EXISTS tasks_parent_idx ON tasks(parent_task_id)`,
-  );
   // ui v2: repeating series, Claude Code session, pinned earliest start.
   addColumn("series_id", "TEXT");
   addColumn("repeat", "TEXT");
   addColumn("origin_session_id", "TEXT");
   addColumn("not_before", "TEXT");
-  db.exec(`CREATE INDEX IF NOT EXISTS tasks_series_idx ON tasks(series_id)`);
-  // The session-notice query (`listSessionNotices`, KTD9). Additive: older
-  // readers ignore it; the Python core creates the same index.
-  db.exec(`CREATE INDEX IF NOT EXISTS tasks_session_notice_idx ON tasks(origin_session_id, completed_at)`);
   // Floating recurring jobs: the job a row is an occurrence of. No backfill:
   // NULL means "not a job occurrence".
   addColumn("job_id", "TEXT");
-  db.exec(`CREATE INDEX IF NOT EXISTS tasks_job_idx ON tasks(job_id)`);
+  // Every index on an added column, in one call. Additive: older readers
+  // ignore the ones they do not know; the Python core creates the same set.
+  // `tasks_session_notice_idx` serves `listSessionNotices` (KTD9). The last
+  // three serve the unread query, the reads of tasks finished since a time,
+  // and the live-job reads (the one-run-per-job CAS among them).
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS tasks_parent_idx ON tasks(parent_task_id);
+     CREATE INDEX IF NOT EXISTS tasks_series_idx ON tasks(series_id);
+     CREATE INDEX IF NOT EXISTS tasks_session_notice_idx ON tasks(origin_session_id, completed_at);
+     CREATE INDEX IF NOT EXISTS tasks_job_idx ON tasks(job_id);
+     CREATE INDEX IF NOT EXISTS tasks_status_read_idx ON tasks(status, read_at);
+     CREATE INDEX IF NOT EXISTS tasks_status_completed_idx ON tasks(status, completed_at);
+     CREATE INDEX IF NOT EXISTS tasks_job_status_idx ON tasks(job_id, status);`,
+  );
 }
 
 /**
