@@ -120,7 +120,11 @@ jobs:
       - run: node scripts/test/tmp-leak-guard.mjs snapshot "$RUNNER_TEMP/tmp-leak-guard.json"
       - run: pnpm --filter "@tidegap/core" test
       - run: pnpm --filter "@tidegap/mcp" test
+      # The process-level file (vitest.config.ts ALONE, about 85 s) formats no
+      # local time, so it runs once per Node version in build-test, not here.
       - run: pnpm --filter "@tidegap/cli" test
+        env:
+          TIDEGAP_TEST_SKIP_ALONE: "1"
       - run: node scripts/test/tmp-leak-guard.mjs check "$RUNNER_TEMP/tmp-leak-guard.json"
 
   data-ssot:
