@@ -131,8 +131,10 @@ import {
   type TaskEvent,
   type TaskRecord,
   type TaskRunLimitsView,
+  type TaskStatus,
   type TickAdapters,
   type ToolParam,
+  boundedTaskList,
 } from "@tidegap/core";
 import { z } from "zod";
 
@@ -409,6 +411,36 @@ function listKnownTasks(scheduler: Scheduler): TaskRecord<unknown>[] {
   const ids = new Set(persisted.map((t) => t.taskId));
   const memoryOnly = scheduler.listTasks().filter((t) => !ids.has(t.taskId));
   return [...persisted, ...memoryOnly];
+}
+
+/** The in-memory tasks the ledger does not hold (all of them without a ledger). */
+function memoryOnlyTasks(scheduler: Scheduler, keep: (t: TaskRecord<unknown>) => boolean = () => true): TaskRecord<unknown>[] {
+  return scheduler.listTasks().filter((t) => keep(t) && !scheduler.loadPersistedTask(t.taskId));
+}
+
+/** A task's children, in the order {@link listKnownTasks} lists them, read through the parent index. */
+function knownChildren(scheduler: Scheduler, taskId: string): string[] {
+  const persisted = scheduler.listPersistedTasks({ parentTaskId: taskId });
+  return [...persisted, ...memoryOnlyTasks(scheduler, (t) => t.parentTaskId === taskId)].map((t) => t.taskId);
+}
+
+/**
+ * The tasks the summary lists: every task with `all` or without a ledger;
+ * otherwise every open task and the newest finished ones, with the counts
+ * of every task and how many finished ones were left out.
+ */
+function summaryTasks(
+  scheduler: Scheduler,
+  all: boolean,
+): { tasks: TaskRecord<unknown>[]; counts?: Partial<Record<TaskStatus, number>>; omitted: number } {
+  const store = scheduler.ledger();
+  if (all || !store) return { tasks: listKnownTasks(scheduler), omitted: 0 };
+  const bounded = boundedTaskList(store);
+  const tasks = [...bounded.rows, ...memoryOnlyTasks(scheduler)];
+  if (bounded.omitted === 0) return { tasks, omitted: 0 };
+  const counts = { ...bounded.counts };
+  for (const t of tasks.slice(bounded.rows.length)) counts[t.status] = (counts[t.status] ?? 0) + 1;
+  return { tasks, counts, omitted: bounded.omitted };
 }
 
 /**
@@ -1208,6 +1240,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
       if (name === "check_queue_status") {
         const parsed = schemaOf("check_queue_status").parse(args) as {
           task_id?: string;
+          all?: boolean;
         };
         if (parsed.task_id) {
           // Persisted row first: a task this session scheduled is cached in
@@ -1236,9 +1269,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
               {
                 type: "text",
                 text: formatTask(fresh() ?? task, loadQuota(), {
-                  children: listKnownTasks(scheduler)
-                    .filter((t) => t.parentTaskId === task.taskId)
-                    .map((t) => t.taskId),
+                  children: knownChildren(scheduler, task.taskId),
                   events: scheduler.listTaskEvents(task.taskId, { limit: MCP_TASK_EVENTS }),
                   limits: scheduler.taskRunLimits(fresh() ?? task),
                 }),
@@ -1248,11 +1279,13 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
         }
         // Persisted ledger first (survives MCP-host restarts), in-memory
         // fallback when the scheduler runs without a store.
-        const all = listKnownTasks(scheduler);
+        const { tasks, counts, omitted } = summaryTasks(scheduler, parsed.all === true);
         // Aggregate carbon-budget status block (ROADMAP item 4): appended
         // only when a budget is configured and a store backs the scheduler.
         const budget = scheduler.getCarbonBudgetStatus();
-        const summary = formatQueueSummary(all, {
+        const summary = formatQueueSummary(tasks, {
+          counts,
+          omitted,
           lastTickAt: scheduler.lastTickAt(),
           jobs: scheduler.ledger() ? listJobs(scheduler).map((j) => jobToolView(scheduler, j)) : [],
         });
@@ -1683,7 +1716,13 @@ export function formatTask(
 
 export function formatQueueSummary(
   tasks: ReadonlyArray<TaskRecord<unknown> | undefined>,
-  opts: { lastTickAt?: string; jobs?: readonly JobToolView[] } = {},
+  opts: {
+    lastTickAt?: string;
+    jobs?: readonly JobToolView[];
+    /** Every task per status, when `tasks` leaves `omitted` finished ones out. */
+    counts?: Partial<Record<TaskStatus, number>>;
+    omitted?: number;
+  } = {},
 ): string {
   // When a ticker (`tidegap tick` or the OpenClaw loop) last ran: tells the
   // caller whether scheduled tasks are actually being dispatched.
@@ -1692,13 +1731,22 @@ export function formatQueueSummary(
   if (tasks.length === 0) {
     return [`Queue is empty.`, tickLine, ...jobLines].join("\n");
   }
-  const counts: Record<string, number> = {};
-  for (const t of tasks) {
-    if (!t) continue;
-    counts[t.status] = (counts[t.status] ?? 0) + 1;
+  const omitted = opts.omitted ?? 0;
+  let counts: Record<string, number> = {};
+  let total = tasks.length;
+  if (omitted > 0 && opts.counts) {
+    // Known statuses in their lifecycle order, then any other the ledger holds.
+    const known = opts.counts as Record<string, number | undefined>;
+    counts = Object.fromEntries([...SUMMARY_STATUSES, ...Object.keys(known)].filter((s) => known[s]).map((s) => [s, known[s]!]));
+    total = Object.values(counts).reduce((n, c) => n + c, 0);
+  } else {
+    for (const t of tasks) {
+      if (!t) continue;
+      counts[t.status] = (counts[t.status] ?? 0) + 1;
+    }
   }
   const lines = [
-    `Total tasks: ${tasks.length}`,
+    `Total tasks: ${total}`,
     ...Object.entries(counts).map(([s, n]) => `  ${s}: ${n}`),
     tickLine,
     "",
@@ -1714,9 +1762,15 @@ export function formatQueueSummary(
       }${t.title ? ` | ${t.title}` : ""}`,
     );
   }
+  if (omitted > 0) {
+    lines.push(`  ${omitted} older finished ${omitted === 1 ? "task" : "tasks"} not shown; call check_queue_status with all: true to list every task.`);
+  }
   lines.push(...jobLines);
   return lines.join("\n");
 }
+
+/** The order of the status counts in a summary that left finished tasks out. */
+const SUMMARY_STATUSES: readonly TaskStatus[] = ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"];
 
 /** The `Jobs:` block of the queue summary: one line per active or paused job. */
 function formatJobLines(jobs: readonly JobToolView[]): string[] {
