@@ -1,0 +1,133 @@
+{
+  "area": "hooks",
+  "note": "Programs started per hook call, node starts per session start, and ps calls naming more than one pid in one waiter run.",
+  "baseline": "0.29.1",
+  "budgets": [
+    {
+      "workload": "cron-guard-167b",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 22
+    },
+    {
+      "workload": "cron-guard-5kb",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 22
+    },
+    {
+      "workload": "cron-guard-200kb-heredoc",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 22
+    },
+    {
+      "workload": "cron-guard-200kb",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 22
+    },
+    {
+      "workload": "cron-guard-ask",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 18
+    },
+    {
+      "workload": "cron-guard-bypass-167b",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 4
+    },
+    {
+      "workload": "cron-guard-bypass-200kb",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 4
+    },
+    {
+      "workload": "prompt-hint-plain",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 6
+    },
+    {
+      "workload": "prompt-hint-5kb",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 6
+    },
+    {
+      "workload": "prompt-hint-match",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 6
+    },
+    {
+      "workload": "session-notice-idle",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 4
+    },
+    {
+      "workload": "session-notice-active",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 6
+    },
+    {
+      "workload": "session-wake-idle",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 4
+    },
+    {
+      "workload": "session-capture-start-0",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 13
+    },
+    {
+      "workload": "session-capture-start-30",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 43
+    },
+    {
+      "workload": "session-capture-end",
+      "ledger": "-",
+      "metric": "programs",
+      "max": 6
+    },
+    {
+      "workload": "session-start-startup",
+      "ledger": "1k",
+      "metric": "programs",
+      "max": 11
+    },
+    {
+      "workload": "session-start-startup",
+      "ledger": "1k",
+      "metric": "nodeStarts",
+      "max": 2
+    },
+    {
+      "workload": "session-start-resume",
+      "ledger": "1k",
+      "metric": "programs",
+      "max": 6
+    },
+    {
+      "workload": "session-start-resume",
+      "ledger": "1k",
+      "metric": "nodeStarts",
+      "max": 1
+    },
+    {
+      "workload": "waiter",
+      "ledger": "-",
+      "metric": "psMultiPid",
+      "max": 7
+    }
+  ]
+}

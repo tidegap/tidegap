@@ -1,0 +1,13 @@
+{
+  "area": "plugin-text",
+  "note": "Bytes of the plugin text Claude Code loads in every session: command description and argument-hint values and the skill description.",
+  "baseline": "0.29.1",
+  "budgets": [
+    {
+      "workload": "plugin-text",
+      "ledger": "-",
+      "metric": "bytes",
+      "max": 3566
+    }
+  ]
+}

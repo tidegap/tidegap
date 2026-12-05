@@ -34,3 +34,23 @@ A workload names its process by command line, so a daemon in another language is
 `seed.mjs` queues one task through the built CLI, runs it with the fake `claude`, adds one daily prompt job, and clones both with SQL into a ledger the CLI created: 85 % completed, 8 % failed, 2 % cancelled, 5 % scheduled 2 to 41 h ahead (nothing is due), every 10th finished task unread, a 2,000-character result, 4 events per finished task; at 20,000 also 50 daily jobs with one future occurrence each. Seeded ledgers are cached under the temp dir per schema hash for 50 minutes. `fixtures/schema-0.29.1.sql` is the schema of a ledger created by 0.29.1.
 
 The harness never reads or writes the real HOME: every process gets a temp HOME, a PATH of the QA shims, the harness's `tidegap`, `node` and fake `claude`, and the system folders, and no provider keys. Region `US-MIDA-PJM` without a key uses the mock forecast, so no workload reaches the network.
+
+## Budgets
+
+`budgets/<area>.json` holds the enforced maximums, one file per area, so parallel PRs never edit the same file: `cli-start`, `hooks`, `ledger`, `output`, `packages`, `plugin-text`, `install`. A budget names a workload, a ledger (`-` for none), a metric and a maximum:
+
+```json
+{ "workload": "tick-idle", "ledger": "20k", "metric": "rows", "max": 46391 }
+```
+
+`pnpm perf --check` runs only the workloads the budget files name, once with the probes on, and prints `PASS` or one `FAIL <area>/<workload>@<ledger> <metric>: <value> > <max> results: <path>` line per failed budget. A missing result, a missing metric and `n/a` fail too. Only load-independent metrics are enforced: modules and bytes loaded, programs and `node` starts, `ps` calls that name more than one pid, SQL statements, rows and ledger opens, reply and output bytes, tarball bytes and files, plugin text bytes, packages with install scripts. `modules` counts file modules only: built-in `node:` modules (`builtins`) are reported and never budgeted, so a Node release that adds built-ins moves no budget. A budget on a wall metric (`wallMs`, `cpuMs`, `rssMb` and the other times) is ignored with a note; peak RSS is reported only, because it differs between macOS and Linux and between Node versions. CI runs the check on the Node 24 leg of `build + test`, after the build that leg already does.
+
+`baseline/0.29.1.json` is the full run on 0.29.1 (`pnpm perf --runs 7 --label 0.29.1`), with the machine, Node and load next to the wall numbers. Every budget started at its 0.29.1 value (tarball bytes plus 2 %).
+
+### Adding or tightening a budget
+
+1. Make the change, `pnpm build`, then `pnpm perf --only <ids> --compare scripts/perf/baseline/0.29.1.json` and put the before → after table in the PR description.
+2. Lower `max` in your area's file to the new measured value; that is the acceptance number. Add an entry for a new workload or metric the same way. Edit only your area's file.
+3. A new workload goes in `workloads.mjs`; a new shape of hot statement in `hot-queries.mjs` (the plans are budgeted as `{"workload": "hot-queries", "ledger": "20k", "metric": "hotQueryScans", "max": 0}` in `ledger.json`).
+4. `pnpm perf --check` must print `PASS`. A budget is raised only with the reason in the PR description.
+5. The baseline file is never edited. A release commits its own (`baseline/<version>.json`).

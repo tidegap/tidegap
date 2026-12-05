@@ -1,0 +1,115 @@
+{
+  "area": "ledger",
+  "note": "SQL statements, rows returned and ledger opens per idle tick (one process) and per OpenClaw sweep (one sweep in a running gateway). The hot query plans (hot-queries@<ledger> hotQueryScans) are reported, not budgeted yet.",
+  "baseline": "0.29.1",
+  "budgets": [
+    {
+      "workload": "tick-idle",
+      "ledger": "0",
+      "metric": "statements",
+      "max": 94
+    },
+    {
+      "workload": "tick-idle",
+      "ledger": "0",
+      "metric": "rows",
+      "max": 391
+    },
+    {
+      "workload": "tick-idle",
+      "ledger": "0",
+      "metric": "ledgerOpens",
+      "max": 6
+    },
+    {
+      "workload": "openclaw-sweep",
+      "ledger": "0",
+      "metric": "statements",
+      "max": 9
+    },
+    {
+      "workload": "openclaw-sweep",
+      "ledger": "0",
+      "metric": "rows",
+      "max": 0
+    },
+    {
+      "workload": "openclaw-sweep",
+      "ledger": "0",
+      "metric": "ledgerOpens",
+      "max": 0
+    },
+    {
+      "workload": "tick-idle",
+      "ledger": "1k",
+      "metric": "statements",
+      "max": 94
+    },
+    {
+      "workload": "tick-idle",
+      "ledger": "1k",
+      "metric": "rows",
+      "max": 2641
+    },
+    {
+      "workload": "tick-idle",
+      "ledger": "1k",
+      "metric": "ledgerOpens",
+      "max": 6
+    },
+    {
+      "workload": "openclaw-sweep",
+      "ledger": "1k",
+      "metric": "statements",
+      "max": 9
+    },
+    {
+      "workload": "openclaw-sweep",
+      "ledger": "1k",
+      "metric": "rows",
+      "max": 2150
+    },
+    {
+      "workload": "openclaw-sweep",
+      "ledger": "1k",
+      "metric": "ledgerOpens",
+      "max": 0
+    },
+    {
+      "workload": "tick-idle",
+      "ledger": "20k",
+      "metric": "statements",
+      "max": 594
+    },
+    {
+      "workload": "tick-idle",
+      "ledger": "20k",
+      "metric": "rows",
+      "max": 46391
+    },
+    {
+      "workload": "tick-idle",
+      "ledger": "20k",
+      "metric": "ledgerOpens",
+      "max": 6
+    },
+    {
+      "workload": "openclaw-sweep",
+      "ledger": "20k",
+      "metric": "statements",
+      "max": 259
+    },
+    {
+      "workload": "openclaw-sweep",
+      "ledger": "20k",
+      "metric": "rows",
+      "max": 43550
+    },
+    {
+      "workload": "openclaw-sweep",
+      "ledger": "20k",
+      "metric": "ledgerOpens",
+      "max": 0
+    }
+  ]
+}

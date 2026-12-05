@@ -81,6 +81,14 @@ jobs:
           TMPDIR: ${{ runner.temp }}
       - run: pnpm --filter "@tidegap/web" test
       - run: node scripts/test/tmp-leak-guard.mjs check "$RUNNER_TEMP/tmp-leak-guard.json"
+      # Perf budgets (scripts/perf): load-independent counts only (modules,
+      # programs, SQL statements and rows, reply and tarball bytes), so one
+      # counting run is enough and wall times are never enforced. It reuses
+      # this leg's build; after the leak check, because its seeded ledgers are
+      # cached in the temp dir on purpose.
+      - name: perf budgets
+        if: matrix.node == '24'
+        run: node --test scripts/perf/perf.test.mjs && pnpm perf --check --runs 1
 
   # Time-zone coverage: the main job runs in UTC only, which hides local-time
   # bugs. Half-hour (+05:30) and far-ahead (+14:00) offsets catch floors and
