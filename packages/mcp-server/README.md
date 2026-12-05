@@ -56,14 +56,14 @@ Restart Claude Desktop after editing.
 
 ### Claude Code
 
-The Tidegap plugin for Claude Code runs the `tidegap` CLI and needs no MCP server. To add the MCP tools as well, install the server and register it as one `node` process, with no `npx`:
+The Tidegap plugin for Claude Code runs in CLI mode: its commands run the `tidegap` CLI, and it needs no MCP server. The MCP opt-in adds the MCP tools as well: install the server and register it as one `node` process, with no `npx`:
 
 ```bash
 npm install -g @tidegap/mcp
 claude mcp add --scope user tidegap -- "$(command -v node)" "$(npm root -g)/@tidegap/mcp/dist/server.js"
 ```
 
-After a Node or Tidegap upgrade, run both lines again. `--scope local` limits the server to one project.
+The absolute paths work when Claude Code starts without your login shell's `PATH`. After a Node or Tidegap upgrade, run both lines again, and update the CLI and the server together. `--scope local` limits the server to one project. `claude mcp remove --scope user tidegap` removes it.
 
 ### OpenClaw
 

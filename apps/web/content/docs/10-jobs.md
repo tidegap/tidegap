@@ -10,7 +10,7 @@ A job is a recurring task that floats. You give it a cadence and an optional win
 
 A job is one of two kinds:
 
-- **Prompt job.** Each run sends the prompt to the provider, started fresh. Tools are `none` (default), `files` (Read, Grep, Glob) or `web` (WebSearch, WebFetch).
+- **Prompt job.** Each run sends the prompt to the provider, started fresh. Tools are `none`, `files` (Read, Grep, Glob) or `web` (WebSearch, WebFetch). Without `--tools`, `jobs add` gives a `claude-code` prompt job `files` when it has a project folder (`--cwd`, or the folder of the Claude Code session it is added in), else `web`, as `schedule_task` with `repeat` does; other providers get `none`.
 - **Command job.** Each run executes a shell command, with an optional LLM step over its output. The LLM step has no tools.
 
 Each run is an ordinary task with a carbon receipt. `tidegap verify <run-id>` checks it. A job keeps one planned run at a time. When a run ends, the next one is planned. `tidegap jobs run` adds one extra run beside it (see [Run now](#jobs-run-now)). A job has no region of its own: each run uses the [default grid region](#region) of the computer that ticks it.
@@ -182,7 +182,7 @@ A job can wake the Claude Code session that set it up, but only on the runs that
 
 Tidegap decides after each run, from the stored result. The notice names the run id, its status, the job title and the reason (`matched`, `failed` or `ended`), never the output: `- job-3f9a1c2e~5 completed "Deploy monitor" (job: matched)`. Other runs of the job never reach the session. When a bound job ends, its end is a notice that does not wake. A paused job that ends by its date or count gets that notice too; it names the newest row of the job that has no notice yet, usually the last run or the occurrence the pause cancelled. The pattern reads the first 65,536 characters of the output and has 50 ms to answer. A pattern that runs longer counts as a match, so a broken pattern wakes once rather than missing an alert.
 
-`--wake` needs a Claude Code session and the default ledger, as `queue add --wake` does. `jobs edit --wake` from another session moves the job to that session, and says so. A run that ends after `jobs pause` is a notice for the next prompt, not a wake. `jobs pause`, `jobs remove` and `--wake never` stop the wake at once; `jobs resume` starts it again. The plugin's `/tidegap:defer --repeat ... --wake` passes `--wake` to `jobs add`. On MCP, `schedule_task` with a job `repeat` takes `wake_session: true` (wake on failures) and `wake_match: "<pattern>"` (wake on a match). The page shows which session a job wakes and on what, but cannot set it. A wake reaches an idle session while the session runs (up to 23 days after its last turn); otherwise the run reaches it with its next prompt. See [Wake an idle session](#handoff-wake).
+`--wake` needs a Claude Code session and the default ledger, as `queue add --wake` does. `jobs edit --wake` from another session moves the job to that session, and says so. A run that ends after `jobs pause` is a notice for the next prompt, not a wake. `jobs pause`, `jobs remove` and `--wake never` stop the wake at once; `jobs resume` starts it again. The plugin's `/tidegap:defer <task> --repeat ... --wake` runs `jobs add --wake failures`, or `--wake match=<pattern>` when you name a pattern. On MCP, `schedule_task` with a job `repeat` takes `wake_session: true` (wake on failures) and `wake_match: "<pattern>"` (wake on a match). The page shows which session a job wakes and on what, but cannot set it. A wake reaches an idle session while the session runs (up to 23 days after its last turn); otherwise the run reaches it with its next prompt. See [Wake an idle session](#handoff-wake).
 
 ### After sleep {#jobs-catchup}
 
@@ -214,7 +214,7 @@ A failed run whose retry is planned sends no message: the retry's result does, a
 | `wake_session` | `true`: wake this session on a run that failed for good. MCP hosts only. |
 | `wake_match` | A pattern: wake this session on a run whose output matches. MCP hosts only. |
 
-A job rejects per-task options such as `region`, `carbon_budget_g` and `candidates`. End a job with `cancel_task` and `series: true`.
+A job rejects per-task options such as `region`, `carbon_budget_g` and `candidates`. End a job with `tidegap jobs remove <job-id>`, or in an MCP host with `cancel_task` and `series: true`.
 
 The older `repeat: quota_reset` (with `deadline_kind: quota_reset`) still starts a series that follows the quota reset. It is not a job.
 

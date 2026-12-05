@@ -141,10 +141,12 @@ its sync vs Batch list-price comparison needs at least two candidate models;
 this run used one unpriced local Ollama model.
 
 `recommendWindow()` surfaces as an **MCP tool** to any compatible agent host
-(Claude Desktop, Claude Code, Cursor, Cline, Continue, Zed,
+(Claude Desktop, Cursor, Cline, Continue, Zed,
 Windsurf, OpenClaw, OpenAI Codex CLI, Pi). The agent asks
 `recommend_window`, sees the plan, then commits via `schedule_task`
-— or doesn't.
+— or doesn't. In Claude Code, the plugin runs in CLI mode:
+`/tidegap:plan` and `/tidegap:defer` do the same through the
+`tidegap` CLI.
 
 > **Status:** v0.28.0 (this release) · 2026-12-03 · published on npm and PyPI
 > · `@tidegap/{core,mcp,cli}` on npm under the
@@ -181,9 +183,9 @@ Windsurf, OpenClaw, OpenAI Codex CLI, Pi). The agent asks
 > always-on `tidegap tick` CLI with macOS launchd + Linux systemd +
 > pmset/rtcwake wake events, full control surface (`cancel_task` /
 > `expedite_task` / `update_deadline` / `retry_task` / `cancel_all`),
-> receipt redaction, file output, retry-with-backoff. <!-- tests:start -->**5,115 automated tests** (1858 core-ts + 1910 cli + 164 mcp-server + 121 openclaw-plugin + 118 extension + 17 web + 927 core-py) across 7 packages<!-- tests:end -->. See [QUICKSTART.md](./QUICKSTART.md).
+> receipt redaction, file output, retry-with-backoff. <!-- tests:start -->**5,116 automated tests** (1858 core-ts + 1910 cli + 165 mcp-server + 121 openclaw-plugin + 118 extension + 17 web + 927 core-py) across 7 packages<!-- tests:end -->. See [QUICKSTART.md](./QUICKSTART.md).
 
-<!-- tests-badge:start -->[![Tests](https://img.shields.io/badge/tests-5115%20automated-22c55e)](#tests)<!-- tests-badge:end -->
+<!-- tests-badge:start -->[![Tests](https://img.shields.io/badge/tests-5116%20automated-22c55e)](#tests)<!-- tests-badge:end -->
 [![MCP tools](https://img.shields.io/badge/MCP-12%20tools-5eead4)](https://www.tidegap.com/docs)
 [![Hosts](https://img.shields.io/badge/MCP%20hosts-12-5eead4)](https://www.tidegap.com/docs#install)
 [![Website](https://img.shields.io/badge/website-tidegap.com-5eead4)](https://www.tidegap.com)
@@ -248,7 +250,7 @@ right now."
 | Package | Purpose |
 |---|---|
 | `@tidegap/core` | TypeScript core library. `defer()` API, `AnthropicAdapter`, `OpenAIAdapter`, `GeminiAdapter`, `OllamaAdapter`, opt-in SQLite-backed durable queue, per-model energy coefficients (`estimateEnergyKwh`, `MODEL_ENERGY_COEFFICIENTS`). |
-| `@tidegap/mcp` | Model Context Protocol server. Drop-in for Claude Desktop, OpenClaw, Cursor; an opt-in for Claude Code. `schedule_task` with `repeat` creates a recurring job that runs at the cleanest hour of each period. |
+| `@tidegap/mcp` | Model Context Protocol server. Drop-in for Claude Desktop, OpenClaw, Cursor; the MCP opt-in for Claude Code. `schedule_task` with `repeat` creates a recurring job that runs at the cleanest hour of each period. |
 | `tidegap` (Python) | Python 3.11+ port. `asyncio` scheduler, `aiosqlite` persistence, Anthropic + OpenAI + Gemini + Ollama adapters, mirrored `tidegap.energy` module. |
 | `apps/web` | Next.js 15 website at https://www.tidegap.com — install picker (12 hosts), live carbon-intensity map, best-window planner, docs. |
 | `packages/claude-code-plugin` | Claude Code plugin tree (11 `/tidegap:*` slash commands that run the `tidegap` CLI + auto-invocation skill; no MCP server). |
@@ -261,9 +263,11 @@ right now."
 
 ![Tidegap architecture diagram](./docs/release/v0.7.1/diagrams/architecture.png)
 
-The MCP server is a thin stdio process the agent host (Claude Code,
-Claude Desktop, Cursor, Cline, Zed, OpenClaw) spawns. It enqueues
-work to a SQLite-backed queue at `~/.tidegap/queue.db`; an off-process
+The MCP server is a thin stdio process the agent host (Claude Desktop,
+Cursor, Cline, Zed, OpenClaw) spawns. In Claude Code, the plugin runs
+in CLI mode instead: each `/tidegap` command runs the `tidegap` CLI
+once, and no server stays running (the MCP opt-in adds the server
+back). Both enqueue work to a SQLite-backed queue at `~/.tidegap/queue.db`; an off-process
 `tidegap tick` daemon (launchd / systemd / cron) reads scheduled rows
 and dispatches them to the LLM provider at the chosen window. The
 grid feed is a side-channel — the router picks per-zone between four
@@ -287,9 +291,10 @@ claude plugin install tidegap
 That ships eleven slash commands (`/tidegap:defer`, `/tidegap:plan`,
 `/tidegap:check`, `/tidegap:cancel`, `/tidegap:expedite`, `/tidegap:reschedule`,
 `/tidegap:retry`, `/tidegap:reply`, `/tidegap:grid`, `/tidegap:later`, `/tidegap:usage`) and a `tidegap` skill.
-Each command runs the `tidegap` CLI once; the plugin keeps no server running.
-The MCP server is an opt-in for Claude Code: see "MCP server (opt-in)" in the
-full plugin reference: **[`packages/claude-code-plugin/README.md`](./packages/claude-code-plugin/README.md)**.
+The plugin runs in CLI mode: each command runs the `tidegap` CLI once, and
+no server stays running. For the MCP tools in Claude Code too, add the MCP
+opt-in: see "MCP server (opt-in)" in the full plugin reference:
+**[`packages/claude-code-plugin/README.md`](./packages/claude-code-plugin/README.md)**.
 
 ```
 > /tidegap:defer "Summarize today's GitHub notifications" --by 4h
@@ -300,7 +305,7 @@ Deferred ✓ scheduled for 22:15 UTC (cleanest window inside the deadline)
 ```
 
 Full command surface: `/tidegap:{defer, plan, check, cancel, expedite,
-reschedule, retry, grid}`. Tasks persist to `~/.tidegap/queue.db` and
+reschedule, retry, reply, grid, later, usage}`. Tasks persist to `~/.tidegap/queue.db` and
 survive Claude Code restarts.
 
 ### As an MCP server (Claude Desktop / Cursor / Cline / Zed / other MCP hosts)
@@ -394,8 +399,8 @@ adapter.
 
 **Which tasks use it.**
 
-- A task with `provider: "claude-code"` always runs through Claude Code. `schedule_task` (MCP) and quick add in `tidegap ui` accept this provider. The OpenClaw plugin does not.
-- A task that `schedule_task` queues from a Claude Code session gets `provider: "claude-code"` when the call names no provider, and runs in a copy of that session (see "Run in the session that asked" below).
+- A task with `provider: "claude-code"` always runs through Claude Code. `tidegap queue add --runner claude-code`, `schedule_task` (MCP) and quick add in `tidegap ui` accept this provider. The OpenClaw plugin does not.
+- A task that `/tidegap:defer`, `tidegap queue add` or `schedule_task` queues from a Claude Code session gets `provider: "claude-code"` when it names no runner or provider, and runs in a copy of that session (see "Run in the session that asked" below).
 - An `anthropic` task runs through Claude Code when `ANTHROPIC_API_KEY` is not set. When the key is set, it uses the Anthropic API as before.
 - `openai`, `gemini` and `ollama` tasks never run through Claude Code. When the tick finds Claude Code and one of these tasks is due without its key, the task fails with "no adapter configured" and does not wait.
 
@@ -449,13 +454,13 @@ claude -p --output-format json --tools "WebSearch,WebFetch" \
 - Timeout: "timed out after 600s".
 - Any other exit: the exit code and the end of stderr.
 
-`retry_task` and `expedite_task` do not run `claude-code` tasks: they dispatch inside the MCP server, which has no Claude Code adapter. They leave the task as it is and name `tidegap queue run-now <id>`, which runs it on the next tick.
+`retry_task` and `expedite_task` do not run `claude-code` tasks: they dispatch inside the MCP server, which has no Claude Code adapter. They leave the task as it is and name `tidegap queue run-now <id>`, which runs it on the next tick. Since 0.29.0, the plugin's `/tidegap:retry` and `/tidegap:expedite` run `tidegap queue retry` and `tidegap queue run-now`: the task is due now, and the next tick runs it, for every runner.
 
 ### Run in the session that asked
 
 A task that you queue from a Claude Code session runs with that session's conversation as context, in that session's project directory. "Review the diff in queue.ts tonight" can then read the repository and knows what you discussed.
 
-**How Tidegap knows the session.** The Claude Code plugin has a session hook. At each session start (also after `/clear` and `/resume`) it writes `~/.tidegap/sessions/claude-<pid>.json` (mode 0600) with the session id, the transcript path and the project directory, and it deletes the file when the session ends. When the agent calls `schedule_task`, the MCP server reads the file of the Claude Code process that runs it. Without the plugin, the server uses the session id from its environment, which does not change after `/clear`. A `/tidegap:defer` call passes the id directly. The server uses a passed id only when it names this process's session (the hook file's or the environment's); another id is ignored, and the reply has a `warning:` line. The hook only takes a `claude` process that runs as you. When no session is found, the task runs as before.
+**How Tidegap knows the session.** The Claude Code plugin has a session hook. At each session start (also after `/clear` and `/resume`) it writes `~/.tidegap/sessions/claude-<pid>.json` (mode 0600) with the session id, the transcript path and the project directory, and it deletes the file when the session ends. A `/tidegap:defer` call runs `tidegap queue add` in the session's Bash tool, and the CLI finds the session itself: the file of the nearest `claude` process, else `CLAUDE_CODE_SESSION_ID`. The command passes no session id. With the MCP opt-in, the MCP server reads the file of the Claude Code process that runs it when the agent calls `schedule_task`. Without the plugin, the server uses the session id from its environment, which does not change after `/clear`. The server uses a passed id only when it names this process's session (the hook file's or the environment's); another id is ignored, and the reply has a `warning:` line. The hook only takes a `claude` process that runs as you. When no session is found, the task runs as before.
 
 **What runs.** At the clean hour, `tidegap tick` runs a copy (fork) of the session:
 
@@ -476,7 +481,7 @@ cd <project directory> && claude -p --output-format json --tools "Read,Grep,Glob
 
 **Cost.** A fork reads the whole session again, hours later, with a cold cache. A 150k-token session costs much more quota than a short fresh prompt. The cap keeps large sessions out, and a resumed run has its own budget cap (`TIDEGAP_CLAUDE_CODE_RESUME_MAX_BUDGET_USD`, default 3), because a run over budget returns no answer.
 
-**Back in the session.** When you return to the session (`claude --resume <id>`), the plugin's session-start hook tells Claude which of its tasks finished: task ids, status, fork or fresh, and the command that opens the fork. No task text and no reply enters the session. Claude reads a result with `check_queue_status`, which also prints `ran:` (fork or fresh) and, for a fork, `open:`.
+**Back in the session.** When you return to the session (`claude --resume <id>`), the plugin's session-start hook tells Claude which of its tasks finished: task ids, status, fork or fresh, and the command that opens the fork. No task text and no reply enters the session. Claude reads a result with `/tidegap:check <id>` (`tidegap queue show <id>`), or with `check_queue_status` in an MCP host; both also print `ran:` (fork or fresh) and, for a fork, `open:`.
 
 **Provider default.** A task queued from a Claude Code session uses `claude-code` when the call names no provider, also when `ANTHROPIC_API_KEY` is set. It then uses your subscription quota, not API credit. Pass `provider: "anthropic"` for the API; an `anthropic` task never resumes a session.
 
@@ -504,7 +509,7 @@ tidegap usage --json     # the usage/v1 document
 tidegap usage --spend    # also tokens and a cost estimate of the current 5-hour window
 ```
 
-The MCP tool `tidegap_usage` returns the same document (`include_spend: true` for the spend). It is read-only. `tidegap ui` shows the limit in a header pill ("Claude 5h 72% · resets 16:30"); click it for every window and a "Show spend" button. The Mac menu bar tooltip and the browser extension popup show the same limit as one line (`Claude 5h: 72%, resets 16:30`), and nothing when there is no reading. `GET /api/usage` serves the document to other clients (see `docs/spec/ui-client-api.md`).
+In Claude Code, `/tidegap:usage` runs `tidegap usage`. The MCP tool `tidegap_usage` returns the same document (`include_spend: true` for the spend). It is read-only. `tidegap ui` shows the limit in a header pill ("Claude 5h 72% · resets 16:30"); click it for every window and a "Show spend" button. The Mac menu bar tooltip and the browser extension popup show the same limit as one line (`Claude 5h: 72%, resets 16:30`), and nothing when there is no reading. `GET /api/usage` serves the document to other clients (see `docs/spec/ui-client-api.md`).
 
 **Spend.** `--spend` reads the Claude Code session logs (`~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`) for the current 5-hour window: input, output, cache-write and cache-read tokens, total, by model and for the five most recent sessions. The cost is an API list-price estimate, not what your subscription bills. The window starts 5 hours before the 5-hour limit resets; with no limit reading it is the last 5 hours. The scan reads only the logs written in that window, newest first, and can take a few seconds when you used Claude Code a lot, so Tidegap runs it only when you ask. It stops at 2,000 files, 4 GiB or 15 seconds and then says the result is partial. It keeps only token counts and model names, never prompt or reply text, and writes nothing. Runs of Tidegap's own `claude-code` tasks are not in these logs.
 

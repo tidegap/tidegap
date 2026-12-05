@@ -58,7 +58,7 @@ The time a Claude usage limit resets, which a **Task** can use as its **Deadline
 ### Expedite
 Run a **Task** now, outside its **Clean window**; the task's history records an `expedited` event. The page calls it **Run now** on a task. ([docs](https://www.tidegap.com/docs#commands))
 
-Postpone (`later`) is its opposite: it only moves a task later, never earlier.
+Postpone (`later`) is its opposite: it only moves a task later, never earlier. From the CLI and the Claude Code plugin, an expedite marks the task due, and the next **Tick** runs it.
 
 ### Retry
 Run a failed **Task** again. A failed run is tried again by the task's retry policy unless the failure was permanent; a manual retry starts a new count. ([docs](https://www.tidegap.com/docs#retries))
@@ -112,6 +112,12 @@ Starting an idle Claude Code session again when its **Task** or bound **Job** ru
 
 ### Handoff
 A Claude Code session queuing a **Task** and getting its outcome back in the same session, with no person relaying it. ([docs](https://www.tidegap.com/docs#handoff-queue))
+
+### CLI mode
+How the Claude Code plugin works: each `/tidegap` command runs the `tidegap` CLI once, and no MCP server stays running. ([docs](https://www.tidegap.com/docs#commands))
+
+### MCP opt-in
+The MCP server added to Claude Code by hand, as one `node` process without `npx`, for the MCP tools beside the plugin's commands. ([docs](https://www.tidegap.com/docs#claude-code))
 
 ### Tool profile
 The set of tools a Claude Code **Task** may use: `read` (Read, Grep and Glob in its folder), `web` (web search and fetch) or `none`. ([docs](https://www.tidegap.com/docs#handoff-profiles))

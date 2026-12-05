@@ -1,6 +1,6 @@
 # Tidegap
 
-> Open-source MCP (Model Context Protocol) server and CLI that defers
+> Open-source MCP (Model Context Protocol) server, Claude Code plugin and CLI that defers
 > non-urgent AI tasks to the cleanest electricity-grid hour inside a
 > deadline. Apache-2.0.
 
@@ -29,17 +29,25 @@ Shortcut or a local program, set up from Settings → Integrations in the
 - [Install instructions plus the full docs, one plain-text file](https://www.tidegap.com/llms-full.txt)
 - Copy-paste prompt for any agent: `Read https://www.tidegap.com/install.md, then install Tidegap for the host you're in and confirm it worked.`
 
-## Install (one line, any MCP host)
+## Install
 
+Any MCP host other than Claude Code (one line):
 ```
 npx -y @tidegap/mcp
 ```
 
-In Claude Code:
+In Claude Code, the plugin runs in CLI mode: each command runs the
+`tidegap` CLI once, and no MCP server stays running. Install the CLI
+and the plugin:
 ```
+npm install -g @tidegap/cli
+tidegap install
 /plugin marketplace add tidegap/tidegap
 /plugin install tidegap
 ```
+
+The MCP opt-in adds the MCP tools in Claude Code as one `node`
+process without `npx`: see https://www.tidegap.com/install.md.
 
 After install, an agent can call:
 ```
@@ -81,10 +89,12 @@ tidegap install --laptop   # or --server; then run the load line it prints
 - `retry_task` — re-dispatch a failed task
 - `reply_task` — continue a completed task with a follow-up message
 
-## Claude Code slash commands (8)
+## Claude Code slash commands (11)
 
 `/tidegap:defer`, `/tidegap:plan`, `/tidegap:check`, `/tidegap:cancel`,
-`/tidegap:expedite`, `/tidegap:reschedule`, `/tidegap:retry`, `/tidegap:grid`.
+`/tidegap:expedite`, `/tidegap:reschedule`, `/tidegap:retry`, `/tidegap:reply`,
+`/tidegap:grid`, `/tidegap:later`, `/tidegap:usage`. Each one runs the
+`tidegap` CLI.
 
 Full reference with args at https://www.tidegap.com/docs.
 

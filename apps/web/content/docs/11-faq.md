@@ -8,7 +8,24 @@ Short answers. Each one names the file it rests on.
 ### Is it safe for my agent to install?
 
 <!-- source: apps/web/public/install.md ("What this is", "What the install does") -->
-Yes. Tidegap is open source (Apache-2.0), and install.md is plain text that the agent can read before it runs anything. The install adds one MCP server entry to the host's config and makes no other system changes.
+Yes. Tidegap is open source (Apache-2.0), and install.md is plain text that the agent can read before it runs anything. In Claude Code, the install adds the plugin and the `tidegap` CLI. In another MCP host, it adds one MCP server entry to the host's config. To run tasks on time, every host also needs the tick daemon, which `tidegap install` adds as a launchd job (macOS) or a systemd user timer (Linux).
+
+### Why does the plugin not start an MCP server any more?
+
+<!-- source: packages/claude-code-plugin/scripts/tidegap, packages/claude-code-plugin/hooks/session-wake.sh, packages/claude-code-plugin/README.md ("MCP server (opt-in)") -->
+Since 0.29.0, the Claude Code plugin runs in CLI mode. Each `/tidegap` command runs the `tidegap` CLI once, and the process ends with the call. Before, each open session kept its own MCP server running, started through `npx`, which leaves an `npm` process beside the server. That server was idle almost all the time: the tick daemon runs the tasks, not the server. In CLI mode, the only Tidegap process a session keeps is the Stop hook's waiter, while the session waits for a task or job queued with `--wake`. The MCP tools are still available as the MCP opt-in: see the next question.
+
+### Can I still use the MCP tools in Claude Code?
+
+<!-- source: packages/claude-code-plugin/README.md ("MCP server (opt-in)"), packages/mcp-server/README.md -->
+Yes. Install the server, then register it as one `node` process, with no `npx`:
+
+```bash
+npm install -g @tidegap/mcp
+claude mcp add --scope user tidegap -- "$(command -v node)" "$(npm root -g)/@tidegap/mcp/dist/server.js"
+```
+
+The absolute paths work when Claude Code starts without your login shell's `PATH`. After a Node or Tidegap upgrade, run both lines again, and update the CLI and the server together. `--scope local` limits the server to one project. `claude mcp remove --scope user tidegap` removes it. The `/tidegap` commands keep using the CLI.
 
 ### Does it send my data anywhere?
 

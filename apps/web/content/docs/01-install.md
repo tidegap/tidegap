@@ -4,7 +4,7 @@ label: Install
 ---
 
 <!-- source: apps/web/public/install.md, QUICKSTART.md -->
-Tidegap runs your agent's non-urgent tasks at the cleanest grid hour before a deadline. In Claude Code it is a plugin whose commands run the `tidegap` CLI; in other agent hosts it is an MCP server. Pick your host, copy its commands, and restart the host.
+Tidegap runs your agent's non-urgent tasks at the cleanest grid hour before a deadline. In Claude Code it is a plugin in CLI mode: its commands run the `tidegap` CLI, and no MCP server stays running. In other agent hosts it is an MCP server. Pick your host, copy its commands, and restart the host.
 
 <!-- embed:install-picker -->
 
@@ -12,7 +12,7 @@ Agents can read the same steps as plain text at [/install.md](/install.md).
 
 ### Run the tick daemon {#tick}
 
-The plugin and the MCP server queue tasks but run no clock. The CLI's tick sends due tasks to the provider. Install it once:
+The plugin and the MCP server queue tasks but run no clock. The CLI's tick sends due tasks to the provider. In Claude Code, the plugin's commands run this CLI too. Install it once:
 
 ```bash
 npm install -g @tidegap/cli

@@ -1,16 +1,18 @@
 # Install Tidegap
 
-> **What this is.** Plain-text install instructions for the
-> open-source Tidegap MCP server (Apache-2.0). Safe to read end to end
-> before running anything.
+> **What this is.** Plain-text install instructions for Tidegap, an
+> open-source scheduler for AI tasks (Apache-2.0): a Claude Code
+> plugin, an MCP server for other agent hosts, and a CLI. Safe to read
+> end to end before running anything.
 >
 > - Project: <https://github.com/tidegap/tidegap>
 > - Site: <https://www.tidegap.com>
 > - License: Apache-2.0
 
-Tidegap is a Model Context Protocol (MCP) server. It defers
-non-urgent AI tasks to the cleanest hour of the electricity grid
-inside a deadline. It does **not** require an account, never sends
+Tidegap defers non-urgent AI tasks to the cleanest hour of the
+electricity grid inside a deadline. In Claude Code it is a plugin that
+runs the `tidegap` CLI (CLI mode). In other agent hosts it is a Model
+Context Protocol (MCP) server. It does **not** require an account, never sends
 data to Tidegap's authors, and stores everything in a local SQLite
 file at `~/.tidegap/queue.db`.
 
@@ -18,15 +20,21 @@ file at `~/.tidegap/queue.db`.
 
 ## What the install does
 
-It registers a new MCP server with your agent host so that the
-agent gains twelve new tools (`schedule_task`, `recommend_window`,
+In Claude Code, it adds the Tidegap plugin: eleven `/tidegap:*`
+slash commands, a skill and hooks. Each command runs the `tidegap`
+CLI once, so no MCP server stays running. You install the CLI with
+npm (see "Claude Code" below).
+
+In another agent host, it registers a new MCP server with the host so
+that the agent gains twelve new tools (`schedule_task`, `recommend_window`,
 `get_grid_forecast`, `check_queue_status`, `cancel_task`,
 `cancel_all`, `update_deadline`, `expedite_task`, `retry_task`,
 `reply_task`).
 
 The MCP server binary is `@tidegap/mcp`, run via `npx`. No global
 install, no system changes outside the agent host's own config
-file.
+file. Every host also needs the tick daemon to run tasks (see "Run
+tasks on time").
 
 ---
 
@@ -42,12 +50,15 @@ claude plugin install tidegap
 ```
 
 Restart the session. The plugin adds eleven `/tidegap:*` slash
-commands and a skill. Each command runs the `tidegap` CLI once, so no
-MCP server stays running. The plugin needs the CLI: without it, a
-command prints one line that says how to install it.
+commands and a skill, and runs in CLI mode: each command runs the
+`tidegap` CLI once, so no MCP server stays running. The plugin needs
+the CLI: without it, a command prints one line that says how to
+install it. Since 0.29.0, a CLI older than the plugin needs is
+refused with one line that names the update command; a new session
+says so once.
 
-The MCP tools are an opt-in in Claude Code. To add them, install the
-server and register it as one `node` process, with no `npx`:
+**MCP opt-in.** To add the MCP tools in Claude Code as well, install
+the server and register it as one `node` process, with no `npx`:
 
 ```text
 npm install -g @tidegap/mcp
@@ -156,7 +167,7 @@ Restart the host after editing the config file.
 
 ## Run tasks on time
 
-The MCP server only queues tasks. A small daemon, `tidegap tick`,
+The plugin and the MCP server only queue tasks. A small daemon, `tidegap tick`,
 dispatches each task when its window arrives. **Without the daemon,
 tasks stay queued and never run.**
 
@@ -236,7 +247,9 @@ Where each value goes:
 
 - The daemon reads `~/.config/tidegap/env`, one `KEY=VALUE` per
   line. `tidegap install` creates the file with mode 0600. Put the
-  provider keys and the grid keys there.
+  provider keys and the grid keys there. The `tidegap queue` and
+  `tidegap region` commands read it too, and so do the Claude Code
+  plugin's commands that run them.
 - The MCP server reads only the environment its host gives it. Put
   `TIDEGAP_DEFAULT_REGION` and the grid keys in the host's `env`
   block, next to `command` and `args`:
@@ -301,9 +314,14 @@ npx -y @tidegap/cli clients revoke <id>
 
 ## Confirm the install worked
 
-Once the host has restarted, ask the agent to call `schedule_task`
-with `dry_run: true`. A successful dry-run returns a chosen window
-and an estimated carbon figure, without persisting anything.
+In Claude Code, run `/tidegap:plan --by 24h`. It shows the chosen
+window and queues nothing. If it prints the window, the plugin and
+the CLI work.
+
+In another MCP host, once the host has restarted, ask the agent to
+call `schedule_task` with `dry_run: true`. A successful dry-run
+returns a chosen window and an estimated carbon figure, without
+persisting anything.
 
 ```json
 {
@@ -336,6 +354,15 @@ means queued tasks will run on time.
 ## Troubleshooting
 
 - No Tidegap tools in the agent: restart the host after the config edit.
+- Claude Code: a `/tidegap` command says that no `tidegap` CLI was
+  found. Install it (`npm install -g @tidegap/cli`), or add the
+  folders of `tidegap` and `node` to the `PATH` that starts `claude`.
+- Claude Code: a `/tidegap` command says that the CLI is too old.
+  Run the update command it names.
+- Claude Code: a `/tidegap` command cannot write to `~/.tidegap`:
+  the Bash tool runs in a sandbox that blocks that folder. Allow
+  `~/.tidegap` in the sandbox, or add the MCP opt-in (see "Claude
+  Code").
 - Tasks stay queued: the daemon is not loaded. See "Run tasks on time".
 - The forecast says mock or simulated: the region has no live feed
   without a key. See "Configure".
@@ -352,8 +379,8 @@ The agent can now run:
 /tidegap:defer "summarize today's commits" --by tomorrow 6pm
 ```
 
-(or call `schedule_task` directly) and the task lands at the
-cleanest grid hour inside the deadline.
+in Claude Code, or call `schedule_task` in another MCP host, and the
+task lands at the cleanest grid hour inside the deadline.
 
 Full docs and tool reference: <https://www.tidegap.com/docs>
 
