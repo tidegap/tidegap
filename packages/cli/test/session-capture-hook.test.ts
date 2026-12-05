@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -26,6 +26,7 @@ while [ $# -gt 0 ]; do
 done
 row=$(awk -v p="$pid" '$1 == p { print; exit }' "$FAKE_PS_TABLE")
 if [ "$fields" = "pid=" ]; then
+  [ -n "\${FAKE_PS_LOG:-}" ] && echo "$pid" >> "$FAKE_PS_LOG"
   [ -n "$row" ] || exit 1
   echo "$pid"
   exit 0
@@ -156,9 +157,54 @@ describe("session-capture.sh", { timeout: 30_000 }, () => {
 
   it("removes a stale file whose pid no longer runs", () => {
     mkdirSync(sessions(), { recursive: true });
-    writeFileSync(join(sessions(), "claude-999.json"), "{}");
+    // Above the highest pid macOS and Linux hand out: it never runs.
+    writeFileSync(join(sessions(), "claude-4194399.json"), "{}");
     hook("start", "startup.json");
     expect(readdirSync(sessions()).sort()).toEqual(["claude-200.json"]);
+  });
+
+  it("keeps the files of live pids of this user without starting ps for them", () => {
+    const live = Array.from({ length: 3 }, () => spawn("sleep", ["30"], { stdio: "ignore" }));
+    try {
+      mkdirSync(sessions(), { recursive: true });
+      const pids = live.map((c) => c.pid!);
+      for (const p of pids) writeFileSync(capture(p), "{}");
+      writeFileSync(join(sessions(), "claude-4194399.json"), "{}");
+      const log = join(root, "ps-log");
+      hook("start", "startup.json", { FAKE_PS_LOG: log });
+      expect(readdirSync(sessions()).sort()).toEqual([...pids.map((p) => `claude-${p}.json`), "claude-200.json"].sort());
+      // Only the gone pid reached ps.
+      expect(readFileSync(log, "utf8")).toBe("4194399\n");
+    } finally {
+      for (const c of live) c.kill("SIGKILL");
+    }
+  });
+
+  it("asks ps, as before, about a pid it cannot signal: a file ps still sees stays", () => {
+    // Pid 1 runs as root; for a non-root user `kill -0 1` fails with EPERM.
+    setChain(["* 300 sh", "300 200 sh", "200 1 /Users/u/.local/bin/claude", "1 0 launchd"]);
+    mkdirSync(sessions(), { recursive: true });
+    writeFileSync(capture(1), "{}");
+    hook("start", "startup.json");
+    expect(existsSync(capture(1))).toBe(true);
+  });
+
+  it("asks ps alone about a pid kill could read as a process group or wrap to one", () => {
+    mkdirSync(sessions(), { recursive: true });
+    const odd = ["0", "00", "4294967296"];
+    for (const n of odd) writeFileSync(join(sessions(), `claude-${n}.json`), "{}");
+    const log = join(root, "ps-log");
+    hook("start", "startup.json", { FAKE_PS_LOG: log });
+    // The fake ps has no row for them: removed, as ps decided before.
+    expect(readdirSync(sessions())).toEqual(["claude-200.json"]);
+    expect(readFileSync(log, "utf8").trim().split("\n").sort()).toEqual([...odd].sort());
+  });
+
+  it("skips a file whose name holds no pid", () => {
+    mkdirSync(sessions(), { recursive: true });
+    writeFileSync(join(sessions(), "claude-abc.json"), "{}");
+    hook("start", "startup.json");
+    expect(readdirSync(sessions()).sort()).toEqual(["claude-200.json", "claude-abc.json"]);
   });
 
   it("never prints to stdout, even without HOME or ps", () => {

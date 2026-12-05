@@ -88,7 +88,13 @@ case $mode in
         ''|*[!0-9]*) continue ;;
       esac
       [ "$n" = "$pid" ] && continue
-      ps -o pid= -p "$n" >/dev/null 2>&1 || rm -f "$old"
+      # kill -0 is a builtin; ps decides when it fails (gone, or another
+      # user's pid), and alone for 0, a leading 0 or 8+ digits, which kill
+      # could read as a process group or wrap to one.
+      case $n in
+        0*|????????*) false ;;
+        *) kill -0 "$n" 2>/dev/null ;;
+      esac || ps -o pid= -p "$n" >/dev/null 2>&1 || rm -f "$old"
     done
     set -f
     project_dir=$(json_text "${CLAUDE_PROJECT_DIR:-}")
