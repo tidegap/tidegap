@@ -28,7 +28,7 @@ const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite");
 
 /** Bump when the seed's rows change, so cached ledgers are rebuilt. */
-export const SEED_VERSION = 1;
+export const SEED_VERSION = 2;
 export const CACHE_DIR = join(tmpdir(), "tidegap-perf-cache");
 export const CACHE_MAX_AGE_MS = 50 * 60_000;
 export const JOBS = 50;
@@ -122,6 +122,18 @@ export function templateRows(ctx) {
   }
 }
 
+/**
+ * The template receipt with the values its run measured (the duration) or
+ * took from the seeding hour's forecast set to fixed ones, so the byte length
+ * of a seeded row (`rowBytes`) never follows the time a ledger was seeded.
+ */
+export function stableReceipt(json) {
+  const r = JSON.parse(json);
+  for (const [k, v] of Object.entries({ durationMs: 10, estimatedCarbonGCo2: 0.8, actualCarbonGCo2: 0.4, deltaPct: -50, intensityGCo2PerKwh: 477 })) if (typeof r[k] === "number") r[k] = v;
+  if (Array.isArray(r.models)) for (const m of r.models) if (typeof m.carbonGCo2 === "number") m.carbonGCo2 = 0.1;
+  return JSON.stringify(r);
+}
+
 const inserts = new WeakMap();
 function insertRow(db, table, row) {
   const cols = Object.keys(row);
@@ -142,6 +154,7 @@ export function seedInto(path, tpl, size, { jobs = false, anchor = Date.now() } 
   const hour = 60 * min;
   const scrub = (v) => (typeof v === "string" ? tpl.homes.reduce((s, h) => s.split(h).join(SEED_HOME), v) : v);
   const base = Object.fromEntries(Object.entries(tpl.task).map(([k, v]) => [k, scrub(v)]));
+  if (base.receipt_json) base.receipt_json = stableReceipt(base.receipt_json);
   const result = JSON.parse(base.result_json);
   result.text = RESULT_TEXT;
   if (result.raw && typeof result.raw.result === "string") result.raw.result = RESULT_TEXT;
@@ -220,7 +233,7 @@ export function ledgerSummary(path) {
 /**
  * The cached seeded ledger for `label` ("0", "1k", "20k"); builds it when
  * missing or older than CACHE_MAX_AGE_MS. `ctx`: { node, cli, env, home }.
- * Returns { path, summary }.
+ * Returns { path, summary, anchor }: `anchor` is the seed's "now" (ms).
  */
 export function cachedLedger(ctx, label, { cacheDir = CACHE_DIR, templates = {} } = {}) {
   const size = ledgerSize(label);
@@ -234,18 +247,18 @@ export function cachedLedger(ctx, label, { cacheDir = CACHE_DIR, templates = {} 
   const meta = join(cacheDir, `${key}.json`);
   if (existsSync(path) && existsSync(meta)) {
     const info = JSON.parse(readFileSync(meta, "utf8"));
-    if (Date.now() - info.anchor < CACHE_MAX_AGE_MS) return { path, summary: info.summary };
-  }
-  if (size > 0) {
-    templates.rows ??= templateRows(ctx);
-    seedInto(fresh, templates.rows, size, { jobs, anchor: Date.now() });
+    if (Date.now() - info.anchor < CACHE_MAX_AGE_MS) return { path, summary: info.summary, anchor: info.anchor };
   }
   const anchor = Date.now();
+  if (size > 0) {
+    templates.rows ??= templateRows(ctx);
+    seedInto(fresh, templates.rows, size, { jobs, anchor });
+  }
   copyFileSync(fresh, path);
   rmSync(fresh, { force: true });
   const summary = ledgerSummary(path);
   writeFileSync(meta, JSON.stringify({ anchor, summary }));
-  return { path, summary };
+  return { path, summary, anchor };
 }
 
 /** Copies a cached ledger to `dest` (a clone where the file system allows it). */

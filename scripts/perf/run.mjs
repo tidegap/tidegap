@@ -5,6 +5,7 @@
 //
 //   pnpm perf [--ledgers 0,1k,20k] [--only <ids>] [--runs <n>] [--out <file>]
 //             [--compare <baseline.json>] [--check [--process-only]] [--schema 0.29.1]
+//             [--target <dir>] [--profile <ids>] [--long] [--offline]
 //             [--label <name>] [--keep] [--clean]
 //
 // --only     comma-separated workload ids; an id ending in "*" is a prefix
@@ -17,6 +18,13 @@
 //            SQL), for a daemon in another language that writes no trace
 // --schema   drop every index that fixtures/schema-<v>.sql does not create
 //            before each run: the first open after an upgrade from <v>
+// --target   measure another built checkout (its CLI, plugin, MCP server,
+//            OpenClaw plugin and packages) with this checkout's workloads
+// --profile  run each named workload once under --cpu-prof and print the top
+//            functions and module top-levels by self time
+// --long     the long windows: channels daemon 600 s, page server marks to 180 s
+// --offline  skip the workloads that need the npm registry (SKIP lines);
+//            --check then prints "PASS (skipped: <ids>)"
 // --clean    remove the cached seeded ledgers and exit
 //
 // A workload runs once with the probes on (counts: PATH shims and the Node
@@ -26,15 +34,16 @@
 
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { constants as osConstants, cpus, loadavg, platform, release, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createQaEnv, FAKE_CLAUDE, FAKE_TELEGRAM, FAKE_TG_TOKEN } from "../qa/env.mjs";
 import { explainHot, scanCount } from "./hot-queries.mjs";
 import { createShims, programMetrics, readShimLog } from "./probes/path-shims.mjs";
-import { budgetTargets, checkBudgets, compare, loadBudgets, median, round, summarize, table, WALL_METRICS } from "./report.mjs";
+import { budgetTargets, checkBudgets, compare, isWallMetric, loadBudgets, median, round, summarize, table } from "./report.mjs";
 import { applySchema, cachedLedger, CACHE_DIR, copyLedger } from "./seed.mjs";
 import { allWorkloads } from "./workloads.mjs";
 
@@ -42,7 +51,7 @@ export const PERF_DIR = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(PERF_DIR, "../..");
 const PRELOAD = join(PERF_DIR, "probes", "node-preload.mjs");
 const SYSTEM_DIRS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
-const NODE_METRICS = ["modules", "moduleBytes", "builtins", "statements", "rows", "ledgerOpens", "childProcesses", "fetches"];
+const NODE_METRICS = ["modules", "moduleBytes", "builtins", "statements", "rows", "rowBytes", "prepares", "commits", "ledgerOpens", "fileReads", "childProcesses", "fetches"];
 
 export function parseArgs(argv) {
   const opt = (name) => {
@@ -61,6 +70,10 @@ export function parseArgs(argv) {
     processOnly: argv.includes("--process-only"),
     schema: opt("--schema"),
     label: opt("--label"),
+    target: opt("--target"),
+    profile: list(opt("--profile")),
+    long: argv.includes("--long"),
+    offline: argv.includes("--offline"),
     keep: argv.includes("--keep"),
     clean: argv.includes("--clean"),
     budgets: opt("--budgets") ?? join(PERF_DIR, "budgets"),
@@ -122,25 +135,56 @@ function machine() {
   return { platform: platform(), release: release(), arch: process.arch, cpu: c[0]?.model ?? "unknown", cores: c.length, node: process.version };
 }
 
-function gitCommit() {
-  const r = spawnSync("git", ["-C", ROOT, "rev-parse", "--short", "HEAD"], { encoding: "utf8" });
+function gitCommit(dir = ROOT) {
+  const r = spawnSync("git", ["-C", dir, "rev-parse", "--short", "HEAD"], { encoding: "utf8" });
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-function selectWorkloads(args, budgetFiles) {
-  const all = allWorkloads();
-  const want = (id) => args.only.some((o) => (o.endsWith("*") ? id.startsWith(o.slice(0, -1)) : id === o));
+/**
+ * The product a run measures: this checkout, or a built checkout given by
+ * --target. Its CLI, plugin, MCP server, OpenClaw plugin and packages come
+ * from there; the workloads, probes and fixtures stay this checkout's.
+ */
+export function resolveTarget(dir = ROOT) {
+  const root = resolve(dir);
+  let version = null;
+  try {
+    version = JSON.parse(readFileSync(join(root, "packages/cli/package.json"), "utf8")).version ?? null;
+  } catch {
+    // not a checkout: the missing CLI is reported by the caller
+  }
+  return {
+    root,
+    cli: join(root, "packages/cli/dist/index.js"),
+    plugin: join(root, "packages/claude-code-plugin"),
+    mcpServer: join(root, "packages/mcp-server/dist/server.js"),
+    openclaw: join(root, "packages/openclaw-plugin/dist/index.js"),
+    version,
+    commit: gitCommit(root),
+  };
+}
+
+/**
+ * The workloads a run measures, with their ledgers, and the ids --offline
+ * leaves out: `{ selected: [{ w, ledgers }], skipped: [id] }`.
+ */
+export function selectWorkloads(args, budgetFiles, all = allWorkloads()) {
+  const only = args.profile ?? args.only;
+  const want = (id) => only.some((o) => (o.endsWith("*") ? id.startsWith(o.slice(0, -1)) : id === o));
   let chosen;
   let ledgersFor = (w) => w.ledgers;
-  if (args.only) chosen = all.filter((w) => want(w.id));
+  if (only) chosen = all.filter((w) => want(w.id));
   else if (args.check) {
     const targets = budgetTargets(budgetFiles);
     chosen = all.filter((w) => targets.has(w.id) && !w.ciSkip);
     ledgersFor = (w) => w.ledgers.filter((l) => targets.get(w.id).has(l));
   } else chosen = all;
-  return chosen
+  const skipped = args.offline ? chosen.filter((w) => w.network).map((w) => w.id) : [];
+  const selected = chosen
+    .filter((w) => !skipped.includes(w.id))
     .map((w) => ({ w, ledgers: ledgersFor(w).filter((l) => !args.ledgers || l === "-" || args.ledgers.includes(l)) }))
     .filter((x) => x.ledgers.length > 0);
+  return { selected, skipped };
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -150,13 +194,15 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(`removed ${args.cacheDir}`);
     return 0;
   }
-  const cli = join(ROOT, "packages/cli/dist/index.js");
+  const product = resolveTarget(args.target ?? ROOT);
+  const { cli } = product;
   if (!existsSync(cli)) {
-    console.log(`FAIL setup: ${cli} is missing; run pnpm build`);
+    console.log(`FAIL setup: ${cli} is missing; run pnpm build${args.target ? " in the target" : ""}`);
     return 2;
   }
   const budgetFiles = loadBudgets(args.budgets);
-  const selected = selectWorkloads(args, budgetFiles);
+  const { selected, skipped } = selectWorkloads(args, budgetFiles);
+  for (const id of skipped) console.log(`SKIP ${id}: needs the network`);
   const schemaDdl = args.schema ? readFileSync(join(PERF_DIR, "fixtures", `schema-${args.schema}.sql`), "utf8") : undefined;
 
   const runDir = join(tmpdir(), "tidegap-perf", `run-${Date.now()}-${randomBytes(3).toString("hex")}`);
@@ -202,17 +248,18 @@ export async function main(argv = process.argv.slice(2)) {
   mkdirSync(claudeNodeDir);
   symlinkSync(process.execPath, join(claudeNodeDir, "claude"));
 
-  let port = 48_600 + Math.floor(Math.random() * 300);
   const homes = new Map();
   const ledgers = new Map();
   const ctx = {
-    root: ROOT,
+    root: product.root,
     perfDir: PERF_DIR,
     cli,
     node: process.execPath,
-    plugin: join(ROOT, "packages/claude-code-plugin"),
-    mcpServer: join(ROOT, "packages/mcp-server/dist/server.js"),
-    openclaw: join(ROOT, "packages/openclaw-plugin/dist/index.js"),
+    plugin: product.plugin,
+    mcpServer: product.mcpServer,
+    openclaw: product.openclaw,
+    check: args.check,
+    long: args.long,
     sessionFixture: join(ROOT, "packages/cli/test/fixtures/fake-claude-session.mjs"),
     fakeTelegram: FAKE_TELEGRAM,
     fakeTgToken: FAKE_TG_TOKEN,
@@ -221,12 +268,14 @@ export async function main(argv = process.argv.slice(2)) {
     python: process.env.TIDEGAP_PERF_PYTHON ?? (existsSync(join(ROOT, "packages/core-py/.venv/bin/python")) ? join(ROOT, "packages/core-py/.venv/bin/python") : undefined),
     time: timeTool(),
     onAbort,
-    nextPort: () => port++,
+    nextPort: freePort,
     programMetrics: (log) => {
       const m = programMetrics(readShimLog(log));
       return { programs: m.programs, nodeStarts: m.nodeStarts, psMultiPid: m.psMultiPid };
     },
     ledgerFile: (label) => ledgers.get(label).path,
+    /** The seed's "now" (ms) of a ledger: relative times in a workload follow it, not the cache's age. */
+    ledgerAnchor: (label) => ledgers.get(label === "-" ? "0" : label).anchor,
   };
 
   let exitCode = 0;
@@ -239,6 +288,8 @@ export async function main(argv = process.argv.slice(2)) {
       const qa = createQaEnv({ stream: `perf-${name}`, portBase: 48_000 + homes.size * 2, baseDir: runDir });
       const env = { ...qa.env, TZ: "UTC", PATH: [join(qa.home, ".qa-shims"), binDir, ...SYSTEM_DIRS].join(":") };
       delete env.NODE_OPTIONS;
+      // A service manager's marks would make a one-shot tick stamp its lines (a GitHub runner sets INVOCATION_ID); a workload that wants the unit's shape sets them itself.
+      for (const k of ["INVOCATION_ID", "JOURNAL_STREAM", "XPC_SERVICE_NAME"]) delete env[k];
       const home = { name, home: qa.home, env, qaShims: join(qa.home, ".qa-shims") };
       const r = spawnSync(process.execPath, [cli, "region", "set", "US-MIDA-PJM"], { env, cwd: qa.home, encoding: "utf8" });
       if (r.status !== 0) throw new Error(`region set in ${name}: ${r.stderr.trim()}`);
@@ -287,6 +338,12 @@ export async function main(argv = process.argv.slice(2)) {
         let state;
         try {
           state = await w.setup?.(ctx, home, label);
+          if (args.profile) {
+            const p = await profileOne(w, label, home, state, { ctx, placeLedger });
+            console.log(p.text);
+            results.push({ ...base, metrics: {}, notes: p.notes });
+            continue;
+          }
           results.push(await measure(w, label, home, state, { ctx, args, runDir, shimPathFor, base, hotSql, placeLedger }));
         } catch (err) {
           results.push({ ...base, metrics: {}, notes: [`error: ${String(err?.message ?? err).split("\n")[0]}`] });
@@ -317,27 +374,38 @@ export async function main(argv = process.argv.slice(2)) {
       v: 1,
       label: args.label ?? null,
       createdAt: new Date().toISOString(),
-      commit: gitCommit(),
+      commit: product.commit,
+      version: product.version,
+      // The target as a path under this checkout (a committed baseline names no local folder).
+      ...(args.target ? { target: relative(ROOT, product.root).startsWith("..") ? basename(product.root) : relative(ROOT, product.root), harnessCommit: gitCommit() } : {}),
       machine: machine(),
       load: { start: loadStart, end: loadavg().map((x) => round(x, 2)) },
       runs: args.runs,
       schema: args.schema ?? "current",
       ledgers: Object.fromEntries([...ledgers].map(([k, v]) => [k, v.summary])),
+      ...(skipped.length ? { skipped } : {}),
       results,
     };
     const out = resolve(args.out ?? join(ROOT, "perf-results", `${report.createdAt.replace(/[:.]/g, "-")}.json`));
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
 
-    if (args.check) {
-      // With --only or --ledgers, only the budgets of the workloads and ledgers that ran are checked.
+    if (args.profile) {
+      console.log(`\nresults: ${out}`);
+    } else if (args.check) {
+      // With --only or --ledgers, only the budgets of the workloads and ledgers that ran are checked;
+      // with --offline, the budgets of the skipped workloads are left out.
       const ran = new Set(results.map((r) => `${r.id}@${r.ledger}`));
-      const checked = args.only || args.ledgers ? budgetFiles.map((f) => ({ ...f, budgets: f.budgets.filter((b) => ran.has(`${b.workload}@${b.ledger}`)) })) : budgetFiles;
+      const narrowed = args.only || args.ledgers;
+      const checked = budgetFiles.map((f) => ({ ...f, budgets: f.budgets.filter((b) => (narrowed ? ran.has(`${b.workload}@${b.ledger}`) : !skipped.includes(b.workload))) }));
       const { failures } = checkBudgets(results, checked, { processOnly: args.processOnly });
       if (failures.length) {
         for (const f of failures) console.log(`FAIL ${f} results: ${out}`);
+        // The notes of a failed workload (what it printed, a poll that missed a commit) say why on a machine whose result file is gone.
+        const failed = new Set(failures.map((f) => /^[^/]+\/(\S+@\S+) /.exec(f)?.[1]).filter(Boolean));
+        for (const r of results) if (failed.has(`${r.id}@${r.ledger}`)) for (const n of r.notes ?? []) console.log(`  ${r.id}@${r.ledger}: ${n}`);
         exitCode = 1;
-      } else console.log(args.processOnly ? "PASS (process-level budgets only)" : "PASS");
+      } else console.log(passLine(args.processOnly, skipped));
     } else {
       console.log(table(results));
       if (args.compare) {
@@ -376,8 +444,10 @@ async function measure(w, label, home, state, { ctx, args, runDir, shimPathFor, 
     Object.assign(metrics, counted.metrics);
     notes.push(...counted.notes);
     const tr = readTrace(trace);
-    if (w.node) for (const [k, v] of Object.entries(tr.metrics)) if (!(k in metrics) || metrics[k] === undefined) metrics[k] = v;
-    if (!w.home && label !== "-") noteSql(hotSql, label, tr.sql);
+    // A sampled workload reports its own windows; the whole-life totals would mix in timer polls.
+    if (w.node && !w.sampled) for (const [k, v] of Object.entries(tr.metrics)) if (!(k in metrics) || metrics[k] === undefined) metrics[k] = v;
+    // The hot query plans cover the paths that run most often (hot-queries.mjs); the sampled resident workloads stay out.
+    if (!w.home && !w.sampled && label !== "-") noteSql(hotSql, label, tr.sql);
     const samples = {};
     for (let i = 0; i < timedRuns; i++) {
       resetLedger();
@@ -386,7 +456,7 @@ async function measure(w, label, home, state, { ctx, args, runDir, shimPathFor, 
       if (i === 0) notes.push(...timed.notes);
     }
     for (const [k, xs] of Object.entries(samples)) {
-      if (WALL_METRICS.has(k) && xs.length > 1) Object.assign(metrics, summarize(k, xs));
+      if (isWallMetric(k) && xs.length > 1) Object.assign(metrics, summarize(k, xs));
       else metrics[k] = xs[0];
     }
     return { ...base, metrics, notes };
@@ -404,7 +474,10 @@ async function measure(w, label, home, state, { ctx, args, runDir, shimPathFor, 
   const stdoutBytes = r.stdout?.length ?? 0;
   const stderrBytes = r.stderr?.length ?? 0;
   Object.assign(metrics, ctx.programMetrics(shimLog), { stdoutBytes, stderrBytes });
-  if (w.logBytes) metrics.logBytes = stdoutBytes + stderrBytes;
+  if (w.logBytes) {
+    metrics.logBytes = stdoutBytes + stderrBytes;
+    notes.push(`log: ${JSON.stringify(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(0, 400))}`);
+  }
   const tr = readTrace(trace);
   for (const k of NODE_METRICS) metrics[k] = tr.metrics[k];
   if (!w.node && tr.processes === 0) notes.push("not a Node program: Node-only metrics are n/a");
@@ -445,6 +518,73 @@ async function measure(w, label, home, state, { ctx, args, runDir, shimPathFor, 
   return { ...base, metrics, notes };
 }
 
+
+/**
+ * A loopback port that is free now, from the system (an ephemeral port), so
+ * two runs at once, the QA gate's ports (47901–47999) and a developer's own
+ * servers never meet.
+ */
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.unref();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+/** The --check line when every budget passed. */
+export function passLine(processOnly, skipped = []) {
+  const parts = [processOnly ? "process-level budgets only" : "", skipped.length ? `skipped: ${skipped.join(", ")}` : ""].filter(Boolean);
+  return parts.length ? `PASS (${parts.join("; ")})` : "PASS";
+}
+
+/**
+ * --profile: one run of `w` under `--cpu-prof` (every Node process it starts
+ * writes a profile), then the top functions and module top-levels by self
+ * time over those profiles. A daemon writes its profile when it exits on
+ * SIGTERM; one killed harder writes none.
+ */
+async function profileOne(w, label, home, state, { ctx, placeLedger }) {
+  const tag = `${w.id}-${label}`.replace(/[^\w-]/g, "_");
+  const dir = join(ROOT, "perf-results", "profiles", `${new Date().toISOString().replace(/[:.]/g, "-")}-${tag}`);
+  mkdirSync(dir, { recursive: true });
+  const env = { ...home.env, NODE_OPTIONS: `--cpu-prof --cpu-prof-dir=${dir}` };
+  if (!w.home && label !== "-") placeLedger(home, label);
+  await w.beforeRun?.(ctx, home, label, state);
+  if (w.run) await w.run(ctx, home, label, { mode: "time", env }, state);
+  else {
+    const argv = w.argv(ctx, home, label, state);
+    spawnSync(argv[0], argv.slice(1), { env, input: w.stdin?.(ctx, home, label, state) ?? "", cwd: home.home, maxBuffer: 512 << 20, timeout: 300_000 });
+  }
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".cpuprofile")) : [];
+  const top = topSelfTime(files.map((f) => JSON.parse(readFileSync(join(dir, f), "utf8"))), 15);
+  const lines = [`profile ${w.id}@${label}: ${files.length} profile(s) in ${dir}`, ...top.map((t) => `  ${String(t.ms).padStart(8)} ms  ${t.name}`)];
+  if (!files.length) lines.push("  no profile written (no Node process exited normally)");
+  return { text: lines.join("\n"), notes: [`profiles: ${dir}`] };
+}
+
+/** `[{ name, ms }]`: self time per function over cpuprofile objects, largest first; a module's top level is named as such. */
+export function topSelfTime(profiles, n = 15) {
+  const self = new Map();
+  for (const p of profiles) {
+    const byId = new Map(p.nodes.map((node) => [node.id, node]));
+    (p.samples ?? []).forEach((id, i) => {
+      const f = byId.get(id)?.callFrame;
+      if (!f || f.functionName === "(idle)") return;
+      const where = f.url ? ` ${f.url.replace(/^file:\/\//, "")}:${f.lineNumber + 1}` : "";
+      const name = f.functionName === "" && f.lineNumber === 0 && f.columnNumber === 0 ? `(module top-level)${where}` : `${f.functionName || "(anonymous)"}${where}`;
+      self.set(name, (self.get(name) ?? 0) + (p.timeDeltas?.[i] ?? 0));
+    });
+  }
+  return [...self]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, n)
+    .map(([name, us]) => ({ name, ms: round(us / 1000) }));
+}
 
 function noteSql(hotSql, label, sql) {
   if (!sql.size) return;
