@@ -1,7 +1,7 @@
 ---
 title: "Merge conflict in generated test counts (README and tests.generated.ts): take main's, regenerate, commit"
 date: 2026-10-20
-last_updated: 2026-12-04
+last_updated: 2026-12-06
 category: workflow-issues
 module: README.md, apps/web/src/lib/tests.generated.ts, scripts (gen:tests)
 problem_type: workflow_issue
@@ -12,7 +12,9 @@ applies_when:
   - "Several PRs of one batch merge into main one after another and each conflicts in CHANGELOG.md"
   - "A script waits for the CI of a branch that was just pushed"
   - "A script decides from gh pr checks output whether a PR is green"
-tags: [merge, conflict, generated, gen-tests, gen-docs, changelog, parallel-prs, gh-pr-checks, zsh]
+  - "gen:tests:check passes on one OS and fails on another"
+  - "Rebasing a branch with CHANGELOG lines onto a release commit"
+tags: [merge, conflict, generated, gen-tests, gen-docs, changelog, parallel-prs, gh-pr-checks, zsh, vitest-list, skipIf, platform-gated-tests, rebase, released-section]
 ---
 
 # Generated test counts conflict on merge
@@ -48,3 +50,13 @@ Batch 45 ran five streams; again every PR after the first conflicted in `CHANGEL
 **Do not count non-pass lines in `gh pr checks --watch` output.** `--watch` prints the whole table again on every refresh, so the captured output holds the early `pending` rows next to the final `pass` rows. A script that counted lines other than `pass` in it reported a green PR as not green. After the watch exits, run `gh pr checks <n>` once more without `--watch` and decide from that table (or from `--json name,bucket`, where `bucket` is `pass`, `fail`, `pending`, `skipping` or `cancel`).
 
 A shell loop over a list of files in zsh: `for f in $files` does not split a newline- or space-separated `$files` into words (zsh does not word-split unquoted parameters), so the loop runs once with the whole list. Use `printf '%s\n' "$files" | while IFS= read -r f; do …; done`, which works the same in bash and zsh.
+
+## The count must not depend on the platform (#352)
+
+`pnpm gen:tests` counts what `vitest list --json` collects, without running anything, and CI's `gen:tests:check` runs on Linux while the counts are usually generated on macOS. `vitest list` leaves out a test that `it.skipIf(true)` or `it.runIf(false)` skips, and a test created under an `if` that is false (checked on this repo's vitest, 2026-12-06). So any test gated on the platform makes the generated count differ by OS, and the check fails on the other one. In #352 two log rotation tests read descriptor flags from Linux's `/proc`; gated to Linux, they made the macOS count and the Linux count differ.
+
+Fix: run the test on every platform. The rotation code takes an `fdInfo` option; on Linux the tests use the kernel's `/proc` flags, elsewhere the test passes the same flags through the option. A gate that cannot be avoided (a test that needs root to be skipped, a binary that may be missing) must be one that is false on every machine that generates or checks the counts.
+
+## A rebase can move branch lines into a released CHANGELOG section without a conflict
+
+A release renames `[Unreleased]` to the version and opens a new empty `[Unreleased]` above it. A branch that added lines under the old `[Unreleased]` and is rebased onto that release can apply cleanly, with its lines landing inside the released section: git matches the context lines, which are now under the version heading. No conflict is shown. Seen on #333 after the 0.30.0 release. After every merge or rebase over a release, check that the branch's CHANGELOG lines sit under `[Unreleased]`, and move them by hand if not.

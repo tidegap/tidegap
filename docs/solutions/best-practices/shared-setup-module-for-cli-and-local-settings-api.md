@@ -1,6 +1,7 @@
 ---
 title: "Shared setup module for a CLI and a local settings API: a secret in an env file, a third auth route class, and per-bot state"
 date: 2026-10-19
+last_updated: 2026-12-06
 category: best-practices
 module: packages/cli/src/channels/telegram-setup.ts, packages/cli/src/ui (server.ts, integrations.ts), packages/cli/ui/integrations.js, packages/cli/src/commands/env-file.ts
 problem_type: best_practice
@@ -12,7 +13,8 @@ applies_when:
   - "A route must be open to the page and the Mac app but closed to browser extensions"
   - "State in the ledger belongs to one external identity (a bot, an account) that the user can swap"
   - "An async start() guards a singleton session, or a page polls while the user acts"
-tags: [telegram, settings, env-file, secrets, client-tokens, extension-origin, offset, heartbeat, race, polling]
+  - "A page route calls a function a CLI command uses, or caches a status it shows"
+tags: [telegram, settings, env-file, secrets, client-tokens, extension-origin, offset, heartbeat, race, polling, refusals, launcher-check, status-cache, cache-invalidation, readiness]
 ---
 
 # Shared setup module for a CLI and a local settings API
@@ -38,6 +40,10 @@ PR #96 (open at the time of writing) moves Telegram setup from the CLI (`tidegap
 **7. Claim a singleton before the first await.** `startPairing` checked `this.session` but set it after `getMe`, `getWebhookInfo` and the unload. Two Connects (page plus Mac app) started two pollers, which then 409 each other, and the first could no longer be cancelled. Now `this.starting` is set synchronously; a second caller awaits it, and abort also stops a pairing that is still starting (`telegram-setup.ts:386-414`, `:437`).
 
 **8. A polling page needs a generation counter.** `repoll()` cleared a timer that had already fired, so an in-flight poll scheduled its own timeout next to the new chain, and its older answer overwrote the action's newer state. Each poll captures `m.gen`, drops a stale answer and does not reschedule; every action calls `stopPolls()` first (`packages/cli/ui/integrations.js:164`, `:188`). A card rebuild keeps a half-typed password field and its focus (`integrations.js:222`).
+
+**9. A page action that reuses CLI code must reuse the CLI's refusals too (#362).** The redesign's "Start it with the Mac" button calls the CLI's `runInstall` through `POST /api/service/install`. The first version called `runInstall` directly and skipped the checks the CLI command runs before it: a launcher that is missing on disk, or one inside a folder macOS guards. The page then wrote a service unit that could not start and reported success. Now the route runs the same `launcherProblem` check first and answers 409 with one sentence (no path, no `launchctl` text). Reuse the command's whole path, checks included, not only its last function; a test per refusal checks the page gets it.
+
+**10. A cache in front of a status is reset by the page's own writes and never keeps a failed read (#362).** One readiness read costs about 20 ms and 14 statements at 20,000 tasks, so the page server keeps it for 30 s (`cachedReadiness` in `server.ts`), keyed by the ledger change count and the meta a tick writes, so another process's task, job or tick re-reads at once. Review found two holes: after the page's own install the cache still answered "not running" for up to 30 s, because a service unit is not a ledger write; and a failed read (a ledger it could not open) was kept for 30 s. Now every POST to the service and dispatcher routes forgets the cached answer, and a failed read is never kept. When you put a cache in front of a status, list every way the status can change: writes by other processes (the key), writes by this server (reset on its own routes), and failures (not cached).
 
 ## Why This Matters
 

@@ -1,6 +1,7 @@
 ---
 title: "Measure the installed product before optimizing: the cost was not where the plan assumed, three times"
 date: 2026-12-05
+last_updated: 2026-12-06
 category: best-practices
 module: scripts/perf (harness), packages/cli/src/handoff/waiter.ts, packages/core-ts/src/storage/sqlite.ts, packages/cli/src/index.ts
 problem_type: best_practice
@@ -10,7 +11,8 @@ applies_when:
   - "Planning a performance change, or ranking where the product spends CPU, memory or start-up time"
   - "A plan names a cost from reading the code, not from a measurement"
   - "Claiming that something is not a cost (\"the tick is cheap\", \"ps is free\")"
-tags: [performance, profiling, attribution, load-independent-counts, synthetic-ledger, ps, sqlite, module-loading, perf-harness]
+  - "A live measurement reports a regression or a defect"
+tags: [performance, profiling, attribution, load-independent-counts, synthetic-ledger, ps, sqlite, module-loading, perf-harness, measurement-artifact, counting-shim, interleaved-runs]
 ---
 
 # Measure the installed product before optimizing
@@ -32,6 +34,15 @@ Batch 46 (PRs #328-#332, plan `docs/plans/2026-12-05-batch-46-performance.md`) s
 - **Measure the installed form.** The plugin wrapper started `node` twice per command (574 modules); only a run through the wrapper showed that.
 - **A negative claim needs a profile or a query plan.** "This read uses the index" is proven by `EXPLAIN QUERY PLAN`; "this process is idle" by its CPU-s over a minute. A read of the code is a hypothesis.
 - **Rank candidates by the measured cost times how often it runs.** The waiter (every 5 s, for days) and the idle tick (288 a day) beat rarer but slower paths.
+
+## Measurement artifacts read as defects (wave 3 candidates, #359)
+
+Two "regressions" from a live measurement after 0.32.0 were not defects:
+
+- **The counting tool added what it counted.** The live report said the plugin wrapper still started `node` twice per command, after #349 had cut it to one. The count came from a shim named `node` put on `PATH` to count starts. The wrapper's fast path finds the real Node by following `node`'s link chain to the folder with Node's headers; a shell-script shim has no such folder, so the wrapper took its fallback (`--version`, a second start) by design. With the real link layout (Homebrew, nvm, fnm, n, the official installer) it starts `node` once. Measure with a tool that does not change the path it measures: count process starts from outside (a process accounting or trace tool, or the harness's own counters), not by replacing the binary being counted.
+- **Wall times from different windows were compared.** The live per-prompt and session-start hook times were higher than an earlier round, but that run was at about five times the machine load, and the hook scripts were byte-identical between the two versions. Run both versions interleaved in one window (A, B, A, B…) before calling a wall-time change a regression; across windows only the counts are comparable.
+
+Rule: before quoting a live number as a defect, re-measure it in the same window as its comparison, and check that the measuring tool is not on the measured path.
 
 ## Why it matters
 
