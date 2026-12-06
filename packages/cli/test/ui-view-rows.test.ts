@@ -77,9 +77,10 @@ describe("presentRow", () => {
       "completed/anthropic: Completed | 10:40 | line one  line two | - | Reply,Mark read",
       "completed/claude-code: Completed | 10:40 | line one  line two | - | Reply,Mark read",
       "completed/command: Completed | 10:40 | line one  line two | - | Mark read",
-      "failed/anthropic: Failed | 10:40 | OpenAI refused the request: too many requests this minute. | - | Retry,Dismiss",
-      "failed/claude-code: Failed | 10:40 | OpenAI refused the request: too many requests this minute. | - | Retry,Dismiss",
-      "failed/command: Failed | 10:40 | OpenAI refused the request: too many requests this minute. | - | Retry,Dismiss",
+      // The failure line is the plain sentence of the error, named for the task's runner.
+      "failed/anthropic: Failed | 10:40 | Anthropic refused the request: too many requests this minute. | - | Retry,Dismiss",
+      "failed/claude-code: Failed | 10:40 | Claude Code refused the request: too many requests this minute. | - | Retry,Dismiss",
+      "failed/command: Failed | 10:40 | The provider refused the request: too many requests this minute. | - | Retry,Dismiss",
     ]);
   });
 

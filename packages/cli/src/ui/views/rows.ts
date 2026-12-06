@@ -11,7 +11,6 @@
  */
 
 import {
-  firstErrorLine,
   taskProvider,
   taskResultText,
   taskSummaryText,
@@ -22,6 +21,7 @@ import {
 
 import { taskSummary } from "../../commands/queue.js";
 import { taskActionStates, type ActionState, type ActionStates } from "./actions.js";
+import { failureSentence } from "./failures.js";
 import { dueAt, RUNNER_NAMES, waitsForText, type HoldingTask, type LateCause } from "./needs-you.js";
 import { bandOf, durationText, machine, WORDS, type Formatter } from "./words.js";
 
@@ -186,9 +186,9 @@ export function lastLines(text: string | undefined): string | null {
   return `…${word > 0 && word < 20 ? end.slice(word + 1) : end}`;
 }
 
-/** The cause sentence of a failed row: its first error line. */
+/** The cause sentence of a failed row: the plain sentence of its error (the error's first line when its kind is unknown). */
 function failureLine(r: TaskRecord<unknown>): string {
-  return firstErrorLine(r.error, LINE_MAX) ?? "It stopped without an error message.";
+  return clipEnd(failureSentence(r.error, taskProvider(r)), LINE_MAX);
 }
 
 function lateLine(cause: LateCause | undefined, ctx: RowContext): string {

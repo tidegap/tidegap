@@ -154,7 +154,8 @@ describe("GET /api/view/agenda", () => {
     expect([failed.time, failed.title, failed.line, failed.tags.map((t: any) => t.text), failed.acts.map((a: any) => a.label)]).toEqual([
       "07:36",
       "Task failed",
-      "OpenAI refused the request: too many requests this minute.",
+      // The plain sentence of the error, named for the task's runner.
+      "Anthropic refused the request: too many requests this minute.",
       ["Failed"],
       ["Retry", "Dismiss"],
     ]);
