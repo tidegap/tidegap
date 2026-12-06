@@ -116,8 +116,16 @@ describe("GET /api/view/agenda", () => {
     expect(one.strip.sample).toBe("Sample curve: synthetic, not a measurement.");
   });
 
+  it("Needs you says how many more need you when a narrow layout draws only the first items", async () => {
+    for (const [i, error] of ["429 Too Many Requests", "fetch failed", "boom"].entries()) {
+      store.upsert(row(`f${i}`, { status: "failed", error, completedAt: iso(T0 - (i + 1) * HOUR) }));
+    }
+    const needs = group(await view(), "needs_you");
+    expect(needs.cut_lines).toEqual(["3 more need you", "2 more need you", "1 more needs you", null]);
+  });
+
   it("day: Needs you, Running, Today and Tomorrow open, later days folded, words of the design", async () => {
-    store.upsert(row("failed", { status: "failed", error: "OpenAI refused the request: too many requests this minute.", completedAt: iso(paris("2026-12-05T07:36:00")) }));
+    store.upsert(row("failed", { status: "failed", error: "429 Too Many Requests", completedAt: iso(paris("2026-12-05T07:36:00")) }));
     store.upsert(row("r1", { status: "completed", completedAt: iso(paris("2026-12-05T10:12:00")), result: { text: "I grouped 31 changes.\nShould the breaking change go first?" } }));
     store.upsert(row("r2", { status: "completed", completedAt: iso(paris("2026-12-05T09:40:00")), result: { text: "1. Five quiet wins" } }));
     store.upsert(row("late", { scheduledFor: iso(paris("2026-12-05T08:40:00")) }));
@@ -154,7 +162,8 @@ describe("GET /api/view/agenda", () => {
     expect([failed.time, failed.title, failed.line, failed.tags.map((t: any) => t.text), failed.acts.map((a: any) => a.label)]).toEqual([
       "07:36",
       "Task failed",
-      "OpenAI refused the request: too many requests this minute.",
+      // The plain sentence of the error, named for the task's runner.
+      "Anthropic refused the request: too many requests this minute.",
       ["Failed"],
       ["Retry", "Dismiss"],
     ]);

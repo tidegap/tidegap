@@ -152,6 +152,12 @@ export interface Group {
   expand: ShowAct | null;
   acts: BulkAct[];
   sections: Section[];
+  /**
+   * Needs you only: `cut_lines[i]` is the line under the list when a narrow
+   * layout draws only its first `i` items in order (`2 more need you`), or
+   * null when nothing is left out.
+   */
+  cut_lines?: (string | null)[];
 }
 
 // ── Cursors and group ids ──────────────────────────────────────────────
@@ -437,6 +443,8 @@ interface Build {
   waiting: number;
   runningN: number;
   dense: boolean;
+  /** The waiting run of each active job, by job id. */
+  jobRuns: Map<string, { at: number; r: TaskRecord<unknown> }>;
 }
 
 const allowed: ActionState = { allowed: true };
@@ -575,6 +583,11 @@ function needsYouGroup(b: Build): Group {
     acts.push({ key: "bulk", label, state: allowed, bulk: { act: "read", group: "results", ids } });
   }
   const count = failedN + resultsN + lateN;
+  const drawn = sections.flatMap((x) => x.items).map((i) => (i.kind === "bucket" ? i.count : 1));
+  const cut_lines = drawn.concat(0).map((_, i) => {
+    const rest = count - drawn.slice(0, i).reduce((n, c) => n + c, 0);
+    return rest > 0 ? `${countText(rest)} more ${rest === 1 ? "needs" : "need"} you` : null;
+  });
   return {
     id: "needs_you",
     kind: "needs_you",
@@ -588,6 +601,7 @@ function needsYouGroup(b: Build): Group {
     expand: null,
     acts,
     sections,
+    cut_lines,
   };
 }
 
@@ -786,15 +800,23 @@ function jobsLine(jobs: readonly JobRecord[], next: { title: string; at: number 
   return { text, link: WORDS.jobs.title };
 }
 
-/** The next run of an active job: the earliest of the jobs' waiting runs after now (one read, one row per job). */
-function nextJobRun(store: TaskStore, jobs: readonly JobRecord[], nowMs: number): { title: string; at: number } | null {
+/** The waiting run of each active job, after now, by job id (one read, one row per job). */
+function jobPendingRuns(store: TaskStore, jobs: readonly JobRecord[], nowMs: number): Map<string, { at: number; r: TaskRecord<unknown> }> {
   const active = jobs.filter((j) => j.status === "active" && j.pendingTaskId);
-  let best: { title: string; at: number } | null = null;
-  const byId = new Map(active.map((j) => [j.jobId, j]));
+  const out = new Map<string, { at: number; r: TaskRecord<unknown> }>();
   for (const r of store.getMany(active.map((j) => j.pendingTaskId!))) {
     const at = dueAt(r);
-    if ((r.status !== "scheduled" && r.status !== "queued") || !(at > nowMs)) continue;
-    if (!best || at < best.at) best = { title: byId.get(r.jobId ?? "")?.title ?? String(taskSummary(r).display_title), at };
+    if ((r.status !== "scheduled" && r.status !== "queued") || !(at > nowMs) || !r.jobId) continue;
+    out.set(r.jobId, { at, r });
+  }
+  return out;
+}
+
+/** The next run of an active job: the earliest of the jobs' waiting runs. */
+function nextJobRun(jobs: ReadonlyMap<string, JobRecord>, pending: ReadonlyMap<string, { at: number; r: TaskRecord<unknown> }>): { title: string; at: number } | null {
+  let best: { title: string; at: number } | null = null;
+  for (const [jobId, { at, r }] of pending) {
+    if (!best || at < best.at) best = { title: jobs.get(jobId)?.title ?? String(taskSummary(r).display_title), at };
   }
   return best;
 }
@@ -843,6 +865,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   const [needs, forecast] = await Promise.all([readNeedsYou(ctx, now), agendaForecast(ctx)]);
   const jobsList = ctx.store.listJobs({ status: ["active", "paused"] });
   const jobs = new Map(jobsList.map((j) => [j.jobId, j]));
+  const jobRuns = jobPendingRuns(ctx.store, jobsList, now.getTime());
   const match = matcher(query, jobs);
   const nowIso = now.toISOString();
   const nowMs = now.getTime();
@@ -901,9 +924,10 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     bandAt: bandLookup(points ?? []),
     holding: needs.holding,
     runningSince: runningSince(ctx.store, running),
+    jobNext: new Map([...jobRuns].map(([id, p]) => [id, new Date(p.at).toISOString()])),
     subheads: dense,
   };
-  return { ctx, fmt, now, version, rows, needs, days: indexDays(entries, fmt, nowMs), source, forecast, points, match, filterCuts, filteredResults, running, waiting, runningN, dense };
+  return { ctx, fmt, now, version, rows, needs, days: indexDays(entries, fmt, nowMs), source, forecast, points, match, filterCuts, filteredResults, running, waiting, runningN, dense, jobRuns };
 }
 
 /** One page of a group: `?group=<id>&cursor=<c>`. */
@@ -960,6 +984,86 @@ function groupPage(b: Build, group: string, cursor: Cursor | null): ApiResponse 
     }
   }
   return { status: 200, body: { version: b.version, tz: b.fmt.zone, group, items, more: next ? { cursor: encodeCursor(next) } : null } };
+}
+
+// ── A task's place in its group (the task pane's "2 of 14 today") ─────────
+
+/** Most rows of one group read to find a task's place in it. */
+export const POSITION_MAX = 1_000;
+
+/** Where a task sits in the list it was opened from: the words and its neighbours' ids. */
+export interface ListPlace {
+  text: string;
+  previous: string | null;
+  next: string | null;
+}
+
+const PLACE_WORDS: Readonly<Record<string, string>> = {
+  failed: " failed",
+  results: " new results",
+  late: " late",
+  running: " running",
+  later: " later",
+};
+
+/**
+ * The task's place in the Agenda group or section it was opened from (an
+ * id the Agenda answer gave: `failed`, `results`, `late`, `running`,
+ * `day:<date>`, `later`, `hour:…`, `failed:<key>`, `late:<cause>`), in the
+ * Agenda's order: `2 of 14 today`, with the previous and next task ids.
+ * Reads what the Agenda reads, plus at most {@link POSITION_MAX} rows of the
+ * group; null for an unknown group, or a task not among those rows.
+ */
+export async function listPlace(ctx: ApiContext, params: URLSearchParams, group: string, taskId: string): Promise<ListPlace | null> {
+  if (!GROUP_RE.test(group) || group === "needs_you") return null;
+  const tz = params.get("tz");
+  const b = await build(ctx, new URLSearchParams(tz ? { tz } : {}));
+  const nowMs = b.now.getTime();
+  let ids: string[] = [];
+  let count = 0;
+  let where = PLACE_WORDS[group] ?? "";
+  if (group === "results") {
+    ids = ctx.store.listUnreadCompleted({ limit: POSITION_MAX + 1 }).map((r) => r.taskId);
+    count = b.needs.counts.new_results;
+  } else if (group === "failed" || group.startsWith("failed:")) {
+    const groups = failedGroups(b.needs.failures).filter((g) => group === "failed" || `failed:${causeKey(g.cause)}` === group);
+    ids = groups.flatMap((g) => g.task_ids);
+    count = group === "failed" ? b.needs.counts.failed : ids.length;
+    if (group !== "failed") where = " with this cause";
+  } else if (group === "late" || group.startsWith("late:")) {
+    const cause = group === "late" ? undefined : group.slice(5);
+    ids = b.needs.due.filter((r) => b.needs.causes.has(r.taskId) && (!cause || b.needs.causes.get(r.taskId) === cause)).sort(byDue).map((r) => r.taskId);
+    count = ids.length;
+    where = " late";
+  } else if (group === "running") {
+    ids = b.running.map((r) => r.taskId);
+    count = ids.length;
+  } else {
+    const hour = group.startsWith("hour:") ? group.slice(5) : undefined;
+    const target = hour ? dayGroupKeys(b).find((k) => k.days.some((d) => hour.startsWith(`${d.key}T`))) : dayGroupKeys(b).find((k) => k.key === group);
+    if (!target) return null;
+    const hours = target.days.flatMap((d) => [...d.hours.values()]).filter((h) => !hour || h.key === hour);
+    if (hours.length === 0) return null;
+    const startK = Math.min(...hours.map((h) => h.startK));
+    const inGroup = (e: Keyed) => {
+      const p = placeOf(b.fmt, nowMs, e.key);
+      return hour ? p.hour === hour : target.days.some((d) => d.key === p.day);
+    };
+    ids = b.source
+      .after({ k: startK, id: "" }, POSITION_MAX + 1)
+      .filter(inGroup)
+      .map((e) => e.r.taskId);
+    count = hours.reduce((n, h) => n + h.count, 0);
+    // An hour's bucket counts its own tasks: no day word.
+    if (!hour && target.key.startsWith("day:")) {
+      const first = target.days[0]!.first;
+      const word = b.fmt.day(first);
+      where = word === "today" || word === "tomorrow" ? ` ${word}` : ` on ${b.fmt.date(first)}`;
+    }
+  }
+  const i = ids.indexOf(taskId);
+  if (i < 0 || i >= POSITION_MAX) return null;
+  return { text: `${countText(i + 1)} of ${countText(Math.max(count, ids.length))}${where}`, previous: ids[i - 1] ?? null, next: ids[i + 1] ?? null };
 }
 
 /**
@@ -1033,7 +1137,7 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
           },
       jumps,
       groups: empty ? [] : groups,
-      jobs_line: jobsLine(jobsList, nextJobRun(ctx.store, jobsList, nowMs), fmt),
+      jobs_line: jobsLine(jobsList, nextJobRun(b.rows.jobs, b.jobRuns), fmt),
       empty: empty ? emptyOf(b.forecast) : null,
     },
   };

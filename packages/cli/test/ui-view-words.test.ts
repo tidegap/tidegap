@@ -147,12 +147,14 @@ describe("the word list", () => {
       "[m] Move… (Later or a time)",
       "[c] Cancel · [⇧C] Stop series…",
       "[u] mark read or unread",
+      "[⌫] dismiss a failure",
       "[R] reply · [⌘↵] send the reply",
       "[⌘Z] undo the last Cancel or Move",
     ]);
     // The old flat words stay for the frame that reads them, and agree with the parts.
     expect(flat(selectedTask[2]!)).toBe(`[c] ${WORDS.shortcuts.cancel.replace("⇧C", "[⇧C]")}`);
     expect(flat(moveAround[0]!)).toBe(`[j] [k] ${WORDS.shortcuts.rows}`);
+    expect(flat(selectedTask[4]!)).toBe(`[⌫] ${WORDS.shortcuts.dismiss}`);
   });
 
   it("a load failure has one sentence per view, and the line under it", () => {

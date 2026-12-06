@@ -77,7 +77,7 @@ describe("task action states", () => {
     ["failed", "model", page, { markRead: "ok", retry: "ok" }, null],
     ["failed", "model", extension, { markRead: "ok", retry: "ok" }, null],
     ["failed", "command", page, { markRead: "ok", retry: "ok?" }, NOTES.command],
-    ["failed", "job", page, { markRead: "ok" }, NOTES.jobRetry],
+    ["failed", "job", page, { markRead: "ok", retry: NOTES.jobRetry }, null],
     ["cancelled", "model", page, {}, NOTES.cancelled],
     ["cancelled", "command", page, {}, NOTES.cancelledCommand],
     ["cancelled", "job", page, {}, NOTES.cancelledJobRun],
@@ -90,7 +90,7 @@ describe("task action states", () => {
   });
 
   it("AE3: with the service off, Run now on a waiting model task is grey with the reason", () => {
-    expect(taskActionStates(task("scheduled", "model"), { ...page, serviceOff: true }).states.runNow).toEqual({ allowed: false, reason: "Tasks cannot run now" });
+    expect(taskActionStates(task("scheduled", "model"), { ...page, serviceOff: true }).states.runNow).toEqual({ allowed: false, reason: "Tasks cannot run now: the background service is off." });
   });
 
   it("a command task has no Run now, Move or Reply in any state, for any caller", () => {
@@ -127,24 +127,26 @@ describe("task action states", () => {
     });
   });
 
-  it("a failed job run has no Retry and says why; the failure count only on the active job's latest run", () => {
-    const note = (job: JobRecord | undefined) => {
-      const out = taskActionStates(task("failed", "job"), { ...page, ...(job ? { job } : {}) });
-      expect("retry" in out.states).toBe(false);
-      return out.note;
+  it("a failed job run has Retry grey with why; the failure count only on the active job's latest run", () => {
+    const out = (job: JobRecord | undefined, nextRun?: { at: string }) => taskActionStates(task("failed", "job"), { ...page, ...(job ? { job } : {}), ...(nextRun ? { nextRun } : {}) });
+    const reason = (job: JobRecord | undefined) => {
+      const retry = out(job).states.retry;
+      return retry && !retry.allowed ? retry.reason : retry;
     };
     const latest = { lastTaskId: "t-failed-job" };
-    expect(note(jobRecord("job-1", "active", { ...latest, consecutiveFailures: 2 }))).toBe(
-      "No Retry on a job's run: the job retries by itself. This is failure 2 of 3; after 3 in a row the job pauses itself.",
-    );
-    expect(note(jobRecord("job-1", "active", { ...latest, consecutiveFailures: 0 }))).toBe(NOTES.jobRetry);
+    const active = jobRecord("job-1", "active", { ...latest, consecutiveFailures: 2 });
+    expect(out(active).note).toBe("This is failure 2 of 3; after 3 in a row the job pauses itself.");
+    expect(out(active, { at: "2026-12-06T04:42:00.000Z" }).states.retry).toEqual({ allowed: false, reason: "The job retries its runs. Next try tomorrow 05:42." });
+    expect(reason(active)).toBe(NOTES.jobRetry);
+    expect(out(jobRecord("job-1", "active", { ...latest, consecutiveFailures: 0 })).note).toBeNull();
     // An older run: the count is not this run's.
-    expect(note(jobRecord("job-1", "active", { lastTaskId: "t-other", consecutiveFailures: 2 }))).toBe(NOTES.jobRetry);
-    expect(note(jobRecord("job-1", "paused", { ...latest, consecutiveFailures: 3, pauseReason: "3 failures" }))).toBe(NOTES.jobPaused);
-    expect(note(jobRecord("job-1", "paused", { ...latest, consecutiveFailures: 1 }))).toBe(NOTES.jobRetry);
-    expect(note(jobRecord("job-1", "ended", latest))).toBe(NOTES.jobStopped);
-    expect(note(jobRecord("job-1", "removed", latest))).toBe(NOTES.jobStopped);
-    expect(note(undefined)).toBe(NOTES.jobRetry);
+    expect(out(jobRecord("job-1", "active", { lastTaskId: "t-other", consecutiveFailures: 2 })).note).toBeNull();
+    expect(reason(jobRecord("job-1", "paused", { ...latest, consecutiveFailures: 3, pauseReason: "3 failures" }))).toBe(NOTES.jobPaused);
+    expect(reason(jobRecord("job-1", "paused", { ...latest, consecutiveFailures: 1 }))).toBe(NOTES.jobPausedByYou);
+    expect(reason(jobRecord("job-1", "ended", latest))).toBe(NOTES.jobStopped);
+    expect(reason(jobRecord("job-1", "removed", latest))).toBe(NOTES.jobStopped);
+    expect(reason(undefined)).toBe(NOTES.jobRetry);
+    expect(out(undefined).note).toBeNull();
   });
 
   it("a run the provider may have billed (Batch submit cut off, batch lost) has no Retry and says why, job run or not", () => {
@@ -201,7 +203,7 @@ const MATRIX: Record<TaskStatus, Record<Runner, [Record<string, string>, string 
     model: [{ markRead: "ok", retry: "ok" }, null],
     "claude-code": [{ markRead: "ok", retry: "ok" }, null],
     command: [{ markRead: "ok", retry: "ok?" }, NOTES.command],
-    job: [{ markRead: "ok" }, NOTES.jobRetry],
+    job: [{ markRead: "ok", retry: NOTES.jobRetry }, null],
   },
   cancelled: {
     model: [{}, NOTES.cancelled],
@@ -454,12 +456,12 @@ describe("states=1 on the task and job routes", () => {
     for (const t of withStates.tasks) expect(Object.keys(t).slice(-2)).toEqual(["action_states", "action_note"]);
     const waiting = withStates.tasks.find((t: { task_id: string }) => t.task_id === "t-scheduled-model");
     // The background service is not installed: Run now is grey (AE3).
-    expect(waiting.action_states.runNow).toEqual({ allowed: false, reason: "Tasks cannot run now" });
+    expect(waiting.action_states.runNow).toEqual({ allowed: false, reason: "Tasks cannot run now: the background service is off." });
     expect(waiting.actions.runNow).toBe(true);
     const detailPlain = await get("/api/tasks/t-failed-job", "");
     const detail = await get("/api/tasks/t-failed-job", "states=1");
     expect(JSON.stringify(without(detail, ["action_states", "action_note"]))).toBe(JSON.stringify(detailPlain));
-    expect(detail.action_note).toBe(NOTES.jobRetry);
+    expect(detail.action_states.retry).toEqual({ allowed: false, reason: NOTES.jobRetry });
   });
 
   it("an extension caller's states have no reply; a ready server's Run now is allowed", async () => {

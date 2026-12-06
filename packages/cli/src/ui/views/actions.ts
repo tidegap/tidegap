@@ -22,7 +22,7 @@ import {
 } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import type { JobsContext, JobView } from "../jobs-api.js";
+import { jobViewFor, type JobsContext, type JobView } from "../jobs-api.js";
 import { countText, formatterFor, machine, type Formatter } from "./words.js";
 
 /** The words of a question asked before the action; `keep` is the way back. */
@@ -37,27 +37,50 @@ export interface Confirm {
   folder?: string;
 }
 
+/** A request the page sends as it is, once an undo window has passed. */
+export interface Send {
+  method: "POST";
+  path: string;
+  body: Record<string, unknown>;
+}
+
 /**
  * An action the page undoes for 5 seconds instead of asking: nothing is sent
- * until the window ends. `line` is the toast with Undo, `kept` the toast after Undo.
+ * until the window ends. `line` is the toast with Undo, `kept` the toast after
+ * Undo. `send`, when present, is the request to send after the window (a
+ * Move's preset or picked time); without it the page sends the action's
+ * route (Cancel: `POST /api/tasks/<id>/cancel` with `{"waiting": true}`).
  */
 export interface Undo {
   line: string;
   kept: string;
+  send?: Send;
 }
 
-export type ActionState = { allowed: true; confirm?: Confirm; undo?: Undo } | { allowed: false; reason: string };
+/**
+ * An action is allowed (with the question it asks first or its undo toast,
+ * and a grey line that says what it does now when that differs from its
+ * label), or not allowed now with the reason.
+ */
+export type ActionState = { allowed: true; confirm?: Confirm; undo?: Undo; note?: string } | { allowed: false; reason: string };
 
 export type ActionStates = Record<string, ActionState>;
 
 /** Reasons and notes, as `design.md` words them. */
 export const REASONS = {
-  cannotRun: "Tasks cannot run now",
+  cannotRun: "Tasks cannot run now: the background service is off.",
   whileRunning: "Run now and Move are off while a task runs.",
   sentToProvider: "Already sent to the provider",
   runRunning: "A run is running now",
   resumeFirst: "Resume it first",
   secretMissing: "A secret is missing",
+  savesInBrowser: "Saving works in the browser",
+} as const;
+
+/** What an allowed act does while tasks cannot run: it only queues (design toasts "set to run now, but tasks cannot run"). */
+export const QUEUES_ONLY = {
+  retry: "Tasks cannot run now: Retry queues it, and it starts once the background service runs.",
+  reply: "Tasks cannot run now: the reply waits until the background service runs.",
 } as const;
 
 export const NOTES = {
@@ -67,9 +90,10 @@ export const NOTES = {
   cancelledCommand:
     "Run now, Move, Retry and Reply are gone: a cancelled task does not run again. To do this work, ask the agent to queue it again; you can copy the command below.",
   cancelledJobRun: "Run now, Move, Retry and Reply are gone: a cancelled run does not run again. The job makes its next run by itself.",
-  jobRetry: "No Retry on a job's run: the job retries by itself.",
-  jobPaused: "No Retry on a job's run. The job paused itself after 3 failed runs in a row; resume it to run again.",
-  jobStopped: "No Retry on a job's run: the job does not run any more.",
+  jobRetry: "The job retries its runs.",
+  jobPaused: "The job paused itself after 3 failed runs in a row; resume it to run again.",
+  jobPausedByYou: "The job is paused; resume it to run again.",
+  jobStopped: "The job does not run any more.",
   mayHaveBilled: "No Retry: the provider may have run this task and billed it. Check the provider's batch list before you ask for it again.",
 } as const;
 
@@ -90,6 +114,8 @@ export interface TaskStateInput {
   serviceOff: boolean;
   /** The job of a job's run, for its failure count; absent when it is not one or the job is gone. */
   job?: JobRecord;
+  /** The job's next run, for "Next try 05:42, before 08:00." on a failed run; absent when unknown. */
+  nextRun?: { at: string; by?: string };
   fmt: Formatter;
 }
 
@@ -155,18 +181,23 @@ function commandRetryConfirm(command: { run: string; cwd?: string } | undefined)
   };
 }
 
+/** Why a failed run of a job has no Retry: the disabled Retry's reason, with the job's next try when it is known. */
+function jobRetryReason(input: TaskStateInput): string {
+  const job = input.job;
+  if (job?.status === "ended" || job?.status === "removed") return NOTES.jobStopped;
+  if (job?.status === "paused") return job.consecutiveFailures >= JOB_AUTO_PAUSE_FAILURES ? NOTES.jobPaused : NOTES.jobPausedByYou;
+  return input.nextRun ? `${NOTES.jobRetry} Next try ${input.fmt.when(input.nextRun.at)}.` : NOTES.jobRetry;
+}
+
 /**
- * Why a failed run of a job has no Retry. The failure count shows only on
- * the job's latest run while the job is active: an older run, or a job that
- * paused itself or ended, would read a count that is not this run's.
+ * The failure count of a job's latest run while the job is active, or null:
+ * an older run, or a job that paused itself or ended, would read a count
+ * that is not this run's.
  */
-function jobRetryNote(r: TaskRecord<unknown>, job: JobRecord | undefined): string {
-  if (!job) return NOTES.jobRetry;
-  if (job.status === "ended" || job.status === "removed") return NOTES.jobStopped;
-  if (job.status === "paused") return job.consecutiveFailures >= JOB_AUTO_PAUSE_FAILURES ? NOTES.jobPaused : NOTES.jobRetry;
-  if (job.lastTaskId !== r.taskId || job.consecutiveFailures < 1) return NOTES.jobRetry;
+function jobFailureNote(r: TaskRecord<unknown>, job: JobRecord | undefined): string | null {
+  if (job?.status !== "active" || job.lastTaskId !== r.taskId || job.consecutiveFailures < 1) return null;
   const n = Math.min(job.consecutiveFailures, JOB_AUTO_PAUSE_FAILURES);
-  return `${NOTES.jobRetry} This is failure ${n} of ${JOB_AUTO_PAUSE_FAILURES}; after ${JOB_AUTO_PAUSE_FAILURES} in a row the job pauses itself.`;
+  return `This is failure ${n} of ${JOB_AUTO_PAUSE_FAILURES}; after ${JOB_AUTO_PAUSE_FAILURES} in a row the job pauses itself.`;
 }
 
 /** A failure the provider may have run and billed (a Batch submit cut off, a lost batch): no Retry, from anyone. */
@@ -202,17 +233,36 @@ export function taskActionStates(r: TaskRecord<unknown>, input: TaskStateInput):
     } else if (r.status === "running") moves(REASONS.whileRunning);
     else if (r.status === "submitted") moves(REASONS.sentToProvider);
   }
-  if (base.reply && input.canReply && !command) states.reply = ALLOWED;
+  if (base.reply && input.canReply && !command) states.reply = input.serviceOff ? { allowed: true, note: QUEUES_ONLY.reply } : ALLOWED;
   if (base.markRead) states.markRead = ALLOWED;
   if (base.retry) {
-    states.retry = command ? { allowed: true, confirm: commandRetryConfirm(commandOf(r)) } : ALLOWED;
+    const queues = input.serviceOff ? { note: QUEUES_ONLY.retry } : {};
+    const confirm = command ? { confirm: commandRetryConfirm(commandOf(r)) } : {};
+    states.retry = command || input.serviceOff ? { allowed: true, ...confirm, ...queues } : ALLOWED;
   } else if (r.status === "failed" && mayHaveBilled(r)) {
     note = NOTES.mayHaveBilled;
   } else if (r.status === "failed" && r.jobId) {
-    note = jobRetryNote(r, input.job);
+    // A job's run has Retry grey with the reason: the job retries by itself.
+    states.retry = blocked(jobRetryReason(input));
+    note = jobFailureNote(r, input.job);
   }
   if (r.status === "cancelled") note = r.jobId ? NOTES.cancelledJobRun : command ? NOTES.cancelledCommand : NOTES.cancelled;
   return { states, note };
+}
+
+/** The user agent mark of a Mac app whose window saves downloads with a save panel. */
+export const MAC_DOWNLOADS_MARK = /\bTidegapMac\/[\w.+-]+ \(downloads\)/;
+
+/**
+ * Save of an attachment, by host: a browser saves; the Mac window saves only
+ * when its app says it can (`TidegapMac/<version> (downloads)` in its user
+ * agent), else Save is grey with "Saving works in the browser" and the pane
+ * offers Open in browser.
+ */
+export function attachmentSaveState(caller: "page" | "macos" | "extension" | undefined, userAgent: string | undefined): ActionState {
+  const ua = userAgent ?? "";
+  const macWindow = caller === "macos" || /\bTidegapMac\//.test(ua);
+  return macWindow && !MAC_DOWNLOADS_MARK.test(ua) ? blocked(REASONS.savesInBrowser) : ALLOWED;
 }
 
 /** What a job's caller and the server's state add to the job's own rules. */
@@ -307,16 +357,27 @@ export function jobStatesFor(ctx: JobsContext, params: URLSearchParams): ((job: 
   if (params.get("states") !== "1") return undefined;
   const now = ctx.now?.() ?? new Date();
   const fmt = formatterFor(params, now);
-  return (job, view) => {
-    const next = view.next_run as { deferred_until?: string | null } | null;
-    const states = jobActionStates(job, {
-      store: ctx.store,
-      canAuthor: ctx.canAuthorJobs !== false,
-      missingSecrets: view.missing_secrets as string[],
-      deferredUntil: next?.deferred_until ?? null,
-      now,
-      fmt,
-    });
-    return { ...view, action_states: states };
-  };
+  return (job, view) => ({ ...view, action_states: jobStatesOf(ctx, job, view, now, fmt) });
+}
+
+/** A job's action states from its answer: its missing secrets and its Claude-limit wait. */
+function jobStatesOf(ctx: JobsContext, job: JobRecord, view: JobView, now: Date, fmt: Formatter): ActionStates {
+  const next = view.next_run as { deferred_until?: string | null } | null;
+  return jobActionStates(job, {
+    store: ctx.store,
+    canAuthor: ctx.canAuthorJobs !== false,
+    missingSecrets: view.missing_secrets as string[],
+    deferredUntil: next?.deferred_until ?? null,
+    now,
+    fmt,
+  });
+}
+
+/**
+ * "Run the job now" of a failed job run, in the task pane and the row menu:
+ * the Jobs view's own state for the job (one rule), or undefined when the
+ * job has no Run now (it ended, or its template does not parse).
+ */
+export function jobRunNowState(ctx: JobsContext, job: JobRecord, now: Date, fmt: Formatter): ActionState | undefined {
+  return jobStatesOf(ctx, job, jobViewFor(ctx, job), now, fmt).run_now;
 }

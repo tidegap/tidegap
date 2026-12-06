@@ -629,6 +629,11 @@ function viewCtx(ctx: JobsContext, secrets = secretNames(ctx)) {
   return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now: ctx.now?.() };
 }
 
+/** The `Job` answer as `GET /api/jobs/<id>` reads it (the task pane's "Run the job now" reads its state from it). */
+export function jobViewFor(ctx: JobsContext, job: JobRecord): JobView {
+  return jobView(job, viewCtx(ctx));
+}
+
 /** The job answer, plus what `states=1` adds when the server gives it; without it the answer stays as before. */
 function withStates(ctx: JobsContext, params: URLSearchParams): (job: JobRecord, view: JobView) => JobView {
   return ctx.states?.(ctx, params) ?? ((_job, view) => view);

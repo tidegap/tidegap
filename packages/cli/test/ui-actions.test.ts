@@ -244,6 +244,16 @@ describe("tidegap ui write API", () => {
       expect((await post("/api/tasks/nope/cancel", {})).status).toBe(404);
     });
 
+    it("cancel after an undo window (`waiting: true`): a task that started meanwhile is not cancelled", async () => {
+      const started = await post("/api/tasks/run/cancel", { waiting: true });
+      expect(started.status).toBe(409);
+      expect(((await started.json()) as { error: string }).error).toBe("It started before the undo time ended, so it was not cancelled. Cancel it again to stop its run.");
+      expect(row("run")?.status).toBe("running");
+      expect((await post("/api/tasks/b/cancel", { waiting: true })).status).toBe(200);
+      expect(row("b")?.status).toBe("cancelled");
+      expect((await post("/api/tasks/a/cancel", { waiting: "yes" })).status).toBe(400);
+    });
+
     it("cancel with series ends the series; a plain cancel skips and rolls", async () => {
       expect((await post("/api/tasks/w/cancel", { series: true })).status).toBe(200);
       expect(row("w")?.repeat).toBe("none");

@@ -8,7 +8,8 @@
 import type { JobRecord, TaskRecord, TaskStatus } from "@tidegap/core";
 import { describe, expect, it } from "vitest";
 
-import { lastLines, presentRow, projectedNext, type RowContext, type RowPlace } from "../src/ui/views/rows.js";
+import type { ActionState } from "../src/ui/views/actions.js";
+import { lastLines, presentRow, projectedNext, taskMenu, type MenuItem, type RowContext, type RowPlace } from "../src/ui/views/rows.js";
 import { Formatter } from "../src/ui/views/words.js";
 
 const MIN = 60_000;
@@ -33,7 +34,7 @@ function task(status: TaskStatus, provider = "anthropic", extra: Partial<TaskRec
     deadline: iso(T0 + 12 * HOUR),
     bodyJson: body(provider),
     ...(finished ? { completedAt: iso(T0 - HOUR) } : {}),
-    ...(status === "failed" ? { error: "OpenAI refused the request: too many requests this minute.\nstack" } : {}),
+    ...(status === "failed" ? { error: "429 Too Many Requests\nstack" } : {}),
     ...(status === "completed" ? { result: { text: "line one\nline two" } } : {}),
     ...extra,
   };
@@ -65,8 +66,8 @@ describe("presentRow", () => {
       }
     }
     expect(out).toEqual([
-      "scheduled/anthropic: Waiting | 14:40 | - | by 23:40 · Anthropic | Run now,Move…",
-      "scheduled/claude-code: Waiting | 14:40 | - | by 23:40 · Claude Code | Run now,Move…",
+      "scheduled/anthropic: Waiting | 14:40 | cleanest hour before 23:40 | by 23:40 · Anthropic | Run now,Move…",
+      "scheduled/claude-code: Waiting | 14:40 | cleanest hour before 23:40 | by 23:40 · Claude Code | Run now,Move…",
       "scheduled/command: Waiting | 14:40 | - | by 23:40 · Command | Cancel",
       "running/anthropic: Running |  | - | Anthropic | Cancel",
       "running/claude-code: Running |  | - | Claude Code | Cancel",
@@ -77,9 +78,10 @@ describe("presentRow", () => {
       "completed/anthropic: Completed | 10:40 | line one  line two | - | Reply,Mark read",
       "completed/claude-code: Completed | 10:40 | line one  line two | - | Reply,Mark read",
       "completed/command: Completed | 10:40 | line one  line two | - | Mark read",
-      "failed/anthropic: Failed | 10:40 | OpenAI refused the request: too many requests this minute. | - | Retry,Dismiss",
-      "failed/claude-code: Failed | 10:40 | OpenAI refused the request: too many requests this minute. | - | Retry,Dismiss",
-      "failed/command: Failed | 10:40 | OpenAI refused the request: too many requests this minute. | - | Retry,Dismiss",
+      // The failure line is the plain sentence of the error, named for the task's runner.
+      "failed/anthropic: Failed | 10:40 | Anthropic refused the request: too many requests this minute. | - | Retry,Dismiss",
+      "failed/claude-code: Failed | 10:40 | Claude Code refused the request: too many requests this minute. | - | Retry,Dismiss",
+      "failed/command: Failed | 10:40 | 429 Too Many Requests | - | Retry,Dismiss",
     ]);
   });
 
@@ -118,10 +120,55 @@ describe("presentRow", () => {
 
   it("Run now is grey with its reason while the background service is off (AE3)", () => {
     const r = presentRow(task("scheduled"), "waiting", ctx({ serviceOff: true }));
-    expect(r.acts.find((a) => a.key === "runNow")!.state).toEqual({ allowed: false, reason: "Tasks cannot run now" });
+    expect(r.acts.find((a) => a.key === "runNow")!.state).toEqual({ allowed: false, reason: "Tasks cannot run now: the background service is off." });
     const cmd = presentRow(task("scheduled", "command"), "waiting", ctx({ serviceOff: true }));
     expect(cmd.acts.map((a) => a.key)).toEqual(["cancel"]);
     expect(cmd.action_note).toBe("A command task runs at the time it was given. It cannot be moved, run early or replied to.");
+  });
+
+  it("the row menu (read when it opens): every act with its key; a grey act keeps its reason (mockup row-menu)", () => {
+    const menuOf = (r: TaskRecord<unknown>, c: RowContext, runJobNow?: ActionState) => {
+      const row = presentRow(r, PLACE[r.status], c);
+      return taskMenu(r, row.action_states, row.title, r.jobId ? c.jobs.get(r.jobId) : undefined, runJobNow);
+    };
+    const menu = (items: MenuItem[]) => items.map((m) => [m.label, m.shortcut, m.state.allowed ? (m.hint ?? null) : m.state.reason]);
+    const seriesTask = task("scheduled", "anthropic", { repeat: "daily", seriesId: "s" });
+    const series = menuOf(seriesTask, ctx({ serviceOff: true }));
+    expect(menu(series)).toEqual([
+      ["Open", "↵", null],
+      ["Run now", "n", "Tasks cannot run now: the background service is off."],
+      ["Move…", "m", null],
+      ["Copy title", null, null],
+      ["Cancel this run", "c", null],
+      ["Stop series…", "⇧C", "Asks first. Ends the daily repeat."],
+    ]);
+    expect(series.find((m) => m.key === "copyTitle")!.copy).toBe("A scheduled anthropic task");
+    // The row carries no menu: the menu is the same states, read on request.
+    expect(Object.keys(presentRow(seriesTask, "waiting", ctx()))).not.toContain("menu");
+    const job = { jobId: "j", title: "Nightly report", status: "active", consecutiveFailures: 1 } as unknown as JobRecord;
+    const run = menuOf(
+      task("failed", "anthropic", { jobId: "j" }),
+      ctx({ jobs: new Map([["j", job]]), jobNext: new Map([["j", iso(Date.parse("2026-12-06T05:42:00+01:00"))]]) }),
+      { allowed: false, reason: "A run is running now" },
+    );
+    expect(menu(run)).toEqual([
+      ["Open", "↵", null],
+      ["Retry", null, "The job retries its runs. Next try tomorrow 05:42."],
+      ["Run the job now", null, "A run is running now"],
+      ["Open job “Nightly report”", null, null],
+      ["Copy title", null, null],
+      ["Mark read", "u", null],
+      ["Dismiss", "⌫", null],
+    ]);
+    const cmdTask = task("scheduled", "command");
+    const cmd = menuOf(cmdTask, ctx());
+    expect(menu(cmd)).toEqual([
+      ["Open", "↵", null],
+      ["Copy command", null, null],
+      ["Cancel", "c", null],
+    ]);
+    expect(cmd.find((m) => m.key === "copyCommand")!.copy).toBe("make");
+    expect(presentRow(cmdTask, "waiting", ctx()).line).toBeNull();
   });
 
   it("a late row says why and since when; waiting for a running task links to it", () => {

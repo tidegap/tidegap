@@ -733,6 +733,14 @@ Waits on: PR2 (needed to start); PR4 (merge order only). Separate PR: KD3.
 
 Waits on: PR6 (needed to start: the row presenter). Separate PR: KD3.
 
+- **Done in #369** (U18, U19, U20, plus the row menu). Where it differs from the units below:
+  - the Move preview is a read, `GET /api/view/move/<id>?mode=&day=&time=`, not a POST; it writes nothing;
+  - the pane's place in its list is `?group=<the Agenda group or section id>`: the server finds the task in that group and answers `head.position` `{text, previous, next}`; the page sends no number;
+  - the row menu is not on the Agenda row: `GET /api/view/task/<id>?menu=1` answers it when it opens, from the same action states; "Run the job now" there and in the pane is the Jobs view's own state;
+  - one undo shape, #367's `{line, kept}`; Move's choices add `send`; a Cancel sent after its window carries `waiting: true` and is refused when the task started meanwhile;
+  - U19's job-run line is Retry grey with `The job retries its runs. Next try 05:42.`, the failure count in `action_note`;
+  - a waiting `command` task: the page does not offer Run now, Move or Later; the routes still accept them (released behaviour; the owner decides whether the CLI and the routes refuse too).
+
 ### U18. Task detail view
 
 - **Goal:** `GET /api/view/task/<id>` answers the pane per runner and status (R13).

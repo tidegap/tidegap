@@ -36,6 +36,7 @@ describe("the key map", () => {
       c: "cancel",
       C: "stopSeries",
       u: "read",
+      Backspace: "dismiss",
       R: "reply",
     };
     const shifted = (key: string) => key.length === 1 && key !== key.toLowerCase();
@@ -135,7 +136,7 @@ describe("the shortcuts dialog", () => {
 describe("the word list's key caps and the key map", () => {
   it("every bound key is a key cap in the shortcut lines and every key cap is bound; only the r alias is unlisted", () => {
     // A cap as the dialog draws it (Mac glyphs, design.md) → the key map's key (`Mod+` is ⌘ or Ctrl).
-    const GLYPH: Record<string, string> = { "↵": "Enter", Esc: "Escape", "⇧C": "C", "⌘↵": "Mod+Enter", "⌘Z": "Mod+z" };
+    const GLYPH: Record<string, string> = { "↵": "Enter", Esc: "Escape", "⇧C": "C", "⌫": "Backspace", "⌘↵": "Mod+Enter", "⌘Z": "Mod+z" };
     const caps = Object.values(WORDS.shortcuts.lines)
       .flat()
       .flatMap((line) => line.flatMap((part) => ("key" in part ? [part.key] : [])));

@@ -1,7 +1,7 @@
 {
   "area": "ui-views",
-  "note": "The new page's view answers (the redesign), one request each on 0, 1,000 and 20,000 tasks, read cold, so each includes the readiness read (the harness runs no background service, so the status view also reads the waiting and job counts of its banner). Counts exact, row and answer bytes plus 3 % (the answers carry relative times). The needs-you view groups only the newest 100 unread failures (the 20,000-task ledger has 160) and counts all of them with one count; it reads only the waiting rows planned by now (the late rule's rows: 2,170 -> 1,120 rows at 20,000 tasks). The Agenda view reads the due rows of the late rule (shared with needs-you), one count per planned time of the other waiting rows (1,050 at 20,000 tasks, counted, not read), the newest 100 unread failures, the ids of the newest 200 unread results for its group act, the waiting rows no current writer makes (no planned time, another time form: none in the seed), the pending run of each active job for the jobs line (50 at 20,000 tasks), and only the rows it shows: 1,479 rows in 33 statements at 20,000 tasks. It runs on the shot clock (Sat 5 Dec 2026 11:40 Paris) with the seeded ledger's times moved to it, so its days, hours, forecast and answer bytes are the same at any hour of the run: its budgets are the measured values, without margin. The usage view is held to what it reads with limit reads off: the change counter only. The words view, whose answer does not touch the ledger, has no workload.",
-  "baseline": "main after PR6 of the redesign",
+  "note": "The new page's view answers (the redesign), one request each on 0, 1,000 and 20,000 tasks, read cold, so each includes the readiness read (the harness runs no background service, so the status view also reads the waiting and job counts of its banner). Counts exact, row and answer bytes plus 3 % (the answers carry relative times). The needs-you view groups only the newest 100 unread failures (the 20,000-task ledger has 160) and counts all of them with one count; it reads only the waiting rows planned by now (the late rule's rows: 2,170 -> 1,120 rows at 20,000 tasks). The Agenda view reads the due rows of the late rule (shared with needs-you), one count per planned time of the other waiting rows (1,050 at 20,000 tasks, counted, not read), the newest 100 unread failures, the ids of the newest 200 unread results for its group act, the waiting rows no current writer makes (no planned time, another time form: none in the seed), the pending run of each active job for the jobs line (50 at 20,000 tasks), and only the rows it shows: 1,479 rows in 33 statements at 20,000 tasks. It runs on the shot clock (Sat 5 Dec 2026 11:40 Paris) with the seeded ledger's times moved to it, so its days, hours, forecast and answer bytes are the same at any hour of the run: its budgets are the measured values, without margin. The usage view is held to what it reads with limit reads off: the change counter only. The words view, whose answer does not touch the ledger, has no workload. The task pane view (the newest completed task, on the shot clock) reads its row, its events, its job, its stored receipt for the verifier's mark, plus the readiness of a cold request (its pending counts are the rows that grow: 124 -> 1,124 from 1,000 to 20,000 tasks, as the status view's); counts exact, row and answer bytes plus 3 %. Since PR7 the Agenda rows carry no menu (the pane view answers it with `menu=1` when it opens); Needs you's cut lines, the waiting rows' `cleanest hour before …` line and a failed job run's grey Retry with its reason add agendaBytes 11,884 -> 12,251 at 1,000 tasks and 16,964 -> 17,760 at 20,000 (+3.1 % and +4.7 %, measured); its reads are unchanged.",
+  "baseline": "main after PR7 of the redesign",
   "budgets": [
     {
       "workload": "ui-view-status",
@@ -193,7 +193,7 @@
       "workload": "ui-view-agenda",
       "ledger": "1k",
       "metric": "agendaBytes",
-      "max": 11884
+      "max": 12251
     },
     {
       "workload": "ui-view-agenda",
@@ -217,7 +217,7 @@
       "workload": "ui-view-agenda",
       "ledger": "20k",
       "metric": "agendaBytes",
-      "max": 16964
+      "max": 17760
     },
     {
       "workload": "ui-view-usage",
@@ -290,6 +290,78 @@
       "ledger": "20k",
       "metric": "usageBytes",
       "max": 591
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "0",
+      "metric": "taskStatements",
+      "max": 0
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "0",
+      "metric": "taskRows",
+      "max": 0
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "0",
+      "metric": "taskRowBytes",
+      "max": 0
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "0",
+      "metric": "taskBytes",
+      "max": 0
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "1k",
+      "metric": "taskStatements",
+      "max": 20
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "1k",
+      "metric": "taskRows",
+      "max": 124
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "1k",
+      "metric": "taskRowBytes",
+      "max": 27070
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "1k",
+      "metric": "taskBytes",
+      "max": 4768
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "20k",
+      "metric": "taskStatements",
+      "max": 20
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "20k",
+      "metric": "taskRows",
+      "max": 1124
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "20k",
+      "metric": "taskRowBytes",
+      "max": 387667
+    },
+    {
+      "workload": "ui-view-task",
+      "ledger": "20k",
+      "metric": "taskBytes",
+      "max": 4771
     }
   ]
 }
