@@ -138,14 +138,10 @@ describe("GET /api/view/task/<id>", () => {
     ]);
     expect(section(b, "prompt").text).toBe("Summarize my notes");
     expect(acts(b)).toEqual(["Run now", "Move…", "Cancel task", "Copy prompt"]);
+    // Cancel's undo is its action state's, the same object the row carries; the pane adds none of its own.
     const cancel = b.acts.find((a: any) => a.key === "cancel");
-    expect(cancel.undo).toEqual({
-      seconds: 5,
-      toast: "Cancelled “Task wait”.",
-      kept: "Kept “Task wait”.",
-      label: "Undo",
-      send: { method: "POST", path: "/api/tasks/wait/cancel", body: {} },
-    });
+    expect(cancel).toEqual({ key: "cancel", label: "Cancel task", state: { allowed: true, undo: { line: "Cancelled “Task wait”.", kept: "Kept “Task wait”." } } });
+    expect(cancel.state).toEqual(b.action_states.cancel);
     // No result, no conversation, no receipt for a task that has not run.
     expect(ids(b)).toEqual(["why", "schedule", "prompt", "from", "history", "details"]);
     expect(section(b, "history").lines).toEqual(["today 09:10 · Queued by an agent"]);
@@ -386,9 +382,41 @@ describe("GET /api/view/task/<id>", () => {
     {
       expect(b.action_note).toBe("This is failure 1 of 3; after 3 in a row the job pauses itself.");
       expect(acts(b)).toContain("Open job");
-      expect(b.acts.find((a: any) => a.key === "run_job_now")?.label).toBe("Run the job now");
+      expect(b.acts.find((a: any) => a.key === "run_job_now")).toMatchObject({ label: "Run the job now", state: { allowed: true } });
       expect(section(b, "from").line).toBe("A run of the job “Nightly report”, today 09:10");
     }
+    // The row menu, read when it opens: the same states, and the same Run the job now as the pane.
+    const menu = (await view("jobrun", "&menu=1")).menu as any[];
+    expect(menu.map((m) => [m.key, m.label, m.shortcut, m.state.allowed ? (m.hint ?? null) : m.state.reason])).toEqual([
+      ["open", "Open", "↵", null],
+      ["retry", "Retry", null, "The job retries its runs. Next try tomorrow 05:42."],
+      ["run_job_now", "Run the job now", null, null],
+      ["open_job", "Open job “Nightly report”", null, null],
+      ["copyTitle", "Copy title", null, null],
+      ["markRead", "Mark read", "u", null],
+      ["dismiss", "Dismiss", "⌫", null],
+    ]);
+    // A run that starts within 5 minutes: the job's Run now is grey with its reason, in the pane and the menu alike.
+    store.upsert(row("next", { jobId: "job1", scheduledFor: iso(T0 + 2 * MIN), deadline: iso(paris("2026-12-06T08:00:00")) }));
+    const grey = { allowed: false, reason: "A run already starts at 11:42, within 5 minutes." };
+    expect((await view("jobrun")).acts.find((a: any) => a.key === "run_job_now").state).toEqual(grey);
+    expect(((await view("jobrun", "&menu=1")).menu as any[]).find((m) => m.key === "run_job_now").state).toEqual(grey);
+  });
+
+  it("the row menu on request: a series' run with its hint, a command task with the command to copy", async () => {
+    store.upsert(row("ser", { repeat: "daily", seriesId: "s" }));
+    const menu = (await view("ser", "&menu=1")).menu as any[];
+    expect(menu.map((m) => [m.key, m.label, m.shortcut, m.hint ?? null])).toEqual([
+      ["open", "Open", "↵", null],
+      ["runNow", "Run now", "n", null],
+      ["later", "Move…", "m", null],
+      ["copyTitle", "Copy title", null, null],
+      ["cancel", "Cancel this run", "c", null],
+      ["stopSeries", "Stop series…", "⇧C", "Asks first. Ends the daily repeat."],
+    ]);
+    expect(menu.find((m) => m.key === "copyTitle").copy).toBe("Task ser");
+    // The pane labels the same Cancel the same way.
+    expect((await view("ser")).acts.find((a: any) => a.key === "cancel").label).toBe("Cancel this run");
   });
 
   it("cancelled: by whom and when, nothing ran", async () => {

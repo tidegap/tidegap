@@ -21,7 +21,7 @@ import {
 } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import { commandOf, REASONS, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
+import { commandOf, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
 import { failureSentence } from "./failures.js";
 import { dueAt, RUNNER_NAMES, waitsForText, type HoldingTask, type LateCause } from "./needs-you.js";
 import { bandOf, durationText, machine, WORDS, type Formatter } from "./words.js";
@@ -67,8 +67,6 @@ export interface Row {
   unread: boolean;
   job_id: string | null;
   acts: RowAct[];
-  /** Every act of the row's menu in order, each with its key hint; a grey one keeps its reason. */
-  menu: MenuItem[];
   action_states: ActionStates;
   action_note: string | null;
 }
@@ -81,6 +79,8 @@ export interface MenuItem {
   state: ActionState;
   /** The key that does it (`n`, `⇧C`, `⌫`), or null. */
   shortcut: string | null;
+  /** One line under the label (`Asks first. Ends the daily repeat.`). */
+  hint?: string;
   copy?: string;
   job_id?: string;
 }
@@ -338,11 +338,28 @@ function metaOf(r: TaskRecord<unknown>, place: RowPlace, ctx: RowContext): strin
 }
 
 const ALLOWED: ActionState = { allowed: true };
+
+/** Cancel's label: `Cancel this run` for a job's run or a series' run, else `plain` (`Cancel`, the pane's `Cancel task`). */
+export function cancelLabel(r: TaskRecord<unknown>, plain: string): string {
+  return r.jobId || isRepeating(r) ? WORDS.acts.cancelRun : plain;
+}
+
 /** The longest text a copy act carries. */
 const COPY_MAX = 2000;
 
-/** The row menu: every act of this kind of task, in the design's order, with its key. */
-function menuOf(r: TaskRecord<unknown>, states: ActionStates, title: string, job: JobRecord | undefined): MenuItem[] {
+const REPEAT_HINT: Readonly<Record<string, string>> = {
+  daily: "Asks first. Ends the daily repeat.",
+  weekly: "Asks first. Ends the weekly repeat.",
+  quota_reset: "Asks first. Ends the repeat after each limit reset.",
+};
+
+/**
+ * The row menu (`GET /api/view/task/<id>?menu=1`, read when it opens): every
+ * act of this kind of task, in the design's order, with its key, from the
+ * same action states the row and the pane carry. `runJobNow` is the job's
+ * own Run now state (the Jobs view's rule) on a failed job run.
+ */
+export function taskMenu(r: TaskRecord<unknown>, states: ActionStates, title: string, job: JobRecord | undefined, runJobNow: ActionState | undefined): MenuItem[] {
   const items: MenuItem[] = [{ key: "open", label: WORDS.acts.open, state: ALLOWED, shortcut: "↵" }];
   const add = (key: string, label: string, shortcut: string | null = null) => {
     const state = states[key];
@@ -354,21 +371,20 @@ function menuOf(r: TaskRecord<unknown>, states: ActionStates, title: string, job
   add("retry", command ? WORDS.acts.runAgain : WORDS.acts.retry);
   add("reply", WORDS.acts.reply, "R");
   if (r.jobId && r.status === "failed") {
-    if (job?.status === "active") items.push({ key: "run_job_now", label: WORDS.acts.runJobNow, state: ALLOWED, shortcut: null, job_id: r.jobId });
-    else if (job?.status === "paused") items.push({ key: "run_job_now", label: WORDS.acts.runJobNow, state: { allowed: false, reason: REASONS.resumeFirst }, shortcut: null, job_id: r.jobId });
+    if (runJobNow) items.push({ key: "run_job_now", label: WORDS.acts.runJobNow, state: runJobNow, shortcut: null, job_id: r.jobId });
     items.push({ key: "open_job", label: job ? `${WORDS.acts.openJob} “${clipEnd(job.title, 60)}”` : WORDS.acts.openJob, state: ALLOWED, shortcut: null, job_id: r.jobId });
   }
   items.push(
     command
       ? { key: "copyCommand", label: WORDS.acts.copyCommand, state: ALLOWED, shortcut: null, copy: command.run.slice(0, COPY_MAX) }
-      : { key: "copyTitle", label: WORDS.acts.copyTitle, state: ALLOWED, shortcut: null, copy: title },
+      : { key: "copyTitle", label: WORDS.acts.copyTitle, state: ALLOWED, shortcut: null, copy: title.slice(0, COPY_MAX) },
   );
   if (states.markRead) {
     items.push(r.readAt ? { key: "markUnread", label: WORDS.acts.markUnread, state: states.markRead, shortcut: "u" } : { key: "markRead", label: WORDS.acts.markRead, state: states.markRead, shortcut: "u" });
     if (r.status === "failed" && !r.readAt) items.push({ key: "dismiss", label: WORDS.acts.dismiss, state: states.markRead, shortcut: "⌫" });
   }
-  add("cancel", r.jobId || isRepeating(r) ? WORDS.acts.cancelRun : WORDS.acts.cancel, "c");
-  add("stopSeries", WORDS.acts.stopSeries, "⇧C");
+  add("cancel", cancelLabel(r, WORDS.acts.cancel), "c");
+  if (states.stopSeries) items.push({ key: "stopSeries", label: WORDS.acts.stopSeries, state: states.stopSeries, shortcut: "⇧C", hint: REPEAT_HINT[r.repeat ?? ""] ?? "Asks first. Ends the repeat." });
   return items;
 }
 
@@ -396,7 +412,6 @@ export function presentRow(r: TaskRecord<unknown>, place: RowPlace, ctx: RowCont
     unread: (r.status === "completed" || r.status === "failed") && !r.readAt,
     job_id: r.jobId ?? null,
     acts: actsOf(r, place, states, cause, ctx),
-    menu: menuOf(r, states, title, job),
     action_states: states,
     action_note: note,
   };

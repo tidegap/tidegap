@@ -8,7 +8,8 @@
 import type { JobRecord, TaskRecord, TaskStatus } from "@tidegap/core";
 import { describe, expect, it } from "vitest";
 
-import { lastLines, presentRow, projectedNext, type RowContext, type RowPlace } from "../src/ui/views/rows.js";
+import type { ActionState } from "../src/ui/views/actions.js";
+import { lastLines, presentRow, projectedNext, taskMenu, type MenuItem, type RowContext, type RowPlace } from "../src/ui/views/rows.js";
 import { Formatter } from "../src/ui/views/words.js";
 
 const MIN = 60_000;
@@ -125,10 +126,14 @@ describe("presentRow", () => {
     expect(cmd.action_note).toBe("A command task runs at the time it was given. It cannot be moved, run early or replied to.");
   });
 
-  it("the row menu: every act with its key; a grey act keeps its reason (mockup row-menu)", () => {
-    const menu = (r: ReturnType<typeof presentRow>) =>
-      r.menu.map((m) => [m.label, m.shortcut, m.state.allowed ? (m.state.hint ?? null) : m.state.reason]);
-    const series = presentRow(task("scheduled", "anthropic", { repeat: "daily", seriesId: "s" }), "waiting", ctx({ serviceOff: true }));
+  it("the row menu (read when it opens): every act with its key; a grey act keeps its reason (mockup row-menu)", () => {
+    const menuOf = (r: TaskRecord<unknown>, c: RowContext, runJobNow?: ActionState) => {
+      const row = presentRow(r, PLACE[r.status], c);
+      return taskMenu(r, row.action_states, row.title, r.jobId ? c.jobs.get(r.jobId) : undefined, runJobNow);
+    };
+    const menu = (items: MenuItem[]) => items.map((m) => [m.label, m.shortcut, m.state.allowed ? (m.hint ?? null) : m.state.reason]);
+    const seriesTask = task("scheduled", "anthropic", { repeat: "daily", seriesId: "s" });
+    const series = menuOf(seriesTask, ctx({ serviceOff: true }));
     expect(menu(series)).toEqual([
       ["Open", "↵", null],
       ["Run now", "n", "Tasks cannot run now: the background service is off."],
@@ -137,30 +142,33 @@ describe("presentRow", () => {
       ["Cancel this run", "c", null],
       ["Stop series…", "⇧C", "Asks first. Ends the daily repeat."],
     ]);
-    expect(series.menu.find((m) => m.key === "copyTitle")!.copy).toBe("A scheduled anthropic task");
+    expect(series.find((m) => m.key === "copyTitle")!.copy).toBe("A scheduled anthropic task");
+    // The row carries no menu: the menu is the same states, read on request.
+    expect(Object.keys(presentRow(seriesTask, "waiting", ctx()))).not.toContain("menu");
     const job = { jobId: "j", title: "Nightly report", status: "active", consecutiveFailures: 1 } as unknown as JobRecord;
-    const run = presentRow(
+    const run = menuOf(
       task("failed", "anthropic", { jobId: "j" }),
-      "failed",
       ctx({ jobs: new Map([["j", job]]), jobNext: new Map([["j", iso(Date.parse("2026-12-06T05:42:00+01:00"))]]) }),
+      { allowed: false, reason: "A run is running now" },
     );
     expect(menu(run)).toEqual([
       ["Open", "↵", null],
       ["Retry", null, "The job retries its runs. Next try tomorrow 05:42."],
-      ["Run the job now", null, null],
+      ["Run the job now", null, "A run is running now"],
       ["Open job “Nightly report”", null, null],
       ["Copy title", null, null],
       ["Mark read", "u", null],
       ["Dismiss", "⌫", null],
     ]);
-    const cmd = presentRow(task("scheduled", "command"), "waiting", ctx());
+    const cmdTask = task("scheduled", "command");
+    const cmd = menuOf(cmdTask, ctx());
     expect(menu(cmd)).toEqual([
       ["Open", "↵", null],
       ["Copy command", null, null],
       ["Cancel", "c", null],
     ]);
-    expect(cmd.menu.find((m) => m.key === "copyCommand")!.copy).toBe("make");
-    expect(cmd.line).toBeNull();
+    expect(cmd.find((m) => m.key === "copyCommand")!.copy).toBe("make");
+    expect(presentRow(cmdTask, "waiting", ctx()).line).toBeNull();
   });
 
   it("a late row says why and since when; waiting for a running task links to it", () => {

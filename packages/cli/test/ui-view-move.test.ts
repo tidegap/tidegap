@@ -113,9 +113,11 @@ describe("GET /api/view/move/<id>", () => {
       expect(b.note).toBe("These choices never move a task earlier. You can undo a move for 5 seconds.");
       expect(b.presets.map((p: any) => p.label)).toEqual(["One hour later", "Tonight", "Tomorrow morning", "After the Claude limit resets"]);
       for (const [p, time] of Object.entries(expected)) expect([p, preset(b, p).time]).toEqual([p, time]);
-      expect(preset(b, "1h").send).toEqual({ method: "POST", path: "/api/tasks/t/postpone", body: { preset: "1h" } });
+      expect(preset(b, "1h").undo.send).toEqual({ method: "POST", path: "/api/tasks/t/postpone", body: { preset: "1h" } });
       expect(preset(b, "tonight").line).toMatch(/^Runs /);
-      expect(preset(b, "1h").undo).toMatchObject({ seconds: 5, label: "Undo", kept: "Kept “Task t”." });
+      // One undo shape on every act: the toast, the toast after Undo, and here what is sent after the window.
+      expect(Object.keys(preset(b, "1h").undo)).toEqual(["line", "kept", "send"]);
+      expect(preset(b, "1h").undo.kept).toBe("Kept “Task t”.");
     }
   });
 
@@ -145,7 +147,7 @@ describe("GET /api/view/move/<id>", () => {
       const b = await view("t");
       const choice = preset(b, p);
       expect(choice.state.allowed, p).toBe(true);
-      const written = await send(choice.send);
+      const written = await send(choice.undo.send);
       if (choice.hours) within(written, choice.hours);
     }
   });
@@ -162,20 +164,22 @@ describe("GET /api/view/move/<id>", () => {
 
     const exact = await view("t", "&mode=exact&day=2026-12-06&time=03:00");
     expect(exact.line).toBe("Runs Sun 6 Dec at 03:00. No carbon choice.");
-    expect(exact.undo.toast).toBe("Moved to Sun 6 Dec · runs 03:00.");
-    expect(await send(exact.send)).toBe(paris("2026-12-06T03:00:00"));
+    expect(exact.undo.line).toBe("Moved to Sun 6 Dec · runs 03:00.");
+    expect(await send(exact.undo.send)).toBe(paris("2026-12-06T03:00:00"));
 
     store.upsert(row("t"));
     const day = await view("t", "&mode=day&day=2026-12-06");
     // One hour, or the first and the last of the hours as clean as the cleanest (the write picks one of them).
-    expect(day.line).toMatch(/^Runs (Sun 6 Dec at \d\d:\d\d|Sun 6 Dec between \d\d:\d\d and \d\d:\d\d|between Sun 6 Dec \d\d:\d\d and Mon 7 Dec 00:00) · (very clean|clean|average|dirty|very dirty) \d+ g\/kWh$/);
-    expect(day.send.body).toEqual({ day_start: iso(paris("2026-12-06T00:00:00")), day_end: iso(paris("2026-12-07T00:00:00")) });
-    within(await send(day.send), day.hours);
+    // The day's hours only: never the next day's 00:00.
+    expect(day.line).toMatch(/^Runs (Sun 6 Dec at \d\d:\d\d|Sun 6 Dec between \d\d:\d\d and \d\d:\d\d) · (very clean|clean|average|dirty|very dirty) \d+ g\/kWh$/);
+    expect(day.undo.send.body).toEqual({ day_start: iso(paris("2026-12-06T00:00:00")), day_end: iso(paris("2026-12-06T23:59:00")) });
+    within(await send(day.undo.send), day.hours);
+    expect(store.get("t")!.scheduledFor! < iso(paris("2026-12-07T00:00:00"))).toBe(true);
 
     store.upsert(row("t"));
     const before = await view("t", "&mode=before&day=2026-12-05&time=20:00");
-    expect(before.send.body).toEqual({ deadline: iso(paris("2026-12-05T20:00:00")) });
-    within(await send(before.send), before.hours);
+    expect(before.undo.send.body).toEqual({ deadline: iso(paris("2026-12-05T20:00:00")) });
+    within(await send(before.undo.send), before.hours);
   });
 
   it("refused picks: the error under its field and Move's reason", async () => {
@@ -199,10 +203,34 @@ describe("GET /api/view/move/<id>", () => {
     at(Date.parse("2027-03-27T20:00:00+01:00"));
     store.upsert(row("t", { scheduledFor: iso(now - MIN), deadline: iso(now + 3 * DAY) }));
     const day = await view("t", "&mode=day&day=2027-03-28");
-    expect(Date.parse(day.send.body.day_end) - Date.parse(day.send.body.day_start)).toBe(23 * HOUR);
+    expect(Date.parse(day.undo.send.body.day_end) - Date.parse(day.undo.send.body.day_start)).toBe(23 * HOUR - MIN);
     const gap = await view("t", "&mode=exact&day=2027-03-28&time=02:30");
-    expect(gap.send.body).toEqual({ at: "2027-03-28T01:00:00.000Z" });
+    expect(gap.undo.send.body).toEqual({ at: "2027-03-28T01:00:00.000Z" });
     expect(gap.line).toBe("Runs Sun 28 Mar at 03:00. No carbon choice.");
+  });
+
+  it("a carbon limit: the hours under it only; none under it refuses the choice as the write would", async () => {
+    // Only the mock curve's cleanest night hours are under this limit; today's hours before 20:00 are all over it.
+    store.upsert(row("t", { carbonBudgetG: 0.0001 }));
+    const b = await view("t");
+    expect(preset(b, "tonight").line).toMatch(/ · very clean 0 g\/kWh$/);
+    const before = await view("t", "&mode=before&day=2026-12-05&time=20:00");
+    expect(before.error).toEqual({ field: "time", text: "No hour then keeps this task under its carbon limit of 0.0 g CO₂e." });
+    expect(before.go.allowed).toBe(false);
+    // The write refuses the same pick (and fails the task): the preview never offers it.
+    const out = await handleApi(ctx, "POST", "/api/tasks/t/reschedule", new URLSearchParams(), { deadline: iso(paris("2026-12-05T20:00:00")) });
+    expect(out.status).toBe(409);
+  });
+
+  it("a series' preset past its next run is off with the same words as a picked time; no limit-reset preset off Claude", async () => {
+    reset = () => ({ at: new Date(T0 + 3 * DAY), source: "usage" });
+    store.upsert(row("t", { deadline: iso(paris("2026-12-05T23:59:00")), repeat: "daily", seriesId: "s1" }));
+    expect(preset(await view("t"), "after_limit_reset").state).toEqual({
+      allowed: false,
+      reason: "A daily task cannot move past its next run, tomorrow 23:59. Pick an earlier time.",
+    });
+    store.upsert(row("o", { bodyJson: JSON.stringify({ type: "provider_call", provider: "openai", model: "gpt-4o", prompt: "p" }) }));
+    expect((await view("o")).presets.map((p: any) => p.preset)).toEqual(["1h", "tonight", "tomorrow_morning"]);
   });
 
   it("a task that cannot move: never (a command task, 409 with the reason) or not now (running)", async () => {

@@ -44,11 +44,11 @@ import {
 
 import { taskSummary, taskProviderModel } from "../../commands/queue.js";
 import { ATTACH_KEEP_DAYS, attachmentExists, attachmentsRoot } from "../../jobs/attachments.js";
-import { cachedForecast, type ApiContext, type ApiResponse } from "../api.js";
-import { attachmentSaveState, commandOf, jobActionStates, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
+import { cachedForecast, jobsContext, type ApiContext, type ApiResponse } from "../api.js";
+import { attachmentSaveState, commandOf, jobRunNowState, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
 import { attemptsOf, classifyFailure, plainText } from "./failures.js";
 import { dueAt, readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
-import { clipEnd, runnerName, type Band } from "./rows.js";
+import { cancelLabel, clipEnd, runnerName, taskMenu, type Band } from "./rows.js";
 import { bandOf, countText, durationText, formatterFor, gramsText, WORDS, type Formatter } from "./words.js";
 
 /** How much of a long text the pane shows before "Show all N lines". */
@@ -66,32 +66,6 @@ const TEXT = {
   /** History lines shown, the newest. */
   history: 30,
 } as const;
-
-/** Seconds a Cancel or a Move waits for Undo before the page sends it. */
-export const UNDO_SECONDS = 5;
-
-/** The request the page sends once the undo time has passed: the server's own route and body. */
-export interface Send {
-  method: "POST";
-  path: string;
-  body: Record<string, unknown>;
-}
-
-/** What an act that waits for Undo says and sends; the page keeps nothing else. */
-export interface Undo {
-  seconds: number;
-  /** The toast while Undo is open: `Cancelled “Nightly report”.` */
-  toast: string;
-  /** The toast after Undo: `Kept “Nightly report”.` */
-  kept: string;
-  label: string;
-  send: Send;
-}
-
-/** The undo words of an act that waits `UNDO_SECONDS` before the page sends it. */
-export function undoOf(title: string, toast: string, send: Send): Undo {
-  return { seconds: UNDO_SECONDS, toast, kept: `Kept “${title}”.`, label: WORDS.acts.undo, send };
-}
 
 /** The forecast points of a region's next 72 hours, or none when the feed fails. */
 export async function forecastPoints(ctx: ApiContext, region: string): Promise<{ t: string; g: number }[]> {
@@ -114,8 +88,6 @@ export interface PaneAct {
   full?: boolean;
   task_id?: string;
   job_id?: string;
-  /** Cancel: what it says and sends after the undo time. */
-  undo?: Undo;
 }
 
 /** A text section: the text shown, and the rest when it is long. */
@@ -393,14 +365,8 @@ function actsOf(r: TaskRecord<unknown>, runner: Runner, states: ActionStates, ti
     acts.push({ key: "open_job", label: WORDS.acts.openJob, state: ALLOWED, job_id: r.jobId });
     if (job && jobRunNow) acts.push({ key: "run_job_now", label: WORDS.acts.runJobNow, state: jobRunNow, job_id: r.jobId });
   }
-  if (states.cancel) {
-    acts.push({
-      key: "cancel",
-      label: WORDS.acts.cancelTask,
-      state: states.cancel,
-      undo: undoOf(title, `Cancelled “${title}”.`, { method: "POST", path: `/api/tasks/${encodeURIComponent(r.taskId)}/cancel`, body: {} }),
-    });
-  }
+  // Cancel's undo toast or question is its action state's, as on the row.
+  add("cancel", cancelLabel(r, WORDS.acts.cancelTask));
   add("stopSeries", WORDS.acts.stopSeries);
   const copy = (section: string, label: string) => {
     const cut = copies.get(section);
@@ -660,9 +626,19 @@ const NOT_HERE = {
   acts: [{ key: "back", label: WORDS.loading.backToAgenda, state: ALLOWED }],
 } as const;
 
+/** The task's action states for this caller, and its job's Run now on a failed job run (the Jobs view's rule). */
+async function statesOf(ctx: ApiContext, r: TaskRecord<unknown>, job: JobRecord | undefined, now: Date, fmt: Formatter) {
+  const off = serviceOff(await readinessOrNone(ctx));
+  const nextRun = job && r.status === "failed" ? jobNextRun(ctx, job) : undefined;
+  const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: off, fmt, ...(job ? { job } : {}), ...(nextRun ? { nextRun } : {}) });
+  const jobRunNow = job && r.status === "failed" ? jobRunNowState(jobsContext(ctx), job, now, fmt) : undefined;
+  return { states, note, jobRunNow };
+}
+
 /**
- * `GET /api/view/task/<id>[?tz=&open=1&group=&pos=&of=&since=&full=]`: the
- * task pane. `full=<section>` answers that one section in full.
+ * `GET /api/view/task/<id>[?tz=&open=1&group=&pos=&of=&since=&full=&menu=1]`:
+ * the task pane. `full=<section>` answers that one section in full;
+ * `menu=1` the row menu alone, read when it opens.
  */
 export async function taskView(ctx: ApiContext, params: URLSearchParams, id: string): Promise<ApiResponse> {
   const found = ctx.store.get(id);
@@ -677,6 +653,12 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
     if (text === undefined) return { status: 404, body: { error: "no such section" } };
     return { status: 200, body: { version: ctx.store.ledgerChangeCount(), tz: fmt.zone, task_id: id, section: full, ...bounded(text, full, true) } };
   }
+  if (params.get("menu") === "1") {
+    const job = found.jobId ? ctx.store.getJob(found.jobId) : undefined;
+    const { states, jobRunNow } = await statesOf(ctx, found, job, now, fmt);
+    const title = clipEnd(String(taskSummary(found).display_title), 300);
+    return { status: 200, body: { version: ctx.store.ledgerChangeCount(), tz: fmt.zone, task_id: id, menu: taskMenu(found, states, title, job, jobRunNow) } };
+  }
 
   let marked = false;
   if (params.get("open") === "1" && (found.status === "completed" || found.status === "failed") && !found.readAt) marked = ctx.store.markRead(id, now);
@@ -687,9 +669,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   const job = r.jobId ? ctx.store.getJob(r.jobId) : undefined;
   const waiting = r.status === "queued" || r.status === "scheduled";
   const points = waiting ? forecastPoints(ctx, r.region) : Promise.resolve([]);
-  const off = serviceOff(await readinessOrNone(ctx));
-  const nextRun = job && r.status === "failed" ? jobNextRun(ctx, job) : undefined;
-  const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: off, fmt, ...(job ? { job } : {}), ...(nextRun ? { nextRun } : {}) });
+  const { states, note, jobRunNow } = await statesOf(ctx, r, job, now, fmt);
   const title = clipEnd(String(taskSummary(r).display_title), 300);
   const command = commandOf(r);
   const provider = taskProvider(r);
@@ -776,10 +756,6 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   if (history.length > 0) sections.push({ id: "history", title: WORDS.pane.history, lines: history });
   sections.push({ id: "details", title: WORDS.pane.details, folded: true, rows: detailsRows(ctx, r, events, fmt) });
 
-  const jobRunNow =
-    job && r.status === "failed"
-      ? jobActionStates(job, { store: ctx.store, canAuthor: ctx.canAuthorJobs !== false, missingSecrets: [], deferredUntil: null, now, fmt }).run_now
-      : undefined;
   const band = r.status === "completed" && typeof r.receipt?.intensityGCo2PerKwh === "number" ? bandOf(r.receipt.intensityGCo2PerKwh) : (why?.band ?? null);
   return {
     status: 200,

@@ -124,7 +124,6 @@ describe("task action states", () => {
     expect(series).toEqual({
       allowed: true,
       confirm: { title: "Stop this series?", body: "“Weekly digest” will not repeat. Its waiting run at 16:00 is cancelled too. Earlier results stay in the Journal.", keep: "Keep", go: "Stop series" },
-      hint: "Asks first. Ends the daily repeat.",
     });
   });
 

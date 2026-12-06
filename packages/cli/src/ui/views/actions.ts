@@ -22,7 +22,7 @@ import {
 } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import type { JobsContext, JobView } from "../jobs-api.js";
+import { jobViewFor, type JobsContext, type JobView } from "../jobs-api.js";
 import { countText, formatterFor, machine, type Formatter } from "./words.js";
 
 /** The words of a question asked before the action; `keep` is the way back. */
@@ -37,21 +37,32 @@ export interface Confirm {
   folder?: string;
 }
 
+/** A request the page sends as it is, once an undo window has passed. */
+export interface Send {
+  method: "POST";
+  path: string;
+  body: Record<string, unknown>;
+}
+
 /**
  * An action the page undoes for 5 seconds instead of asking: nothing is sent
- * until the window ends. `line` is the toast with Undo, `kept` the toast after Undo.
+ * until the window ends. `line` is the toast with Undo, `kept` the toast after
+ * Undo. `send`, when present, is the request to send after the window (a
+ * Move's preset or picked time); without it the page sends the action's
+ * route (Cancel: `POST /api/tasks/<id>/cancel` with `{"waiting": true}`).
  */
 export interface Undo {
   line: string;
   kept: string;
+  send?: Send;
 }
 
 /**
  * An action is allowed (with the question it asks first or its undo toast,
- * a grey line that says what it does now when that differs from its label,
- * and a hint line under its label in a menu), or not allowed now with the reason.
+ * and a grey line that says what it does now when that differs from its
+ * label), or not allowed now with the reason.
  */
-export type ActionState = { allowed: true; confirm?: Confirm; undo?: Undo; note?: string; hint?: string } | { allowed: false; reason: string };
+export type ActionState = { allowed: true; confirm?: Confirm; undo?: Undo; note?: string } | { allowed: false; reason: string };
 
 export type ActionStates = Record<string, ActionState>;
 
@@ -189,12 +200,6 @@ function jobFailureNote(r: TaskRecord<unknown>, job: JobRecord | undefined): str
   return `This is failure ${n} of ${JOB_AUTO_PAUSE_FAILURES}; after ${JOB_AUTO_PAUSE_FAILURES} in a row the job pauses itself.`;
 }
 
-const REPEAT_HINT: Readonly<Record<string, string>> = {
-  daily: "Asks first. Ends the daily repeat.",
-  weekly: "Asks first. Ends the weekly repeat.",
-  quota_reset: "Asks first. Ends the repeat after each limit reset.",
-};
-
 /** A failure the provider may have run and billed (a Batch submit cut off, a lost batch): no Retry, from anyone. */
 function mayHaveBilled(r: TaskRecord<unknown>): boolean {
   return r.error === BATCH_SUBMIT_INTERRUPTED_ERROR || isBatchLostError(r.error);
@@ -211,7 +216,7 @@ export function taskActionStates(r: TaskRecord<unknown>, input: TaskStateInput):
   const states: ActionStates = {};
   let note: string | null = command ? NOTES.command : null;
   if (base.cancel) states.cancel = cancelState(r);
-  if (base.stopSeries) states.stopSeries = { allowed: true, confirm: stopSeriesConfirm(r, input.fmt), hint: REPEAT_HINT[r.repeat ?? ""] ?? "Asks first. Ends the repeat." };
+  if (base.stopSeries) states.stopSeries = { allowed: true, confirm: stopSeriesConfirm(r, input.fmt) };
   // Run now and Move: a provider call that is not a command, while it waits.
   if (!command) {
     const moves = (reason: string | undefined) => {
@@ -352,16 +357,27 @@ export function jobStatesFor(ctx: JobsContext, params: URLSearchParams): ((job: 
   if (params.get("states") !== "1") return undefined;
   const now = ctx.now?.() ?? new Date();
   const fmt = formatterFor(params, now);
-  return (job, view) => {
-    const next = view.next_run as { deferred_until?: string | null } | null;
-    const states = jobActionStates(job, {
-      store: ctx.store,
-      canAuthor: ctx.canAuthorJobs !== false,
-      missingSecrets: view.missing_secrets as string[],
-      deferredUntil: next?.deferred_until ?? null,
-      now,
-      fmt,
-    });
-    return { ...view, action_states: states };
-  };
+  return (job, view) => ({ ...view, action_states: jobStatesOf(ctx, job, view, now, fmt) });
+}
+
+/** A job's action states from its answer: its missing secrets and its Claude-limit wait. */
+function jobStatesOf(ctx: JobsContext, job: JobRecord, view: JobView, now: Date, fmt: Formatter): ActionStates {
+  const next = view.next_run as { deferred_until?: string | null } | null;
+  return jobActionStates(job, {
+    store: ctx.store,
+    canAuthor: ctx.canAuthorJobs !== false,
+    missingSecrets: view.missing_secrets as string[],
+    deferredUntil: next?.deferred_until ?? null,
+    now,
+    fmt,
+  });
+}
+
+/**
+ * "Run the job now" of a failed job run, in the task pane and the row menu:
+ * the Jobs view's own state for the job (one rule), or undefined when the
+ * job has no Run now (it ended, or its template does not parse).
+ */
+export function jobRunNowState(ctx: JobsContext, job: JobRecord, now: Date, fmt: Formatter): ActionState | undefined {
+  return jobStatesOf(ctx, job, jobViewFor(ctx, job), now, fmt).run_now;
 }

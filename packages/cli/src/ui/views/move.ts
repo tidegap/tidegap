@@ -12,18 +12,22 @@
  * field ("That time has passed. Pick a time after 14:32.") with Move's
  * reason. A read: nothing is written here.
  *
- * Every allowed choice carries what the page sends once the undo time has
- * passed (`send`: the unchanged write routes, `POST /api/tasks/<id>/postpone`
- * for a preset and `/reschedule` for a picked time) and the words of its
- * toast; the page keeps nothing else.
+ * Every allowed choice carries its undo (the toast, the toast after Undo,
+ * and `send`, what the page sends once the undo time has passed: the
+ * unchanged write routes, `POST /api/tasks/<id>/postpone` for a preset and
+ * `/reschedule` for a picked time); the page keeps nothing else.
  *
  * The hour: the write's window picker chooses at random among the hours
  * within the cleanest band (core `selectWindow`), so the preview names
  * that band: one hour ("at 03:00") or the first and last of them ("between
- * 02:00 and 05:00"). The write lands inside it on the same forecast.
+ * 02:00 and 05:00"). The write lands inside it on the same forecast. A
+ * task with a carbon limit counts only the hours under it, as the write
+ * does, and a choice with none under it is refused here, not by a write
+ * that would fail the task.
  */
 
 import {
+  gramsForIntensity,
   localToUtcMs,
   postponeOptions,
   resolveLimitReset,
@@ -32,18 +36,21 @@ import {
   type GridForecastEntry,
   type PostponeOption,
   type PostponePreset,
+  taskProvider,
   type TaskRecord,
 } from "@tidegap/core";
 
-import { taskSummary } from "../../commands/queue.js";
+import { taskProviderModel, taskSummary } from "../../commands/queue.js";
 import type { ApiContext, ApiResponse } from "../api.js";
-import { taskActionStates, type ActionState } from "./actions.js";
+import { taskActionStates, type ActionState, type Send, type Undo } from "./actions.js";
 import { dueAt, readinessOrNone, serviceOff } from "./needs-you.js";
 import { clipEnd } from "./rows.js";
-import { forecastPoints, undoOf, type Send } from "./task.js";
-import { bandOf, formatterFor, WORDS, type Formatter } from "./words.js";
+import { forecastPoints } from "./task.js";
+import { bandOf, formatterFor, gramsText, WORDS, type Formatter } from "./words.js";
 
 const MIN = 60_000;
+/** The runners whose tasks wait for the Claude limit (the usage reader's `CLAUDE_PROVIDERS`). */
+const CLAUDE_RUNNERS: ReadonlySet<string> = new Set(["claude-code", "anthropic"]);
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 /** A start the scheduler gives at least two hours of window (core `startFields`). */
@@ -75,8 +82,27 @@ interface Window {
   to: number;
 }
 
-/** The hours the picker would choose among, and their cleanest intensity; null when the forecast does not reach the window. */
-function bandOfWindow(points: readonly { t: string; g: number }[], w: Window, nowMs: number): { hours: number[]; g: number } | null {
+/** A task's carbon limit, as the write reads it: grams per run at an hour's intensity for its model. */
+interface Budget {
+  g: number;
+  model: string | undefined;
+}
+
+function budgetOf(r: TaskRecord<unknown>): Budget | undefined {
+  return typeof r.carbonBudgetG === "number" ? { g: r.carbonBudgetG, model: taskProviderModel(r).model } : undefined;
+}
+
+/** The refusal of a choice whose window has no hour under the task's carbon limit (core `CarbonBudgetExceededError`). */
+function overBudget(b: Budget): string {
+  return `No hour then keeps this task under its carbon limit of ${gramsText(b.g)} CO₂e.`;
+}
+
+/**
+ * The hours the picker would choose among, and their cleanest intensity;
+ * null when the forecast does not reach the window; `over` when the task's
+ * carbon limit leaves no hour and the write would refuse the move.
+ */
+function bandOfWindow(points: readonly { t: string; g: number }[], w: Window, nowMs: number, budget?: Budget): { hours: number[]; g: number } | null | "over" {
   let entries: GridForecastEntry[] = points.map((p) => ({ datetime: p.t, carbonIntensityGCo2PerKwh: p.g }) as GridForecastEntry);
   const pinned = w.from !== undefined && w.from > nowMs;
   if (pinned) {
@@ -86,8 +112,16 @@ function bandOfWindow(points: readonly { t: string; g: number }[], w: Window, no
     const coveredTo = last ? Date.parse(last.datetime) + HOUR : -Infinity;
     if (entries.length === 0 || coveredTo < Math.min(w.to, w.from! + DAY) - HOUR) return null;
   }
-  const picked = selectWindow(entries, new Date(w.to), { now: () => new Date(nowMs) });
-  if (!picked) return null;
+  // As the write: only the hours under the carbon limit; none of them in the forecast refuses the move.
+  const grams = (g: number) => gramsForIntensity(g, { model: budget?.model });
+  const survivors = budget ? entries.filter((e) => grams(e.carbonIntensityGCo2PerKwh) <= budget.g) : entries;
+  const picked = selectWindow(survivors, new Date(w.to), { now: () => new Date(nowMs) });
+  if (!picked) {
+    // The write reads the forecast up to the deadline only.
+    const reach = entries.filter((e) => Date.parse(e.datetime) <= w.to);
+    if (budget && reach.length > 0 && Math.min(...reach.map((e) => grams(e.carbonIntensityGCo2PerKwh))) > budget.g) return "over";
+    return null;
+  }
   const earliest = pinned ? w.from! + MIN : nowMs;
   const hours = [...new Set(picked.band.map((e) => Math.max(Date.parse(e.datetime), earliest)))].sort((a, b) => a - b);
   return { hours, g: Math.min(...picked.band.map((e) => e.carbonIntensityGCo2PerKwh)) };
@@ -141,6 +175,27 @@ function startWindow(r: TaskRecord<unknown>, startMs: number): Window {
   return { from: startMs, to: Math.max(Number.isFinite(current) ? current : 0, startMs + NOT_BEFORE_SPAN) };
 }
 
+const REPEAT_PERIOD: Readonly<Record<string, { ms: number; word: string }>> = {
+  daily: { ms: DAY, word: "daily" },
+  weekly: { ms: 7 * DAY, word: "weekly" },
+};
+
+/**
+ * A repeating task (not a job's run) stays before its next run: the series
+ * rolls from its deadline. The refusal of a start past it, or null.
+ */
+function pastNextRun(r: TaskRecord<unknown>, startMs: number, fmt: Formatter): string | null {
+  const period = r.jobId ? undefined : REPEAT_PERIOD[r.repeat ?? ""];
+  const current = Date.parse(r.deadline ?? "");
+  if (!period || !Number.isFinite(current) || startMs < current + period.ms) return null;
+  return `A ${period.word} task cannot move past its next run, ${fmt.dayTime(current + period.ms)}. Pick an earlier time.`;
+}
+
+/** The undo of a Move: its toast, the toast after Undo, and the write it sends. */
+function moveUndo(title: string, toast: string, send: Send): Undo {
+  return { line: toast, kept: `Kept “${title}”.`, send };
+}
+
 /** The reason a preset is off, in plain words. */
 function presetReason(o: PostponeOption, r: TaskRecord<unknown>, fmt: Formatter, nowMs: number): string {
   if (o.preset === "after_limit_reset" && o.reason === "needs the reset time") return MOVE_WORDS.resetUnknown;
@@ -165,27 +220,26 @@ async function presetsOf(ctx: ApiContext, m: Ready): Promise<Record<string, unkn
   const { r, fmt, nowMs } = m;
   const now = new Date(nowMs);
   const reset = await resolveLimitReset(r, now, ctx.limitReset, ctx.store).catch(() => null);
-  return postponeOptions(r, now, reset).map((o) => {
+  const budget = budgetOf(r);
+  const off = (o: PostponeOption, reason: string) => ({ preset: o.preset, label: PRESET_LABELS[o.preset], time: null, line: null, band: null, hours: null, state: { allowed: false, reason } satisfies ActionState });
+  // After the Claude limit resets: never applicable to a task that does not run on Claude.
+  const options = postponeOptions(r, now, reset).filter((o) => o.preset !== "after_limit_reset" || CLAUDE_RUNNERS.has(taskProvider(r) ?? ""));
+  return options.map((o) => {
     const label = PRESET_LABELS[o.preset];
     if (!o.available || !o.not_before) {
       const reason = presetReason(o, r, fmt, nowMs);
-      return {
-        preset: o.preset,
-        label,
-        time: null,
-        line: null,
-        band: null,
-        hours: null,
-        state: { allowed: false, reason } satisfies ActionState,
-        ...(reason === MOVE_WORDS.resetUnknown ? { act: { key: "connect_claude_code", label: MOVE_WORDS.connect } } : {}),
-      };
+      return { ...off(o, reason), ...(reason === MOVE_WORDS.resetUnknown ? { act: { key: "connect_claude_code", label: MOVE_WORDS.connect } } : {}) };
     }
     const resolved = resolvePostpone(r, { preset: o.preset }, now, reset);
     let w: Window = startWindow(r, Date.parse(o.not_before));
     if (resolved.ok && "dayStart" in resolved.reschedule) {
       w = { from: new Date(resolved.reschedule.dayStart).getTime(), to: new Date(resolved.reschedule.dayEnd).getTime() };
     }
-    const words = runWords(fmt, bandOfWindow(m.points, w, nowMs), w, nowMs);
+    const past = pastNextRun(r, w.from ?? nowMs, fmt);
+    if (past) return off(o, past);
+    const band = bandOfWindow(m.points, w, nowMs, budget);
+    if (band === "over") return off(o, overBudget(budget!));
+    const words = runWords(fmt, band, w, nowMs);
     const send: Send = { method: "POST", path: `/api/tasks/${encodeURIComponent(r.taskId)}/postpone`, body: { preset: o.preset } };
     return {
       preset: o.preset,
@@ -195,8 +249,7 @@ async function presetsOf(ctx: ApiContext, m: Ready): Promise<Record<string, unkn
       band: words.band,
       hours: words.hours,
       state: { allowed: true } satisfies ActionState,
-      send,
-      undo: undoOf(m.title, words.toast, send),
+      undo: moveUndo(m.title, words.toast, send),
     };
   });
 }
@@ -237,11 +290,6 @@ function pickOf(m: Ready): Record<string, unknown> {
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
-const REPEAT_PERIOD: Readonly<Record<string, { ms: number; word: string }>> = {
-  daily: { ms: DAY, word: "daily" },
-  weekly: { ms: 7 * DAY, word: "weekly" },
-};
-
 type Preview =
   | { ok: true; line: string; band: { band: string; word: string } | null; hours: [string, string] | null; send: Send; toast: string }
   | { ok: false; field: "day" | "time"; error: string };
@@ -266,13 +314,10 @@ function previewOf(m: Ready, mode: string, dayRaw: string, timeRaw: string): Pre
   if (dayEnd - Math.max(dayStart, nowMs) < (mode === "day" ? HOUR : 1)) return { ok: false, field: "day", error: MOVE_WORDS.dayOver };
   const at = localToUtcMs(y, mo, da, Number(t[1]), Number(t[2]), fmt.zone);
   if (mode !== "day" && at <= nowMs) return { ok: false, field: "time", error: `That time has passed. Pick a time after ${fmt.time(nowMs)}.` };
-  // A repeating task (not a job's run) stays before its next run: the series rolls from its deadline.
-  const period = r.jobId ? undefined : REPEAT_PERIOD[r.repeat ?? ""];
   const current = Date.parse(r.deadline ?? "");
   const start = mode === "day" ? Math.max(dayStart, nowMs) : at;
-  if (period && Number.isFinite(current) && start >= current + period.ms) {
-    return { ok: false, field: mode === "day" ? "day" : "time", error: `A ${period.word} task cannot move past its next run, ${fmt.dayTime(current + period.ms)}. Pick an earlier time.` };
-  }
+  const past = pastNextRun(r, start, fmt);
+  if (past) return { ok: false, field: mode === "day" ? "day" : "time", error: past };
   const path = `/api/tasks/${encodeURIComponent(r.taskId)}/reschedule`;
   if (mode === "exact") {
     const when = `${fmt.date(at)} at ${fmt.time(at)}`;
@@ -286,9 +331,14 @@ function previewOf(m: Ready, mode: string, dayRaw: string, timeRaw: string): Pre
       toast: `Moved to ${fmt.date(at)} · runs ${fmt.time(at)}.`,
     };
   }
-  const w: Window = mode === "day" ? { from: start, to: dayEnd } : { to: at };
-  const words = runWords(fmt, bandOfWindow(m.points, w, nowMs), w, nowMs);
-  const body = mode === "day" ? { day_start: new Date(start).toISOString(), day_end: new Date(dayEnd).toISOString() } : { deadline: new Date(at).toISOString() };
+  // The day ends a minute before midnight, so its last hour is 23:00 of that day, never the next day's 00:00.
+  const end = dayEnd - MIN;
+  const w: Window = mode === "day" ? { from: start, to: end } : { to: at };
+  const budget = budgetOf(r);
+  const band = bandOfWindow(m.points, w, nowMs, budget);
+  if (band === "over") return { ok: false, field: mode === "day" ? "day" : "time", error: overBudget(budget!) };
+  const words = runWords(fmt, band, w, nowMs);
+  const body = mode === "day" ? { day_start: new Date(start).toISOString(), day_end: new Date(end).toISOString() } : { deadline: new Date(at).toISOString() };
   return { ok: true, line: words.line, band: words.band, hours: words.hours, send: { method: "POST", path, body }, toast: words.toast };
 }
 
@@ -314,7 +364,7 @@ export async function moveView(ctx: ApiContext, params: URLSearchParams, id: str
     return {
       status: 200,
       body: p.ok
-        ? { ...head, mode, line: p.line, band: p.band, hours: p.hours, error: null, go: { allowed: true }, send: p.send, undo: undoOf(title, p.toast, p.send) }
+        ? { ...head, mode, line: p.line, band: p.band, hours: p.hours, error: null, go: { allowed: true }, undo: moveUndo(title, p.toast, p.send) }
         : { ...head, mode, line: null, band: null, hours: null, error: { field: p.field, text: p.error }, go: { allowed: false, reason: MOVE_WORDS.needsLater } },
     };
   }

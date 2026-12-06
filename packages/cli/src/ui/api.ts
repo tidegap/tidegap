@@ -76,7 +76,7 @@ import type { ServiceInstaller } from "./service-install.js";
 import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./integrations.js";
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
 import { envGuardedReason, handleSettings } from "./settings.js";
-import { handleJobs, jobsPostBodyKind, jobsSummary } from "./jobs-api.js";
+import { handleJobs, jobsPostBodyKind, jobsSummary, type JobsContext } from "./jobs-api.js";
 import { commandOf, jobStatesFor, taskActionStates } from "./views/actions.js";
 import { badgeOf, holdingTask, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, tooltipLines } from "./views/needs-you.js";
 import { handleView } from "./views/router.js";
@@ -175,6 +175,11 @@ export interface ApiContext {
 }
 
 /** The job secret names; throws the `guarded_folder` refusal instead of opening a guarded file. */
+/** The jobs routes' context of a request: the secrets file's names behind the folder guard. */
+export function jobsContext(ctx: ApiContext): JobsContext {
+  return { ...ctx, jobSecretNames: ctx.jobSecretNames ?? (() => guardedJobSecretNames(ctx.guard)) };
+}
+
 function guardedJobSecretNames(guard: GuardOptions | undefined): string[] {
   const refused = guard && guardedLinkError([jobSecretsPath()], guard);
   if (refused) throw refused;
@@ -620,11 +625,17 @@ function oneLine(err: unknown): string {
   return msg.split("\n")[0]!.slice(0, 300);
 }
 
+/** The refusal of a Cancel sent after its undo window (`waiting: true`) when the task started meanwhile. */
+export const CANCEL_STARTED = "It started before the undo time ended, so it was not cancelled. Cancel it again to stop its run.";
+
 function cancelAction(ctx: ApiContext, taskId: string, body: Body): Promise<ApiResponse> | ApiResponse {
-  const bad = onlyKeys(body, ["series"]);
+  const bad = onlyKeys(body, ["series", "waiting"]);
   if (bad) return error(400, bad);
   if (body.series !== undefined && typeof body.series !== "boolean") {
     return error(400, "series must be a boolean");
+  }
+  if (body.waiting !== undefined && typeof body.waiting !== "boolean") {
+    return error(400, "waiting must be a boolean");
   }
   return act(ctx, taskId, (s) => {
     // The core cancel is idempotent; the API reports a finished task as a
@@ -633,6 +644,9 @@ function cancelAction(ctx: ApiContext, taskId: string, body: Body): Promise<ApiR
     if (!taskActions(current).cancel) {
       throw new TaskActionError(`cancel: task ${taskId} is ${current.status}; only pending tasks can be cancelled`);
     }
+    // A Cancel the page undid for 5 seconds: a run that started meanwhile is
+    // stopped only after its own question, never by the delayed send.
+    if (body.waiting === true && current.status !== "queued" && current.status !== "scheduled") throw new TaskActionError(CANCEL_STARTED);
     return s.cancelTask(taskId, { series: body.series === true, actor: ctx.actor });
   });
 }
@@ -1159,7 +1173,7 @@ export async function handleApi(
   }
   if (route[0] === "jobs") {
     return handleJobs(
-      { ...ctx, jobSecretNames: ctx.jobSecretNames ?? (() => guardedJobSecretNames(ctx.guard)), states: jobStatesFor },
+      { ...jobsContext(ctx), states: jobStatesFor },
       method,
       route,
       params,
