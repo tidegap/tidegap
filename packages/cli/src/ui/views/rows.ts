@@ -24,7 +24,7 @@ import { taskSummary } from "../../commands/queue.js";
 import { commandOf, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
 import { failureSentence, plainText } from "./failures.js";
 import { dueAt, RUNNER_NAMES, waitsForText, type HoldingTask, type LateCause } from "./needs-you.js";
-import { bandOf, durationText, machine, WORDS, type Formatter } from "./words.js";
+import { bandOf, durationText, gramsText, machine, WORDS, type Formatter } from "./words.js";
 
 /** Where a row sits; it decides the time column, the second line and the acts. */
 export type RowPlace = "failed" | "result" | "late" | "running" | "waiting" | "later";
@@ -35,7 +35,7 @@ export interface Band {
 }
 
 export interface Tag {
-  kind: "failed" | "new_result" | "late" | "job_run" | "repeats" | "next_in_series" | "same_cause";
+  kind: "failed" | "new_result" | "late" | "job_run" | "repeats" | "next_in_series" | "same_cause" | "cancelled";
   text: string;
 }
 
@@ -208,12 +208,31 @@ function failureLine(r: TaskRecord<unknown>): string {
   return clipEnd(failureSentence(r.error, taskProvider(r)), LINE_MAX);
 }
 
-/** Why a waiting row runs at its hour: "cleanest hour before today 23:59"; null for a picked time or a reply. */
+/** `today 23:59`, `Sun 08:00`: a time in a row's line, the day named as the row's time column names it. */
+function lineWhen(fmt: Formatter, ms: number): string {
+  return fmt.dayOffset(ms) === 0 ? `today ${fmt.time(ms)}` : shortWhen(fmt, ms);
+}
+
+/**
+ * Why a waiting row runs at its hour, as the scheduler picked it: "you
+ * picked this exact time"; a job's run "cleanest hour in its window
+ * 00:00–08:00" (the run's earliest start to its deadline, both in the
+ * answer's zone); else "cleanest hour [from Mon 09:00] before today 23:59"
+ * or "… before the Claude limit resets". Null for a reply (it waits for no
+ * clean hour) and a one-off command (a job's run, of either runner, is
+ * planned in its window: `materializeOccurrence`).
+ */
 function cleanestLine(r: TaskRecord<unknown>, ctx: RowContext): string | null {
-  if (r.parentTaskId || (r.notBefore && r.notBefore === r.scheduledFor) || taskProvider(r) === "command") return null;
-  const by = deadlineText(r, ctx.fmt);
-  if (!by) return null;
-  return by.startsWith("by ") ? `cleanest hour before ${ctx.fmt.when(r.deadline!)}` : `cleanest hour ${by}`;
+  if (r.parentTaskId) return null;
+  if (r.notBefore && r.notBefore === r.scheduledFor) return "you picked this exact time";
+  if (taskProvider(r) === "command" && !r.jobId) return null;
+  const earliest = Date.parse(r.notBefore ?? "");
+  const deadline = Date.parse(r.deadline ?? "");
+  const quota = r.deadlineKind === "quota_reset";
+  if (r.jobId && !quota && Number.isFinite(earliest) && Number.isFinite(deadline) && earliest < deadline) return `cleanest hour in its window ${ctx.fmt.time(earliest)}–${ctx.fmt.time(deadline)}`;
+  const from = Number.isFinite(earliest) && earliest > ctx.now.getTime() ? ` from ${lineWhen(ctx.fmt, earliest)}` : "";
+  if (quota) return `cleanest hour${from} ${deadlineText(r, ctx.fmt)}`;
+  return Number.isFinite(deadline) ? `cleanest hour${from} before ${lineWhen(ctx.fmt, deadline)}` : null;
 }
 
 function lateLine(cause: LateCause | undefined, ctx: RowContext): string {
@@ -246,6 +265,11 @@ function rowBand(r: TaskRecord<unknown>, place: RowPlace, ctx: RowContext): Band
     const at = dueAt(r);
     return Number.isFinite(at) ? ctx.bandAt(at) : null;
   }
+  return receiptBand(r);
+}
+
+/** The band of the hour a completed task ran in, from its receipt. */
+function receiptBand(r: TaskRecord<unknown>): Band | null {
   const g = r.receipt?.intensityGCo2PerKwh;
   return r.status === "completed" && typeof g === "number" ? bandOf(g) : null;
 }
@@ -414,6 +438,69 @@ export function presentRow(r: TaskRecord<unknown>, place: RowPlace, ctx: RowCont
     acts: actsOf(r, place, states, cause, ctx),
     action_states: states,
     action_note: note,
+  };
+}
+
+/** A finished task's row in the Journal (redesign U32): no acts; the pane carries them when it opens. */
+export interface FinishedRow {
+  kind: "task";
+  task_id: string;
+  status: TaskStatus;
+  state: string;
+  /** The finish time in its day group (`10:12`), or empty when the ledger holds no readable one. */
+  time: string;
+  title: string;
+  /** The first line of the result (the summary of a command job's run), the plain failure sentence, or null. */
+  line: string | null;
+  tags: Tag[];
+  /** The receipt's band, or null. */
+  band: Band | null;
+  /** `0.4 g` from the receipt, `0.4 g · sample data` on a sample curve, the runner of a failure, `nothing ran`. */
+  meta: string | null;
+  unread: boolean;
+  job_id: string | null;
+}
+
+/** The first non-empty line of untrusted text, cleaned, cut to {@link LINE_MAX}; reads only the start of a long text. */
+function firstLine(text: string | undefined): string | null {
+  if (!text) return null;
+  const line = plainText(text.slice(0, 4 * LINE_MAX), { multiline: true })
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .find(Boolean);
+  return line ? clipEnd(line, LINE_MAX) : null;
+}
+
+/** The receipt's grams, said with their source: `sample data` when the grid curve was a sample, not a measurement. */
+function gramsOf(r: TaskRecord<unknown>): string | null {
+  const rc = r.receipt;
+  const g = rc?.actualCarbonGCo2 ?? rc?.estimatedCarbonGCo2;
+  if (typeof g !== "number") return null;
+  return rc?.gridSource === "mock" ? `${gramsText(g)} · sample data` : gramsText(g);
+}
+
+/** One row of the Journal: its outcome word, its finish time, its first line, the receipt's band and grams. `byYou`: the cancel came from this page. */
+export function presentFinished(r: TaskRecord<unknown>, fmt: Formatter, byYou = false): FinishedRow {
+  const tags: Tag[] = [];
+  if (r.status === "failed") tags.push({ kind: "failed", text: WORDS.tags.failed });
+  if (r.status === "cancelled") tags.push({ kind: "cancelled", text: byYou ? "Cancelled by you" : WORDS.states.cancelled });
+  if (r.jobId) tags.push({ kind: "job_run", text: WORDS.tags.jobRun });
+  const done = Date.parse(r.completedAt ?? "");
+  const line = r.status === "completed" ? firstLine(taskSummaryText(r) ?? taskResultText(r)) : r.status === "failed" ? failureLine(r) : null;
+  const meta = r.status === "completed" ? gramsOf(r) : r.status === "failed" ? runnerName(r) : r.receipt ? gramsOf(r) : "nothing ran";
+  return {
+    kind: "task",
+    task_id: r.taskId,
+    status: r.status,
+    state: STATE_WORDS[r.status],
+    time: Number.isFinite(done) ? fmt.time(done) : "",
+    title: clipEnd(plainText(String(taskSummary(r).display_title)), 300),
+    line,
+    tags,
+    band: receiptBand(r),
+    meta,
+    unread: (r.status === "completed" || r.status === "failed") && !r.readAt,
+    job_id: r.jobId ?? null,
   };
 }
 

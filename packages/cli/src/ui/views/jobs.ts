@@ -14,17 +14,7 @@
  * carries it.
  */
 
-import {
-  firstErrorLine,
-  JOB_AUTO_PAUSE_FAILURES,
-  jobAutoPauseReason,
-  jobWakeSession,
-  runOutcome,
-  runPreview,
-  type JobRecord,
-  type TaskRecord,
-  type TaskStore,
-} from "@tidegap/core";
+import { firstErrorLine, getMany, JOB_AUTO_PAUSE_FAILURES, jobAutoPauseReason, type JobRecord, jobRunTotals, jobWakeSession, listTaskEventsOf, runOutcome, runPreview, type TaskRecord, type TaskStore } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams, type JobsContext, type JobView } from "../jobs-api.js";
@@ -553,13 +543,13 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
 function rowsOf(b: Build, items: readonly Classified[]): Record<string, unknown>[] {
   const store = b.ctx.store;
   const lastIds = items.map((c) => c.f.job.lastTaskId).filter((id): id is string => typeof id === "string");
-  const lasts = new Map(store.getMany(lastIds).map((r) => [r.taskId, r]));
+  const lasts = new Map(getMany(store, lastIds).map((r) => [r.taskId, r]));
   const nowMs = b.now.getTime();
   return items.map(({ f, state, group }) => {
     const job = f.job;
     const last = job.lastTaskId ? lasts.get(job.lastTaskId) : undefined;
     // The pane's count of the job's runs (one occurrence each, retries in it).
-    const runs = state === "ended" ? store.jobRunTotals(job.jobId).count : undefined;
+    const runs = state === "ended" ? jobRunTotals(store, job.jobId).count : undefined;
     const w: WordsInput = {
       fmt: b.fmt,
       nowMs,
@@ -740,9 +730,9 @@ export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: 
   const store = ctx.store;
   const noSecrets: SecretNames = { names: new Set(), guarded: null };
   const facts = new Map(jobFacts(store, jobs, noSecrets, now).map((f) => [f.job.jobId, f]));
-  const lasts = new Map(store.getMany(jobs.flatMap((j) => (j.lastTaskId ? [j.lastTaskId] : []))).map((r) => [r.taskId, r]));
+  const lasts = new Map(getMany(store, jobs.flatMap((j) => (j.lastTaskId ? [j.lastTaskId] : []))).map((r) => [r.taskId, r]));
   const running = [...facts.values()].flatMap((f) => (f.next?.status === "running" ? [f.next.taskId] : []));
-  const dispatched = store.listTaskEventsOf(running, ["dispatched"]);
+  const dispatched = listTaskEventsOf(store, running, ["dispatched"]);
   return (job, view) => {
     const next = view.next_run as { deferred_until?: string | null } | null;
     const known = facts.get(job.jobId) ?? jobFacts(store, [job], noSecrets, now)[0]!;

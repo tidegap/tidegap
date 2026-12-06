@@ -85,13 +85,13 @@ import { isTaskEventKind, normalizeActor, type TaskEvent, type TaskEventActor, t
 
 const requireFn = createRequire(import.meta.url);
 
-interface SqliteDatabase {
+export interface SqliteDatabase {
   exec(sql: string): void;
   prepare(sql: string): SqlitePreparedStatement;
   close(): void;
 }
 
-interface SqlitePreparedStatement {
+export interface SqlitePreparedStatement {
   run(...params: unknown[]): {
     changes: number | bigint;
     lastInsertRowid: number | bigint;
@@ -640,6 +640,11 @@ function noticeBody(bodyJson: unknown): { checked: boolean; resultPath?: string 
 export class TaskStore {
   private readonly db: SqliteDatabase;
   private txDepth = 0;
+
+  /** The handle of `store`, for the page server's read-only view reads (`storage/view-reads.ts`), which no other process loads. */
+  static handleOf(store: TaskStore): SqliteDatabase {
+    return store.db;
+  }
 
   constructor(opts: TaskStoreOptions) {
     if (opts.db) {
@@ -1393,40 +1398,6 @@ export class TaskStore {
   }
 
   /**
-   * The unread failed tasks, in `list()` order, with only what the
-   * "Needs you" groups read (redesign KTD5): the id, the title (the body
-   * only for a row without one, to derive it), the error, the job and the
-   * finish time. The rows `list({ status: "failed", unread: true })` returns,
-   * without their result, receipt or events. With `limit`, only the last
-   * `limit` of them (the newest queued), still in `list()` order; the count
-   * of all of them is `countUnread({ status: "failed" })`.
-   */
-  listUnreadFailures(limit?: number): TaskRecord<unknown>[] {
-    const bounded = limit !== undefined && Number.isFinite(limit);
-    const rows = this.db
-      .prepare(
-        `SELECT task_id, enqueued_at, region, title, CASE WHEN title IS NULL THEN body_json END AS body_json,
-                error, completed_at, job_id
-           FROM tasks
-          WHERE status = 'failed' AND read_at IS NULL
-          ORDER BY enqueued_at ${bounded ? "DESC" : "ASC"}, rowid ${bounded ? "DESC" : "ASC"}${bounded ? " LIMIT ?" : ""}`,
-      )
-      .all(...(bounded ? [Math.max(0, Math.floor(limit))] : []));
-    return (bounded ? rows.reverse() : rows)
-      .map((r) => ({
-        taskId: r.task_id as string,
-        status: "failed" as const,
-        enqueuedAt: r.enqueued_at as string,
-        region: r.region as string,
-        ...(r.title !== null && r.title !== undefined ? { title: r.title as string } : {}),
-        ...(r.body_json !== null && r.body_json !== undefined ? { bodyJson: r.body_json as string } : {}),
-        ...(r.error !== null && r.error !== undefined ? { error: r.error as string } : {}),
-        ...(r.completed_at !== null && r.completed_at !== undefined ? { completedAt: r.completed_at as string } : {}),
-        ...(r.job_id !== null && r.job_id !== undefined ? { jobId: r.job_id as string } : {}),
-      }));
-  }
-
-  /**
    * The finished unread tasks queued from `sessionId` that the session-start
    * hook names one by one, in its order (the ledger's): a run of a job only
    * when the job sweep made it a notice of its session. Reads that session's
@@ -1474,167 +1445,6 @@ export class TaskStore {
       .prepare(`SELECT enqueued_at FROM tasks${clause} ORDER BY enqueued_at DESC LIMIT 1 OFFSET ?`)
       .get(...params, Math.floor(n) - 1);
     return row?.enqueued_at as string | undefined;
-  }
-
-  /**
-   * The waiting rows (`queued`, `scheduled`) that the due read
-   * `list({ status, scheduledBy: after })` leaves out, split in two reads
-   * (redesign KTD5: the Agenda's days). This one holds the rows whose
-   * planned time is in the form both cores write
-   * (`YYYY-MM-DDTHH:MM:SS.sssZ`, a real time: SQLite writes it back the
-   * same) and certainly after `after`: for these, the stored text sorts as
-   * the time does, so the order is exact and pages by the stored text.
-   * {@link listWaitingOddAfter} holds the rest: no planned time, or any
-   * other form. The due read and the two hold every waiting row once.
-   * Ordered by the planned time, then the task id; `cursor` starts after
-   * one row of that order (`at` is its stored planned time).
-   */
-  listWaitingAfter(after: string, opts: { cursor?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
-    const params: unknown[] = [after];
-    let page = "";
-    if (opts.cursor) {
-      page = ` AND (scheduled_for > ? OR (scheduled_for = ? AND task_id > ?))`;
-      params.push(opts.cursor.at, opts.cursor.at, opts.cursor.id);
-    }
-    params.push(Math.max(0, Math.floor(opts.limit)));
-    return this.db
-      .prepare(
-        `SELECT * FROM tasks
-          WHERE status IN ('queued', 'scheduled') AND ${isoBeyondSql("scheduled_for", 1)} AND ${CANONICAL_ISO_SQL}${page}
-          ORDER BY scheduled_for ASC, task_id ASC LIMIT ?`,
-      )
-      .all(...params)
-      .map(rowToRecord);
-  }
-
-  /**
-   * How many rows {@link listWaitingAfter} holds without a cursor or a
-   * limit, per stored planned time, in one statement: the Agenda counts its
-   * days and hours from it without reading the rows.
-   */
-  countWaitingAfter(after: string): { at: string; count: number }[] {
-    return this.db
-      .prepare(
-        `SELECT scheduled_for AS at, COUNT(*) AS n FROM tasks
-          WHERE status IN ('queued', 'scheduled') AND ${isoBeyondSql("scheduled_for", 1)} AND ${CANONICAL_ISO_SQL}
-          GROUP BY scheduled_for`,
-      )
-      .all(after)
-      .map((r) => ({ at: r.at as string, count: Number(r.n) }));
-  }
-
-  /**
-   * The other waiting rows the due read leaves out: no planned time, or a
-   * time certainly after `after` in a form other than both cores' (a hand
-   * edit, an older writer). No current writer makes them, so they are read
-   * whole and JavaScript places them by `Date.parse`.
-   */
-  listWaitingOddAfter(after: string): TaskRecord<unknown>[] {
-    return this.db
-      .prepare(
-        `SELECT * FROM tasks
-          WHERE status IN ('queued', 'scheduled') AND (scheduled_for IS NULL OR (${isoBeyondSql("scheduled_for", 1)} AND NOT ${CANONICAL_ISO_SQL}))
-          ORDER BY task_id`,
-      )
-      .all(after)
-      .map(rowToRecord);
-  }
-
-  /**
-   * Unread completed tasks, the newest finish first (then the task id,
-   * descending; a row without a finish time last), at most `limit`;
-   * `before` starts after one row of that order (`at` is its finish time,
-   * `''` for none). The count of all of them is `countUnread({ status: "completed" })`.
-   */
-  listUnreadCompleted(opts: { before?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
-    const params: unknown[] = [];
-    let page = "";
-    if (opts.before) {
-      page = ` AND (COALESCE(completed_at, '') < ? OR (COALESCE(completed_at, '') = ? AND task_id < ?))`;
-      params.push(opts.before.at, opts.before.at, opts.before.id);
-    }
-    params.push(Math.max(0, Math.floor(opts.limit)));
-    return this.db
-      .prepare(
-        `SELECT * FROM tasks WHERE status = 'completed' AND read_at IS NULL${page}
-          ORDER BY COALESCE(completed_at, '') DESC, task_id DESC LIMIT ?`,
-      )
-      .all(...params)
-      .map(rowToRecord);
-  }
-
-  /** The ids of {@link listUnreadCompleted}'s first `limit` rows, without the rows. */
-  unreadCompletedIds(limit: number): string[] {
-    return this.db
-      .prepare(`SELECT task_id FROM tasks WHERE status = 'completed' AND read_at IS NULL ORDER BY COALESCE(completed_at, '') DESC, task_id DESC LIMIT ?`)
-      .all(Math.max(0, Math.floor(limit)))
-      .map((r) => r.task_id as string);
-  }
-
-  /**
-   * The events of `kinds` of each task in `taskIds`, in one statement: per
-   * task, what {@link listTaskEvents} returns with the other kinds left out.
-   */
-  listTaskEventsOf(taskIds: readonly string[], kinds: readonly TaskEventKind[]): Map<string, TaskEvent[]> {
-    const ids = [...new Set(taskIds)];
-    const out = new Map<string, TaskEvent[]>();
-    if (ids.length === 0 || kinds.length === 0) return out;
-    const rows = this.db
-      .prepare(
-        `SELECT id, task_id, at, kind, actor, details FROM task_events
-          WHERE task_id IN (${ids.map(() => "?").join(", ")}) AND kind IN (${kinds.map(() => "?").join(", ")})
-          ORDER BY task_id, at ASC, id ASC`,
-      )
-      .all(...ids, ...kinds);
-    for (const row of rows) {
-      if (!isTaskEventKind(row.kind)) continue;
-      const id = row.task_id as string;
-      out.set(id, [...(out.get(id) ?? []), rowToEvent(row, row.kind)]);
-    }
-    return out;
-  }
-
-  /**
-   * A job's runs that finished (completed, failed, cancelled): one row per
-   * occurrence, its retries left out (the caller reads those by id),
-   * the newest finish first (then the task id, descending), at most
-   * `limit`; `before` starts after one row of that order (`at` is its
-   * finish time). Read in index order (`tasks_job_completed_idx`): a page
-   * reads its own rows, not every run of the job.
-   */
-  listJobRuns(jobId: string, opts: { before?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
-    const { page, params } = jobRunsPage(opts.before);
-    return this.db
-      .prepare(`SELECT * FROM tasks WHERE ${JOB_RUNS_WHERE} AND NOT ${RETRY_ID_SQL}${page} ORDER BY completed_at DESC, task_id DESC LIMIT ?`)
-      .all(jobId, ...params, Math.max(0, Math.floor(opts.limit)))
-      .map(rowToRecord);
-  }
-
-  /**
-   * How many runs {@link listJobRuns} holds (after `before` when given),
-   * the one count of a job's runs every view says, and the grams of CO₂e
-   * of every attempt in that span, retries included: per attempt its
-   * receipt's actual grams, else its estimate, when that is a number; one
-   * statement.
-   */
-  jobRunTotals(jobId: string, opts: { before?: { at: string; id: string } } = {}): { count: number; grams: number } {
-    const { page, params } = jobRunsPage(opts.before);
-    const row = this.db
-      .prepare(`SELECT TOTAL(NOT ${RETRY_ID_SQL}) AS n, TOTAL(${RECEIPT_GRAMS_SQL}) AS g FROM tasks WHERE ${JOB_RUNS_WHERE}${page}`)
-      .get(jobId, ...params);
-    return { count: Number(row?.n ?? 0), grams: Number(row?.g ?? 0) };
-  }
-
-  /** The tasks of `ids` that exist, in one statement, in the order of `ids`. */
-  getMany(ids: readonly string[]): TaskRecord<unknown>[] {
-    const unique = [...new Set(ids)];
-    if (unique.length === 0) return [];
-    const byId = new Map<string, TaskRecord<unknown>>();
-    for (const row of this.db.prepare(`SELECT * FROM tasks WHERE task_id IN (${unique.map(() => "?").join(", ")})`).all(...unique)) {
-      const r = rowToRecord(row);
-      byId.set(r.taskId, r);
-    }
-    return unique.flatMap((id) => byId.get(id) ?? []);
   }
 
   /**
@@ -1887,20 +1697,6 @@ export class TaskStore {
   }
 
   /**
-   * The active and paused jobs that may need you, in one statement: a
-   * superset of the page's "Needs you" rule that leaves out every healthy
-   * job. A row whose template or cadence {@link rowToJob} cannot read (it
-   * reads as a corrupt template), a job that paused itself (pause reason
-   * `auto: …`), and of the active ones: one whose last run failed, a command
-   * job with secrets, and one whose pending or extra run has a `deferred`
-   * event. The caller's rule decides on these rows; a healthy ledger returns
-   * none, so the count costs one statement and no row.
-   */
-  listJobsThatMayNeedYou(): JobRecord[] {
-    return this.db.prepare(`SELECT * FROM jobs WHERE status IN ('active', 'paused') AND (${JOBS_MAY_NEED_YOU_SQL}) ORDER BY created_at ASC, job_id ASC`).all().map(rowToJob);
-  }
-
-  /**
    * Compare-and-set job write: store the mutable columns of `next` only while
    * the row's revision is `expectedRevision`, and add one to the revision.
    * Returns false, writing nothing, when another writer got there first.
@@ -2036,7 +1832,7 @@ function retryCount(raw: unknown): number {
  * reads as `paused` with reason `corrupt template` instead of throwing, so
  * one bad row never stops the sweep or a list.
  */
-function rowToJob(row: Record<string, unknown>): JobRecord {
+export function rowToJob(row: Record<string, unknown>): JobRecord {
   const str = (v: unknown) => (v === null || v === undefined ? undefined : String(v));
   const template = parseTemplate(row.template_json, row.runner);
   const cadence = rowToCadence(row);
@@ -2088,7 +1884,7 @@ function rowToJob(row: Record<string, unknown>): JobRecord {
   return job;
 }
 
-function rowToEvent(row: Record<string, unknown>, kind: TaskEventKind): TaskEvent {
+export function rowToEvent(row: Record<string, unknown>, kind: TaskEventKind): TaskEvent {
   const details = safeParse(row.details as string | null);
   return {
     id: Number(row.id),
@@ -2116,74 +1912,8 @@ function rowToEvent(row: Record<string, unknown>, kind: TaskEventKind): TaskEven
  *   UTC and `Date.parse` as local time, and no zone is a day from UTC.
  * The bound is the same `now` the caller's JavaScript check uses.
  */
-/**
- * SQL true for a `scheduled_for` in the exact form both cores write
- * (`2026-12-05T10:40:00.000Z`) that names a real time: SQLite writes it back
- * unchanged. For these values the text order is the time order, and
- * `Date.parse` reads the time SQLite reads.
- */
-const CANONICAL_ISO_SQL = `(scheduled_for GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z' AND COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', scheduled_for) = scheduled_for, 0))`;
-
-const isoBeyondSql = (column: string, sign: 1 | -1): string =>
+export const isoBeyondSql = (column: string, sign: 1 | -1): string =>
   `(${column} GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]*' AND substr(${column}, 12, 2) < '24' AND (substr(${column}, 17, 1) <> ':' OR substr(${column}, 18, 2) GLOB '[0-5][0-9]') AND ${column} NOT GLOB '*[^0-9TZ:.+-]*' AND COALESCE(${sign} * (julianday(${column}) - julianday(?)) > CASE WHEN ${column} GLOB '*Z' OR ${column} GLOB '*[+-][0-9][0-9]:[0-9][0-9]' THEN 1.0 / 1440 ELSE 1 END, 0))`;
-
-/**
- * The condition of {@link TaskStore.listJobsThatMayNeedYou}. Each JSON read
- * sits behind a CASE on `json_valid`, which SQLite evaluates in order, so a
- * template that is not JSON never reaches a JSON function (they raise on it).
- * The template shape mirrors `parseTemplate`; the cadences `rowToCadence`;
- * `auto: ` is core's `JOB_AUTO_PAUSE_PREFIX`.
- */
-const JOBS_MAY_NEED_YOU_SQL = `CASE
-    WHEN cadence NOT IN ('daily', 'weekdays', 'weekly', 'hours') THEN 1
-    WHEN COALESCE(json_valid(template_json), 0) = 0 THEN 1
-    WHEN json_type(template_json) <> 'object' THEN 1
-    WHEN json_extract(template_json, '$.runner') IS NOT runner THEN 1
-    WHEN runner = 'prompt' AND json_type(template_json, '$.prompt') IS 'text' AND json_type(template_json, '$.provider') IS 'text' THEN 0
-    WHEN runner = 'command' AND json_type(template_json, '$.command') IS 'text' AND json_type(template_json, '$.secrets') IS 'array' THEN 0
-    ELSE 1
-  END = 1
-  OR (status = 'paused' AND substr(pause_reason, 1, 6) = 'auto: ')
-  OR (status = 'active' AND (
-    (consecutive_failures > 0 AND last_outcome = 'failed')
-    OR CASE WHEN runner = 'command' AND COALESCE(json_valid(template_json), 0) = 1 AND json_type(template_json, '$.secrets') IS 'array'
-         THEN json_array_length(template_json, '$.secrets') > 0 ELSE 0 END
-    OR EXISTS (SELECT 1 FROM task_events e WHERE e.task_id IN (jobs.pending_task_id, jobs.extra_task_id) AND e.kind = 'deferred')
-  ))`;
-
-/**
- * A job's finished attempts: what the job pane lists, counts and adds up.
- * Both cores write the finish time with the finished status, so every such
- * row has one, and the order by it loses no row.
- */
-const JOB_RUNS_WHERE = "job_id = ? AND status IN ('completed', 'failed', 'cancelled') AND completed_at IS NOT NULL";
-
-/**
- * A retry's id: `<job>~<seq>r`, `...r2`, `...xr` (core's occurrence ids).
- * A job id is `job-` and hex digits, so an `r` after the `~` marks a retry.
- */
-const RETRY_ID_SQL = "task_id GLOB '*~*r*'";
-
-/** The page condition after one run of {@link TaskStore.listJobRuns}'s order (finish time, then task id, both descending). */
-function jobRunsPage(before: { at: string; id: string } | undefined): { page: string; params: unknown[] } {
-  if (!before) return { page: "", params: [] };
-  return { page: " AND (completed_at, task_id) < (?, ?)", params: [before.at, before.id] };
-}
-
-/**
- * The grams a run's receipt reports, as a Node reader reads them: the actual
- * grams when the receipt has them (camelCase first, then the Python core's
- * snake_case), else the estimate; NULL when that value is not a number or
- * the receipt is not valid JSON (`readerReceipt`, `runView`).
- */
-const RECEIPT_GRAMS_SQL = (() => {
-  const has = (key: string) => `COALESCE(json_type(receipt_json, '$.${key}') NOT IN ('null'), 0)`;
-  const num = (key: string) => `CASE WHEN json_type(receipt_json, '$.${key}') IN ('integer', 'real') THEN json_extract(receipt_json, '$.${key}') END`;
-  const field = (camel: string, snake: string) => `CASE WHEN ${has(camel)} THEN ${num(camel)} ELSE ${num(snake)} END`;
-  const actual = field("actualCarbonGCo2", "actual_carbon_g_co2");
-  const estimate = field("estimatedCarbonGCo2", "estimated_carbon_g_co2");
-  return `CASE WHEN COALESCE(json_valid(receipt_json), 0) = 0 THEN NULL WHEN ${has("actualCarbonGCo2")} OR ${has("actual_carbon_g_co2")} THEN ${actual} ELSE ${estimate} END`;
-})();
 
 /** The WHERE clause (with its leading space) and parameters of a {@link TaskListFilter}. */
 function listWhere(filter: TaskListFilter | undefined): { clause: string; params: unknown[] } {
@@ -2255,7 +1985,7 @@ function listWhere(filter: TaskListFilter | undefined): { clause: string; params
   return { clause: where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "", params };
 }
 
-function rowToRecord(row: Record<string, unknown>): TaskRecord<unknown> {
+export function rowToRecord(row: Record<string, unknown>): TaskRecord<unknown> {
   const receipt = readerReceipt(row.receipt_json as string | null);
   const result = safeParse(row.result_json as string | null);
   return {

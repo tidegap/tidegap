@@ -138,7 +138,7 @@ Today the page computes much of what it shows: about 20 places sort or group, 12
 - No native sidebar, toolbar or job editor in the Mac app (spec D5, T19 decided no).
 - Not built, considered:
   - Drag and drop of rows onto a day dock (`dnd.js`, the drop dock): not in the design; Move… and the keyboard cover it. Would change if the owner asks for it back after the final build.
-  - An FTS index for Journal search: a `LIKE` search is planned first (KTD5); FTS needs a migration in both cores. Would change if `ui-view-journal` search at 20,000 tasks reports over 150 ms.
+  - An FTS index for Journal search: a `LIKE` search is planned first (KTD5); FTS needs a migration in both cores. Would change if `ui-view-journal` search at 20,000 tasks reports over 150 ms. Follow-up (PR12, #371): measured at 20,000 tasks, a search takes about 250 ms after a ledger change and 174 ms repeated on an unchanged ledger, past the 150 ms mark: the two `LIKE` passes and the match count read every finished row. Accepted for now; FTS is the follow-up. The newest page without a search takes about 50 ms (37 ms repeated).
 
 #### Deferred to Follow-Up Work
 
@@ -371,7 +371,7 @@ Files shared across PRs, always in sequence: `views/router.ts`, `docs/spec/ui-cl
 | The pane and keyboard focus (Previous/Next, mark read on open, focus return, rail and bottom-bar breakpoints). | One focus model in U13, tested with the fake DOM; flows per screen at the three widths. |
 | Native downloads in `WKWebView` (KD2). | Keep. U18 (PR7) lands the server-side grey "Saving works in the browser" state and the user-agent check (KTD13); U45 lands the delegate and the marker. If the delegate cannot be tested in TidegapKit, U45 ships it behind the marker and the final build checks it. |
 | "Start it with the Mac" runs `tidegap install` from the page server, whose environment differs from a terminal (KD2). | Keep. Reuse the install code and the launcher resolution "Start it" already uses (KTD14); tests stub the service manager; the final build checks it on the owner's Mac. |
-| An FTS index for Journal search. | Cut for now (KTD5); `LIKE` first, FTS only if the measured search passes 150 ms. |
+| An FTS index for Journal search. | Cut for now (KTD5); `LIKE` first, FTS only if the measured search passes 150 ms. It does: about 250 ms at 20,000 tasks (PR12, #371); FTS is a follow-up. |
 | Drag and drop onto a day dock (`dnd.js`). | Cut: not in the design; Move… and `m` cover it. |
 | Same-hour buckets, folded days, the live pill, the rail width, `⌘Z`, job templates, region search with operator names, time-zone display names. | Keep: each is small once the view answer carries the data, and each answers a volume or plain-words requirement. |
 | The 72-hour ribbon on the Agenda and the Timeline view both kept (KD2). | Keep; one forecast helper (created in U16, reused by U33) serves both. |
@@ -645,7 +645,7 @@ Waits on: PR3, PR4 (both needed to start). Separate PR: KD3 (first screen PR).
 
 - **Handed to the server** (one small server PR after #364; the page side lands with PR8). The page draws none of these until the server sends them:
   - the Jobs count in the sidebar (PR9);
-  - the Timeline hint "clean now" (PR12);
+  - the Timeline hint "clean now": done in #371 (`status.timeline_hint`, from the forecast cache the Agenda and the Timeline share);
   - the short narrow pill "Claude 72%": done in #367 (`usage.control.short`);
   - a tone per readiness problem: done in #367 (`status.dialog.problems[].tone`);
   - the words of the "N new events · Show" pill: done in #367 (`words.events`);

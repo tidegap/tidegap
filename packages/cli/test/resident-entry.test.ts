@@ -238,6 +238,24 @@ describe("routing", () => {
   }
 });
 
+describe("what each bundle carries", () => {
+  // The page's view reads (core `storage/view-reads.ts`) are the page server's alone: the channels daemon, the tick and the CLI program stay without them.
+  const VIEW_READS = [
+    "countFinished", "countWaitingAfter", "countWaitingByDeadline", "getMany", "jobRunTotals", "listFinishedOdd", "listFinishedPage", "listJobRuns",
+    "listJobsThatMayNeedYou", "listTaskEventsOf", "listUnreadCompleted", "listUnreadFailures", "listWaitingAfter", "listWaitingOddAfter", "unreadCompletedIds",
+  ];
+  const carried = (file: string) => {
+    const code = readFileSync(join(cliRoot, "dist", file), "utf8");
+    return VIEW_READS.filter((name) => new RegExp(`\\b${name}\\b`).test(code));
+  };
+
+  it("the channels daemon and the program carry none of the page's view reads; the page server carries every one", () => {
+    expect(carried("entries/channels-serve.js")).toEqual([]);
+    expect(carried("program.js")).toEqual([]);
+    expect(carried("entries/ui-server.js")).toEqual(VIEW_READS);
+  });
+});
+
 describe("an entry that fails to load", () => {
   it("leaves the argv to the program: help still prints, and the command reports the load error", () => {
     const pkg = join(mkdtempSync(join(tmpdir(), "tidegap-resident-broken-")), "cli");

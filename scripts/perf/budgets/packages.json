@@ -1,19 +1,19 @@
 {
   "area": "packages",
-  "note": "npm pack size and file count per published package; tarball bytes carry 2 % for compression differences between Node versions. install-unpacked-cli: the exact names of the packages that npm install --omit=dev puts inside the unpacked CLI tarball (the runtime folder shape), without the optional better-sqlite3 tree; its files and bytes are reported only. pack-core tarballBytes: 401,555 measured with the tick-read filters and the doc comments that explain their time rule, + 3 %. pack-openclaw tarballBytes: 186,221 measured with the sweep's after-tick adapter check and its comments, + 3 %. pack-cli tarballBytes: 785,396 measured with the status, usage and theme views and the theme setting in the page server's bundle (PR4 of the redesign; the install code stays in the program's bundle only), + 2 %; raised by the Agenda view and its group acts (PR6: the row presenter, the Agenda's paging and the group act in the page server's bundle): 799,828 measured, + 2 % (CI's Node 24 packs 803,176). Raised by the task pane, failure sentences and Move views (PR7: the pane, the Move preview, the failure classes and the row menu in the page server's bundle): 815,958 measured, + 2 %. Raised by the jobs views (PR9: the Jobs list, the job pane, the job form and its check, and the jobs rule in the page server's bundle): 834,710 measured on main after the task pane screen, + 2 %. Raised by the Settings, Notifications and Browser extension views (PR15: the three views, the settings event and the batched limits write): 850,242 measured on main after the jobs views, + 2 % (CI's Node 24 packs about 4 KB more than this Mac).",
+  "note": "npm pack size and file count per published package; tarball bytes carry 2 % for compression differences between Node versions. install-unpacked-cli: the exact names of the packages that npm install --omit=dev puts inside the unpacked CLI tarball (the runtime folder shape), without the optional better-sqlite3 tree; its files and bytes are reported only. pack-core tarballBytes: 401,555 measured with the tick-read filters and the doc comments that explain their time rule, + 3 %. pack-openclaw tarballBytes: 186,221 measured with the sweep's after-tick adapter check and its comments, + 3 %. pack-cli tarballBytes: 785,396 measured with the status, usage and theme views and the theme setting in the page server's bundle (PR4 of the redesign; the install code stays in the program's bundle only), + 2 %; raised by the Agenda view and its group acts (PR6: the row presenter, the Agenda's paging and the group act in the page server's bundle): 799,828 measured, + 2 % (CI's Node 24 packs 803,176). Raised by the task pane, failure sentences and Move views (PR7: the pane, the Move preview, the failure classes and the row menu in the page server's bundle): 815,958 measured, + 2 %. Raised by the jobs views (PR9: the Jobs list, the job pane, the job form and its check, and the jobs rule in the page server's bundle): 834,710 measured on main after the task pane screen, + 2 %. Raised by the Settings, Notifications and Browser extension views (PR15: the three views, the settings event and the batched limits write): 850,242 measured on main after the jobs views, + 2 % (CI's Node 24 packs about 4 KB more than this Mac). Raised by the page's view reads (PR12): `storage/view-reads.js` and its declarations join the core package (files 141 -> 143; pack-core tarballBytes 414,340 measured, + 3 %); the code left the ledger module, so the bytes moved more than they grew.",
   "baseline": "0.29.1",
   "budgets": [
     {
       "workload": "pack-core",
       "ledger": "-",
       "metric": "tarballBytes",
-      "max": 413602
+      "max": 426770
     },
     {
       "workload": "pack-core",
       "ledger": "-",
       "metric": "files",
-      "max": 141
+      "max": 143
     },
     {
       "workload": "pack-cli",

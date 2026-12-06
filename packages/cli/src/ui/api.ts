@@ -247,6 +247,8 @@ export const FORECAST_CACHE_MS = 10 * 60_000;
  * read in and the feed's source.
  */
 const forecastCache = new WeakMap<object, Map<string, { at: number; body: unknown }>>();
+/** The feed reads under way, by the same key: views asked at once (the page's first status, Agenda and Timeline) share one. */
+const forecastReads = new WeakMap<object, Map<string, Promise<ForecastBody>>>();
 
 /** The region this request uses, and where it came from (a fixed `defaultRegion` reports `flag`). */
 export function regionNow(ctx: ApiContext): Pick<RegionResolution, "region" | "source"> {
@@ -901,20 +903,32 @@ export async function cachedForecast(ctx: ApiContext, region: string, hours: num
   const key = `${region}|${hours}|${Math.floor(now / 3_600_000)}|${ctx.feed.source}`;
   const hit = cache.get(key);
   if (hit && now - hit.at < FORECAST_CACHE_MS) return hit.body as ForecastBody;
-  const f = await ctx.feed.fetchForecast(region, hours);
-  for (const [k, v] of cache) if (now - v.at >= FORECAST_CACHE_MS) cache.delete(k);
-  const body: ForecastBody = {
-    region: f.region,
-    source: f.source,
-    generated_at: f.generatedAt,
-    points: f.entries.slice(0, hours).map((e) => ({
-      t: e.datetime,
-      g: e.carbonIntensityGCo2PerKwh,
-      band: e.band,
-    })),
-  };
-  cache.set(key, { at: now, body });
-  return body;
+  let reads = forecastReads.get(ctx.store);
+  if (!reads) forecastReads.set(ctx.store, (reads = new Map()));
+  const pending = reads.get(key);
+  if (pending) return pending;
+  const read = (async () => {
+    const f = await ctx.feed.fetchForecast(region, hours);
+    for (const [k, v] of cache) if (now - v.at >= FORECAST_CACHE_MS) cache.delete(k);
+    const body: ForecastBody = {
+      region: f.region,
+      source: f.source,
+      generated_at: f.generatedAt,
+      points: f.entries.slice(0, hours).map((e) => ({
+        t: e.datetime,
+        g: e.carbonIntensityGCo2PerKwh,
+        band: e.band,
+      })),
+    };
+    cache.set(key, { at: now, body });
+    return body;
+  })();
+  reads.set(key, read);
+  try {
+    return await read;
+  } finally {
+    reads.delete(key);
+  }
 }
 
 async function forecast(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {

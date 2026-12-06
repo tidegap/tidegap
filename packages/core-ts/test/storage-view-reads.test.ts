@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_JOB_CAPS, displayTitle, TaskStore } from "../src/index.js";
 import { inZone, times, ZONES } from "./fixtures/time-forms.js";
 import type { JobRecord, TaskRecord, TaskStatus } from "../src/index.js";
+import { countFinished, countWaitingAfter, countWaitingByDeadline, getMany, jobRunTotals, listFinishedOdd, listFinishedPage, listJobRuns, listJobsThatMayNeedYou, listTaskEventsOf, listUnreadCompleted, listUnreadFailures, listWaitingAfter, listWaitingOddAfter, unreadCompletedIds } from "../src/storage/view-reads.js";
 
 const STATUSES: TaskStatus[] = ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"];
 const ERRORS = [undefined, "", "boom", "first line\nsecond line", "  \n  spaced"];
@@ -62,27 +63,27 @@ describe("listUnreadFailures", () => {
   it("returns the unread failed rows of the full read, in its order, with the fields the groups read", () => {
     const full = store.list({ status: "failed", unread: true });
     expect(full.length).toBeGreaterThan(5);
-    expect(store.listUnreadFailures().map(fields)).toEqual(full.map(fields));
+    expect(listUnreadFailures(store).map(fields)).toEqual(full.map(fields));
   });
 
   it("with a limit returns the last rows of the full read, in its order, tied times included", () => {
     const full = store.list({ status: "failed", unread: true });
     for (const limit of [0, 1, 2, 5, full.length, full.length + 3]) {
-      expect(store.listUnreadFailures(limit).map(fields)).toEqual(full.slice(Math.max(0, full.length - limit)).map(fields));
+      expect(listUnreadFailures(store, limit).map(fields)).toEqual(full.slice(Math.max(0, full.length - limit)).map(fields));
     }
   });
 
   it("reads the body only for a row without a title", () => {
-    for (const r of store.listUnreadFailures()) expect([r.taskId, r.bodyJson !== undefined]).toEqual([r.taskId, r.title === undefined && store.get(r.taskId)!.bodyJson !== undefined]);
+    for (const r of listUnreadFailures(store)) expect([r.taskId, r.bodyJson !== undefined]).toEqual([r.taskId, r.title === undefined && store.get(r.taskId)!.bodyJson !== undefined]);
   });
 
   it("follows a read marker set or cleared", () => {
-    const first = store.listUnreadFailures()[0]!;
+    const first = listUnreadFailures(store)[0]!;
     store.markRead(first.taskId);
-    expect(store.listUnreadFailures().map((r) => r.taskId)).not.toContain(first.taskId);
+    expect(listUnreadFailures(store).map((r) => r.taskId)).not.toContain(first.taskId);
     store.markUnread(first.taskId);
-    expect(store.listUnreadFailures().map((r) => r.taskId)).toContain(first.taskId);
-    expect(store.listUnreadFailures().length).toBe(store.countUnread({ status: "failed" }));
+    expect(listUnreadFailures(store).map((r) => r.taskId)).toContain(first.taskId);
+    expect(listUnreadFailures(store).length).toBe(store.countUnread({ status: "failed" }));
   });
 });
 
@@ -134,8 +135,8 @@ describe("the Agenda's reads", () => {
   it("the due read, listWaitingAfter and listWaitingOddAfter hold every waiting row exactly once", () => {
     const after = iso(NOW);
     const due = store.list({ status: ["queued", "scheduled"], scheduledBy: after });
-    const rest = store.listWaitingAfter(after, { limit: 1000 });
-    const odd = store.listWaitingOddAfter(after);
+    const rest = listWaitingAfter(store, after, { limit: 1000 });
+    const odd = listWaitingOddAfter(store, after);
     const all = store.list({ status: ["queued", "scheduled"] });
     expect([...ids(due), ...ids(rest), ...ids(odd)].sort()).toEqual(ids(all));
     expect(new Set([...ids(due), ...ids(rest), ...ids(odd)]).size).toBe(all.length);
@@ -146,11 +147,11 @@ describe("the Agenda's reads", () => {
 
   it("pages listWaitingAfter by cursor without a gap or a repeat, ties included, in time order", () => {
     const after = iso(NOW);
-    const whole = store.listWaitingAfter(after, { limit: 1000 });
+    const whole = listWaitingAfter(store, after, { limit: 1000 });
     const paged: TaskRecord<unknown>[] = [];
     let cursor: { at: string; id: string } | undefined;
     for (;;) {
-      const page = store.listWaitingAfter(after, { limit: 3, ...(cursor ? { cursor } : {}) });
+      const page = listWaitingAfter(store, after, { limit: 3, ...(cursor ? { cursor } : {}) });
       paged.push(...page);
       if (page.length < 3) break;
       const last = page[page.length - 1]!;
@@ -163,10 +164,10 @@ describe("the Agenda's reads", () => {
 
   it("countWaitingAfter counts what listWaitingAfter holds, per planned time", () => {
     const after = iso(NOW);
-    const rows = store.listWaitingAfter(after, { limit: 1000 });
+    const rows = listWaitingAfter(store, after, { limit: 1000 });
     const expected = new Map<string, number>();
     for (const r of rows) expected.set(r.scheduledFor!, (expected.get(r.scheduledFor!) ?? 0) + 1);
-    const counted = new Map(store.countWaitingAfter(after).map((c) => [c.at, c.count]));
+    const counted = new Map(countWaitingAfter(store, after).map((c) => [c.at, c.count]));
     expect(counted).toEqual(expected);
   });
 
@@ -189,7 +190,7 @@ describe("the Agenda's reads", () => {
     const paged: TaskRecord<unknown>[] = [];
     let before: { at: string; id: string } | undefined;
     for (;;) {
-      const page = store.listUnreadCompleted({ limit: 2, ...(before ? { before } : {}) });
+      const page = listUnreadCompleted(store, { limit: 2, ...(before ? { before } : {}) });
       paged.push(...page);
       if (page.length < 2) break;
       const last = page[page.length - 1]!;
@@ -203,14 +204,14 @@ describe("the Agenda's reads", () => {
 
   it("unreadCompletedIds lists the ids of listUnreadCompleted's rows, in its order", () => {
     for (const limit of [0, 1, 3, 1000]) {
-      expect(store.unreadCompletedIds(limit)).toEqual(store.listUnreadCompleted({ limit }).map((r) => r.taskId));
+      expect(unreadCompletedIds(store, limit)).toEqual(listUnreadCompleted(store, { limit }).map((r) => r.taskId));
     }
   });
 
   it("getMany returns the rows get returns, in the order asked, unknown ids left out", () => {
     const want = ["t-007", "missing", "t-001", "t-007", "t-100"];
-    expect(store.getMany(want)).toEqual(["t-007", "t-001", "t-100"].map((id) => store.get(id)));
-    expect(store.getMany([])).toEqual([]);
+    expect(getMany(store, want)).toEqual(["t-007", "t-001", "t-100"].map((id) => store.get(id)));
+    expect(getMany(store, [])).toEqual([]);
   });
 });
 
@@ -282,7 +283,7 @@ describe("the job pane's reads", () => {
       const seen: string[] = [];
       let before: { at: string; id: string } | undefined;
       for (;;) {
-        const page = store.listJobRuns("job-a", { before, limit });
+        const page = listJobRuns(store, "job-a", { before, limit });
         seen.push(...page.map((r) => r.taskId));
         if (page.length < limit) break;
         const last = page[page.length - 1]!;
@@ -290,7 +291,7 @@ describe("the job pane's reads", () => {
       }
       expect(seen).toEqual(all.map((r) => r.taskId));
     }
-    expect(store.listJobRuns("job-a", { limit: 3 })).toEqual(all.slice(0, 3));
+    expect(listJobRuns(store, "job-a", { limit: 3 })).toEqual(all.slice(0, 3));
   });
 
   it("listTaskEventsOf returns each task's events of the kinds asked, as listTaskEvents orders them", () => {
@@ -299,22 +300,22 @@ describe("the job pane's reads", () => {
       for (let k = 0; k <= i; k++) store.recordEvent(id, { kind: k % 2 === 0 ? "deferred" : "dispatched", details: { retry_at: `2026-12-0${k + 1}T00:00:00.000Z` } });
     }
     const kinds = ["deferred", "dispatched"] as const;
-    const got = store.listTaskEventsOf([...ids, "missing", "job-a~000"], kinds);
+    const got = listTaskEventsOf(store, [...ids, "missing", "job-a~000"], kinds);
     for (const id of ids) expect(got.get(id) ?? []).toEqual(store.listTaskEvents(id).filter((e) => (kinds as readonly string[]).includes(e.kind)));
     expect(got.has("missing")).toBe(false);
-    expect(store.listTaskEventsOf([], kinds).size).toBe(0);
+    expect(listTaskEventsOf(store, [], kinds).size).toBe(0);
   });
 
   it("counts the runs (retries left out) and sums the grams of every attempt as the full read does, after a cursor too", () => {
     for (const jobId of ["job-a", "job-b", "job-none"]) {
       const all = finished(jobId);
-      const totals = store.jobRunTotals(jobId);
+      const totals = jobRunTotals(store, jobId);
       expect(totals.count).toBe(all.length);
       expect(totals.grams).toBeCloseTo(attempts(jobId).reduce((n, r) => n + gramsOf(r), 0), 9);
       if (all.length < 5) continue;
       const at = all[4]!;
       const rest = all.slice(5);
-      const later = store.jobRunTotals(jobId, { before: { at: at.completedAt!, id: at.taskId } });
+      const later = jobRunTotals(store, jobId, { before: { at: at.completedAt!, id: at.taskId } });
       expect(later.count).toBe(rest.length);
       expect(later.grams).toBeCloseTo(after(attempts(jobId), at).reduce((n, r) => n + gramsOf(r), 0), 9);
     }
@@ -354,8 +355,8 @@ describe("the Agenda's waiting reads on every stored time form", () => {
     for (const zone of ZONES) {
       inZone(zone, () => {
         const due = store.list({ status: ["queued", "scheduled"], scheduledBy: after });
-        const rest = store.listWaitingAfter(after, { limit: 10_000 });
-        const odd = store.listWaitingOddAfter(after);
+        const rest = listWaitingAfter(store, after, { limit: 10_000 });
+        const odd = listWaitingOddAfter(store, after);
         const all = store.list({ status: ["queued", "scheduled"] });
         const got = [...due, ...rest, ...odd].map((r) => r.taskId);
         expect(got.length, zone).toBe(all.length);
@@ -368,7 +369,7 @@ describe("the Agenda's waiting reads on every stored time form", () => {
 
   it("pages by the stored text in Date.parse order: no gap, no repeat, at every page size", () => {
     const after = iso(NOW);
-    const whole = store.listWaitingAfter(after, { limit: 10_000 });
+    const whole = listWaitingAfter(store, after, { limit: 10_000 });
     expect(whole.length).toBeGreaterThan(10);
     const order = [...whole].sort((a, b) => Date.parse(a.scheduledFor!) - Date.parse(b.scheduledFor!) || (a.taskId < b.taskId ? -1 : 1));
     expect(whole.map((r) => r.taskId)).toEqual(order.map((r) => r.taskId));
@@ -376,7 +377,7 @@ describe("the Agenda's waiting reads on every stored time form", () => {
       const paged: string[] = [];
       let cursor: { at: string; id: string } | undefined;
       for (;;) {
-        const page = store.listWaitingAfter(after, { limit: size, ...(cursor ? { cursor } : {}) });
+        const page = listWaitingAfter(store, after, { limit: size, ...(cursor ? { cursor } : {}) });
         paged.push(...page.map((r) => r.taskId));
         if (page.length < size) break;
         cursor = { at: page[page.length - 1]!.scheduledFor!, id: page[page.length - 1]!.taskId };
@@ -467,12 +468,260 @@ describe("listJobsThatMayNeedYou", () => {
     store.insertJob(job("ended-corrupt", { status: "ended" }));
     db.prepare(`UPDATE jobs SET template_json = '{not json' WHERE job_id = ?`).run("ended-corrupt");
 
-    const got = store.listJobsThatMayNeedYou().map((j) => j.jobId).sort();
+    const got = listJobsThatMayNeedYou(store).map((j) => j.jobId).sort();
     const want = [...jobs.filter(([, may]) => may).map(([j]) => j.jobId), ...corrupt.map(([id]) => id), "secrets-not-array"].sort();
     expect(got).toEqual(want);
     // Every row the full read calls corrupt is among them.
     const full = store.listJobs({ status: ["active", "paused"] }).filter((j) => j.pauseReason === "corrupt template").map((j) => j.jobId);
     expect(full.every((id) => got.includes(id))).toBe(true);
     expect(full.length).toBe(corrupt.length + 1);
+  });
+});
+
+describe("the Journal's reads", () => {
+  const NOW = Date.parse("2026-11-01T09:07:30.000Z");
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const FINISHED: TaskStatus[] = ["completed", "failed", "cancelled"];
+  const WORDS = ["Inbox summary", "50% off_sale", 'say "hi"', "back\\slash", "plain", "INBOX SUMMARY", "Ünïcode inbox"];
+  let dir: string;
+  let store: TaskStore;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-view-reads-journal-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    let n = 0;
+    for (const value of times(NOW)) {
+      for (const status of [...FINISHED, "scheduled"] as TaskStatus[]) {
+        const i = n++;
+        const word = WORDS[i % WORDS.length]!;
+        store.upsert({
+          taskId: `j${String(i).padStart(4, "0")}`,
+          status,
+          enqueuedAt: iso(NOW - 3_600_000),
+          region: "FR",
+          ...(value === null ? {} : { completedAt: value }),
+          ...(i % 3 === 0 ? {} : { title: `t ${i % 4 === 0 ? word : "x"}` }),
+          bodyJson: i % 13 === 0 ? "not json" : JSON.stringify({ type: "provider_call", provider: i % 2 ? "anthropic" : "openai", model: "m", prompt: `p ${i % 5 === 0 ? word : "y"}` }),
+          ...(status === "completed" ? { result: { text: `r ${i % 7 === 1 ? word : "z"}`, ...(i % 11 === 0 ? { summary: `s ${word}` } : {}) } } : {}),
+          ...(status === "failed" ? { error: `e ${i % 6 === 2 ? word : "w"}` } : {}),
+          ...(i % 4 === 1 ? { readAt: iso(NOW) } : {}),
+          ...(i % 8 === 0 ? { jobId: "job-a" } : i % 8 === 4 ? { jobId: "job-b" } : {}),
+        });
+      }
+    }
+  });
+  afterEach(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** SQLite's LIKE: A to Z without case, every other character as written. */
+  const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const has = (field: unknown, q: string) => typeof field === "string" && fold(field).includes(fold(q));
+  const body = (r: TaskRecord<unknown>): Record<string, unknown> => {
+    try {
+      const b = JSON.parse(r.bodyJson ?? "") as unknown;
+      return b && typeof b === "object" ? (b as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  };
+  const result = (r: TaskRecord<unknown>) => (r.result ?? {}) as Record<string, unknown>;
+  const first = (r: TaskRecord<unknown>, q: string, jobIds: readonly string[]) => has(r.title, q) || has(body(r).prompt, q) || (!!r.jobId && jobIds.includes(r.jobId));
+  const inResult = (r: TaskRecord<unknown>, q: string) => has(result(r).text, q) || has(result(r).summary, q) || has(r.error, q);
+  type Filter = Parameters<typeof listFinishedPage>[1];
+  /** The full read with the same filter in JavaScript: the 0.32.0 Journal's path. */
+  const reference = (f: Filter) =>
+    store.list({ status: FINISHED }).filter((r) => {
+      if (f.statuses && f.statuses.length > 0 && !f.statuses.includes(r.status as never)) return false;
+      if (f.newResults && !(r.status === "completed" && !r.readAt)) return false;
+      if (f.jobId !== undefined && r.jobId !== f.jobId) return false;
+      if (f.provider !== undefined && body(r).provider !== f.provider) return false;
+      if (f.text) {
+        const a = first(r, f.text.query, f.text.jobIds);
+        const b = inResult(r, f.text.query);
+        if (f.text.pass === "first" ? !a : f.text.pass === "result" ? a || !b : !(a || b)) return false;
+      }
+      return true;
+    });
+  const ids = (rows: readonly TaskRecord<unknown>[]) => rows.map((r) => r.taskId).sort();
+  const FILTERS: Filter[] = [
+    {},
+    { statuses: ["failed"] },
+    { statuses: ["completed", "cancelled"] },
+    { newResults: true },
+    { jobId: "job-a" },
+    { provider: "openai" },
+    ...WORDS.flatMap((query) => (["first", "result", "any"] as const).map((pass) => ({ text: { query, jobIds: [], pass } }))),
+    { text: { query: "inbox", jobIds: ["job-b"], pass: "first" } },
+    { text: { query: "%", jobIds: [], pass: "any" } },
+    { text: { query: "_", jobIds: [], pass: "any" } },
+    { statuses: ["completed"], newResults: true, provider: "anthropic", text: { query: "inbox summary", jobIds: ["job-a"], pass: "any" } },
+  ];
+
+  it("the page read and the odd read hold every finished row of each filter exactly once", () => {
+    for (const f of FILTERS) {
+      const page = listFinishedPage(store, f, { limit: 100_000 });
+      const odd = listFinishedOdd(store, f);
+      const all = [...page, ...odd];
+      expect(ids(all), JSON.stringify(f)).toEqual(ids(reference(f)));
+      expect(new Set(all.map((r) => r.taskId)).size).toBe(all.length);
+      // The page read holds only rows in both cores' form.
+      for (const r of page) expect(new Date(Date.parse(r.completedAt!)).toISOString()).toBe(r.completedAt);
+      expect(countFinished(store, f).matches, JSON.stringify(f)).toBe(page.length);
+    }
+  });
+
+  it("a search matches `%`, `_`, quotes and the backslash as written, never as a pattern", () => {
+    const pct = reference({ text: { query: "%", jobIds: [], pass: "any" } });
+    expect(pct.length).toBeGreaterThan(0);
+    for (const r of pct) expect(first(r, "%", []) || inResult(r, "%")).toBe(true);
+    expect(listFinishedPage(store, { text: { query: "50% off_sale", jobIds: [], pass: "any" } }, { limit: 10_000 }).length).toBeGreaterThan(0);
+    expect(listFinishedPage(store, { text: { query: "50x off_sale", jobIds: [], pass: "any" } }, { limit: 10_000 })).toEqual([]);
+    expect(listFinishedPage(store, { text: { query: "off-sale", jobIds: [], pass: "any" } }, { limit: 10_000 })).toEqual([]);
+    expect(listFinishedPage(store, { text: { query: 'say "hi"', jobIds: [], pass: "first" } }, { limit: 10_000 }).length).toBeGreaterThan(0);
+    store.upsert({ taskId: "bs", status: "completed", enqueuedAt: iso(NOW), region: "FR", completedAt: iso(NOW), title: "a back\\slash title" });
+    expect(listFinishedPage(store, { text: { query: "back\\slash", jobIds: [], pass: "first" } }, { limit: 10_000 }).map((r) => r.taskId)).toEqual(["bs"]);
+    expect(listFinishedPage(store, { text: { query: "back\\\\slash", jobIds: [], pass: "first" } }, { limit: 10_000 })).toEqual([]);
+  });
+
+  it("pages newest first by the stored text in Date.parse order: no gap, no repeat, at every page size", () => {
+    const whole = listFinishedPage(store, {}, { limit: 100_000 });
+    expect(whole.length).toBeGreaterThan(20);
+    const order = [...whole].sort((a, b) => Date.parse(b.completedAt!) - Date.parse(a.completedAt!) || (a.taskId < b.taskId ? 1 : -1));
+    expect(whole.map((r) => r.taskId)).toEqual(order.map((r) => r.taskId));
+    for (const size of [1, 3, 7]) {
+      const paged: string[] = [];
+      let before: { at: string; id: string } | undefined;
+      for (;;) {
+        const page = listFinishedPage(store, {}, { limit: size, ...(before ? { before } : {}) });
+        paged.push(...page.map((r) => r.taskId));
+        if (page.length < size) break;
+        before = { at: page[page.length - 1]!.completedAt!, id: page[page.length - 1]!.taskId };
+      }
+      expect(paged, String(size)).toEqual(whole.map((r) => r.taskId));
+    }
+  });
+
+  it("each filter pages through the per-status merge in one order: ties within and across statuses, no gap, no repeat", () => {
+    // Five rows per status at one canonical time, ids interleaved across the statuses, and two more times.
+    const tie = iso(NOW - 120_000);
+    let k = 0;
+    for (const at of [tie, iso(NOW - 60_000), iso(NOW - 180_000)]) {
+      for (let i = 0; i < 15; i++) {
+        const status = FINISHED[i % 3]!;
+        store.upsert({
+          taskId: `tie${String(k++).padStart(3, "0")}`,
+          status,
+          enqueuedAt: iso(NOW - 3_600_000),
+          region: "FR",
+          completedAt: at,
+          title: `t ${i % 2 ? "inbox" : "x"}`,
+          bodyJson: JSON.stringify({ provider: i % 2 ? "anthropic" : "openai", prompt: "p" }),
+          ...(i % 4 === 0 ? { jobId: "job-a" } : {}),
+          ...(status === "completed" && i % 2 === 0 ? { readAt: iso(NOW) } : {}),
+        });
+      }
+    }
+    const order = (rows: readonly TaskRecord<unknown>[]) =>
+      [...rows].sort((a, b) => Date.parse(b.completedAt!) - Date.parse(a.completedAt!) || (a.taskId < b.taskId ? 1 : -1)).map((r) => r.taskId);
+    const canonical = (r: TaskRecord<unknown>) => typeof r.completedAt === "string" && Number.isFinite(Date.parse(r.completedAt)) && new Date(Date.parse(r.completedAt)).toISOString() === r.completedAt;
+    const filters: Filter[] = [{}, { statuses: ["completed", "cancelled"] }, { newResults: true }, { jobId: "job-a" }, { provider: "openai" }, { text: { query: "inbox", jobIds: [], pass: "any" } }];
+    for (const f of filters) {
+      const want = order(reference(f).filter(canonical));
+      expect(want.length, JSON.stringify(f)).toBeGreaterThan(3);
+      for (const size of [1, 2, 4, 1000]) {
+        const paged: string[] = [];
+        let before: { at: string; id: string } | undefined;
+        for (let guard = 0; guard < 1000; guard++) {
+          const page = listFinishedPage(store, f, { limit: size, ...(before ? { before } : {}) });
+          expect(page.length).toBeLessThanOrEqual(size);
+          paged.push(...page.map((r) => r.taskId));
+          if (page.length < size) break;
+          before = { at: page[page.length - 1]!.completedAt!, id: page[page.length - 1]!.taskId };
+        }
+        expect(paged, `${JSON.stringify(f)} ${size}`).toEqual(want);
+      }
+    }
+  });
+
+  it("countFinished counts matches only when asked, and each span on its own, for a filter too", () => {
+    const from = iso(NOW - 3_600_000);
+    const to = iso(NOW + 61_000);
+    for (const f of [{}, { statuses: ["failed"] }, { newResults: true }, { provider: "openai" }, { text: { query: "inbox", jobIds: [], pass: "any" } }] as Filter[]) {
+      const page = listFinishedPage(store, f, { limit: 100_000 });
+      const inSpan = (sp: { from?: string; to?: string }) => page.filter((r) => (sp.from === undefined || r.completedAt! >= sp.from) && (sp.to === undefined || r.completedAt! < sp.to)).length;
+      const spans = [{ from }, { to }, { from, to }, {}];
+      const without = countFinished(store, f, { from, to, matches: false, spans });
+      expect(without.matches, JSON.stringify(f)).toBe(0);
+      expect(without.spans, JSON.stringify(f)).toEqual(spans.map(inSpan));
+      const asked = countFinished(store, f, { from, to, spans });
+      expect(asked.matches, JSON.stringify(f)).toBe(inSpan({ from, to }));
+      expect(asked.spans).toEqual(without.spans);
+      // The totals are the whole Journal's, whatever the filter.
+      expect([asked.total, asked.newResults]).toEqual([store.list({ status: FINISHED }).length, store.countUnread({ status: "completed" })]);
+      expect(countFinished(store, f, { matches: false })).toMatchObject({ matches: 0, spans: [] });
+    }
+  });
+
+  it("date bounds keep exactly the rows Date.parse places in them, in every zone; counts and spans agree", () => {
+    const from = iso(NOW - 3_600_000);
+    const to = iso(NOW + 61_000);
+    for (const zone of ZONES) {
+      inZone(zone, () => {
+        const page = listFinishedPage(store, {}, { from, to, limit: 100_000 });
+        const odd = listFinishedOdd(store, {}).filter((r) => {
+          const t = Date.parse(r.completedAt ?? "");
+          return t >= Date.parse(from) && t < Date.parse(to);
+        });
+        const want = store.list({ status: FINISHED }).filter((r) => {
+          const t = Date.parse(r.completedAt ?? "");
+          return t >= Date.parse(from) && t < Date.parse(to);
+        });
+        expect(ids([...page, ...odd]), zone).toEqual(ids(want));
+      });
+    }
+    const counts = countFinished(store, {}, { from, to, spans: [{ from }, { to }, { from, to }, {}] });
+    const all = listFinishedPage(store, {}, { limit: 100_000 });
+    expect(counts.matches).toBe(listFinishedPage(store, {}, { from, to, limit: 100_000 }).length);
+    expect(counts.spans).toEqual([
+      all.filter((r) => r.completedAt! >= from).length,
+      all.filter((r) => r.completedAt! < to).length,
+      counts.matches,
+      all.length,
+    ]);
+    expect(counts.total).toBe(store.list({ status: FINISHED }).length);
+    expect(counts.newResults).toBe(store.countUnread({ status: "completed" }));
+  });
+
+  it("reads lean rows: the runner, the start of the result, and in a result pass the words around a match", () => {
+    const long = `${"word ".repeat(400)}the needle is here${" tail".repeat(400)}`;
+    store.upsert({ taskId: "lean", status: "completed", enqueuedAt: iso(NOW), region: "FR", completedAt: iso(NOW + 9e9), title: "Lean", bodyJson: JSON.stringify({ provider: "openai", prompt: "x".repeat(5000) }), result: { text: long, raw: "y".repeat(5000) } });
+    store.upsert({ taskId: "derived", status: "completed", enqueuedAt: iso(NOW), region: "FR", completedAt: iso(NOW + 9e9 - 1), bodyJson: JSON.stringify({ provider: "anthropic", prompt: "Derive me\nmore" }), result: { text: 42 } });
+    const [lean, derived] = listFinishedPage(store, {}, { limit: 2 });
+    expect(lean!.taskId).toBe("lean");
+    expect(JSON.parse(lean!.bodyJson!)).toEqual({ provider: "openai" });
+    expect((lean!.result as Record<string, unknown>).text).toBe(long.slice(0, 800));
+    expect((lean!.result as Record<string, unknown>).raw).toBeUndefined();
+    // A row without a title keeps its whole body (its title comes from the prompt); a text that is not a string reads as none.
+    expect(displayTitle(derived!)).toBe("Derive me");
+    expect((derived!.result as Record<string, unknown>).text).toBeNull();
+    const [hit] = listFinishedPage(store, { text: { query: "NEEDLE", jobIds: [], pass: "result" } }, { limit: 1 });
+    expect(hit!.taskId).toBe("lean");
+    const window = (hit!.result as Record<string, unknown>).text as string;
+    expect(window.length).toBeLessThanOrEqual(800);
+    expect(window).toContain("the needle is here");
+  });
+
+  it("countWaitingByDeadline counts the waiting rows per stored deadline of a time", () => {
+    store.upsert({ taskId: "d1", status: "scheduled", enqueuedAt: iso(NOW), region: "FR", deadline: iso(NOW + 3_600_000) });
+    store.upsert({ taskId: "d2", status: "queued", enqueuedAt: iso(NOW), region: "FR", deadline: iso(NOW + 3_600_000) });
+    store.upsert({ taskId: "d3", status: "scheduled", enqueuedAt: iso(NOW), region: "FR", deadline: "2026-11-02T10:00:00+01:00" });
+    store.upsert({ taskId: "d4", status: "scheduled", enqueuedAt: iso(NOW), region: "FR", deadline: iso(NOW), deadlineKind: "quota_reset" });
+    store.upsert({ taskId: "d5", status: "completed", enqueuedAt: iso(NOW), region: "FR", deadline: iso(NOW) });
+    const got = new Map(countWaitingByDeadline(store).map((c) => [c.at, c.count]));
+    expect(got.get(iso(NOW + 3_600_000))).toBe(2);
+    expect(got.get("2026-11-02T10:00:00+01:00")).toBe(1);
+    expect(got.has(iso(NOW))).toBe(false);
   });
 });

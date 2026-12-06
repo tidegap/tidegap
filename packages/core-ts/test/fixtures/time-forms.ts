@@ -44,16 +44,24 @@ export function times(center: number): Array<string | null> {
   return [...OFFSETS_MS.flatMap((d) => forms(center + d)), ...ODD_TIMES];
 }
 
-/** Runs `fn` in `zone`, then restores the zone. */
+/** Runs `fn` in `zone`, then restores the zone; an async `fn` keeps the zone until its promise settles, not only until its first `await`. */
 export function inZone<T>(zone: string, fn: () => T): T {
   const saved = process.env.TZ;
-  process.env.TZ = zone;
-  try {
-    return fn();
-  } finally {
+  const restore = () => {
     if (saved === undefined) delete process.env.TZ;
     else process.env.TZ = saved;
+  };
+  process.env.TZ = zone;
+  let result: T;
+  try {
+    result = fn();
+  } catch (err) {
+    restore();
+    throw err;
   }
+  if (result instanceof Promise) return result.finally(restore) as T;
+  restore();
+  return result;
 }
 export const ZONES = ["UTC", "Pacific/Kiritimati", "Etc/GMT+12", "Asia/Kathmandu", "America/St_Johns", "Europe/Berlin"];
 

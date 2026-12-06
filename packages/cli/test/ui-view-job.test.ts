@@ -10,11 +10,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { assessReadiness, mockGridFeed, TaskStore, type Readiness } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
 import { retryIdOf } from "../src/ui/views/job.js";
 import { jobRecord, run } from "./fixtures/view-jobs.js";
+
+/** The rows the job pane's bounded runs read returned, counted where the views call it. */
+const counter = vi.hoisted(() => ({ runs: 0 }));
+vi.mock("@tidegap/core", async (importOriginal) => {
+  const core = await importOriginal<typeof import("@tidegap/core")>();
+  return {
+    ...core,
+    listJobRuns: (...args: Parameters<typeof core.listJobRuns>) => {
+      const rows = core.listJobRuns(...args);
+      counter.runs += rows.length;
+      return rows;
+    },
+  };
+});
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -83,13 +97,9 @@ describe("GET /api/view/job/<id>", () => {
 
   it("a job with 214 runs and retries answers 20 of them, their count and grams in all, and pages to the end", async () => {
     seed214();
-    let listed = 0;
+    counter.runs = 0;
+    const listed = () => counter.runs;
     const counted = Object.create(store) as TaskStore;
-    counted.listJobRuns = (jobId, opts) => {
-      const rows = store.listJobRuns(jobId, opts);
-      listed += rows.length;
-      return rows;
-    };
     counted.list = () => {
       throw new Error("the pane must not read every run of the job");
     };
@@ -97,7 +107,7 @@ describe("GET /api/view/job/<id>", () => {
     // 214 runs (a retry is an attempt of its run, not a run); 193 of them and the 21 retries with 0.2 g each.
     expect(body.runs.title).toBe("Runs · 214 · 42.8 g CO₂e in all");
     expect(body.runs.items).toHaveLength(20);
-    expect(listed).toBe(20);
+    expect(listed()).toBe(20);
     expect(body.runs.live).toMatchObject({ label: "Planned", text: "Mon 03:00" });
     expect(body.runs.more).toMatchObject({ label: "Show 20 older", line: "194 older runs" });
     expect(body.runs.items[0]).toMatchObject({ outcome: "ok", when: "today 03:00", grams: "0.2 g", receipt: true, said: "Run 214 said this.", note: null });
@@ -132,13 +142,9 @@ describe("GET /api/view/job/<id>", () => {
       store.upsert(run(`big~${i}`, "big", { status: i % 7 === 0 ? "cancelled" : "completed", enqueuedAt: iso(at - HOUR), completedAt: iso(at), receipt: i % 7 === 0 ? undefined : ({ actualCarbonGCo2: 0.013 } as never) }));
     }
     store.insertJob(jobRecord("big", "Every six hours", { cadence: { kind: "hours", every: 6 }, window: undefined, lastTaskId: "big~5000", lastOutcome: "ok" }));
-    let listed = 0;
+    counter.runs = 0;
+    const listed = () => counter.runs;
     const counted = Object.create(store) as TaskStore;
-    counted.listJobRuns = (jobId, opts) => {
-      const rows = store.listJobRuns(jobId, opts);
-      listed += rows.length;
-      return rows;
-    };
     counted.list = () => {
       throw new Error("the pane must not read every run of the job");
     };
@@ -178,7 +184,7 @@ describe("GET /api/view/job/<id>", () => {
     expect(others.every((r) => r.rows <= 7 && !/^SELECT \* FROM tasks WHERE job_id/.test(r.sql))).toBe(true);
     // 4,286 completed runs of 0.013 g: 55.718 g, rounded once.
     expect(body.runs.title).toBe("Runs · 5,000 · 55.7 g CO₂e in all");
-    expect([body.runs.items.length, listed]).toEqual([20, 20]);
+    expect([body.runs.items.length, listed()]).toEqual([20, 20]);
     expect(body.runs.more).toMatchObject({ label: "Show 20 older", line: "4,980 older runs" });
   }, 30_000);
 
