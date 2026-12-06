@@ -60,6 +60,11 @@ body {
   padding: var(--sp-6) var(--sp-5);
 }
 
+/* The boot frame is the main column alone at every width: the design's padding. */
+.boot > .vh {
+  padding: var(--sp-35) var(--sp-5) var(--sp-2);
+}
+
 .ec > .acts {
   margin-top: var(--sp-3);
 }
@@ -214,8 +219,14 @@ button.nav > kbd {
   padding: 0 var(--sp-5) var(--sp-5);
 }
 
+/* A window too short for the header and the banners scrolls the column; nothing spills over the bottom bar. */
+.app > .main {
+  overflow-y: auto;
+}
+
 .content:focus,
 .vh h1:focus,
+.gone h1:focus,
 .pn:focus {
   outline: none;
 }
