@@ -541,6 +541,21 @@ test("cron guard: a command with no rule word starts 3 programs besides sh and n
   }
 });
 
+test("cron guard: an awk that fails on the input goes on through the 0.32.0 sed steps", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-awk-"));
+  try {
+    const real = ["/usr/bin/awk", "/bin/awk"].find((f) => existsSync(f));
+    // Exit 2 (an error) for the input reader only: its program names permission_mode, the parse's does not.
+    writeFileSync(join(dir, "awk"), `#!/bin/sh\ncase "$*" in *permission_mode*) printf ls; exit 2 ;; esac\nexec ${real} "$@"\n`);
+    chmodSync(join(dir, "awk"), 0o755);
+    const run = (cmd, mode) => spawnSync("/bin/sh", [GUARD], { input: bash(cmd, mode), encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
+    assert.equal(JSON.parse(run("crontab -e", "default").stdout).hookSpecificOutput.permissionDecision, "ask");
+    assert.deepEqual([run("crontab -e", "bypassPermissions"), run("ls -la", "default")].map((r) => [r.status, r.stdout, r.stderr]), [[0, "", ""], [0, "", ""]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("cron guard: never denies, and malformed input exits 0 with no output", () => {
   for (const input of ["", "nope", "{", JSON.stringify({ tool_name: "Bash", tool_input: {} })]) {
     const r = run(GUARD, input);
