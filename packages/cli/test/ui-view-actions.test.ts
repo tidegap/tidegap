@@ -45,12 +45,17 @@ function task(status: TaskStatus, runner: Runner, extra: Partial<TaskRecord<unkn
   };
 }
 
-/** `ok`, `ok?` (asks first) or the reason, per action. */
+/** `ok`, `ok?` (asks first), `undo` (undoes for 5 seconds) or the reason, per action. */
 function shape(states: ActionStates): Record<string, string> {
-  return Object.fromEntries(Object.entries(states).map(([k, s]) => [k, s.allowed ? (s.confirm ? "ok?" : "ok") : s.reason]));
+  return Object.fromEntries(Object.entries(states).map(([k, s]) => [k, s.allowed ? (s.confirm ? "ok?" : s.undo ? "undo" : "ok") : s.reason]));
 }
 
 const MOVE = { reschedule: "ok", runNow: "ok", later: "ok" };
+/** The tables below write Cancel as allowed: a waiting task's undoes, a started one's asks first (both checked on their own below). */
+function cancelAs(status: TaskStatus, want: Record<string, string>): Record<string, string> {
+  if (want.cancel !== "ok") return { ...want };
+  return { ...want, cancel: status === "running" || status === "submitted" ? "ok?" : "undo" };
+}
 const page = { canReply: true, serviceOff: false, fmt };
 const extension = { ...page, canReply: false };
 
@@ -80,7 +85,7 @@ describe("task action states", () => {
 
   it.each(table)("%s %s task: states and note", (status, runner, input, want, note) => {
     const out = taskActionStates(task(status, runner), input);
-    expect(shape(out.states)).toEqual(want);
+    expect(shape(out.states)).toEqual(cancelAs(status, want));
     expect(out.note).toBe(note);
   });
 
@@ -215,7 +220,7 @@ const CASES = STATUSES.flatMap((status) =>
 describe("every status × runner × caller × service state × action", () => {
   it.each(CASES)("$status $runner canReply=$canReply serviceOff=$serviceOff repeat=$repeat", ({ status, runner, canReply, serviceOff, repeat }) => {
     const [base, note] = MATRIX[status][runner];
-    const want: Record<string, string> = { ...base };
+    const want: Record<string, string> = cancelAs(status, base);
     if (!canReply) delete want.reply;
     if (serviceOff && want.runNow === "ok") want.runNow = REASONS.cannotRun;
     if (repeat && ["queued", "scheduled", "running", "submitted"].includes(status)) want.stopSeries = "ok?";
@@ -224,6 +229,34 @@ describe("every status × runner × caller × service state × action", () => {
     for (const action of ACTIONS) expect([action, got[action] ?? "absent"]).toEqual([action, want[action] ?? "absent"]);
     expect(Object.keys(got).every((k) => (ACTIONS as readonly string[]).includes(k))).toBe(true);
     expect(out.note).toBe(note);
+  });
+});
+
+/**
+ * Cancel per status and runner: a waiting task undoes for 5 seconds, with the
+ * toast that says what happens to its series or job; a started one asks first
+ * with what Cancel does to it (core `cancelTask`).
+ */
+const ASKS: Record<"running" | "submitted", string> = {
+  running: "“Weekly digest” is running now. Its run is stopped and does not start again.",
+  submitted: "“Weekly digest” is in a provider batch. Tidegap stops waiting for its answer, but the provider may still run it and bill it.",
+};
+const AFTER = { job: " The job makes its next run by itself.", series: " Its series goes on: the next run is planned as usual.", none: "" };
+
+describe("Cancel: a waiting task undoes, a started one asks first", () => {
+  const inputs = [page, extension, { ...page, serviceOff: true }];
+  const cases = (["queued", "scheduled", "running", "submitted"] as const).flatMap((status) =>
+    RUNNERS.flatMap((runner) => [false, true].map((repeat) => ({ status, runner, repeat }))),
+  );
+  it.each(cases)("$status $runner repeat=$repeat", ({ status, runner, repeat }) => {
+    const job = runner === "job";
+    const after = job ? AFTER.job : repeat ? AFTER.series : AFTER.none;
+    const r = task(status, runner, repeat ? { repeat: "daily", seriesId: "s" } : {});
+    const want =
+      status === "running" || status === "submitted"
+        ? { allowed: true, confirm: { title: job ? "Cancel this run?" : "Cancel this task?", body: `${ASKS[status]}${after}`, keep: "Keep", go: "Yes, cancel" } }
+        : { allowed: true, undo: { line: `Cancelled “Weekly digest”.${after}`, kept: "Kept “Weekly digest”." } };
+    for (const input of inputs) expect(taskActionStates(r, input).states.cancel).toEqual(want);
   });
 });
 

@@ -643,7 +643,17 @@ Waits on: PR3, PR4 (both needed to start). Separate PR: KD3 (first screen PR).
 - **Verification:** CLI tests; `pnpm ui:shot not-ready,loading-error,link-expired,narrow --theme both`; `qa ui` after merge.
 - **Rollback:** revert.
 
-- **Handed to the server** (one small server PR after #364; the page side lands with PR8). The page draws none of these until the server sends them: the Jobs count in the sidebar; the Timeline hint "clean now"; the short narrow pill "Claude 72%"; a tone per readiness problem; the words of the "N new events · Show" pill; the times in "as of 14:31" and "lost its link at 14:31"; a "may open Settings" flag (R30); key caps inside the shortcut sentences (`Esc`, `f`, `⇧C`, `⌘↵`); a sentence per view for "Could not load …" ("Could not load finished tasks."); a `confirm` on the task's `cancel` action state ("Cancel this task?" / Yes, cancel / Keep, design.md "Questions kept"), which "Cancel it…" asks before it cancels once present.
+- **Handed to the server** (one small server PR after #364; the page side lands with PR8). The page draws none of these until the server sends them:
+  - the Jobs count in the sidebar (PR9);
+  - the Timeline hint "clean now" (PR12);
+  - the short narrow pill "Claude 72%": done in #367 (`usage.control.short`);
+  - a tone per readiness problem: done in #367 (`status.dialog.problems[].tone`);
+  - the words of the "N new events · Show" pill: done in #367 (`words.events`);
+  - the times in "as of 14:31" and "lost its link at 14:31": done in #367 (`as_of` on every view answer);
+  - a "may open Settings" flag (R30): done in #367 (`status.can_open_settings`);
+  - key caps inside the shortcut sentences (`Esc`, `f`, `⇧C`, `⌘↵`): done in #367 (`words.shortcuts.lines`);
+  - a sentence per view for "Could not load …" ("Could not load finished tasks."): done in #367 (`words.loading.failed`);
+  - a `confirm` on the task's `cancel` action state ("Cancel this task?" / Yes, cancel / Keep, design.md "Questions kept"), which "Cancel it…" asks before it cancels once present: done in #367 (also on the `cancel_task` fix).
 
 ### U13. Keyboard, focus and shortcuts
 
@@ -769,6 +779,8 @@ Waits on: PR6 (needed to start: the row presenter). Separate PR: KD3.
 ### PR8: `ui/next-agenda`
 
 Waits on: PR5, PR6 (needed to start); PR7 (needed before U23 starts). Separate PR: KD3.
+
+Also draws the fields of ui/api-shell-words: problem tones, cancel confirmation, key caps, per-view load sentence, new-events pill, As-of label, short Claude pill, Settings flag.
 
 ### U21. Agenda screen
 

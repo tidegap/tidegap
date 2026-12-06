@@ -126,7 +126,7 @@ describe("presentRow", () => {
 
   it("a late row says why and since when; waiting for a running task links to it", () => {
     const due = task("scheduled", "anthropic", { scheduledFor: iso(T0 - 3 * HOUR) });
-    const late = presentRow(due, "late", ctx({ holding: { task_id: "big", title: "Refactor the date helpers", since: iso(T0 - 95 * MIN) } }), "waits_for");
+    const late = presentRow(due, "late", ctx({ holding: { task_id: "big", title: "Refactor the date helpers", since: iso(T0 - 95 * MIN), row: task("running", "anthropic", { taskId: "big" }) } }), "waits_for");
     expect([late.time, late.tags.map((t) => t.text), late.line, late.acts.map((a) => [a.label, a.task_id])]).toEqual([
       "08:40",
       ["Late 3 h"],

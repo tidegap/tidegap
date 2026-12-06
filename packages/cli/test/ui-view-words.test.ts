@@ -124,10 +124,56 @@ describe("formatters", () => {
 
 describe("the word list", () => {
   it("holds no word R29 bans, and every entry is a non-empty string", () => {
-    for (const s of strings(WORDS)) {
-      expect(s.trim().length, s).toBeGreaterThan(0);
-      for (const word of BANNED) expect([s, word.test(s)]).toEqual([s, false]);
-    }
+    // A shortcut line's words between two key caps may be a space alone.
+    const { lines, ...shortcuts } = WORDS.shortcuts;
+    for (const s of strings({ ...WORDS, shortcuts })) expect(s.trim().length, s).toBeGreaterThan(0);
+    for (const s of strings(lines)) expect(s.length, s).toBeGreaterThan(0);
+    for (const s of strings(WORDS)) for (const word of BANNED) expect([s, word.test(s)]).toEqual([s, false]);
+  });
+
+  it("shortcut lines as key caps and words: the dialog's text, with each key as its own part", () => {
+    const flat = (line: ({ key: string } | { text: string })[]) => line.map((p) => ("key" in p ? `[${p.key}]` : p.text)).join("");
+    const { moveAround, selectedTask } = WORDS.shortcuts.lines;
+    expect(moveAround.map(flat)).toEqual([
+      "[j] [k] next, previous row; the pane follows",
+      "[↵] open in the pane · [Esc] close",
+      "[1]–[4] Agenda, Journal, Jobs, Timeline",
+      "[/] search · [f] filter this list",
+      "[.] open the row's menu",
+      "[?] this list",
+    ]);
+    expect(selectedTask.map(flat)).toEqual([
+      "[n] Run now",
+      "[m] Move… (Later or a time)",
+      "[c] Cancel · [⇧C] Stop series…",
+      "[u] mark read or unread",
+      "[R] reply · [⌘↵] send the reply",
+      "[⌘Z] undo the last Cancel or Move",
+    ]);
+    // The old flat words stay for the frame that reads them, and agree with the parts.
+    expect(flat(selectedTask[2]!)).toBe(`[c] ${WORDS.shortcuts.cancel.replace("⇧C", "[⇧C]")}`);
+    expect(flat(moveAround[0]!)).toBe(`[j] [k] ${WORDS.shortcuts.rows}`);
+  });
+
+  it("a load failure has one sentence per view, and the line under it", () => {
+    expect(WORDS.loading.failed).toEqual({
+      agenda: "Could not load the Agenda.",
+      journal: "Could not load finished tasks.",
+      jobs: "Could not load the jobs.",
+      timeline: "Could not load the Timeline.",
+      settings: "Could not load Settings.",
+      task: "Could not load this task.",
+      job: "Could not load this job.",
+    });
+    expect([WORDS.loading.answeredError, WORDS.loading.noAnswer]).toEqual(["Tidegap answered with an error. Nothing changed.", "Tidegap did not answer. Nothing changed."]);
+  });
+
+  it("the new-events pill: one, many with the number's slot up to the most, more past it", () => {
+    const e = WORDS.events;
+    expect(e).toEqual({ show: "Show", one: "1 new event", many: "{n} new events", max: 99, more: "99+ new events" });
+    // What a page does: pick by the server's most, put the number in; no word of its own.
+    const pill = (n: number) => (n === 1 ? e.one : n > e.max ? e.more : e.many.replace("{n}", String(n)));
+    expect([1, 3, 99, 100, 5_000].map(pill)).toEqual(["1 new event", "3 new events", "99 new events", "99+ new events", "99+ new events"]);
   });
 
   it("its version follows its content", () => {
@@ -152,7 +198,7 @@ describe("GET /api/view/*", () => {
 
   it("words: the list and its version; a title of 120 characters passes through the needs-you view unchanged", async () => {
     const res = await handleApi(ctx, "GET", "/api/view/words", new URLSearchParams());
-    expect(res).toEqual({ status: 200, body: { version: WORDS_VERSION, words: WORDS } });
+    expect(res).toEqual({ status: 200, body: { version: WORDS_VERSION, words: WORDS, as_of: new Formatter(serverZone(), NOW).time(NOW.getTime()) } });
     const title = "T".repeat(120);
     store.upsert({ taskId: "f1", status: "failed", enqueuedAt: "2026-12-05T10:00:00.000Z", completedAt: "2026-12-05T11:00:00.000Z", region: "FR", title, error: "boom", bodyJson: "{}" });
     const view = await handleApi(ctx, "GET", "/api/view/needs-you", new URLSearchParams("tz=Europe/Paris"));
@@ -168,6 +214,31 @@ describe("GET /api/view/*", () => {
     const ext: ApiContext = { ...ctx, canReply: false, caller: "extension" };
     for (const name of VIEW_NAMES) {
       expect([name, (await handleApi(ext, "GET", `/api/view/${name}`, new URLSearchParams())).status]).toEqual([name, name === "words" ? 200 : 403]);
+    }
+  });
+
+  it("every view answer ends with its time in the caller's zone; an error answer has none", async () => {
+    for (const name of VIEW_NAMES) {
+      const body = (await handleApi(ctx, "GET", `/api/view/${name}`, new URLSearchParams("tz=America/New_York"))).body as Record<string, unknown>;
+      expect([name, Object.keys(body).at(-1), body.as_of]).toEqual([name, "as_of", "08:32"]);
+    }
+    expect((await handleApi(ctx, "GET", "/api/view/nope", new URLSearchParams())).body).toEqual({ error: "not found" });
+  });
+
+  it("as_of across midnight and both DST changes, in the caller's zone (fixed instants, no wall clock)", async () => {
+    const cases: [string, string, string][] = [
+      ["2026-12-05T22:59:00.000Z", "Europe/Paris", "23:59"],
+      ["2026-12-05T23:00:00.000Z", "Europe/Paris", "00:00"],
+      ["2026-03-29T00:59:00.000Z", "Europe/Paris", "01:59"],
+      ["2026-03-29T01:00:00.000Z", "Europe/Paris", "03:00"],
+      ["2026-10-25T00:30:00.000Z", "Europe/Paris", "02:30"],
+      ["2026-10-25T01:30:00.000Z", "Europe/Paris", "02:30"],
+      ["2026-11-01T05:30:00.000Z", "America/New_York", "01:30"],
+      ["2026-11-01T06:30:00.000Z", "America/New_York", "01:30"],
+    ];
+    for (const [at, tz, want] of cases) {
+      const body = (await handleApi({ ...ctx, now: () => new Date(at) }, "GET", "/api/view/words", new URLSearchParams(`tz=${tz}`))).body as Record<string, unknown>;
+      expect([at, tz, body.as_of]).toEqual([at, tz, want]);
     }
   });
 });

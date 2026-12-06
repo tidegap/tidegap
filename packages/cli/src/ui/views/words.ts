@@ -11,6 +11,17 @@ import { createHash } from "node:crypto";
 
 import { classifyBand } from "@tidegap/core";
 
+/** One piece of a shortcut line: a key drawn as a key cap, or the words between keys. */
+export type ShortcutPart = { key: string } | { text: string };
+
+/** `"{j} {k} next row"` as parts: each `{…}` is a key cap, the rest its words. */
+function keyLine(line: string): ShortcutPart[] {
+  return line
+    .split(/(\{[^}]+\})/)
+    .filter(Boolean)
+    .map((piece) => (piece.startsWith("{") && piece.endsWith("}") ? { key: piece.slice(1, -1) } : { text: piece }));
+}
+
 /** Fixed labels: nothing here depends on data. Data-dependent sentences come with each view. */
 export const WORDS = {
   nav: {
@@ -166,6 +177,37 @@ export const WORDS = {
     reply: "reply · ⌘↵ send the reply",
     undo: "undo the last Cancel or Move",
     footer: "Every action here is also a button, in the row's menu (right-click or ⋯) and in the task's pane.",
+    /** The same lines as key caps and words, in order, per column. */
+    lines: {
+      moveAround: [
+        keyLine("{j} {k} next, previous row; the pane follows"),
+        keyLine("{↵} open in the pane · {Esc} close"),
+        keyLine("{1}–{4} Agenda, Journal, Jobs, Timeline"),
+        keyLine("{/} search · {f} filter this list"),
+        keyLine("{.} open the row's menu"),
+        keyLine("{?} this list"),
+      ],
+      selectedTask: [
+        keyLine("{n} Run now"),
+        keyLine("{m} Move… (Later or a time)"),
+        keyLine("{c} Cancel · {⇧C} Stop series…"),
+        keyLine("{u} mark read or unread"),
+        keyLine("{R} reply · {⌘↵} send the reply"),
+        keyLine("{⌘Z} undo the last Cancel or Move"),
+      ],
+    },
+  },
+  /**
+   * The "3 new events · Show" pill: `one` for 1 event, `many` with the number
+   * put in for `{n}` up to `max`, `more` past it. The page picks by `max` and
+   * puts in the number; it writes no word of its own.
+   */
+  events: {
+    show: "Show",
+    one: "1 new event",
+    many: "{n} new events",
+    max: 99,
+    more: "99+ new events",
   },
   jobs: {
     title: "Jobs",
@@ -242,6 +284,19 @@ export const WORDS = {
     saving: "Saving…",
     retry: "Retry",
     backToAgenda: "Back to the Agenda",
+    /** The heading when a view's answer fails, per view. */
+    failed: {
+      agenda: "Could not load the Agenda.",
+      journal: "Could not load finished tasks.",
+      jobs: "Could not load the jobs.",
+      timeline: "Could not load the Timeline.",
+      settings: "Could not load Settings.",
+      task: "Could not load this task.",
+      job: "Could not load this job.",
+    },
+    /** The line under it: the server answered with an error, or did not answer. */
+    answeredError: "Tidegap answered with an error. Nothing changed.",
+    noAnswer: "Tidegap did not answer. Nothing changed.",
   },
 } as const;
 
@@ -449,6 +504,11 @@ export class Formatter {
 
 function ms(at: number | string): number {
   return typeof at === "number" ? at : Date.parse(at);
+}
+
+/** The "As of 14:31" time of a view answer: when the server answered, in the caller's zone. */
+export function asOfLabel(fmt: Formatter, now: Date): string {
+  return fmt.time(now.getTime());
 }
 
 /** The formatter of one request: the zone the caller sent (`tz`), else the server's, at `now`. */
