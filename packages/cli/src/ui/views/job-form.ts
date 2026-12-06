@@ -27,6 +27,7 @@ import {
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { capsFromJson, firstRun, jobInputRefusal, jobView } from "../jobs-api.js";
+import { plainText } from "./failures.js";
 import { guaranteeSentence } from "./job-rules.js";
 import { bandOf, countText, durationText, formatterFor, machine, serverZone, WORDS, type Formatter } from "./words.js";
 
@@ -427,7 +428,7 @@ export async function jobFormView(ctx: ApiContext, params: URLSearchParams): Pro
     status: 200,
     body: {
       ...base,
-      title: `Edit “${job.title}”`,
+      title: `Edit “${plainText(job.title)}”`,
       job_id: job.jobId,
       revision: job.revision,
       // A command line is the user's text and may hold a secret: only for a caller that may edit jobs.

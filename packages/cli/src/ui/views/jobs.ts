@@ -46,6 +46,7 @@ import {
   type JobState,
   type SecretNames,
 } from "./job-rules.js";
+import { plainText } from "./failures.js";
 import { readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
 import { clipEnd, shortWhen, type Band } from "./rows.js";
 import { bandOf, countText, durationText, Formatter, formatterFor, gramsText, machine, WORDS } from "./words.js";
@@ -79,12 +80,12 @@ export function runsText(job: JobRecord): string {
     const first = t.command.trim().split(/\s+/)[0] ?? "";
     const program = /^[A-Za-z0-9_./~-]+$/.test(first) ? first.split("/").pop() : undefined;
     const where = program || folderName(t.cwd);
-    return where ? `Command · ${where}` : "Command";
+    return where ? `Command · ${plainText(where)}` : "Command";
   }
   const runner = RUNNER_NAMES[t.provider] ?? t.provider;
   const model = t.model && t.model !== "default" ? t.model.replace(/^claude-/, "") : undefined;
   const where = t.provider === "claude-code" ? (folderName(t.cwd) ?? model) : (model ?? folderName(t.cwd));
-  return where ? `${runner} · ${where}` : runner;
+  return where ? `${runner} · ${plainText(where)}` : runner;
 }
 
 /** `today 05:02`, `yesterday 04:00`, `Fri 07:10` within the week, else `2 Dec 01:00`. */
@@ -121,7 +122,7 @@ function wakeText(job: JobRecord): string | null {
 /** The first line of a run's error, cut for a row. */
 function causeOf(run: TaskRecord<unknown> | undefined): string | null {
   const line = run ? firstErrorLine(run.error) : undefined;
-  return line ? clipEnd(line, 120) : null;
+  return line ? clipEnd(plainText(line), 120) : null;
 }
 
 /** `“x”` without a trailing full stop inside, so the sentence's own stop ends it. */
@@ -176,7 +177,7 @@ export function problemLine(f: JobFacts, state: JobState, w: WordsInput): Line |
       return line(`Ended${at}: ${why}.`, "muted", `An ended job can only be removed${kept}.`);
     }
     case "paused_itself":
-      return line(`Paused itself after ${JOB_AUTO_PAUSE_FAILURES} failed runs in a row: ${jobAutoPauseReason(job.pauseReason)!.replace(/[.\s]+$/, "")}.`, "danger");
+      return line(`Paused itself after ${JOB_AUTO_PAUSE_FAILURES} failed runs in a row: ${plainText(jobAutoPauseReason(job.pauseReason)!).replace(/[.\s]+$/, "")}.`, "danger");
     case "paused": {
       const on = job.pausedAt ? ` on ${fmt.shortDate(job.pausedAt)}` : "";
       return line(`Paused by you${on} · ${scheduleText(job, fmt, w.nowMs)}`, "muted");
@@ -232,7 +233,7 @@ function aboutLine(f: JobFacts, state: JobState, w: WordsInput): string | null {
   if (wake) parts.push(wake);
   else if (state === "planned" && w.last?.status === "completed") {
     const said = runPreview(w.last, 300)?.split("\n").find((l) => l.trim() !== "");
-    if (said) parts.push(`last said: ${quote(clipEnd(said, JOBS.saidMax))}`);
+    if (said) parts.push(`last said: ${quote(clipEnd(plainText(said), JOBS.saidMax))}`);
   }
   return parts.join(" · ");
 }
@@ -366,10 +367,10 @@ export function statusLine(f: JobFacts, state: JobState, w: WordsInput & { start
 /** The toast after Run now (design toasts), or null when Run now is not allowed. */
 export function runNowToast(f: JobFacts, states: ActionStates, w: WordsInput): string | null {
   if (states.run_now?.allowed !== true) return null;
-  if (w.serviceOff) return `“${f.job.title}” will run once more, but tasks cannot run: the background service is off.`;
+  if (w.serviceOff) return `“${plainText(f.job.title)}” will run once more, but tasks cannot run: the background service is off.`;
   const planned = f.live.find((r) => r.taskId === f.job.pendingTaskId && (r.status === "scheduled" || r.status === "queued"));
   const at = planned ? Date.parse(planned.scheduledFor ?? "") : NaN;
-  return `“${f.job.title}” runs once more within 5 minutes.${Number.isFinite(at) ? ` Its planned run ${shortWhen(w.fmt, at)} stays.` : ""}`;
+  return `“${plainText(f.job.title)}” runs once more within 5 minutes.${Number.isFinite(at) ? ` Its planned run ${shortWhen(w.fmt, at)} stays.` : ""}`;
 }
 
 /** The job action states for this caller by the rule's facts; `withRemove` false leaves Remove (and its count) out. */
@@ -491,7 +492,7 @@ function rowsOf(b: Build, items: readonly Classified[]): Record<string, unknown>
     const states = actionStatesOf(f, store, b.canAuthor, w, state === "ended" || state === "corrupt");
     return {
       job_id: job.jobId,
-      title: job.title,
+      title: plainText(job.title),
       state,
       group,
       runs: runsText(job),

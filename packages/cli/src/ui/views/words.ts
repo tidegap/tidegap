@@ -9,7 +9,15 @@
 
 import { createHash } from "node:crypto";
 
-import { classifyBand } from "@tidegap/core";
+import { classifyBand, stripControlChars } from "@tidegap/core";
+
+/** Bidirectional overrides and line or paragraph separators: they reorder or break a line that is drawn as text. */
+const BIDI_AND_SEPARATORS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\u2028\u2029]/g;
+
+/** Untrusted text as text: control characters, bidirectional overrides and line separators out (newlines and tabs kept with `multiline`). */
+export function plainText(text: string, opts: { multiline?: boolean } = {}): string {
+  return stripControlChars(text.replace(BIDI_AND_SEPARATORS, (c) => (c === "\u2028" || c === "\u2029" ? "\n" : "")), opts);
+}
 
 /** One piece of a shortcut line: a key drawn as a key cap, or the words between keys. */
 export type ShortcutPart = { key: string } | { text: string };

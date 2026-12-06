@@ -23,7 +23,7 @@ import {
 
 import { taskSummary } from "../../commands/queue.js";
 import type { JobsContext, JobView } from "../jobs-api.js";
-import { countText, formatterFor, machine, type Formatter } from "./words.js";
+import { countText, formatterFor, machine, plainText, type Formatter } from "./words.js";
 
 /** The words of a question asked before the action; `keep` is the way back. */
 export interface Confirm {
@@ -316,7 +316,7 @@ function removeConfirm(job: JobRecord, store: TaskStore): Confirm {
   const running = runningN === 0 ? "" : runningN === 1 ? "Its run that is running now is not stopped; it finishes." : `Its ${countText(runningN)} runs that are running now are not stopped; they finish.`;
   const kept = finished === 0 ? "" : finished === 1 ? "Its finished run stays in the Journal." : `Its ${countText(finished)} finished runs stay in the Journal.`;
   const body = [waiting, running, kept, "This cannot be undone."].filter(Boolean).join(" ");
-  return { title: `Remove the job “${job.title}”?`, body, keep: KEEP, go: "Remove job" };
+  return { title: `Remove the job “${plainText(job.title)}”?`, body, keep: KEEP, go: "Remove job" };
 }
 
 /**

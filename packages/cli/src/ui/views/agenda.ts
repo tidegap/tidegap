@@ -37,6 +37,7 @@ import {
   type LateCause,
   type NeedsYouRead,
 } from "./needs-you.js";
+import { plainText } from "./failures.js";
 import { jobsHealth, type JobsHealth } from "./job-rules.js";
 import { clipEnd, presentRow, projectedNext, runnerName, shortWhen, type Band, type ProjectedRow, type Row, type RowAct, type RowContext, type RowPlace, type Tag } from "./rows.js";
 import { bandOf, countText, formatterFor, WORDS, type Formatter } from "./words.js";
@@ -806,7 +807,7 @@ export function jobsLine(h: JobsHealth, fmt: Formatter): { text: string; link: s
     text = `Jobs: ${countText(h.total)} · ${countText(h.needYou)} ${h.needYou === 1 ? "needs" : "need"} you${self}`;
   } else {
     const paused = h.paused > 0 ? `, ${countText(h.paused)} paused` : "";
-    text = `Jobs: ${countText(h.active)} active${paused}${h.next ? ` · next ${h.next.title} at ${shortWhen(fmt, h.next.at)}` : ""}`;
+    text = `Jobs: ${countText(h.active)} active${paused}${h.next ? ` · next ${plainText(h.next.title)} at ${shortWhen(fmt, h.next.at)}` : ""}`;
   }
   return { text, link: WORDS.jobs.title };
 }

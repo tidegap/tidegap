@@ -170,6 +170,20 @@ describe("GET /api/view/job/<id>", () => {
     expect(Object.keys(reader.action_states)).toEqual(["pause", "run_now"]);
   });
 
+  it("a job's title, prompt, command and folder come without bidirectional overrides or line separators", async () => {
+    const evil = "Nightly\u202Ereport\u2066x\u2069\u2028end";
+    store.upsert(run("c~1", "c", { scheduledFor: iso(paris("2026-12-07T03:00:00")) }));
+    store.insertJob(jobRecord("c", evil, { template: { runner: "command", command: `echo a\u202E\nls\u2029`, secrets: [], cwd: "/tmp/\u202Edir" }, pendingTaskId: "c~1" }));
+    store.insertJob(jobRecord("p", evil, { template: { runner: "prompt", prompt: `Sum\u202Emarize\nthe\u2028inbox`, provider: "claude-code", tools: "none" } }));
+    const text = JSON.stringify([await view("c"), await view("p")]);
+    for (const ch of ["\u202E", "\u2066", "\u2069", "\u2028", "\u2029"]) expect(text.includes(ch), ch).toBe(false);
+    const c = await view("c");
+    expect(c.title).toBe("Nightlyreportx end");
+    expect(c.command.text).toBe("echo a\nls\n");
+    const list = (await handleApi(ctx, "GET", "/api/view/jobs", new URLSearchParams("tz=Europe/Paris"))).body;
+    for (const ch of ["\u202E", "\u2066", "\u2028"]) expect(JSON.stringify(list).includes(ch), ch).toBe(false);
+  });
+
   it("names the retry of each run", () => {
     expect(["j~5", "j~5r", "j~5r2", "j~5x", "j~5xr", "bad"].map(retryIdOf)).toEqual(["j~5r", "j~5r2", "j~5r3", "j~5xr", "j~5xr2", null]);
   });

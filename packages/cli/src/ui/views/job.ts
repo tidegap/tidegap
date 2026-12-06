@@ -14,6 +14,7 @@ import { runOutcome, runPreview, type JobRecord, type TaskRecord } from "@tidega
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams } from "../jobs-api.js";
+import { plainText } from "./failures.js";
 import { readinessOrNone, serviceOff } from "./needs-you.js";
 import { clipEnd, shortWhen } from "./rows.js";
 import { groupOf, guaranteeSentence, jobFacts, jobState, scheduleText, secretNamesOf } from "./job-rules.js";
@@ -92,7 +93,7 @@ function runItem(run: TaskRecord<unknown>, retry: TaskRecord<unknown> | undefine
     when: shortWhen(fmt, Date.parse(at)),
     grams: g !== null ? gramsText(g) : null,
     receipt: run.receipt !== undefined,
-    said: said ? clipEnd(said, JOB_PANE.saidMax) : null,
+    said: said ? clipEnd(plainText(said), JOB_PANE.saidMax) : null,
     note: runNote(run, retry, fmt),
   };
 }
@@ -115,6 +116,11 @@ function runsPage(ctx: ApiContext, job: JobRecord, before: Cursor | null, fmt: F
         ? { label: `Show ${countText(Math.min(older, JOB_PANE.page))} older`, line: `${countText(older)} older ${older === 1 ? "run" : "runs"}`, cursor: encodeCursor(after!) }
         : null,
   };
+}
+
+/** `text` cut to `max` characters with `…`, its lines kept. */
+function cutText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
 /** `GET /api/view/job/<id>[?tz=&cursor=]`: the job pane, or one older page of its runs. */
@@ -152,7 +158,7 @@ export async function jobPaneView(ctx: ApiContext, jobId: string, params: URLSea
     { label: WORDS.jobs.repeats, value: scheduleText(job, fmt, nowMs) },
     { label: WORDS.jobs.nextRun, value: next.sub ? `${next.text} · ${next.sub}` : next.text },
     { label: WORDS.pane.runsOn, value: runsText(job) },
-    { label: WORDS.form.folder, value: t.cwd ?? "~" },
+    { label: WORDS.form.folder, value: plainText(t.cwd ?? "~") },
     { label: WORDS.form.tellMe, value: NOTIFY_WORDS[job.notify] ?? job.notify },
   ];
   const empty =
@@ -167,17 +173,17 @@ export async function jobPaneView(ctx: ApiContext, jobId: string, params: URLSea
       version,
       tz: fmt.zone,
       job_id: job.jobId,
-      title: job.title,
+      title: plainText(job.title),
       state,
       group: groupOf(state),
       line: problemLine(f!, state, w),
       guarantee: guaranteeSentence({ cadence: job.cadence, window: job.window, timeZone: job.timeZone }, fmt, nowMs),
       facts,
-      prompt: prompt ? clipEnd(prompt, JOB_PANE.textMax) : null,
+      prompt: prompt ? clipEnd(plainText(prompt, { multiline: true }), JOB_PANE.textMax) : null,
       // The user's command line may hold a secret: only for a caller that may edit jobs, as text, cut.
       command:
         t.runner === "command" && author
-          ? { text: t.command.length > JOB_PANE.textMax ? `${t.command.slice(0, JOB_PANE.textMax - 1)}…` : t.command, note: `It runs on this ${machine()} as you, through the shell.` }
+          ? { text: cutText(plainText(t.command, { multiline: true }), JOB_PANE.textMax), note: `It runs on this ${machine()} as you, through the shell.` }
           : null,
       action_states: states,
       run_now_toast: runNowToast(f!, states, w),
