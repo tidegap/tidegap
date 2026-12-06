@@ -24,14 +24,9 @@
   color: var(--disabled);
 }
 
+/* The heading takes the focus when the pane opens, as the view's title does: no ring. */
 .pnb h2:focus {
   outline: none;
-}
-
-.pnb h2:focus-visible {
-  outline: var(--ring) solid var(--accent);
-  outline-offset: var(--ring);
-  border-radius: var(--r-sm);
 }
 
 .pnb h2.del {
@@ -61,6 +56,11 @@
   margin: var(--sp-3) 0 var(--sp-05);
 }
 
+/* The ⋯ button sits on the buttons' line; a grey act's reason hangs under its button. */
+.pnb > .acts > .more {
+  margin-top: calc((var(--btn-h) - var(--more)) / 2);
+}
+
 .pnb > .acts.held {
   align-items: center;
 }
@@ -88,8 +88,13 @@
 
 .pnb .fold > summary h3 {
   margin: 0;
+  font-size: var(--fs-meta);
   color: var(--fg-2);
   font-weight: 500;
+}
+
+.pnb .fold[open] > summary {
+  margin-bottom: var(--sp-05);
 }
 
 .pnb .fold .fold {

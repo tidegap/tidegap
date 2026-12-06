@@ -273,7 +273,7 @@ export function render(root, words, ctx) {
 
   /** A fold: open or closed as the person left it this session, else as the section starts. */
   function fold(key, title, content, open) {
-    const d = h("details", { class: ["sec", "fold"], "data-section": key, open: FOLDS.get(key) ?? open }, h("summary", {}, icon("right", "s"), h("h3", {}, title)), h("div", { class: "dc" }, content));
+    const d = h("details", { class: ["sec", "fold", "disc"], "data-section": key, open: FOLDS.get(key) ?? open }, h("summary", {}, icon("right", "s"), h("h3", {}, title)), h("div", { class: "dc" }, content));
     d.addEventListener("toggle", () => FOLDS.set(key, isOpen(d)));
     return d;
   }

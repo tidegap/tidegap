@@ -258,10 +258,9 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
   function mountCtx(extra = {}) {
     const ctrl = new AbortController();
     const signal = ctrl.signal;
-    return {
-      abort: () => ctrl.abort(),
-      ctx: { ...ctx, ...extra, signal, api: { view: (name, params, init) => fetchView(name, params, { ...init, signal }), get: (path, init) => get(path, { ...init, signal }), post } },
-    };
+    // The route, the words and the toasts stay read when asked (a spread would keep their values at mount): a list asks whether the pane is open now.
+    const live = Object.create(ctx, Object.getOwnPropertyDescriptors({ ...extra, signal, api: { view: (name, params, init) => fetchView(name, params, { ...init, signal }), get: (path, init) => get(path, { ...init, signal }), post } }));
+    return { abort: () => ctrl.abort(), ctx: live };
   }
 
   function leave(m) {
