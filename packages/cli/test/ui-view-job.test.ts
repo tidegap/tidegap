@@ -119,6 +119,29 @@ describe("GET /api/view/job/<id>", () => {
     expect((await get("wd", "&cursor=nope")).status).toBe(400);
   });
 
+  it("at 5,000 runs the pane still reads one page of 20 and counts every run and gram exactly", async () => {
+    for (let i = 1; i <= 5000; i++) {
+      const at = T0 - (5001 - i) * 6 * HOUR;
+      store.upsert(run(`big~${i}`, "big", { status: i % 7 === 0 ? "cancelled" : "completed", enqueuedAt: iso(at - HOUR), completedAt: iso(at), receipt: i % 7 === 0 ? undefined : ({ actualCarbonGCo2: 0.013 } as never) }));
+    }
+    store.insertJob(jobRecord("big", "Every six hours", { cadence: { kind: "hours", every: 6 }, window: undefined, lastTaskId: "big~5000", lastOutcome: "ok" }));
+    let listed = 0;
+    const counted = Object.create(store) as TaskStore;
+    counted.listJobRuns = (jobId, opts) => {
+      const rows = store.listJobRuns(jobId, opts);
+      listed += rows.length;
+      return rows;
+    };
+    counted.list = () => {
+      throw new Error("the pane must not read every run of the job");
+    };
+    const body = await view("big", "", { ...ctx, store: counted });
+    // 4,286 completed runs of 0.013 g: 55.718 g, rounded once.
+    expect(body.runs.title).toBe("Runs · 5,000 · 55.7 g CO₂e in all");
+    expect([body.runs.items.length, listed]).toEqual([20, 20]);
+    expect(body.runs.more).toMatchObject({ label: "Show 20 older", line: "4,980 older runs" });
+  });
+
   it("no runs yet: the first planned run; a removed job; an unknown one", async () => {
     store.upsert(run("n~1", "n", { scheduledFor: iso(paris("2026-12-07T03:00:00")) }));
     store.insertJob(jobRecord("n", "New job", { pendingTaskId: "n~1", cadence: { kind: "weekdays" } }));
