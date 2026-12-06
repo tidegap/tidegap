@@ -231,7 +231,13 @@ export const MAX_FORECAST_HOURS = 72;
  */
 export const FORECAST_CACHE_MS = 10 * 60_000;
 
-const forecastCache = new WeakMap<ApiContext, Map<string, { at: number; body: unknown }>>();
+/**
+ * The forecast cache, one per page server (keyed by its ledger store, which
+ * lives as long as the server; each request gets its own context object, so
+ * the context is no key), by region, hour count and the forecast hour it
+ * was read in.
+ */
+const forecastCache = new WeakMap<object, Map<string, { at: number; body: unknown }>>();
 
 /** The region this request uses, and where it came from (a fixed `defaultRegion` reports `flag`). */
 export function regionNow(ctx: ApiContext): Pick<RegionResolution, "region" | "source"> {
@@ -865,14 +871,15 @@ export interface ForecastBody {
 }
 
 /**
- * One forecast per region and hour count, reused for FORECAST_CACHE_MS by
- * `/api/forecast` and `/api/summary` alike. Throws when the feed fails.
+ * One forecast per region, hour count and forecast hour, reused for
+ * FORECAST_CACHE_MS within that hour by `/api/forecast`, `/api/summary` and
+ * the Agenda alike. Throws when the feed fails.
  */
 export async function cachedForecast(ctx: ApiContext, region: string, hours: number): Promise<ForecastBody> {
   const now = (ctx.now?.() ?? new Date()).getTime();
-  let cache = forecastCache.get(ctx);
-  if (!cache) forecastCache.set(ctx, (cache = new Map()));
-  const key = `${region}|${hours}`;
+  let cache = forecastCache.get(ctx.store);
+  if (!cache) forecastCache.set(ctx.store, (cache = new Map()));
+  const key = `${region}|${hours}|${Math.floor(now / 3_600_000)}`;
   const hit = cache.get(key);
   if (hit && now - hit.at < FORECAST_CACHE_MS) return hit.body as ForecastBody;
   const f = await ctx.feed.fetchForecast(region, hours);
