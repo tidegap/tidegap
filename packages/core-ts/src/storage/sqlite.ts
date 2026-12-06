@@ -1879,6 +1879,20 @@ export class TaskStore {
   }
 
   /**
+   * The active and paused jobs that may need you, in one statement: a
+   * superset of the page's "Needs you" rule that leaves out every healthy
+   * job. A row whose template or cadence {@link rowToJob} cannot read (it
+   * reads as a corrupt template), a job that paused itself (pause reason
+   * `auto: …`), and of the active ones: one whose last run failed, a command
+   * job with secrets, and one whose pending or extra run has a `deferred`
+   * event. The caller's rule decides on these rows; a healthy ledger returns
+   * none, so the count costs one statement and no row.
+   */
+  listJobsThatMayNeedYou(): JobRecord[] {
+    return this.db.prepare(`SELECT * FROM jobs WHERE status IN ('active', 'paused') AND (${JOBS_MAY_NEED_YOU_SQL}) ORDER BY created_at ASC, job_id ASC`).all().map(rowToJob);
+  }
+
+  /**
    * Compare-and-set job write: store the mutable columns of `next` only while
    * the row's revision is `expectedRevision`, and add one to the revision.
    * Returns false, writing nothing, when another writer got there first.
@@ -2104,6 +2118,30 @@ const CANONICAL_ISO_SQL = `(scheduled_for GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-
 
 const isoBeyondSql = (column: string, sign: 1 | -1): string =>
   `(${column} GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]*' AND substr(${column}, 12, 2) < '24' AND (substr(${column}, 17, 1) <> ':' OR substr(${column}, 18, 2) GLOB '[0-5][0-9]') AND ${column} NOT GLOB '*[^0-9TZ:.+-]*' AND COALESCE(${sign} * (julianday(${column}) - julianday(?)) > CASE WHEN ${column} GLOB '*Z' OR ${column} GLOB '*[+-][0-9][0-9]:[0-9][0-9]' THEN 1.0 / 1440 ELSE 1 END, 0))`;
+
+/**
+ * The condition of {@link TaskStore.listJobsThatMayNeedYou}. Each JSON read
+ * sits behind a CASE on `json_valid`, which SQLite evaluates in order, so a
+ * template that is not JSON never reaches a JSON function (they raise on it).
+ * The template shape mirrors `parseTemplate`; the cadences `rowToCadence`;
+ * `auto: ` is core's `JOB_AUTO_PAUSE_PREFIX`.
+ */
+const JOBS_MAY_NEED_YOU_SQL = `CASE
+    WHEN cadence NOT IN ('daily', 'weekdays', 'weekly', 'hours') THEN 1
+    WHEN COALESCE(json_valid(template_json), 0) = 0 THEN 1
+    WHEN json_type(template_json) <> 'object' THEN 1
+    WHEN json_extract(template_json, '$.runner') IS NOT runner THEN 1
+    WHEN runner = 'prompt' AND json_type(template_json, '$.prompt') IS 'text' AND json_type(template_json, '$.provider') IS 'text' THEN 0
+    WHEN runner = 'command' AND json_type(template_json, '$.command') IS 'text' AND json_type(template_json, '$.secrets') IS 'array' THEN 0
+    ELSE 1
+  END = 1
+  OR (status = 'paused' AND substr(pause_reason, 1, 6) = 'auto: ')
+  OR (status = 'active' AND (
+    (consecutive_failures > 0 AND last_outcome = 'failed')
+    OR CASE WHEN runner = 'command' AND COALESCE(json_valid(template_json), 0) = 1 AND json_type(template_json, '$.secrets') IS 'array'
+         THEN json_array_length(template_json, '$.secrets') > 0 ELSE 0 END
+    OR EXISTS (SELECT 1 FROM task_events e WHERE e.task_id IN (jobs.pending_task_id, jobs.extra_task_id) AND e.kind = 'deferred')
+  ))`;
 
 /** A job's finished runs: what the job pane lists and counts. */
 const JOB_RUNS_WHERE = "job_id = ? AND status IN ('completed', 'failed', 'cancelled')";

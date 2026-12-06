@@ -172,6 +172,19 @@ export function groupOf(state: JobState): JobGroup {
   return GROUP_OF[state];
 }
 
+/**
+ * How many jobs need you, the count beside Jobs in the sidebar. One read of
+ * the jobs that may need you (`listJobsThatMayNeedYou`, a superset of the
+ * rule's Needs you group that reads no healthy job); the rule decides on
+ * that set, reading the live runs of those jobs only.
+ */
+export function jobsNeedYouCount(ctx: Pick<ApiContext, "store" | "jobSecretNames" | "guard">, now: Date): number {
+  const maybe = ctx.store.listJobsThatMayNeedYou();
+  if (maybe.length === 0) return 0;
+  const nowMs = now.getTime();
+  return jobFacts(ctx.store, maybe, secretNamesOf(ctx, maybe), now).filter((f) => GROUP_OF[jobState(f, nowMs)] === "needs_you").length;
+}
+
 /** The counts the Agenda's jobs line reads. */
 export interface JobsHealth {
   total: number;

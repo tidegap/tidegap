@@ -273,6 +273,65 @@ describe("GET /api/view/jobs", () => {
     expect(rows(await view("&q=LABELS.SH")).map((r: any) => r.job_id)).toEqual(["c"]);
   });
 
+  it("the sidebar count, the Jobs list and the Agenda's jobs line count the same jobs over generated ledgers", async () => {
+    // A seeded generator: the same 40 ledgers on every run.
+    let seed = 7;
+    // mulberry32: every bit of the output is mixed, so small ranges are not correlated.
+    const rand = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % n;
+    };
+    const db = () => (store as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).db;
+    const seen = new Set<number>();
+    const states = new Set<string>();
+    for (let ledger = 0; ledger < 40; ledger++) {
+      db().prepare("DELETE FROM jobs").run();
+      db().prepare("DELETE FROM task_events").run();
+      db().prepare("DELETE FROM tasks").run();
+      secrets = rand(2) === 0 ? ["CAL_TOKEN"] : [];
+      const n = 1 + rand(6);
+      for (let i = 0; i < n; i++) {
+        const id = `j${i}`;
+        const status = (["active", "active", "active", "paused", "ended"] as const)[rand(5)];
+        const pending = rand(3) === 0 ? undefined : `${id}~${rand(2) === 0 ? "2" : "2r"}`;
+        if (pending) {
+          const kind = rand(4);
+          const at = T0 + (kind === 0 ? -2 * HOUR : kind === 1 ? 3 * HOUR : 20 * HOUR);
+          // A run held by the Claude limit: its earliest start is the deferral's `retry_at`.
+          const held = rand(3) === 0;
+          store.upsert(run(pending, id, { status: rand(5) === 0 ? "running" : "scheduled", scheduledFor: iso(at), notBefore: held ? iso(at - MIN) : undefined }));
+          if (held) store.recordEvent(pending, { kind: "deferred", details: { retry_at: iso(at - MIN) } });
+        }
+        store.insertJob(
+          jobRecord(id, `Job ${i}`, {
+            status,
+            pauseReason: status === "paused" ? (rand(2) === 0 ? "manual" : "auto: boom") : undefined,
+            ...(rand(3) === 0 ? { template: { runner: "command" as const, command: "x.sh", secrets: rand(2) === 0 ? ["CAL_TOKEN"] : [] } } : {}),
+            consecutiveFailures: rand(3),
+            lastOutcome: rand(2) === 0 ? "failed" : "ok",
+            pendingTaskId: pending,
+          }),
+        );
+        if (rand(8) === 0) db().prepare("UPDATE jobs SET template_json = '{bad' WHERE job_id = ?").run(id);
+      }
+      const list = await view();
+      const needsYou = (await handleApi(ctx, "GET", "/api/view/needs-you", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+      const agenda = (await handleApi(ctx, "GET", "/api/view/agenda", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+      const want = list.need_you as number;
+      seen.add(want);
+      for (const r of rows(list)) states.add(r.state);
+      expect(needsYou.jobs_need_you, `ledger ${ledger}`).toBe(want);
+      const line = agenda.jobs_line?.text as string | undefined;
+      if (want > 0) expect(line, `ledger ${ledger}`).toContain(`· ${want} need${want === 1 ? "s" : ""} you`);
+      else if (line) expect(line, `ledger ${ledger}`).not.toContain("need");
+    }
+    // The generator reaches healthy ledgers and ledgers with several jobs that need you.
+    expect(seen.has(0) && [...seen].some((n) => n >= 3)).toBe(true);
+    expect([...states].sort()).toEqual(["corrupt", "ended", "failing", "held_by_limit", "late", "paused", "paused_itself", "planned", "retry_planned", "running", "secret_missing"]);
+  });
+
   it("a job in another zone names its zone after the window", async () => {
     store.insertJob(jobRecord("ny", "New York report", { timeZone: "America/New_York" }));
     store.insertJob(jobRecord("pa", "Paris report"));

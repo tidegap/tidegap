@@ -28,7 +28,7 @@ import {
 import { taskSummary } from "../../commands/queue.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { CleanWindow } from "../summary.js";
-import { dueAt, jobsHealth } from "./job-rules.js";
+import { dueAt, jobsNeedYouCount } from "./job-rules.js";
 
 /** The due rule lives with the jobs rule, which reads no other view module; its readers import it from here. */
 export { dueAt };
@@ -395,7 +395,7 @@ export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Pr
       failed_more: more,
       failed_more_line: failedMoreLine(more),
       late_groups: lateGroups(read.due, read.causes, read.holding, fmt, now),
-      jobs_need_you: jobsHealth(ctx, ctx.store.listJobs({ status: ["active", "paused"] }), now).needYou,
+      jobs_need_you: jobsNeedYouCount(ctx, now),
     },
   };
 }
