@@ -179,16 +179,6 @@
   box-shadow: 0 1px 0 var(--line);
 }
 
-/* The problem that stops tasks, first in Needs you. */
-.nyl {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: 0 var(--sp-2) var(--sp-1);
-  color: var(--warn);
-  font-size: var(--fs-label);
-}
-
 /* More lines: under the rows, aligned with the titles. */
 .hh.mo {
   padding-left: calc(var(--sp-2) + var(--ic) + var(--sp-25) + var(--time-col) + var(--sp-25) - var(--sp-2));

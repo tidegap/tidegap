@@ -22,7 +22,6 @@ const flush = async (n = 8) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-const EVENTS = { show: "Show", counts: ["No new events", "1 new event", "2 new events", "3 new events", "99+ new events"] };
 
 /** A context as the app hands one to a view, with the server's answers queued per request. */
 function setup({ answers = [dayAnswer()], pages = {}, words = WORDS as Any, post = async () => ({}) }: Any = {}) {
@@ -118,10 +117,47 @@ describe("the Agenda draws the answer", () => {
   it("a first load that fails says so with Retry, and Retry loads again", async () => {
     const { root } = setup({ answers: [new Error("down"), dayAnswer()] });
     await flush();
-    expect(root.querySelector(".ec")!.textContent).toContain(BOOT_WORDS.load_unreachable_body);
+    expect(texts(root.querySelector(".ec")!)).toEqual([WORDS.loading.failed.agenda, WORDS.loading.noAnswer, WORDS.loading.retry]);
     buttonNamed(root, WORDS.loading.retry).click();
     await flush();
     expect(root.querySelector(".grp")).not.toBeNull();
+  });
+});
+
+describe("blocks and questions as the server sends them", () => {
+  it("Needs you with nothing in it is not drawn", async () => {
+    const answer = dayAnswer();
+    answer.groups[0].sections = answer.groups[0].sections.map((x: Any) => ({ ...x, items: [], more: null }));
+    const { root } = setup({ answers: [answer] });
+    await flush();
+    expect(root.querySelector("[data-group=needs_you]")).toBeNull();
+    expect(root.querySelector("[data-group=running]")).not.toBeNull();
+  });
+
+  it("a Cancel the server undoes asks nothing and shows its line; one with a question asks first", async () => {
+    const undo = { line: "Cancelled “Translate”.", kept: "Kept “Translate”." };
+    const answer = dayAnswer();
+    answer.groups[2].sections[0].items[0].action_states.cancel = { allowed: true, undo };
+    const { root, handle, posts, toasts } = setup({ answers: [answer] });
+    await flush();
+    rowOf(root, "t-a").click();
+    handle.actions.cancel();
+    await flush();
+    expect(doc.body.querySelector("[role=alertdialog]")).toBeNull();
+    expect(posts).toEqual([["/api/tasks/t-a/cancel", {}]]);
+    expect(toasts).toEqual([{ text: undo.line }]);
+    // Running: the server sends a question.
+    const ask = { title: "Cancel this task?", body: "Its run is stopped.", keep: "Keep", go: "Yes, cancel" };
+    const running = answer.groups[1].sections[0].items[0];
+    running.acts[0].state = { allowed: true, confirm: ask };
+    await handle.reload();
+    await flush();
+    buttonNamed(rowOf(root, "t-running"), "Cancel").click();
+    await flush();
+    expect(texts(doc.body.querySelector("[role=alertdialog]")!)).toEqual([ask.title, ask.body, ask.keep, ask.go]);
+    buttonNamed(doc.body.querySelector("[role=alertdialog]")!, "Keep").click();
+    await flush();
+    expect(posts).toHaveLength(1);
   });
 });
 
@@ -207,11 +243,11 @@ describe("the reader's place", () => {
 
 describe("live changes (R9)", () => {
   it("the pill takes the word list's words; the page's own writes are no news", async () => {
-    const plain = setup();
+    const plain = setup({ words: { ...WORDS, events: undefined } });
     await flush();
-    // Without the pill's words, no pill.
+    // Without the pill's words (an older server), no pill.
     expect(plain.handle.pill(2)).toBeNull();
-    const { root, handle } = setup({ words: { ...WORDS, events: EVENTS } });
+    const { root, handle } = setup();
     await flush();
     expect(handle.pill(3)).toEqual({ text: "3 new events", show: "Show" });
     expect(handle.pill(500)).toEqual({ text: "99+ new events", show: "Show" });

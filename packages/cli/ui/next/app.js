@@ -127,20 +127,18 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
   }
 
   /**
-   * "Cancel it…": the task's cancel as the server states it now (the task
-   * with its action states): not allowed, its reason; with a question, the
-   * kit's confirmation in the server's words first; then the cancel.
+   * "Cancel it…": the held task's Cancel as the fix carries it: not allowed,
+   * its reason; with the server's question, the kit's confirmation in its
+   * words first; then the cancel. No question is asked that the server did
+   * not send.
    */
   async function cancelTask(fix) {
     dialog?.close();
-    const id = encodeURIComponent(fix.task_id);
+    const state = fix.state ?? { allowed: true };
+    if (!state.allowed) return toasts?.show({ text: fill(BOOT_WORDS.refused, { action: fix.label, reason: state.reason }), tone: "error" });
+    if (fix.confirm && !(await confirmDialog(fix.confirm)).go) return;
     try {
-      const task = await get(`/api/tasks/${id}?states=1`);
-      const state = task?.action_states?.cancel;
-      if (!state) return;
-      if (!state.allowed) return toasts?.show({ text: fill(BOOT_WORDS.refused, { action: fix.label, reason: state.reason }), tone: "error" });
-      if (state.confirm && !(await confirmDialog(state.confirm)).go) return;
-      await post(`/api/tasks/${id}/cancel`, {});
+      await post(`/api/tasks/${encodeURIComponent(fix.task_id)}/cancel`, {});
     } catch (err) {
       refused(fix.label, err);
     }
@@ -365,19 +363,20 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     const status = s.answers.status;
     const usage = s.answers.usage;
     shell.setCounts(s.answers["needs-you"]);
-    shell.setSettings(Boolean(status));
+    shell.setSettings(status?.can_open_settings === true);
+    shell.setAsOf(offline() && s.asOf ? fill(BOOT_WORDS.as_of, { time: s.asOf }) : null);
     drawStatus();
     const usageKey = JSON.stringify(usage?.control ?? null);
     swap(shell.usageSlot, [usageSidebar(usage, { onOpen: openUsage })], usageKey);
     swap(shell.topStatus, [statusPill(status, { onOpen: openReadiness })], JSON.stringify([status?.title, status?.tone]));
-    swap(shell.topUsage, [usagePill(usage, { onOpen: openUsage })], usageKey);
+    swap(shell.topUsage, [usagePill(usage, { onOpen: openUsage })], JSON.stringify([usageKey, usage?.control?.short]));
     swap(
       shell.notices,
       [
-        offline() ? offlineBanner(words, { onRetry: () => store.retryNow() }) : s.refreshFailed ? refreshBanner({ onRetry: () => store.reloadAll() }) : null,
+        offline() ? offlineBanner(words, { asOf: s.asOf, onRetry: () => store.retryNow() }) : s.refreshFailed ? refreshBanner({ onRetry: () => store.reloadAll() }) : null,
         statusBanner(status, { offline: offline(), onFix: runFix, onWhy: openReadiness }),
       ],
-      JSON.stringify([offline(), s.refreshFailed, status?.tone, status?.banner]),
+      JSON.stringify([offline(), s.asOf, s.refreshFailed, status?.tone, status?.banner, status?.dialog?.problems?.[0]?.tone]),
     );
     const pill = s.pending > 0 ? mounted.handle?.pill?.(s.pending) : null;
     swap(shell.pill, pill ? [h("div", { class: "livep" }, pill.text, button({ label: pill.show, kind: "quiet", size: "sm", onClick: () => store.showPending() }))] : [], JSON.stringify(pill ? [pill.text, pill.show] : null));

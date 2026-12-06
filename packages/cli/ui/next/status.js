@@ -11,6 +11,8 @@ import { actionButton, banner, button, callout, copyChip, dataTable, disclosure,
 const BLOCK_TONES = { ok: "plain", attention: "attention", warn: "warn" };
 const CALLOUT_TONES = { attention: "warn", warn: "failed" };
 const BANNER_TONES = { attention: "warn", warn: "failed" };
+/** A readiness problem's own tone: `danger` when nothing starts until it is fixed, `warn` when some tasks stop or may. */
+const PROBLEM_TONES = { danger: "failed", warn: "warn" };
 const DOT_TONES = { ok: "ok", attention: "warn", warn: "failed" };
 /** Fixes the page carries out itself: a POST, or a route. */
 export const FIX_POSTS = { start: "/api/dispatcher/start", install: "/api/service/install" };
@@ -72,16 +74,18 @@ export function statusBanner(status, { offline, onFix, onWhy }) {
   const b = status?.banner;
   if (!b) return null;
   return banner({
-    tone: BANNER_TONES[status.tone] ?? "warn",
+    // The banner says the first problem's sentence, in that problem's tone.
+    tone: PROBLEM_TONES[status.dialog?.problems?.[0]?.tone] ?? BANNER_TONES[status.tone] ?? "warn",
     title: b.title,
     detail: b.body,
     actions: [...fixButtons(b.fixes ?? [], { offline, onFix, size: "sm", primary: true }), button({ label: b.why, kind: "quiet", size: "sm", onClick: onWhy })],
   });
 }
 
-/** The lost connection, across the main column: what still works, and Retry now. */
-export function offlineBanner(words, { onRetry }) {
-  return banner({ tone: "plain", lead: spinner(), title: BOOT_WORDS.disconnected, detail: BOOT_WORDS.disconnected_body, actions: [button({ label: words.status.retryNow, onClick: onRetry })] });
+/** The lost connection, across the main column: when it was lost (the last answer's time), what still works, and Retry now. */
+export function offlineBanner(words, { asOf, onRetry }) {
+  const detail = asOf ? fill(BOOT_WORDS.disconnected_body_at, { time: asOf }) : BOOT_WORDS.disconnected_body;
+  return banner({ tone: "plain", lead: spinner(), title: BOOT_WORDS.disconnected, detail, actions: [button({ label: words.status.retryNow, onClick: onRetry })] });
 }
 
 /** A refresh failed: the last answers stay, with Retry. */
@@ -104,8 +108,8 @@ function copyFixes(fixes) {
 /** The readiness dialog's content: the answer, each problem with its fixes, the last "Start it with the Mac", Details, Close. */
 export function readinessContent(status, { words, offline, onFix, onClose, titleId = uid("dlg") }) {
   const d = status.dialog;
-  const tone = CALLOUT_TONES[status.tone] ?? "plain";
   const problems = d.problems.map((p) => {
+    const tone = PROBLEM_TONES[p.tone] ?? CALLOUT_TONES[status.tone] ?? "plain";
     const buttons = fixButtons(p.fixes, { offline, onFix, size: "sm", primary: true });
     const copies = copyFixes(p.fixes).map((f) => copyLine(f));
     return callout({ tone, title: p.text, body: [p.hint, buttons.length ? h("div", { class: "acts" }, buttons) : null], why: copies.length ? copies : null });
@@ -211,5 +215,5 @@ export function statusPill(status, { onOpen }) {
 export function usagePill(usage, { onOpen }) {
   const c = usage?.control;
   if (!c) return null;
-  return h("button", { type: "button", class: "pl", onclick: (e) => onOpen(e.currentTarget) }, tag(c.title, "line"));
+  return h("button", { type: "button", class: "pl", onclick: (e) => onOpen(e.currentTarget) }, tag(c.short ?? c.title, "line"));
 }

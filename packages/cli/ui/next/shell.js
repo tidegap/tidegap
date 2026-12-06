@@ -148,6 +148,8 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
 
   const title = h("h1", { id: "view-title", tabindex: "-1" });
   const sub = h("span", { class: "sub" });
+  // While the link is lost: the time of the last answer, in place of the view's line.
+  const asOf = h("span", { class: ["sub", "asof"] });
   const end = h("span", { class: "ve" });
   const content = h("div", { class: "content", id: "content", role: "region", tabindex: "-1", "aria-labelledby": "view-title" });
   // The banners and the "N new events" pill are read when they change; focus stays where it is.
@@ -186,7 +188,7 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
     { class: "main" },
     h("div", { class: "ntop" }, h("span", { class: "gm" }, brandMark()), topTitle, h("span", { class: "sp" }), topStatus, topUsage),
     h("div", { class: "nsrch" }, topSearch),
-    h("div", { class: "vh" }, title, sub, h("span", { class: "sp" }), end),
+    h("div", { class: "vh" }, title, sub, asOf, h("span", { class: "sp" }), end),
     notices,
     pill,
     content,
@@ -238,6 +240,12 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
       sub.replaceChildren(...[subNodes ?? []].flat());
       end.replaceChildren(...[endNodes ?? []].flat());
     },
+    /** "As of 14:31" while the link is lost, or nothing. */
+    setAsOf(text) {
+      if ((asOf.textContent || null) === (text || null)) return;
+      asOf.replaceChildren(...(text ? [text] : []));
+      sub.hidden = Boolean(text);
+    },
     /** The counts beside Agenda (what needs you) and Journal (new results), from the needs-you view. */
     setCounts(needsYou) {
       for (const map of [links, rail, tabs]) {
@@ -245,7 +253,7 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
         countNodes(map, "journal", needsYou?.new_results, undefined, words.agenda.newResults);
       }
     },
-    /** Settings shows to a caller that may read the views (the status view answered). */
+    /** Settings shows to a caller the status view says may open it (`can_open_settings`). */
     setSettings(visible) {
       settings.hidden = !visible;
       tabs.settings.hidden = !visible;

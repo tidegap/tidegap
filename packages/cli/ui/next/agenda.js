@@ -18,7 +18,7 @@
 //   asks in the server's words, and focus comes back to the row.
 
 import { ApiError, SessionExpired } from "./api.js";
-import { BOOT_WORDS } from "./boot-words.js";
+import { BOOT_WORDS, fill } from "./boot-words.js";
 import { announce, button, confirmDialog, copyChip, emptyBlock, errorCard, h, icon, loadingBlock, ribbon } from "./kit.js";
 import { BANDS, actButtons, bandChip, itemRow, markSelected } from "./row.js";
 import { openRowMenu } from "./row-menu.js";
@@ -151,7 +151,7 @@ export function render(root, words, ctx) {
     if (!answer) {
       root.replaceChildren(
         failure
-          ? errorCard({ title: words.loading.failed?.agenda ?? BOOT_WORDS.load_failed, body: failure === "error" ? BOOT_WORDS.load_failed_body : BOOT_WORDS.load_unreachable_body, actions: [button({ label: words.loading.retry, icon: "retry", onClick: () => void load() })] })
+          ? errorCard({ title: words.loading.failed.agenda, body: failure === "error" ? words.loading.answeredError : words.loading.noAnswer, actions: [button({ label: words.loading.retry, icon: "retry", onClick: () => void load() })] })
           : loadingBlock({ label: words.loading.loading, lines: [70, 45, 60, 52] }),
       );
       return;
@@ -160,7 +160,8 @@ export function render(root, words, ctx) {
       root.replaceChildren(emptyState(answer.empty));
       return;
     }
-    list.replaceChildren(...answer.groups.map(groupEl));
+    // A block with nothing in it is not drawn (Needs you when nothing needs the person).
+    list.replaceChildren(...answer.groups.filter((g) => g.folded || g.sections.some((x) => x.items.length)).map(groupEl));
     const parts = [
       answer.strip ? stripEl(answer.strip) : null,
       answer.jumps.length ? jumpsEl(answer.jumps) : null,
@@ -245,7 +246,6 @@ export function render(root, words, ctx) {
     const open = isOpen(g);
     const box = h("section", { class: ["grp", `k-${g.kind}`, g.kind === "needs_you" && "need"], "data-group": g.id, "aria-label": g.title });
     box.append(groupHead(g, open));
-    if (g.line) box.append(h("div", { class: "nyl" }, icon("alert", "s"), g.line));
     if (!open) return box;
     const page = g.folded ? pages.get(g.id) : null;
     if (g.folded) box.append(sectionEl(g, { id: "items", title: null, items: [], more: null, note: null }, page));
@@ -498,6 +498,8 @@ export function render(root, words, ctx) {
     try {
       await ctx.api.post(`/api/tasks/${encodeURIComponent(item.task_id)}/${post.path}`, post.body);
       own++;
+      // An act the server undoes rather than asks about: its line, until U23 brings the undo bar.
+      if (state.undo) ctx.toasts?.show({ text: state.undo.line });
     } catch (err) {
       ctx.refused(actLabel(words, key), err);
     }
@@ -536,10 +538,12 @@ export function render(root, words, ctx) {
       return load();
     },
     pill(n) {
-      const counts = words.events?.counts;
+      const e = words.events;
       const fresh = n - own;
-      if (!counts?.length || fresh <= 0) return null;
-      return { text: counts[Math.min(fresh, counts.length - 1)], show: words.events.show };
+      if (!e || fresh <= 0) return null;
+      // The number goes into the server's sentence; which sentence is the word list's rule (one, many up to max, more).
+      const text = fresh === 1 ? e.one : fresh <= e.max ? fill(e.many, { n: fresh }) : e.more;
+      return { text, show: e.show };
     },
     actions: {
       next: () => step(1),

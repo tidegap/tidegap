@@ -79,6 +79,8 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
     retryAt: null,
     /** Changes the open view has not shown yet (its "N new events" pill). */
     pending: 0,
+    /** The time of the last answer the server sent (`as_of`, "14:31"): shown while the link is lost. */
+    asOf: null,
   };
   const listeners = new Set();
   const inflight = new Map();
@@ -111,6 +113,7 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
   /** Keeps `next` unless the answer held is newer. */
   function keep(name, next) {
     const held = s.answers[name];
+    if (typeof next?.as_of === "string") s.asOf = next.as_of;
     if (held && typeof held.version === "number" && typeof next?.version === "number" && next.version < held.version) return;
     s.answers[name] = next;
   }
