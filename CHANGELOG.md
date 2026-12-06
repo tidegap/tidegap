@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The start of the new page, behind a switch, and `pnpm ui:shot`.** A page server started with `TIDEGAP_UI_NEXT=1` serves the new page's files (`packages/cli/ui/next`, stubs for now) from their own fixed map, with the same headers, token and origin rules; without the switch nothing of it is reachable and every file of today's page answers byte for byte as before. `ui/next` is left out of the npm package and the Mac app's runtime. `pnpm ui:shot <id>` renders a mockup id of the redesign on a seeded scenario in an isolated home, on a fixed clock, and writes the render beside the mockup's window at the same size, outside the repo; `pnpm qa ui` also runs the new page's flows.
+
 ### Changed
 
 - **Docs: Claude Code uses the plugin and the CLI; the MCP server is for hosts that cannot run shell commands.** `examples/claude-code` now installs the plugin and the CLI (its `mcp.json` is removed), the README's `@tidegap/mcp` row names the hosts the server is for, the FAQ leads with the plugin before the MCP opt-in, and the Codex, Cursor and OpenClaw examples name the recommended path.
