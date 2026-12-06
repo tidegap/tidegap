@@ -26,6 +26,7 @@ export const KEYMAP = {
   c: "cancel",
   C: "stopSeries",
   u: "read",
+  Backspace: "dismiss",
   R: "reply",
   "Mod+Enter": "send",
   "Mod+z": "undo",

@@ -194,6 +194,7 @@ export const WORDS = {
         keyLine("{m} Move… (Later or a time)"),
         keyLine("{c} Cancel · {⇧C} Stop series…"),
         keyLine("{u} mark read or unread"),
+        keyLine("{⌫} dismiss a failure"),
         keyLine("{R} reply · {⌘↵} send the reply"),
         keyLine("{⌘Z} undo the last Cancel or Move"),
       ],
