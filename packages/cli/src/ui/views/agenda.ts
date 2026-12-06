@@ -9,8 +9,14 @@
  *
  * Volume: the answer reads the due rows (the late rule's bounded read,
  * shared with the needs-you view), one count per planned time of the other
- * waiting rows, and only the rows it shows; a group pages by cursor
- * (`?group=<id>&cursor=<c>`). At 20,000 tasks it holds 200 visible rows.
+ * waiting rows, the waiting rows no current writer makes (no planned time,
+ * another time form), and only the rows it shows; a group pages by cursor
+ * (`?group=<id>&cursor=<c>`).
+ *
+ * Order: SQL narrows, JavaScript orders. A waiting row's place is its key,
+ * the time `Date.parse` reads (the planned time, or the earliest start when
+ * later); the ledger pages only rows whose stored text sorts as that time
+ * (both cores' form), and every other row is placed in memory by its key.
  */
 
 import { REGION_CATALOG, taskActions, taskProvider, type JobRecord, type TaskRecord, type TaskStore } from "@tidegap/core";
@@ -32,23 +38,32 @@ import {
   type LateCause,
   type NeedsYouRead,
 } from "./needs-you.js";
-import { presentRow, projectedNext, runnerName, shortWhen, type Band, type ProjectedRow, type Row, type RowAct, type RowContext, type RowPlace, type Tag } from "./rows.js";
+import { clipEnd, presentRow, projectedNext, runnerName, shortWhen, type Band, type ProjectedRow, type Row, type RowAct, type RowContext, type RowPlace, type Tag } from "./rows.js";
 import { bandOf, countText, formatterFor, WORDS, type Formatter } from "./words.js";
 
-/** The sizes the Agenda folds at. */
+/** The sizes the Agenda folds at. The layout rules the mockups imply cite their mockup ids. */
 export const AGENDA = {
   /** Items an open day shows before "Show N more". */
   dayItems: 4,
-  /** New results shown in "Needs you" (fewer at volume). */
+  /**
+   * New results shown in "Needs you": 3 (`agenda`, a day's few results), 2
+   * at volume with "Show 18 more results" under them (`agenda-many`: 20
+   * unread results, 2 drawn).
+   */
   results: 3,
   resultsDense: 2,
   /** Failure and late items shown in "Needs you" before "Show N more". */
   needsItems: 5,
   /** Tasks planned in one hour that fold into one bucket row. */
   bucketFrom: 3,
-  /** From this many tasks in all (needs you, running, waiting), the Agenda is dense: jump chips, sub-heads, fewer open groups. */
+  /**
+   * From this many tasks in all (needs you, running, waiting), the Agenda is
+   * dense: jump chips, sub-heads, Running and every day but Today folded.
+   * `agenda` (23 waiting, a few needing you and running: under 30) is drawn
+   * open; `agenda-many` (50 waiting, 25 needing you) dense.
+   */
   denseFrom: 30,
-  /** Open days: Today and Tomorrow; at volume Today only. */
+  /** Open days by day offset: Today and Tomorrow (`agenda`); Today only when dense (`agenda-many`). */
   openDays: 2,
   openDaysDense: 1,
   /** Days from today that get their own group; beyond, "Later". */
@@ -57,12 +72,14 @@ export const AGENDA = {
   page: 50,
   /** Ids one group act carries. */
   bulkMax: 200,
-  /** Waiting rows a filter reads. */
+  /** Planned waiting rows a filter reads; new results it reads. */
   filterMax: 1000,
   /** Longest filter text. */
   queryMax: 200,
   /** Forecast hours of the ribbon. */
   ribbonHours: 72,
+  /** Longest task title a bucket line names. */
+  nameMax: 60,
 } as const;
 
 // ── Items ──────────────────────────────────────────────────────────────
@@ -104,7 +121,7 @@ export interface More {
   label: string;
   group: string;
   cursor: string | null;
-  /** How many items are not shown. */
+  /** How many tasks are not shown. */
   count: number;
   /** `showing 4 of 31`, or null. */
   line: string | null;
@@ -116,6 +133,8 @@ export interface Section {
   title: string | null;
   items: Item[];
   more: More | null;
+  /** A sentence under the list that opens nothing (`30 older failures are not listed here.`), or null. */
+  note: string | null;
 }
 
 export interface Group {
@@ -138,11 +157,13 @@ export interface Group {
 
 // ── Cursors and group ids ──────────────────────────────────────────────
 
-/** A position in a group: an offset into an in-memory list, or a row of the ledger's order. */
+/** A position in a group: an offset into an in-memory list, or the last row shown in key order. */
 interface Cursor {
-  /** Offset into the in-memory list (due rows, failures, late rows, running rows). */
+  /** Offset into an in-memory list (failures, late rows, running rows). */
   m?: number;
-  /** The last row shown: its order key (planned or finish time, `''` for none) and id. */
+  /** The last row shown: its key (ms) and id. */
+  k?: number;
+  /** The last result shown: its stored finish time (`''` for none). */
   at?: string;
   id?: string;
 }
@@ -157,17 +178,24 @@ function decodeCursor(raw: string | null): Cursor | null | undefined {
   try {
     const c = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
     if (!c || typeof c !== "object" || Array.isArray(c)) return undefined;
-    const { m, at, id } = c as Record<string, unknown>;
-    if (m !== undefined && !(Number.isInteger(m) && (m as number) >= 0)) return undefined;
+    const { m, k, at, id } = c as Record<string, unknown>;
+    if (m !== undefined && !(Number.isSafeInteger(m) && (m as number) >= 0)) return undefined;
+    if (k !== undefined && !Number.isSafeInteger(k)) return undefined;
     if (at !== undefined && typeof at !== "string") return undefined;
     if (id !== undefined && typeof id !== "string") return undefined;
-    return { ...(m !== undefined ? { m: m as number } : {}), ...(typeof at === "string" ? { at } : {}), ...(typeof id === "string" ? { id } : {}) };
+    return {
+      ...(m !== undefined ? { m: m as number } : {}),
+      ...(k !== undefined ? { k: k as number } : {}),
+      ...(typeof at === "string" ? { at } : {}),
+      ...(typeof id === "string" ? { id } : {}),
+    };
   } catch {
     return undefined;
   }
 }
 
-const GROUP_RE = /^(?:needs_you|failed|results|late|running|later|day:\d{4}-\d{2}-\d{2}|hour:\d{4}-\d{2}-\d{2}T\d{2}|failed:[0-9a-f]{8}|late:(?:cannot_run|waits_for|asleep|not_started))$/;
+const GROUP_RE =
+  /^(?:needs_you|failed|results|late|running|later|day:\d{4}-\d{2}-\d{2}|hour:\d{4}-\d{2}-\d{2}T(?:\d{2}|soon|unplanned)|failed:[0-9a-f]{8}|late:(?:cannot_run|waits_for|asleep|not_started))$/;
 
 // ── Time ───────────────────────────────────────────────────────────────
 
@@ -195,6 +223,11 @@ function dayRange(fmt: Formatter, first: number, last: number): string {
   return ra.join(" ") === rb.join(" ") ? `${da} to ${b}` : `${a} to ${b}`;
 }
 
+/** `a`, `a and b`, `a, b and c`. */
+function listText(parts: readonly string[]): string {
+  return parts.length <= 1 ? (parts[0] ?? "") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
 // ── The forecast ───────────────────────────────────────────────────────
 
 export interface AgendaForecast {
@@ -206,8 +239,9 @@ export interface AgendaForecast {
 
 /**
  * The region and its 72-hour forecast, from the server's forecast cache
- * (one feed call per region per 10 minutes, shared with `/api/forecast`);
- * the Timeline view reads it too. A feed failure is a null forecast.
+ * (one feed call per region, hour count and forecast hour within 10
+ * minutes, shared with `/api/forecast`); the Timeline view reads it too. A
+ * feed failure is a null forecast.
  */
 export async function agendaForecast(ctx: ApiContext): Promise<AgendaForecast> {
   const region = regionNow(ctx);
@@ -283,94 +317,89 @@ function cleanestOf(points: readonly ForecastPoint[] | null, fmt: Formatter, key
 
 // ── The waiting index: counts per day and hour without the rows ────────
 
-/** Waiting tasks planned at one stored time (`iso` null: none, which runs now). */
-interface Slot {
-  iso: string | null;
-  at: number;
-  count: number;
+/**
+ * A waiting row and its key, the time it sits at: its due time (planned,
+ * or the earliest start when later) when that is after now; just before now
+ * for a due row ("starts within 5 minutes"); now itself for a row without a
+ * planned time ("not planned yet"). Rows sort by key, then task id.
+ */
+interface Keyed {
+  r: TaskRecord<unknown>;
+  key: number;
 }
 
+/** One hour of the index: its tasks, its first and last key. `soon` and `unplanned` are Today's two hours before the planned ones. */
 interface HourIndex {
+  key: string;
   count: number;
-  startIso: string;
-  endIso: string;
-  at: number;
+  startK: number;
+  endK: number;
 }
 
 interface DayIndex {
   key: string;
+  /** When its first and last task run (now for the due and unplanned ones). */
   first: number;
   last: number;
   count: number;
-  /** Hour key to its count, its first and last stored time (`''` for none) and when it starts. */
   hours: Map<string, HourIndex>;
 }
 
-/** Where the rows the days show come from: the ledger, or the rows a filter matched. */
+/** Where the rows the days show come from: in key order, after `cursor`. */
 interface RowSource {
-  /** Rows after `cursor` in the ledger's order (planned time, `''` for none, then id). */
-  after(cursor: { at: string; id: string } | undefined, limit: number): TaskRecord<unknown>[];
+  after(cursor: { k: number; id: string } | undefined, limit: number): Keyed[];
 }
 
-function ledgerSource(store: TaskStore, nowIso: string): RowSource {
-  return { after: (cursor, limit) => store.listWaitingAfter(nowIso, { ...(cursor ? { cursor } : {}), limit }) };
+function byKey(a: Keyed, b: Keyed): number {
+  return a.key - b.key || (a.r.taskId < b.r.taskId ? -1 : a.r.taskId > b.r.taskId ? 1 : 0);
 }
 
-function orderKey(r: TaskRecord<unknown>): string {
-  return r.scheduledFor ?? "";
-}
-
-function memorySource(rows: readonly TaskRecord<unknown>[]): RowSource {
-  const sorted = [...rows].sort((a, b) => (orderKey(a) < orderKey(b) ? -1 : orderKey(a) > orderKey(b) ? 1 : a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0));
-  return {
-    after: (cursor, limit) =>
-      sorted.filter((r) => !cursor || orderKey(r) > cursor.at || (orderKey(r) === cursor.at && r.taskId > cursor.id)).slice(0, limit),
-  };
-}
-
-function slotsOfRows(rows: readonly TaskRecord<unknown>[], now: number): Slot[] {
-  const by = new Map<string | null, Slot>();
-  for (const r of rows) {
-    const iso = r.scheduledFor ?? null;
-    const slot = by.get(iso) ?? { iso, at: iso ? Date.parse(iso) : now, count: 0 };
-    slot.count++;
-    by.set(iso, slot);
-  }
-  return [...by.values()];
+function memorySource(rows: readonly Keyed[]): RowSource {
+  const sorted = [...rows].sort(byKey);
+  return { after: (c, limit) => sorted.filter((e) => !c || e.key > c.k || (e.key === c.k && e.r.taskId > c.id)).slice(0, limit) };
 }
 
 /**
- * The days of the waiting rows: their counts and hours from `slots` (the
- * rows after now, counted per planned time), plus `soon`, the due rows that
- * start within 5 minutes (counted in their day, drawn before its hours).
+ * The planned rows in both cores' time form, paged by the stored text: for
+ * them the text order is the key order, and `Date.parse` reads the key.
+ * Every one is planned more than a minute after now.
  */
-function indexDays(slots: readonly Slot[], soon: readonly TaskRecord<unknown>[], fmt: Formatter, now: number): Map<string, DayIndex> {
+function ledgerSource(store: TaskStore, nowIso: string, nowMs: number): RowSource {
+  return {
+    after: (c, limit) =>
+      store
+        .listWaitingAfter(nowIso, { ...(c && c.k > nowMs ? { cursor: { at: new Date(c.k).toISOString(), id: c.id } } : {}), limit })
+        .map((r) => ({ r, key: Date.parse(r.scheduledFor!) })),
+  };
+}
+
+function mergedSource(a: RowSource, b: RowSource): RowSource {
+  return { after: (c, limit) => [...a.after(c, limit), ...b.after(c, limit)].sort(byKey).slice(0, limit) };
+}
+
+/** The day and hour of a key, and the time it is drawn at. */
+function placeOf(fmt: Formatter, nowMs: number, key: number): { day: string; hour: string; at: number } {
+  const today = dayKey(fmt, nowMs);
+  if (key < nowMs) return { day: today, hour: `${today}Tsoon`, at: nowMs };
+  if (key === nowMs) return { day: today, hour: `${today}Tunplanned`, at: nowMs };
+  return { day: dayKey(fmt, key), hour: hourKey(fmt, key), at: key };
+}
+
+/** The days of the waiting rows from their keys and counts. */
+function indexDays(entries: readonly { key: number; count: number }[], fmt: Formatter, nowMs: number): Map<string, DayIndex> {
   const days = new Map<string, DayIndex>();
-  for (const r of soon) {
-    const at = Math.max(dueAt(r) || 0, now);
-    const key = dayKey(fmt, at);
-    const day = days.get(key) ?? { key, first: at, last: at, count: 0, hours: new Map() };
-    day.first = Math.min(day.first, at);
-    day.last = Math.max(day.last, at);
-    day.count++;
-    days.set(key, day);
-  }
-  for (const s of [...slots].sort((a, b) => (a.iso ?? "") < (b.iso ?? "") ? -1 : 1)) {
-    const at = Number.isFinite(s.at) ? Math.max(s.at, now) : now;
-    const key = dayKey(fmt, at);
-    const day = days.get(key) ?? { key, first: at, last: at, count: 0, hours: new Map() };
-    day.first = Math.min(day.first, at);
-    day.last = Math.max(day.last, at);
-    day.count += s.count;
-    const hour = s.iso === null ? `${key}Tnow` : hourKey(fmt, at);
-    const iso = s.iso ?? "";
-    const h = day.hours.get(hour) ?? { count: 0, startIso: iso, endIso: iso, at };
-    h.count += s.count;
-    if (iso < h.startIso) h.startIso = iso;
-    if (iso > h.endIso) h.endIso = iso;
-    h.at = Math.min(h.at, at);
-    day.hours.set(hour, h);
-    days.set(key, day);
+  for (const e of entries) {
+    const p = placeOf(fmt, nowMs, e.key);
+    const day = days.get(p.day) ?? { key: p.day, first: p.at, last: p.at, count: 0, hours: new Map() };
+    day.first = Math.min(day.first, p.at);
+    day.last = Math.max(day.last, p.at);
+    day.count += e.count;
+    const h = day.hours.get(p.hour) ?? { key: p.hour, count: 0, startK: e.key, endK: e.key };
+    h.count += e.count;
+    h.startK = Math.min(h.startK, e.key);
+    h.endK = Math.max(h.endK, e.key);
+    day.hours.set(p.hour, h);
+    days.set(p.day, day);
   }
   return days;
 }
@@ -395,16 +424,20 @@ interface Build {
   version: number;
   rows: RowContext;
   needs: NeedsYouRead;
-  /** Due rows that are not late: they start within 5 minutes, in Today. */
-  dueSoon: TaskRecord<unknown>[];
   days: Map<string, DayIndex>;
   source: RowSource;
   forecast: AgendaForecast;
   points: ForecastPoint[] | null;
   match: ((r: TaskRecord<unknown>) => boolean) | null;
-  /** A filter read stopped at its limit. */
-  filterCut: boolean;
+  /** What a filter did not search, as sentence parts; empty without a filter or a cut. */
+  filterCuts: string[];
+  /** The new results a filter read (null without a filter). */
+  filteredResults: TaskRecord<unknown>[] | null;
   running: TaskRecord<unknown>[];
+  /** Waiting tasks (queued, scheduled, in a provider batch) and running ones, counted exactly. */
+  waiting: number;
+  runningN: number;
+  dense: boolean;
 }
 
 const allowed: ActionState = { allowed: true };
@@ -440,6 +473,11 @@ function causeKey(cause: string): string {
   return h.toString(16).padStart(8, "0");
 }
 
+/** A title as a bucket line names it. */
+function nameOf(r: TaskRecord<unknown>): string {
+  return clipEnd(String(taskSummary(r).display_title), AGENDA.nameMax);
+}
+
 // Needs you ──────────────────────────────────────────────────────────────
 
 function failureItem(g: FailedGroup, full: ReadonlyMap<string, TaskRecord<unknown>>, b: Build): Item | null {
@@ -448,7 +486,7 @@ function failureItem(g: FailedGroup, full: ReadonlyMap<string, TaskRecord<unknow
   if (g.count === 1) return first ? presentRow(first, "failed", b.rows) : null;
   const members = g.task_ids.map((id) => full.get(id)).filter((r): r is TaskRecord<unknown> => !!r);
   const retryable = members.filter((r) => !r.readAt && taskActions(r).retry && taskProvider(r) !== "command").map((r) => r.taskId);
-  const names = members.slice(0, 3).map((r) => `${String(taskSummary(r).display_title)}${r.completedAt ? ` (${b.fmt.time(r.completedAt)})` : ""}`);
+  const names = members.slice(0, 3).map((r) => `${nameOf(r)}${r.completedAt ? ` (${b.fmt.time(r.completedAt)})` : ""}`);
   const rest = g.count - names.length;
   const acts: (BulkAct | ShowAct)[] = [];
   if (retryable.length > 0) acts.push({ key: "bulk", label: `${WORDS.acts.retry} ${countText(retryable.length)}`, state: allowed, bulk: { act: "retry", group, ids: retryable } });
@@ -476,8 +514,8 @@ function lateItem(cause: LateCause, rows: readonly TaskRecord<unknown>[], line: 
   return { kind: "bucket", group, time: plural(rows.length, "task", "tasks"), title: line, line: null, tags: [], band: null, count: rows.length, acts };
 }
 
-function needsYouGroup(b: Build, dense: boolean): Group {
-  const { needs, fmt, now, ctx } = b;
+function needsYouGroup(b: Build): Group {
+  const { needs, fmt, now, ctx, dense } = b;
   const counts = needs.counts;
   const failures = b.match ? needs.failures.filter(b.match) : needs.failures;
   const groups = failedGroups(failures);
@@ -490,15 +528,13 @@ function needsYouGroup(b: Build, dense: boolean): Group {
   const shownFailed = groups.slice(0, AGENDA.needsItems);
   const full = new Map(ctx.store.getMany(shownFailed.flatMap((g) => g.task_ids)).map((r) => [r.taskId, r]));
   const failedItems = shownFailed.map((g) => failureItem(g, full, b)).filter((i): i is Item => i !== null);
-  const failedRest = groups.length - shownFailed.length;
-  const failedMore = failedMoreLine(Math.max(0, counts.failed - needs.failures.length));
+  const failedRest = groups.slice(shownFailed.length).reduce((n, g) => n + g.count, 0);
+  const failedNote = b.match ? null : failedMoreLine(Math.max(0, counts.failed - needs.failures.length));
 
   // New results: the newest few, the rest by cursor.
   const resultsShown = dense ? AGENDA.resultsDense : AGENDA.results;
-  const resultRows = b.match
-    ? ctx.store.listUnreadCompleted({ limit: AGENDA.filterMax }).filter(b.match)
-    : ctx.store.listUnreadCompleted({ limit: resultsShown });
-  const resultsN = b.match ? resultRows.length : counts.new_results;
+  const resultRows = b.filteredResults ?? ctx.store.listUnreadCompleted({ limit: resultsShown });
+  const resultsN = b.filteredResults ? b.filteredResults.length : counts.new_results;
   const results = resultRows.slice(0, resultsShown);
   const lastResult = results[results.length - 1];
   const resultsRest = resultsN - results.length;
@@ -513,7 +549,8 @@ function needsYouGroup(b: Build, dense: boolean): Group {
       id: "failed",
       title: sub(WORDS.agenda.failed, failedN),
       items: failedItems,
-      more: failedRest > 0 ? { label: `Show ${countText(failedRest)} more ${failedRest === 1 ? "failure" : "failures"}`, group: "failed", cursor: encodeCursor({ m: shownFailed.length }), count: failedRest, line: failedMore } : failedMore ? { label: "", group: "failed", cursor: null, count: 0, line: failedMore } : null,
+      more: failedRest > 0 ? { label: `Show ${countText(failedRest)} more ${failedRest === 1 ? "failure" : "failures"}`, group: "failed", cursor: encodeCursor({ m: shownFailed.length }), count: failedRest, line: null } : null,
+      note: failedNote,
     });
   }
   if (resultsN > 0) {
@@ -522,13 +559,14 @@ function needsYouGroup(b: Build, dense: boolean): Group {
       title: sub(WORDS.agenda.newResults, resultsN),
       items: results.map((r) => presentRow(r, "result", b.rows)),
       more: resultsRest > 0 && lastResult ? { label: `Show ${countText(resultsRest)} more ${resultsRest === 1 ? "result" : "results"}`, group: "results", cursor: encodeCursor({ at: lastResult.completedAt ?? "", id: lastResult.taskId }), count: resultsRest, line: null } : null,
+      note: null,
     });
   }
-  if (lateN > 0) sections.push({ id: "late", title: sub(WORDS.agenda.late, lateN), items: lateItems, more: null });
+  if (lateN > 0) sections.push({ id: "late", title: sub(WORDS.agenda.late, lateN), items: lateItems, more: null, note: null });
 
   const acts: BulkAct[] = [];
   if (failedN > 1 && !b.match) {
-    const ids = needs.failures.slice(-AGENDA.bulkMax).map((r) => r.taskId).reverse();
+    const ids = needs.failures.slice(0, AGENDA.bulkMax).map((r) => r.taskId);
     const label = ids.length < counts.failed ? `Dismiss the newest ${countText(ids.length)} failures` : `Dismiss ${plural(ids.length, "failure", "failures")}`;
     acts.push({ key: "bulk", label, state: allowed, bulk: { act: "dismiss", group: "failed", ids } });
   }
@@ -555,10 +593,10 @@ function needsYouGroup(b: Build, dense: boolean): Group {
 
 // Running ────────────────────────────────────────────────────────────────
 
-function runningGroup(b: Build, dense: boolean): Group | null {
+function runningGroup(b: Build): Group | null {
   const rows = b.match ? b.running.filter(b.match) : b.running;
   if (rows.length === 0) return null;
-  const folded = dense;
+  const folded = b.dense;
   return {
     id: "running",
     kind: "running",
@@ -570,7 +608,17 @@ function runningGroup(b: Build, dense: boolean): Group | null {
     folded,
     expand: folded ? show("Show", "running") : null,
     acts: [],
-    sections: folded ? [] : [{ id: "items", title: null, items: rows.slice(0, AGENDA.page).map((r) => presentRow(r, "running", b.rows)), more: rows.length > AGENDA.page ? { label: `Show ${countText(rows.length - AGENDA.page)} more running`, group: "running", cursor: encodeCursor({ m: AGENDA.page }), count: rows.length - AGENDA.page, line: null } : null }],
+    sections: folded
+      ? []
+      : [
+          {
+            id: "items",
+            title: null,
+            items: rows.slice(0, AGENDA.page).map((r) => presentRow(r, "running", b.rows)),
+            more: rows.length > AGENDA.page ? { label: `Show ${countText(rows.length - AGENDA.page)} more running`, group: "running", cursor: encodeCursor({ m: AGENDA.page }), count: rows.length - AGENDA.page, line: null } : null,
+            note: null,
+          },
+        ],
   };
 }
 
@@ -588,85 +636,76 @@ function dayGroupKeys(b: Build): { key: string; later: boolean; days: DayIndex[]
   return out;
 }
 
+/** A cursor id after every task id: the cursor is past each row of its key. */
+const PAST = "￿";
+
 /**
- * Items of one day (or Later, or one hour) after `cursor`, at most `max`:
- * the due rows that start within 5 minutes first (Today only), then the
- * waiting rows in planned order, an hour with {@link AGENDA.bucketFrom} or
- * more tasks as one bucket (unless one hour is asked for). Reads only the
- * rows it shows, plus one to see where an hour ends, and three titles per
- * bucket. Returns the items, their times, and the cursor after them (null
- * at the end).
+ * Items of one day (or Later, or one hour) after `cursor`, at most `max`,
+ * in key order: an hour with {@link AGENDA.bucketFrom} or more tasks as one
+ * bucket (unless one hour is asked for). Reads only the rows it shows, plus
+ * one to see where an hour ends, and three titles per bucket. Returns the
+ * items, their times, and the cursor after them (null at the end).
  */
 function dayItems(b: Build, days: readonly DayIndex[], place: RowPlace, cursor: Cursor | null, max: number, oneHour?: string): { items: Item[]; times: number[]; next: Cursor | null } {
   const items: Item[] = [];
   const times: number[] = [];
   const nowMs = b.now.getTime();
-  const keys = new Set(days.map((d) => d.key));
-  const soon = oneHour ? [] : b.dueSoon.filter((r) => keys.has(dayKey(b.fmt, Math.max(dueAt(r) || 0, nowMs))));
-  let m = cursor?.m ?? 0;
-  for (; m < soon.length && items.length < max; m++) {
-    items.push(presentRow(soon[m]!, "waiting", b.rows));
-    times.push(nowMs);
-  }
-  let pos = cursor?.at !== undefined ? { at: cursor.at, id: cursor.id ?? "" } : undefined;
+  const hourOf = (e: Keyed) => placeOf(b.fmt, nowMs, e.key).hour;
+  let pos = cursor?.k !== undefined ? { k: cursor.k, id: cursor.id ?? "" } : undefined;
   const hours = days
-    .flatMap((d) => [...d.hours])
-    .filter(([k]) => !oneHour || k === oneHour)
-    .sort(([, x], [, y]) => (x.startIso < y.startIso ? -1 : x.startIso > y.startIso ? 1 : 0))
+    .flatMap((d) => [...d.hours.values()])
+    .filter((h) => !oneHour || h.key === oneHour)
+    .sort((x, y) => x.startK - y.startK)
     // An hour the cursor is past: every row of it was shown.
-    .filter(([, h]) => !pos || pos.at < h.endIso || (pos.at === h.endIso && pos.id !== PAST));
-  const here = () => ({ m, ...(pos ? { at: pos.at, id: pos.id } : {}) });
-  if (items.length >= max) return { items, times, next: m < soon.length || hours.length > 0 ? here() : null };
-  for (let i = 0; i < hours.length; i++) {
-    const [hour, h] = hours[i]!;
-    if (items.length >= max) return { items, times, next: here() };
-    const inside = pos !== undefined && pos.at >= h.startIso;
-    const start = inside ? pos : h.startIso === "" ? undefined : { at: h.startIso, id: "" };
-    const past = { at: h.endIso, id: PAST };
+    .filter((h) => !pos || pos.k < h.endK || (pos.k === h.endK && pos.id !== PAST));
+  for (const h of hours) {
+    if (items.length >= max) return { items, times, next: pos ?? null };
+    const inside = pos !== undefined && pos.k >= h.startK;
+    // `id: ""` sorts before every id: the hour's first row is included.
+    const start = inside ? pos : { k: h.startK, id: "" };
     if (!oneHour && !inside && h.count >= AGENDA.bucketFrom) {
-      const rows = b.source.after(start, AGENDA.bucketFrom).filter((r) => hourOf(b, r) === hour);
-      items.push(bucketItem(b, hour, h.count, rows));
-      times.push(h.at);
-      pos = past;
+      const rows = b.source.after(start, AGENDA.bucketFrom).filter((e) => hourOf(e) === h.key);
+      items.push(bucketItem(b, h, rows));
+      times.push(placeOf(b.fmt, nowMs, h.startK).at);
+      pos = { k: h.endK, id: PAST };
       continue;
     }
     const want = max - items.length;
-    const rows = b.source.after(start, want + 1).filter((r) => hourOf(b, r) === hour);
-    for (const r of rows.slice(0, want)) {
-      items.push(presentRow(r, place, b.rows));
-      times.push(Math.max(Date.parse(r.scheduledFor ?? "") || nowMs, nowMs));
-      pos = { at: orderKey(r), id: r.taskId };
+    const rows = b.source.after(start, want + 1).filter((e) => hourOf(e) === h.key);
+    for (const e of rows.slice(0, want)) {
+      items.push(presentRow(e.r, place, b.rows));
+      times.push(placeOf(b.fmt, nowMs, e.key).at);
+      pos = { k: e.key, id: e.r.taskId };
     }
-    if (rows.length > want) return { items, times, next: here() };
-    pos = past;
+    if (rows.length > want) return { items, times, next: pos ?? null };
+    pos = { k: h.endK, id: PAST };
   }
   return { items, times, next: null };
 }
 
-/** A cursor id after every task id: the cursor is past each row of its time. */
-const PAST = "\uffff";
-
-/** The hour key of a waiting row, as the index keys it. */
-function hourOf(b: Build, r: TaskRecord<unknown>): string {
-  if (!r.scheduledFor) return `${dayKey(b.fmt, b.now.getTime())}Tnow`;
-  return hourKey(b.fmt, Math.max(Date.parse(r.scheduledFor), b.now.getTime()));
-}
-
-function bucketItem(b: Build, hour: string, count: number, rows: readonly TaskRecord<unknown>[]): Bucket {
-  const at = rows[0] ? Math.max(Date.parse(rows[0].scheduledFor ?? "") || b.now.getTime(), b.now.getTime()) : b.now.getTime();
-  const time = hour.endsWith("Tnow") ? "now" : `${hour.slice(-2)}:00`;
-  const names = rows.slice(0, 3).map((r) => String(taskSummary(r).display_title));
-  const rest = count - names.length;
+function bucketItem(b: Build, h: HourIndex, rows: readonly Keyed[]): Bucket {
+  const soon = h.key.endsWith("Tsoon");
+  const unplanned = h.key.endsWith("Tunplanned");
+  const names = rows.slice(0, 3).map((e) => nameOf(e.r));
+  const rest = h.count - names.length;
+  const n = countText(h.count);
+  const title = soon
+    ? `${n} tasks start within 5 minutes`
+    : unplanned
+      ? `${n} tasks not planned yet`
+      : h.startK === h.endK
+        ? `${n} tasks at ${b.fmt.time(h.startK)}`
+        : `${n} tasks from ${b.fmt.time(h.startK)} to ${b.fmt.time(h.endK)}`;
   return {
     kind: "bucket",
-    group: `hour:${hour}`,
-    time: hour.endsWith("Tnow") ? "now" : b.fmt.time(at),
-    title: hour.endsWith("Tnow") ? `${countText(count)} tasks start within 5 minutes` : `${countText(count)} tasks at ${time}`,
+    group: `hour:${h.key}`,
+    time: soon ? "now" : unplanned ? "" : b.fmt.time(h.startK),
+    title,
     line: `${names.join(", ")}${rest > 0 ? `, and ${countText(rest)} more` : ""}`,
     tags: [],
-    band: hour.endsWith("Tnow") ? null : b.rows.bandAt(at),
-    count,
-    acts: [show(`Show ${countText(count)}`, `hour:${hour}`)],
+    band: soon || unplanned ? null : b.rows.bandAt(h.startK),
+    count: h.count,
+    acts: [show(`Show ${n}`, `hour:${h.key}`)],
   };
 }
 
@@ -705,6 +744,7 @@ function dayGroup(b: Build, g: { key: string; later: boolean; days: DayIndex[] }
         title: null,
         items: merged,
         more: next && rest > 0 ? { label: `Show ${countText(rest)} more ${word}`, group: g.key, cursor: encodeCursor(next), count: rest, line: count > AGENDA.dayItems * 2 ? `showing ${countText(tasksShown)} of ${countText(count)}` : null } : null,
+        note: null,
       },
     ];
   }
@@ -726,19 +766,37 @@ function dayGroup(b: Build, g: { key: string; later: boolean; days: DayIndex[] }
 
 // Jobs ───────────────────────────────────────────────────────────────────
 
-/** "Jobs: 4 active · next Nightly report at 02:00", "Jobs: 200 · 3 need you (1 paused after 3 failures)", or null without jobs. */
+/** Consecutive failures after which a job pauses itself (its pause reason starts with `auto`). */
+function autoPaused(j: JobRecord): boolean {
+  return j.status === "paused" && (j.pauseReason ?? "").startsWith("auto");
+}
+
+/** "Jobs: 4 active · next Nightly report at Sun 02:00", "Jobs: 200 · 3 need you (1 paused itself after failing)", or null without jobs. */
 function jobsLine(jobs: readonly JobRecord[], next: { title: string; at: number } | null, fmt: Formatter): { text: string; link: string } | null {
   const active = jobs.filter((j) => j.status === "active");
   const paused = jobs.filter((j) => j.status === "paused");
   const total = active.length + paused.length;
   if (total === 0) return null;
-  const autoPaused = paused.filter((j) => j.consecutiveFailures >= 3).length;
+  const selfPaused = paused.filter(autoPaused).length;
   const failing = active.filter((j) => j.lastOutcome === "failed").length;
-  const need = failing + autoPaused;
+  const need = failing + selfPaused;
   let text: string;
-  if (need > 0) text = `Jobs: ${countText(total)} · ${countText(need)} ${need === 1 ? "needs" : "need"} you${autoPaused > 0 ? ` (${countText(autoPaused)} paused after 3 failures)` : ""}`;
+  if (need > 0) text = `Jobs: ${countText(total)} · ${countText(need)} ${need === 1 ? "needs" : "need"} you${selfPaused > 0 ? ` (${countText(selfPaused)} paused ${selfPaused === 1 ? "itself" : "themselves"} after failing)` : ""}`;
   else text = `Jobs: ${countText(active.length)} active${paused.length > 0 ? `, ${countText(paused.length)} paused` : ""}${next ? ` · next ${next.title} at ${shortWhen(fmt, next.at)}` : ""}`;
   return { text, link: WORDS.jobs.title };
+}
+
+/** The next run of an active job: the earliest of the jobs' waiting runs after now (one read, one row per job). */
+function nextJobRun(store: TaskStore, jobs: readonly JobRecord[], nowMs: number): { title: string; at: number } | null {
+  const active = jobs.filter((j) => j.status === "active" && j.pendingTaskId);
+  let best: { title: string; at: number } | null = null;
+  const byId = new Map(active.map((j) => [j.jobId, j]));
+  for (const r of store.getMany(active.map((j) => j.pendingTaskId!))) {
+    const at = dueAt(r);
+    if ((r.status !== "scheduled" && r.status !== "queued") || !(at > nowMs)) continue;
+    if (!best || at < best.at) best = { title: byId.get(r.jobId ?? "")?.title ?? String(taskSummary(r).display_title), at };
+  }
+  return best;
 }
 
 // Empty ──────────────────────────────────────────────────────────────────
@@ -789,19 +847,49 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   const nowIso = now.toISOString();
   const nowMs = now.getTime();
   const running = ctx.store.list({ status: ["running", "submitted"] }).sort((a, z) => (a.status === z.status ? 0 : a.status === "running" ? -1 : 1));
-  const dueSoon = needs.due.filter((r) => !needs.causes.has(r.taskId) && (!match || match(r))).sort(byDue);
+  const statusCounts = ctx.store.countByStatus({ status: ["queued", "scheduled", "submitted", "running"] });
+  const waiting = (statusCounts.queued ?? 0) + (statusCounts.scheduled ?? 0) + (statusCounts.submitted ?? 0);
+  const runningN = statusCounts.running ?? 0;
+  // Late tasks are waiting tasks: counted once.
+  const dense = needs.counts.failed + needs.counts.new_results + runningN + waiting >= AGENDA.denseFrom;
+
+  // The waiting rows not in Needs you, placed in memory by their key: the due rows that are not late
+  // (just before now) or planned ahead after all (`Date.parse` decides), and the rows in another form.
+  const memory: Keyed[] = [];
+  for (const r of needs.due) {
+    if (needs.causes.has(r.taskId)) continue;
+    const d = dueAt(r);
+    memory.push({ r, key: Number.isFinite(d) && d > nowMs ? d : Math.min(Number.isFinite(d) ? d : nowMs - 1, nowMs - 1) });
+  }
+  for (const r of ctx.store.listWaitingOddAfter(nowIso)) {
+    const d = dueAt(r);
+    memory.push({ r, key: r.scheduledFor && Number.isFinite(d) ? Math.max(d, nowMs + 1) : nowMs });
+  }
+
   let source: RowSource;
-  let slots: Slot[];
-  let filterCut = false;
+  let entries: { key: number; count: number }[];
+  const filterCuts: string[] = [];
+  let filteredResults: TaskRecord<unknown>[] | null = null;
   if (match) {
-    const read = ctx.store.listWaitingAfter(nowIso, { limit: AGENDA.filterMax });
-    filterCut = read.length >= AGENDA.filterMax;
-    const rows = read.filter(match);
-    source = memorySource(rows);
-    slots = slotsOfRows(rows, nowMs);
+    // A filter reads at most AGENDA.filterMax planned rows and new results; a cut is said, never silent.
+    const planned = ctx.store.listWaitingAfter(nowIso, { limit: AGENDA.filterMax + 1 }).map((r) => ({ r, key: Date.parse(r.scheduledFor!) }));
+    let rows = [...memory, ...planned];
+    if (planned.length > AGENDA.filterMax) {
+      // Searched every waiting task planned before the first one not read.
+      const bound = planned[AGENDA.filterMax]!.key;
+      rows = rows.filter((e) => e.key < bound);
+      filterCuts.push(`the waiting tasks planned before ${shortWhen(fmt, bound)}`);
+    }
+    const kept = rows.filter((e) => match(e.r));
+    source = memorySource(kept);
+    entries = kept.map((e) => ({ key: e.key, count: 1 }));
+    const results = ctx.store.listUnreadCompleted({ limit: AGENDA.filterMax + 1 });
+    if (results.length > AGENDA.filterMax) filterCuts.push(`the newest ${countText(AGENDA.filterMax)} new results`);
+    filteredResults = results.slice(0, AGENDA.filterMax).filter(match);
+    if (needs.counts.failed > needs.failures.length) filterCuts.unshift(`the newest ${countText(needs.failures.length)} failures`);
   } else {
-    source = ledgerSource(ctx.store, nowIso);
-    slots = ctx.store.countWaitingAfter(nowIso).map((c) => ({ iso: c.at, at: c.at === null ? nowMs : Date.parse(c.at), count: c.count }));
+    source = mergedSource(ledgerSource(ctx.store, nowIso, nowMs), memorySource(memory));
+    entries = [...ctx.store.countWaitingAfter(nowIso).map((c) => ({ key: Date.parse(c.at), count: c.count })), ...memory.map((e) => ({ key: e.key, count: 1 }))];
   }
   const points = forecast.forecast?.points ?? null;
   const rows: RowContext = {
@@ -813,8 +901,9 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     bandAt: bandLookup(points ?? []),
     holding: needs.holding,
     runningSince: runningSince(ctx.store, running),
+    subheads: dense,
   };
-  return { ctx, fmt, now, version, rows, needs, dueSoon, days: indexDays(slots, dueSoon, fmt, nowMs), source, forecast, points, match, filterCut, running };
+  return { ctx, fmt, now, version, rows, needs, days: indexDays(entries, fmt, nowMs), source, forecast, points, match, filterCuts, filteredResults, running, waiting, runningN, dense };
 }
 
 /** One page of a group: `?group=<id>&cursor=<c>`. */
@@ -830,9 +919,14 @@ function groupPage(b: Build, group: string, cursor: Cursor | null): ApiResponse 
   const failures = b.match ? b.needs.failures.filter(b.match) : b.needs.failures;
   if (group === "results") {
     const before = cursor?.at !== undefined ? { at: cursor.at, id: cursor.id ?? "" } : undefined;
-    const rows = b.match
-      ? b.ctx.store.listUnreadCompleted({ ...(before ? { before } : {}), limit: AGENDA.filterMax }).filter(b.match)
-      : b.ctx.store.listUnreadCompleted({ ...(before ? { before } : {}), limit: page + 1 });
+    let rows: TaskRecord<unknown>[];
+    if (b.filteredResults) {
+      const all = b.filteredResults;
+      const from = before ? all.findIndex((r) => (r.completedAt ?? "") < before.at || ((r.completedAt ?? "") === before.at && r.taskId < before.id)) : 0;
+      rows = from < 0 ? [] : all.slice(from, from + page + 1);
+    } else {
+      rows = b.ctx.store.listUnreadCompleted({ ...(before ? { before } : {}), limit: page + 1 });
+    }
     const shown = rows.slice(0, page);
     items = shown.map((r) => presentRow(r, "result", b.rows));
     const last = shown[shown.length - 1];
@@ -858,7 +952,7 @@ function groupPage(b: Build, group: string, cursor: Cursor | null): ApiResponse 
   } else {
     const hour = group.startsWith("hour:") ? group.slice(5) : undefined;
     const keys = dayGroupKeys(b);
-    const target = hour ? keys.find((k) => k.days.some((d) => hour.startsWith(d.key))) : keys.find((k) => k.key === group);
+    const target = hour ? keys.find((k) => k.days.some((d) => hour.startsWith(`${d.key}T`))) : keys.find((k) => k.key === group);
     if (target) {
       const out = dayItems(b, target.days, target.later ? "later" : "waiting", cursor, page, hour);
       items = out.items;
@@ -880,24 +974,20 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
   const b = await build(ctx, params);
   if (group !== null) return groupPage(b, group, cursor);
 
-  const { fmt, now } = b;
-  const counts = b.needs.counts;
-  const statusCounts = ctx.store.countByStatus({ status: ["queued", "scheduled", "submitted", "running"] });
-  const waiting = (statusCounts.queued ?? 0) + (statusCounts.scheduled ?? 0) + (statusCounts.submitted ?? 0);
-  // Late tasks are waiting tasks: counted once.
-  const total = counts.failed + counts.new_results + (statusCounts.running ?? 0) + waiting;
-  const dense = total >= AGENDA.denseFrom;
-  b.rows = { ...b.rows, subheads: dense };
-
-  const needsYou = needsYouGroup(b, dense);
-  const running = runningGroup(b, dense);
-  // The first waiting rows: a series' next run and the next job run come from them.
-  const head = [...b.dueSoon, ...b.source.after(undefined, AGENDA.dayItems * 2)];
+  const { fmt, now, dense } = b;
+  const nowMs = now.getTime();
+  const needsYou = needsYouGroup(b);
+  const running = runningGroup(b);
+  // The first waiting rows: a series' next run comes from them.
+  const head = b.source.after(undefined, AGENDA.dayItems * 2).map((e) => e.r);
   const keys = dayGroupKeys(b);
   const openN = dense ? AGENDA.openDaysDense : AGENDA.openDays;
-  const repeating = head.filter((r) => r.repeat && r.repeat !== "none");
-  const projections = repeating.map((r) => projectedNext(r, b.rows)).filter((p): p is { at: number; row: ProjectedRow } => p !== null);
-  const days = keys.map((k, i) => dayGroup(b, k, !k.later && i < openN, projections));
+  const projections = head
+    .filter((r) => r.repeat && r.repeat !== "none")
+    .map((r) => projectedNext(r, b.rows))
+    .filter((p): p is { at: number; row: ProjectedRow } => p !== null);
+  // Open by day offset: Today and Tomorrow (Today only when dense), never a later day in their place.
+  const days = keys.map((k) => dayGroup(b, k, !k.later && fmt.dayOffset(k.days[0]!.first) < openN, projections));
 
   const groups: Group[] = [...(needsYou.count > 0 || needsYou.line ? [needsYou] : []), ...(running ? [running] : []), ...days.map(({ jump: _jump, ...g }) => g)];
   const jumps = dense
@@ -908,13 +998,17 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
       ]
     : [];
 
-  // The next run: the first waiting time after now.
-  const nextAt = [...b.days.values()].map((d) => d.first).filter((t) => t > now.getTime()).sort((x, y) => x - y)[0];
-  const nextJob = head.find((r) => r.jobId && dueAt(r) > now.getTime());
-  const sub = waiting === 0 ? WORDS.agenda.nothingWaiting : `${countText(waiting)} waiting${nextAt !== undefined ? ` · next run ${shortWhen(fmt, nextAt)}` : ""}`;
+  // The next run: the first planned waiting time after now, over every hour (not a day's first, which a due row sets to now).
+  let nextAt: number | undefined;
+  for (const d of b.days.values()) for (const h of d.hours.values()) if (h.startK > nowMs && (nextAt === undefined || h.startK < nextAt)) nextAt = h.startK;
+  const sub =
+    b.waiting === 0
+      ? WORDS.agenda.nothingWaiting
+      : `${countText(b.waiting)} waiting${b.rows.serviceOff ? " · none can start" : nextAt !== undefined ? ` · next run ${shortWhen(fmt, nextAt)}` : ""}`;
   const query = (params.get("q") ?? "").slice(0, AGENDA.queryMax);
   const shownTasks = groups.reduce((n, g) => n + g.count, 0);
-  const empty = !b.match && waiting === 0 && (statusCounts.running ?? 0) === 0 && needsYou.count === 0;
+  const empty = !b.match && b.waiting === 0 && b.runningN === 0 && needsYou.count === 0;
+  const jobsList = [...b.rows.jobs.values()];
   return {
     status: 200,
     body: {
@@ -924,20 +1018,22 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
       title: WORDS.nav.agenda,
       sub,
       dense,
-      strip: stripOf(b.forecast, fmt, now),
-      filter: {
-        query,
-        open: dense || query !== "",
-        placeholder: WORDS.agenda.filterHint,
-        line: b.match ? `${plural(shownTasks, "task matches", "tasks match")} “${query.trim()}”${b.filterCut ? `. Searched the next ${countText(AGENDA.filterMax)} waiting tasks.` : "."}` : null,
-      },
+      // The counts of `/api/summary`'s `needs_you` and the needs-you view, read by the same reader at the same instant.
+      needs_you: b.needs.counts,
+      strip: empty ? null : stripOf(b.forecast, fmt, now),
+      filter: empty
+        ? null
+        : {
+            query,
+            open: dense || query !== "",
+            placeholder: WORDS.agenda.filterHint,
+            line: b.match
+              ? `${plural(shownTasks, "task matches", "tasks match")} “${query.trim()}”.${b.filterCuts.length > 0 ? ` Searched only ${listText(b.filterCuts)}.` : ""}`
+              : null,
+          },
       jumps,
       groups: empty ? [] : groups,
-      jobs_line: jobsLine(
-        [...b.rows.jobs.values()],
-        nextJob ? { title: b.rows.jobs.get(nextJob.jobId!)?.title ?? String(taskSummary(nextJob).display_title), at: dueAt(nextJob) } : null,
-        fmt,
-      ),
+      jobs_line: jobsLine(jobsList, nextJobRun(ctx.store, jobsList, nowMs), fmt),
       empty: empty ? emptyOf(b.forecast) : null,
     },
   };

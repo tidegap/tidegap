@@ -40,11 +40,12 @@ export interface Tag {
 
 /** One button on a row: an action of the task (its state from `action_states`), or a link. */
 export interface RowAct {
-  /** An `action_states` key, `dismiss` (marks a failure read), or `open_task` with `task_id`. */
+  /** An `action_states` key, `dismiss` (marks a failure read), `open_task` with `task_id`, or `open_job` with `job_id`. */
   key: string;
   label: string;
   state: ActionState;
   task_id?: string;
+  job_id?: string;
 }
 
 export interface Row {
@@ -118,6 +119,9 @@ const REPEAT_WORDS: Readonly<Record<string, string>> = {
 
 const PERIOD_MS: Readonly<Record<string, number>> = { daily: 86_400_000, weekly: 7 * 86_400_000 };
 
+/** The line of a waiting task without a planned time (the released page's words). */
+export const NOT_PLANNED = "not planned yet";
+
 /** The longest second line, in characters. */
 export const LINE_MAX = 200;
 
@@ -156,7 +160,7 @@ function deadlineText(r: TaskRecord<unknown>, fmt: Formatter): string | null {
 }
 
 /** One line of untrusted text: whitespace folded, cut to `max` characters at the end with `…`. */
-function clipEnd(text: string, max: number): string {
+export function clipEnd(text: string, max: number): string {
   const one = text.replace(/\s+/g, " ").trim();
   return one.length <= max ? one : `${one.slice(0, max - 1).trimEnd()}…`;
 }
@@ -229,7 +233,12 @@ function act(states: ActionStates, key: string, label: string): RowAct[] {
 function actsOf(r: TaskRecord<unknown>, place: RowPlace, states: ActionStates, cause: LateCause | undefined, ctx: RowContext): RowAct[] {
   switch (place) {
     case "failed":
-      return [...act(states, "retry", WORDS.acts.retry), ...(states.markRead ? [{ key: "dismiss", label: WORDS.acts.dismiss, state: states.markRead }] : [])];
+      return [
+        ...act(states, "retry", WORDS.acts.retry),
+        // A job's run has no Retry (the job retries by itself): its job opens instead.
+        ...(r.jobId && !states.retry ? [{ key: "open_job", label: WORDS.acts.openJob, state: { allowed: true } as ActionState, job_id: r.jobId }] : []),
+        ...(states.markRead ? [{ key: "dismiss", label: WORDS.acts.dismiss, state: states.markRead }] : []),
+      ];
     case "result":
       return [...act(states, "reply", WORDS.acts.reply), ...act(states, "markRead", WORDS.acts.markRead)];
     case "running":
@@ -256,10 +265,12 @@ function timeOf(r: TaskRecord<unknown>, place: RowPlace, ctx: RowContext): strin
       return fmt.when(dueAt(r));
     case "running": {
       if (r.status === "submitted") return WORDS.tags.batch;
-      const since = ctx.runningSince.get(r.taskId);
-      return since ? durationText(now.getTime() - Date.parse(since)) : "now";
+      // Without the start of its run, no time: never "now" beside Running (#343).
+      const since = Date.parse(ctx.runningSince.get(r.taskId) ?? "");
+      return Number.isFinite(since) ? durationText(Math.max(0, now.getTime() - since)) : "";
     }
     default: {
+      if (!r.scheduledFor) return "";
       const at = dueAt(r);
       if (!Number.isFinite(at) || at <= now.getTime()) return "now";
       return place === "later" ? shortDay(fmt, at) : fmt.time(at);
@@ -275,7 +286,10 @@ function lineOf(r: TaskRecord<unknown>, place: RowPlace, cause: LateCause | unde
       return lastLines(taskSummaryText(r) ?? taskResultText(r));
     case "late":
       return lateLine(cause, ctx);
-    case "waiting": {
+    case "waiting":
+    case "later": {
+      // No planned time: the due check never starts it, so it does not "start within 5 minutes".
+      if (!r.scheduledFor) return NOT_PLANNED;
       const at = dueAt(r);
       if (Number.isFinite(at) && at > ctx.now.getTime()) return null;
       return r.parentTaskId ? "a reply starts within 5 minutes, not at a clean hour" : "starts within 5 minutes";

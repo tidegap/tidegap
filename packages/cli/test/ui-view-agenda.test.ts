@@ -87,10 +87,14 @@ describe("GET /api/view/agenda", () => {
     expect(body.empty.title).toBe("Nothing waiting.");
     expect(body.empty.steps.map((s: any) => s.title)).toEqual(["Queue a task from Claude Code", "Or make a job that repeats", "Check your grid"]);
     expect(body.empty.steps[0].copy).toBe("/tidegap:defer summarize my notes --by tomorrow 9am");
-    expect(body.empty.steps[2].text).toBe("France (FR), chosen in Settings. Sample data, not a measurement.".replace("chosen in Settings", "set when Tidegap started"));
-    expect(body.strip.lead).toBe("Grid FR");
-    expect(body.strip.ribbon.length).toBeGreaterThan(60);
-    expect(body.strip.sample).toBe("Sample curve: synthetic, not a measurement.");
+    expect(body.empty.steps[2].text).toBe("France (FR), set when Tidegap started. Sample data, not a measurement.");
+    // The empty Agenda draws no strip and no filter (`agenda-empty`).
+    expect([body.strip, body.filter]).toEqual([null, null]);
+    store.upsert(row("one", { scheduledFor: iso(T0 + HOUR) }));
+    const one = await view();
+    expect(one.strip.lead).toBe("Grid FR");
+    expect(one.strip.ribbon.length).toBeGreaterThan(60);
+    expect(one.strip.sample).toBe("Sample curve: synthetic, not a measurement.");
   });
 
   it("day: Needs you, Running, Today and Tomorrow open, later days folded, words of the design", async () => {
@@ -120,6 +124,7 @@ describe("GET /api/view/agenda", () => {
     expect(body.sub).toBe("11 waiting · next run 15:00");
     expect(body.dense).toBe(false);
     expect(body.jumps).toEqual([]);
+    expect(body.needs_you).toEqual({ count: 2, failed: 1, late: 1, new_results: 2 });
     expect(body.groups.map((g: any) => g.id)).toEqual(["needs_you", "running", "day:2026-12-05", "day:2026-12-06", "day:2026-12-07", "later"]);
 
     const needs = group(body, "needs_you");
@@ -304,5 +309,152 @@ describe("GET /api/view/agenda", () => {
     expect((await get("&group=results&cursor=***")).status).toBe(400);
     ctx = { ...ctx, caller: "extension" };
     expect((await get()).status).toBe(403);
+  });
+
+  it("a second Agenda request reads no forecast: the cache outlives each request's context", async () => {
+    let calls = 0;
+    const inner = ctx.feed;
+    const feed = { ...inner, fetchForecast: (r: string, h: number) => (calls++, inner.fetchForecast(r, h)) };
+    store.upsert(row("one", { scheduledFor: iso(T0 + HOUR) }));
+    // The page server spreads a new context per request, as here.
+    const once = () => handleApi({ ...ctx, feed }, "GET", "/api/view/agenda", new URLSearchParams("tz=Europe/Paris"));
+    await once();
+    await once();
+    expect(calls).toBe(1);
+  });
+
+  it("the next run is the first planned time after now, also beside a task that starts within 5 minutes", async () => {
+    store.upsert(row("due", { scheduledFor: iso(T0 - MIN) }));
+    store.upsert(row("later", { scheduledFor: iso(paris("2026-12-05T15:00:00")) }));
+    expect((await view()).sub).toBe("2 waiting · next run 15:00");
+  });
+
+  it("the background service off: the header says none can start", async () => {
+    ctx.readiness = async () => assessReadiness({ daemon: "not_installed", lastTickAt: null, runners: null, pendingByProvider: {}, now: new Date(now) });
+    store.upsert(row("a", { scheduledFor: iso(paris("2026-12-05T15:00:00")) }));
+    expect((await view()).sub).toBe("1 waiting · none can start");
+  });
+
+  it("tasks without a planned time are 'not planned yet', in Today, and their bucket pages", async () => {
+    for (let i = 0; i < 3; i++) store.upsert(row(`u${i}`, { status: "queued" }));
+    store.upsert(row("soon", { scheduledFor: iso(T0 - MIN) }));
+    store.upsert(row("next", { scheduledFor: iso(paris("2026-12-05T15:00:00")) }));
+    const today = group(await view(), "day:2026-12-05");
+    const [soon, bucket, next] = items(today);
+    expect([soon.task_id, soon.time, soon.line]).toEqual(["soon", "now", "starts within 5 minutes"]);
+    expect([bucket.kind, bucket.time, bucket.title, bucket.band]).toEqual(["bucket", "", "3 tasks not planned yet", null]);
+    expect(next.task_id).toBe("next");
+    const page = await get(`&group=${bucket.group}`);
+    expect(page.status).toBe(200);
+    expect((page.body as any).items.map((i: any) => [i.task_id, i.time, i.line])).toEqual([0, 1, 2].map((i) => [`u${i}`, "", "not planned yet"]));
+  });
+
+  it("three due tasks are one 'start within 5 minutes' bucket, in Today only", async () => {
+    for (let i = 0; i < 3; i++) store.upsert(row(`d${i}`, { scheduledFor: iso(T0 - (i + 1) * MIN) }));
+    store.upsert(row("tomorrow", { scheduledFor: iso(paris("2026-12-06T09:00:00")) }));
+    const body = await view();
+    const [bucket] = items(group(body, "day:2026-12-05"));
+    expect([bucket.title, bucket.time, bucket.line]).toEqual(["3 tasks start within 5 minutes", "now", "Task d2, Task d1, Task d0"]);
+    expect(items(group(body, "day:2026-12-06")).map((i: any) => i.task_id)).toEqual(["tomorrow"]);
+    const page = (await view(`&group=${bucket.group}`)) as any;
+    expect(page.items.map((i: any) => i.task_id)).toEqual(["d2", "d1", "d0"]);
+  });
+
+  it("pages one hour held in mixed stored time forms in time order: every task once", async () => {
+    // 15:00-15:59 Paris in both cores' form, with an offset, without seconds, as the Python core writes, and one planned a day ahead without a zone.
+    const forms = ["2026-12-05T14:00:00.000Z", "2026-12-05T15:05:00+01:00", "2026-12-05T14:10:00Z", "2026-12-05T14:20:00.000456+00:00", "2026-12-05T14:30:00.000Z", "2026-12-05T20:10:00+05:30", "2026-12-05T14:50:00.000Z"];
+    forms.forEach((f, i) => store.upsert(row(`m${i}`, { scheduledFor: f })));
+    store.upsert(row("early", { scheduledFor: "2026-12-05T13:30:00.000Z" }));
+    store.upsert(row("late", { scheduledFor: "2026-12-05T16:00:00+01:00" }));
+    const body = await view();
+    const today = group(body, "day:2026-12-05");
+    expect(today.sub).toBe("Sat 5 Dec · 9");
+    const bucket = items(today).find((i: any) => i.kind === "bucket");
+    expect([bucket.title, bucket.count]).toEqual(["7 tasks from 15:00 to 15:50", 7]);
+    // The day's page keeps the crowded hour as one bucket; the hour's page holds every task of it, once, in time order.
+    const day = (await view("&group=day:2026-12-05")) as any;
+    expect(day.items.map((i: any) => (i.kind === "task" ? i.task_id : `${i.count} in ${i.group}`))).toEqual(["early", "7 in hour:2026-12-05T15", "late"]);
+    const hour = (await view(`&group=${bucket.group}`)) as any;
+    expect(hour.items.map((i: any) => [i.task_id, i.time])).toEqual([
+      ["m0", "15:00"],
+      ["m1", "15:05"],
+      ["m2", "15:10"],
+      ["m3", "15:20"],
+      ["m4", "15:30"],
+      ["m5", "15:40"],
+      ["m6", "15:50"],
+    ]);
+  });
+
+  it("a bucket in a half-hour zone names its real time", async () => {
+    for (let i = 0; i < 3; i++) store.upsert(row(`k${i}`, { scheduledFor: "2026-12-05T20:30:00.000Z" }));
+    const body = (await handleApi(ctx, "GET", "/api/view/agenda", new URLSearchParams("tz=Asia/Kolkata"))).body as any;
+    const bucket = items(group(body, "day:2026-12-06")).find((i: any) => i.kind === "bucket");
+    expect([bucket.time, bucket.title]).toEqual(["02:00", "3 tasks at 02:00"]);
+  });
+
+  it("opens Today and Tomorrow by date: with nothing today, Tomorrow is open and the day after folded", async () => {
+    store.upsert(row("sun", { scheduledFor: iso(paris("2026-12-06T09:00:00")) }));
+    store.upsert(row("mon", { scheduledFor: iso(paris("2026-12-07T09:00:00")) }));
+    const body = await view();
+    expect([group(body, "day:2026-12-06").folded, group(body, "day:2026-12-07").folded]).toEqual([false, true]);
+  });
+
+  it("dense from 30 tasks in all, not at 29: the layout rule of agenda and agenda-many", async () => {
+    for (let i = 0; i < 29; i++) store.upsert(row(`w${String(i).padStart(2, "0")}`, { scheduledFor: iso(paris("2026-12-06T09:00:00")) }));
+    expect((await view()).dense).toBe(false);
+    store.upsert(row("w29", { scheduledFor: iso(paris("2026-12-06T09:00:00")) }));
+    const body = await view();
+    expect(body.dense).toBe(true);
+    expect(body.jumps.map((j: any) => j.label)).toEqual(["Tomorrow"]);
+    // Dense: only Today opens.
+    expect(group(body, "day:2026-12-06").folded).toBe(true);
+  });
+
+  it("3 new results open, 2 at volume, each with Show N more", async () => {
+    for (let i = 0; i < 4; i++) store.upsert(row(`res${i}`, { status: "completed", completedAt: iso(T0 - (i + 1) * MIN), result: { text: `r ${i}` } }));
+    let results = group(await view(), "needs_you").sections.find((s: any) => s.id === "results");
+    expect([results.items.length, results.more.label]).toEqual([3, "Show 1 more result"]);
+    for (let i = 0; i < 26; i++) store.upsert(row(`w${i}`, { scheduledFor: iso(paris("2026-12-06T09:00:00")) }));
+    results = group(await view(), "needs_you").sections.find((s: any) => s.id === "results");
+    expect([results.items.length, results.more.label]).toEqual([2, "Show 2 more results"]);
+    // A page of a group at volume keeps the sub-head's rule: no New result tag.
+    const page = (await view(`&group=results&cursor=${results.more.cursor}`)) as any;
+    expect(page.items.map((i: any) => i.tags.map((t: any) => t.text))).toEqual([[], []]);
+  });
+
+  it("Show N more failures counts the hidden tasks, not their causes", async () => {
+    for (let c = 0; c < 6; c++) store.upsert(row(`f${c}`, { status: "failed", error: `cause ${c}`, completedAt: iso(T0 - (c + 1) * MIN) }));
+    for (let i = 0; i < 3; i++) store.upsert(row(`old${i}`, { status: "failed", error: "cause 6", completedAt: iso(T0 - (100 + i) * MIN) }));
+    const failed = group(await view(), "needs_you").sections.find((s: any) => s.id === "failed");
+    expect([failed.items.length, failed.more.label, failed.more.count, failed.note]).toEqual([5, "Show 4 more failures", 4, null]);
+  });
+
+  it("Needs you counts agree with the needs-you view and the summary at one instant", async () => {
+    store.upsert(row("f", { status: "failed", error: "boom", completedAt: iso(T0 - MIN) }));
+    store.upsert(row("r", { status: "completed", completedAt: iso(T0 - MIN), result: { text: "x" } }));
+    store.upsert(row("late", { scheduledFor: iso(T0 - 3 * HOUR) }));
+    store.upsert(row("soon", { scheduledFor: iso(T0 - MIN) }));
+    const agenda = await view();
+    const nv = (await handleApi(ctx, "GET", "/api/view/needs-you", new URLSearchParams("tz=Europe/Paris"))).body as any;
+    const summary = (await handleApi(ctx, "GET", "/api/summary", new URLSearchParams("tz=Europe/Paris"))).body as any;
+    const pick = (o: any) => ({ count: o.count, failed: o.failed, late: o.late, new_results: o.new_results });
+    expect(agenda.needs_you).toEqual(pick(nv));
+    expect(agenda.needs_you).toEqual(pick(summary.needs_you));
+    expect(agenda.needs_you).toEqual({ count: 2, failed: 1, late: 1, new_results: 1 });
+  });
+
+  it("a filter that reads to its bound says exactly what it searched", async () => {
+    const db = new DatabaseSync(ctx.dbPath);
+    db.exec("BEGIN");
+    const insert = db.prepare("INSERT INTO tasks (task_id, status, enqueued_at, region, title, scheduled_for, deadline) VALUES (?, 'scheduled', ?, 'FR', ?, ?, ?)");
+    for (let i = 0; i < 1002; i++) insert.run(`b${String(i).padStart(4, "0")}`, iso(T0), i === 1001 ? "Inbox far" : `Inbox ${i}`, iso(T0 + HOUR + i * MIN), iso(T0 + 3 * DAY));
+    db.exec("COMMIT");
+    db.close();
+    const body = await view("&q=inbox");
+    // 1,000 rows read; the 1,001st is the bound, the 1,002nd beyond it.
+    expect(body.filter.line).toBe("1,000 tasks match “inbox”. Searched only the waiting tasks planned before Sun 05:20.");
+    const under = await view("&q=inbox 5");
+    expect(under.filter.line).toMatch(/^\d+ tasks match “inbox 5”\. Searched only the waiting tasks planned before /);
   });
 });

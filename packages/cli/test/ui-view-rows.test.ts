@@ -68,9 +68,9 @@ describe("presentRow", () => {
       "scheduled/anthropic: Waiting | 14:40 | - | by 23:40 · Anthropic | Run now,Move…",
       "scheduled/claude-code: Waiting | 14:40 | - | by 23:40 · Claude Code | Run now,Move…",
       "scheduled/command: Waiting | 14:40 | - | by 23:40 · Command | Cancel",
-      "running/anthropic: Running | now | - | Anthropic | Cancel",
-      "running/claude-code: Running | now | - | Claude Code | Cancel",
-      "running/command: Running | now | - | Command | Cancel",
+      "running/anthropic: Running |  | - | Anthropic | Cancel",
+      "running/claude-code: Running |  | - | Claude Code | Cancel",
+      "running/command: Running |  | - | Command | Cancel",
       "submitted/anthropic: In a provider batch | Batch | - | In a provider batch · answer by 23:40 | ",
       "submitted/claude-code: In a provider batch | Batch | - | In a provider batch · answer by 23:40 | ",
       "submitted/command: In a provider batch | Batch | - | In a provider batch · answer by 23:40 | ",
@@ -89,6 +89,31 @@ describe("presentRow", () => {
     const runNow = presentRow(task("queued", "anthropic", { scheduledFor: iso(T0) }), "waiting", ctx());
     expect([runNow.time, runNow.line]).toEqual(["now", "starts within 5 minutes"]);
     for (const r of [reply, runNow]) expect(`${r.time} ${r.line} ${r.meta}`).not.toMatch(/next tick|due now|overdue|running/i);
+  });
+
+  it("a waiting task without a planned time is 'not planned yet', never 'now' or 'starts within 5 minutes'", () => {
+    const unplanned = task("queued", "anthropic");
+    delete unplanned.scheduledFor;
+    for (const place of ["waiting", "later"] as RowPlace[]) {
+      const r = presentRow(unplanned, place, ctx());
+      expect([r.time, r.line]).toEqual(["", "not planned yet"]);
+    }
+  });
+
+  it("a running row shows how long it has run, and no time without its start (never 'now' beside Running)", () => {
+    const run = task("running");
+    expect(presentRow(run, "running", ctx({ runningSince: new Map([[run.taskId, iso(T0 - 95 * MIN)]]) })).time).toBe("95 min");
+    expect(presentRow(run, "running", ctx()).time).toBe("");
+  });
+
+  it("a failed job run offers its job, not Retry", () => {
+    const job = { jobId: "j", title: "Nightly report", status: "active", consecutiveFailures: 1 } as unknown as JobRecord;
+    const r = presentRow(task("failed", "anthropic", { jobId: "j" }), "failed", ctx({ jobs: new Map([["j", job]]) }));
+    expect(r.acts.map((a) => [a.key, a.label, a.job_id])).toEqual([
+      ["open_job", "Open job", "j"],
+      ["dismiss", "Dismiss", undefined],
+    ]);
+    expect(presentRow(task("failed"), "failed", ctx()).acts.map((a) => a.key)).toEqual(["retry", "dismiss"]);
   });
 
   it("Run now is grey with its reason while the background service is off (AE3)", () => {
