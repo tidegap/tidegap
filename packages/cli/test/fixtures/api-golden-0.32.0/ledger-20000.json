@@ -1,0 +1,107 @@
+{
+  "/api/summary": {
+    "status": 200,
+    "bytes": 515,
+    "sha256": "4c277e38eb2a0853adc892037929386742caa18ca91e6b3134692fa98c932688"
+  },
+  "/api/summary?since=2026-12-07T10%3A07%3A30.000Z": {
+    "status": 200,
+    "bytes": 974,
+    "sha256": "a02cd4dff45f17489a135ee7e41849fcf587aa6cd5c57441641c1d1f55f31c12"
+  },
+  "/api/summary?since=2026-11-07T11%3A07%3A30.000Z": {
+    "status": 200,
+    "bytes": 2850,
+    "sha256": "7a2ede3ee2e722b79e6d829b6cf7c0e66ae2fe9c5b442a485b657173a68d6a01"
+  },
+  "/api/summary?since=1970-01-01T00%3A00%3A00.000Z": {
+    "status": 200,
+    "bytes": 2808,
+    "sha256": "4279f52310317a12515c0ba595cf2961f311a9257017e6164cc61b01e4e59afb"
+  },
+  "/api/tasks": {
+    "status": 200,
+    "bytes": 26120251,
+    "sha256": "174aa8633511d1e31ece6025b4026ea445c4fb604a702e4e68bdb3120eea867b"
+  },
+  "/api/tasks?status=queued,scheduled,running,submitted": {
+    "status": 200,
+    "bytes": 9421755,
+    "sha256": "566b50fb5379d8e2b264cdee148b93ea595352bb0b0752c194fb1888f16636ac"
+  },
+  "/api/tasks?status=completed,failed,cancelled&limit=1000": {
+    "status": 200,
+    "bytes": 1300130,
+    "sha256": "ef0d4d01f4926a6b442e818d1b4970f87e5286d305dbe9ddd2c18787a6883579"
+  },
+  "/api/tasks?status=completed&limit=5": {
+    "status": 200,
+    "bytes": 6556,
+    "sha256": "3735410776d5c94f58b7b716a24c59082385f1cee3b894db47a89e490148072c"
+  },
+  "/api/tasks?unread=1": {
+    "status": 200,
+    "bytes": 14070048,
+    "sha256": "517b5a357d1ea13baa4a0e378061fed50bd5b8217079fce3080be023be251202"
+  },
+  "/api/tasks?kind=quota_reset": {
+    "status": 200,
+    "bytes": 4732286,
+    "sha256": "45d4e05635d47343304189c457116b412358c57ea14730685053e331ad06667d"
+  },
+  "/api/tasks?series=w": {
+    "status": 200,
+    "bytes": 2281172,
+    "sha256": "538084011221ba3a4b4ab047b8a0a3775382f79d4c8b620d17a5a19bb4ffbb5d"
+  },
+  "/api/tasks/t-00004": {
+    "status": 200,
+    "bytes": 948412,
+    "sha256": "78b004b285a64dadba82b8b637ad41738131b7bd626ec9483b86231aee2142fe"
+  },
+  "/api/tasks/t-00005": {
+    "status": 200,
+    "bytes": 2653,
+    "sha256": "119bd09e7ee1c97d21ed3c7ecbf59cd10df2af2f24bf090f42d41d13688ff4a3"
+  },
+  "/api/tasks/t-00008": {
+    "status": 200,
+    "bytes": 2053,
+    "sha256": "7c0c81170509732b5a13ee7e979682879edd52c5bcd9586433f4f3b2dedfb2b1"
+  },
+  "/api/tasks/w~0": {
+    "status": 200,
+    "bytes": 1896,
+    "sha256": "46c89be02a0281b9a6874daa953abb0ebefb51c62f27f68de6565a397371ac36"
+  },
+  "/api/tasks/nope": {
+    "status": 404,
+    "bytes": 26,
+    "sha256": "edb69fb9b9bba02f8a6995136ced53f1124f70ee268bb21f217c8a8930ed0dee"
+  },
+  "/api/series/w": {
+    "status": 200,
+    "bytes": 1110324,
+    "sha256": "6b8b91c773c90c3b5e73dea63ccdb30bd8e393c3bad204152e89eedb8e269748"
+  },
+  "/api/jobs": {
+    "status": 200,
+    "bytes": 4312,
+    "sha256": "77f996fea853e12c947a244ad28976e56cc46a81a90bd7d4aae7e5cdd407b829"
+  },
+  "/api/jobs?status=active,paused,removed,ended": {
+    "status": 200,
+    "bytes": 4312,
+    "sha256": "77f996fea853e12c947a244ad28976e56cc46a81a90bd7d4aae7e5cdd407b829"
+  },
+  "/api/jobs/job-0": {
+    "status": 200,
+    "bytes": 2221,
+    "sha256": "a974115087cf21c29edef3f113dde76867c966594601c2198afb14092c287b83"
+  },
+  "/api/status": {
+    "status": 200,
+    "bytes": 135,
+    "sha256": "f1c60deb4ddc4560284f6e91ece01b8f4057e9daaa45298495a3fb3953680a27"
+  }
+}

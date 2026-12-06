@@ -1368,6 +1368,36 @@ export class TaskStore {
   }
 
   /**
+   * The unread failed tasks, in `list()` order, with only what the
+   * "Needs you" groups read (redesign KTD5): the id, the title (the body
+   * only for a row without one, to derive it), the error, the job and the
+   * finish time. The rows `list({ status: "failed", unread: true })` returns,
+   * without their result, receipt or events.
+   */
+  listUnreadFailures(): TaskRecord<unknown>[] {
+    return this.db
+      .prepare(
+        `SELECT task_id, enqueued_at, region, title, CASE WHEN title IS NULL THEN body_json END AS body_json,
+                error, completed_at, job_id
+           FROM tasks
+          WHERE status = 'failed' AND read_at IS NULL
+          ORDER BY enqueued_at ASC, rowid ASC`,
+      )
+      .all()
+      .map((r) => ({
+        taskId: r.task_id as string,
+        status: "failed" as const,
+        enqueuedAt: r.enqueued_at as string,
+        region: r.region as string,
+        ...(r.title !== null && r.title !== undefined ? { title: r.title as string } : {}),
+        ...(r.body_json !== null && r.body_json !== undefined ? { bodyJson: r.body_json as string } : {}),
+        ...(r.error !== null && r.error !== undefined ? { error: r.error as string } : {}),
+        ...(r.completed_at !== null && r.completed_at !== undefined ? { completedAt: r.completed_at as string } : {}),
+        ...(r.job_id !== null && r.job_id !== undefined ? { jobId: r.job_id as string } : {}),
+      }));
+  }
+
+  /**
    * The finished unread tasks queued from `sessionId` that the session-start
    * hook names one by one, in its order (the ledger's): a run of a job only
    * when the job sweep made it a notice of its session. Reads that session's

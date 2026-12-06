@@ -604,7 +604,13 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
         events.noteRead();
         const out = await handleApi(
           // The task-events actor: `page` or `client:<name>`.
-          { ...ctx, actor: who === "page" ? "page" : `client:${client?.name ?? "unknown"}`, canReply: pageOrMac, canAuthorJobs: pageOrMac },
+          {
+            ...ctx,
+            actor: who === "page" ? "page" : `client:${client?.name ?? "unknown"}`,
+            canReply: pageOrMac,
+            canAuthorJobs: pageOrMac,
+            caller: who === "page" ? "page" : pageOrMac ? "macos" : "extension",
+          },
           method,
           url.pathname,
           url.searchParams,

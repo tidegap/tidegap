@@ -92,6 +92,12 @@ export interface JobsContext {
   /** Names in the job secrets file; never values. */
   jobSecretNames?: () => string[];
   now?: () => Date;
+  /**
+   * What `states=1` adds to a job answer (redesign KTD3), given by the page
+   * server (`views/actions.ts`), so the CLI's `jobs` commands, which import
+   * this file, never load the view code. Absent = no `action_states`.
+   */
+  states?: (ctx: JobsContext, params: URLSearchParams) => ((job: JobRecord, view: JobView) => JobView) | undefined;
 }
 
 /** Longest preview of a run's result or error, in characters. */
@@ -623,6 +629,11 @@ function viewCtx(ctx: JobsContext, secrets = secretNames(ctx)) {
   return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now: ctx.now?.() };
 }
 
+/** The job answer, plus what `states=1` adds when the server gives it; without it the answer stays as before. */
+function withStates(ctx: JobsContext, params: URLSearchParams): (job: JobRecord, view: JobView) => JobView {
+  return ctx.states?.(ctx, params) ?? ((_job, view) => view);
+}
+
 /** `GET /api/jobs/secrets`: the names, or the refusal of a secrets file in a folder macOS guards. */
 function secretsList(ctx: JobsContext): JobsResponse {
   try {
@@ -662,10 +673,11 @@ function list(ctx: JobsContext, params: URLSearchParams): JobsResponse {
   const jobs = ctx.store.listJobs({ status: statuses as JobRecord["status"][] });
   const secrets = secretNames(ctx);
   const view = viewCtx(ctx, secrets);
+  const states = withStates(ctx, params);
   return {
     status: 200,
     body: {
-      jobs: jobs.map((j) => jobView(j, view)),
+      jobs: jobs.map((j) => states(j, jobView(j, view))),
       run_limits: runLimitsByRunner(ctx.scheduler),
       // A guarded secrets file: the secrets are unknown, not missing, and the answer says why.
       ...(secrets.guarded ? { secrets_guarded: secrets.guarded } : {}),
@@ -673,10 +685,10 @@ function list(ctx: JobsContext, params: URLSearchParams): JobsResponse {
   };
 }
 
-function detail(ctx: JobsContext, jobId: string): JobsResponse {
+function detail(ctx: JobsContext, jobId: string, params: URLSearchParams): JobsResponse {
   const job = ctx.store.getJob(jobId);
   if (!job) return error(404, "job not found");
-  return { status: 200, body: jobDetailView(job, viewCtx(ctx)) };
+  return { status: 200, body: withStates(ctx, params)(job, jobDetailView(job, viewCtx(ctx))) };
 }
 
 function history(ctx: JobsContext, jobId: string, params: URLSearchParams): JobsResponse {
@@ -853,7 +865,7 @@ export async function handleJobs(ctx: JobsContext, method: string, route: readon
   } catch {
     return error(400, "bad job id");
   }
-  if (route.length === 2) return get ? detail(ctx, jobId) : wrong();
+  if (route.length === 2) return get ? detail(ctx, jobId, params) : wrong();
   if (route.length !== 3) return error(404, "not found");
   switch (route[2]) {
     case "history":

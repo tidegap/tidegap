@@ -121,8 +121,11 @@ function finishedBound(since: number): { completedSince?: string } {
   return Number.isFinite(bound.getTime()) ? { completedSince: bound.toISOString() } : {};
 }
 
-/** Assemble the summary body (KTD5). */
-export function buildSummary(input: SummaryInput): Record<string, unknown> {
+/**
+ * The summary body (KTD5), and the queued and scheduled rows with a planned time it
+ * read for `next_run`, which the late rule reads again (redesign KTD4).
+ */
+export function summaryParts(input: SummaryInput): { body: Record<string, unknown>; pending: TaskRecord<unknown>[] } {
   const { store, now } = input;
   const generatedAt = now.toISOString();
   const byStatus = store.countByStatus({ status: [...ACTIVE_STATUSES] });
@@ -145,7 +148,7 @@ export function buildSummary(input: SummaryInput): Record<string, unknown> {
     clean_window: input.points ? nextCleanWindow(input.points, now) : null,
     forecast_ok: input.points !== null,
   };
-  if (input.since === undefined) return { ...body, cursor: generatedAt };
+  if (input.since === undefined) return { body: { ...body, cursor: generatedAt }, pending: upcoming };
   const since = input.since.getTime();
   // Over the cap, take the oldest after `since`: the cursor stops at the
   // newest of those, so the next poll lists the rest and none is skipped.
@@ -155,7 +158,7 @@ export function buildSummary(input: SummaryInput): Record<string, unknown> {
     .filter((r) => r.completedAt && Date.parse(r.completedAt) > since)
     .sort((a, b) => Date.parse(a.completedAt!) - Date.parse(b.completedAt!));
   const finished = after.slice(0, capCut(after.map((r) => Date.parse(r.completedAt!)))).reverse();
-  return {
+  const full = {
     ...body,
     finished: finished.map((r) => {
       const error = r.status === "failed" ? firstErrorLine(r.error) : undefined;
@@ -169,4 +172,5 @@ export function buildSummary(input: SummaryInput): Record<string, unknown> {
     // before `generated_at` but written after it is still reported.
     cursor: finished[0]?.completedAt ?? input.since.toISOString(),
   };
+  return { body: full, pending: upcoming };
 }

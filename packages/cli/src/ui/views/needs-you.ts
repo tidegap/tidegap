@@ -1,0 +1,356 @@
+/**
+ * "Needs you", the late rule and the badge (redesign KTD4), computed once on
+ * the server for the page, the Mac menu bar and its tooltip, and the
+ * extension badge.
+ *
+ * - Failed: unread failed tasks (opening or dismissing one marks it read).
+ * - Late: a due queued or scheduled task the background service has not
+ *   started. While the service is off, every due task is late at once
+ *   ("tasks cannot run"). Otherwise a task is late once two checks passed
+ *   after its due time without a start, so a task due "now" (Run now, Retry,
+ *   a reply) is never late at once. The cause: a running task holds it, the
+ *   computer was asleep, or it did not start.
+ * - New results: unread completed tasks.
+ *
+ * The number on the badge counts failed and late tasks only; new results go
+ * in the tooltip.
+ */
+
+import {
+  firstErrorLine,
+  TICKER_CODES,
+  type Readiness,
+  type ReadinessProblem,
+  type TaskRecord,
+  type TaskStore,
+} from "@tidegap/core";
+
+import { taskSummary } from "../../commands/queue.js";
+import type { ApiContext, ApiResponse } from "../api.js";
+import type { CleanWindow } from "../summary.js";
+import { countText, durationText, formatterFor, machine, type Formatter } from "./words.js";
+
+/** Seconds between two checks when the readiness does not say: the background service's interval. */
+const DEFAULT_CHECK_S = 300;
+/** A late task waits this many checks after its due time. */
+const LATE_AFTER_CHECKS = 2;
+/** Problems that mean the background service does not run at all. */
+const SERVICE_OFF: ReadonlySet<string> = new Set(TICKER_CODES.filter((c) => c !== "daemon_stale"));
+
+export type LateCause = "cannot_run" | "waits_for" | "asleep" | "not_started";
+
+export interface NeedsYouCounts {
+  /** Failed plus late: the badge number. */
+  count: number;
+  failed: number;
+  late: number;
+  new_results: number;
+}
+
+/** The running task that holds every due task (the readiness `long_run` problem). */
+export interface HoldingTask {
+  task_id: string;
+  title: string;
+  /** When its run began; null when no dispatch is recorded. */
+  since: string | null;
+}
+
+/** When a pending row becomes due: its planned time, or its earliest start when later; NaN without a planned time. */
+function dueAt(row: TaskRecord<unknown>): number {
+  const planned = Date.parse(row.scheduledFor ?? "");
+  const earliest = Date.parse(row.notBefore ?? "");
+  return earliest > planned ? earliest : planned;
+}
+
+/** True when the readiness says the background service does not run. */
+export function serviceOff(readiness: Readiness | undefined): boolean {
+  return readiness?.problems.some((p) => SERVICE_OFF.has(p.code)) === true;
+}
+
+/**
+ * The late cause of each late row among `pending` (queued and scheduled
+ * rows), keyed by task id. `readiness` absent: the background service's
+ * interval and no cause beyond "did not start".
+ */
+export function lateCauses(pending: readonly TaskRecord<unknown>[], now: Date, readiness: Readiness | undefined): Map<string, LateCause> {
+  const out = new Map<string, LateCause>();
+  const off = serviceOff(readiness);
+  const graceMs = LATE_AFTER_CHECKS * (readiness?.ticker.interval_s ?? DEFAULT_CHECK_S) * 1000;
+  const held = readiness?.problems.some((p) => p.code === "long_run") === true;
+  const slept = (readiness?.ticker.slept_s ?? 0) > 0;
+  for (const row of pending) {
+    if (row.status !== "queued" && row.status !== "scheduled") continue;
+    const due = dueAt(row);
+    if (!Number.isFinite(due) || due > now.getTime()) continue;
+    if (off) out.set(row.taskId, "cannot_run");
+    else if (now.getTime() - due >= graceMs) out.set(row.taskId, held ? "waits_for" : slept ? "asleep" : "not_started");
+  }
+  return out;
+}
+
+/**
+ * The counts. `unread` is the store's unread count (completed and failed),
+ * `failed` its unread failures; `pending` the queued and scheduled rows.
+ */
+export function needsYouCounts(input: { unread: number; failed: number; pending: readonly TaskRecord<unknown>[]; now: Date; readiness?: Readiness }): NeedsYouCounts {
+  const late = lateCauses(input.pending, input.now, input.readiness).size;
+  return { count: input.failed + late, failed: input.failed, late, new_results: Math.max(0, input.unread - input.failed) };
+}
+
+/** The task a `long_run` problem names, with its title and the start of its run; null without one. */
+export function holdingTask(store: TaskStore, readiness: Readiness | undefined): HoldingTask | null {
+  const id = readiness?.problems.find((p) => p.code === "long_run")?.task_id;
+  const row = id ? store.get(id) : undefined;
+  if (!id || !row) return null;
+  const events = store.listTaskEvents(id);
+  let since: string | null = null;
+  for (let i = events.length - 1; i >= 0 && since === null; i--) if (events[i]!.kind === "dispatched") since = events[i]!.at;
+  return { task_id: id, title: String(taskSummary(row).display_title), since };
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${countText(n)} ${n === 1 ? one : many}`;
+}
+
+const RUNNER_NAMES: Readonly<Record<string, string>> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  gemini: "Gemini",
+  ollama: "Ollama",
+  "claude-code": "Claude Code",
+  command: "command",
+};
+
+/** Why tasks of one runner cannot start, in plain words. */
+const RUNNER_MISSING: Readonly<Record<string, string>> = {
+  anthropic: "there is no Anthropic key and Claude Code is not installed",
+  openai: "there is no OpenAI key",
+  gemini: "there is no Gemini key",
+  ollama: "Ollama is not set up",
+  "claude-code": "Claude Code is not installed",
+  command: "commands run only from the background service",
+};
+
+/** How long the holding task has run (`95 min`), or null when no dispatch is recorded. */
+function heldFor(holding: HoldingTask, nowMs: number): string | null {
+  return holding.since ? durationText(nowMs - Date.parse(holding.since)) : null;
+}
+
+/** "Waits for “…”, which has run for 95 min." */
+function waitsForText(holding: HoldingTask | null, nowMs: number): string {
+  if (!holding) return "Waits for a running task.";
+  const ran = heldFor(holding, nowMs);
+  return `Waits for “${holding.title}”${ran ? `, which has run for ${ran}` : ""}.`;
+}
+
+/** One sentence for a problem that stops tasks; never an internal word. */
+function problemText(p: ReadinessProblem, readiness: Readiness, holding: HoldingTask | null, fmt: Formatter, nowMs: number): string {
+  switch (p.code) {
+    case "no_daemon":
+    case "daemon_not_loaded":
+      return "Tasks will not run: the background service is off.";
+    case "daemon_stale": {
+      const last = readiness.ticker.last_tick_at;
+      return last ? `Tasks may not run: the last check was ${fmt.ago(last)}.` : "Tasks may not run: no check has run yet.";
+    }
+    case "long_run": {
+      if (!holding) return "A running task holds the due tasks until it ends.";
+      const ran = heldFor(holding, nowMs);
+      return `“${holding.title}” ${ran ? `has run for ${ran}` : "is running"}; due tasks wait until it ends.`;
+    }
+    case "no_runner": {
+      const name = RUNNER_NAMES[p.provider ?? ""] ?? p.provider ?? "Some";
+      const why = RUNNER_MISSING[p.provider ?? ""] ?? "nothing on this computer can run them";
+      return `${plural(p.tasks ?? 0, `${name} task cannot`, `${name} tasks cannot`)} start: ${why}.`;
+    }
+  }
+}
+
+/** The sentence for the first problem that stops tasks, or null when tasks run. */
+export function notReadyLine(readiness: Readiness | undefined, holding: HoldingTask | null, fmt: Formatter, now: Date): string | null {
+  const first = readiness?.problems[0];
+  return readiness && first ? problemText(first, readiness, holding, fmt, now.getTime()) : null;
+}
+
+/** "99+" above 99. */
+function capped(n: number): string {
+  return n > 99 ? "99+" : String(n);
+}
+
+export interface Badge {
+  text: string;
+  /** `warn`: tasks will not run; `attention`: failed or late tasks; `clean`: a clean window now; `none` otherwise. */
+  tone: "warn" | "attention" | "clean" | "none";
+}
+
+/**
+ * The badge (the client badge rule's steps 3 to 6 and the `!`): the
+ * needs-you number, else `now` in a clean window, else the time to the next
+ * one (`45m`, `5h`), else empty. When tasks will not run: `!`, or `! 2` with
+ * the number. Steps 1 and 2 (`?` no token, `off` no server) stay with the
+ * clients, the only ones that can see them.
+ */
+export function badgeOf(count: number, ready: boolean | undefined, window: CleanWindow | null, now: Date): Badge {
+  if (ready === false) return { text: count > 0 ? `! ${capped(count)}` : "!", tone: "warn" };
+  if (count > 0) return { text: capped(count), tone: "attention" };
+  if (window?.now) return { text: "now", tone: "clean" };
+  if (window) {
+    const min = Math.max(1, Math.ceil((Date.parse(window.start) - now.getTime()) / 60_000));
+    return { text: min < 60 ? `${min}m` : `${Math.floor(min / 60)}h`, tone: "none" };
+  }
+  return { text: "", tone: "none" };
+}
+
+/** The tooltip's clean-window line. */
+function windowLine(window: CleanWindow | null, forecastOk: boolean, region: string, fmt: Formatter): string {
+  if (!window) return forecastOk ? `No forecast hour ahead · ${region}` : "Forecast unavailable";
+  const end = fmt.time(window.end);
+  if (window.fallback) return `Cleanest ${fmt.time(window.start)} · ${region}`;
+  if (window.now) return `Clean now until ${end} · ${region}`;
+  const day = fmt.dayOffset(Date.parse(window.start)) === 0 ? "" : `${fmt.day(window.start)} `;
+  return `Clean ${day}${fmt.time(window.start)}–${end} · ${region}`;
+}
+
+/** "2 need you · 12 new results · 1 running · 23 waiting", zeros left out. */
+function countsLine(needs: NeedsYouCounts, running: number, waiting: number): string {
+  const parts = [
+    needs.count > 0 ? `${countText(needs.count)} ${needs.count === 1 ? "needs" : "need"} you` : "",
+    needs.new_results > 0 ? plural(needs.new_results, "new result", "new results") : "",
+    running > 0 ? `${countText(running)} running` : "",
+    waiting > 0 ? `${countText(waiting)} waiting` : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : "Nothing waiting";
+}
+
+const LIMIT_WINDOWS: Readonly<Record<string, string>> = { five_hour: "5h", seven_day: "week" };
+
+/** "Claude 5h 72% · resets 16:30", or null without a reading. */
+function limitsLine(limits: unknown, fmt: Formatter): string | null {
+  const l = limits as { window?: string | null; pct?: number | null; resets_at?: string | null } | null | undefined;
+  if (!l || !l.window || typeof l.pct !== "number") return null;
+  const name = LIMIT_WINDOWS[l.window] ?? l.window;
+  const reset = l.resets_at ? ` · resets ${fmt.when(l.resets_at)}` : "";
+  return `Claude ${name} ${Math.round(l.pct)}%${reset}`;
+}
+
+/** The menu bar tooltip, one line per entry (design "Mac app"). */
+export function tooltipLines(input: {
+  needs: NeedsYouCounts;
+  readinessLine: string | null;
+  window: CleanWindow | null;
+  forecastOk: boolean;
+  region: string;
+  running: number;
+  waiting: number;
+  limits: unknown;
+  fmt: Formatter;
+}): string[] {
+  const limits = limitsLine(input.limits, input.fmt);
+  return [
+    "Tidegap",
+    ...(input.readinessLine ? [input.readinessLine] : []),
+    windowLine(input.window, input.forecastOk, input.region, input.fmt),
+    countsLine(input.needs, input.running, input.waiting),
+    ...(limits ? [limits] : []),
+  ];
+}
+
+/** One group of unread failures that share a cause. */
+export interface FailedGroup {
+  /** The first line of the error, as the notices show it; empty when the task left none. */
+  cause: string;
+  count: number;
+  /** Newest first. */
+  task_ids: string[];
+  /** The newest failure's title. */
+  title: string;
+  /** "Same cause · 3 failed", or null for a single failure. */
+  line: string | null;
+}
+
+/** One group of late tasks that share a cause. */
+export interface LateGroup {
+  cause: LateCause;
+  count: number;
+  /** Oldest due first. */
+  task_ids: string[];
+  line: string;
+}
+
+/** Unread failures merged by cause, the newest group first. */
+export function failedGroups(failures: readonly TaskRecord<unknown>[]): FailedGroup[] {
+  const finish = (r: TaskRecord<unknown>) => Date.parse(r.completedAt ?? r.enqueuedAt) || 0;
+  const sorted = [...failures].sort((a, b) => finish(b) - finish(a));
+  const groups = new Map<string, TaskRecord<unknown>[]>();
+  for (const r of sorted) {
+    const cause = firstErrorLine(r.error) ?? "";
+    groups.set(cause, [...(groups.get(cause) ?? []), r]);
+  }
+  return [...groups].map(([cause, rows]) => ({
+    cause,
+    count: rows.length,
+    task_ids: rows.map((r) => r.taskId),
+    title: String(taskSummary(rows[0]!).display_title),
+    line: rows.length > 1 ? `Same cause · ${countText(rows.length)} failed` : null,
+  }));
+}
+
+/** Late tasks grouped by cause, in the order cannot run, waits for, asleep, did not start. */
+export function lateGroups(
+  pending: readonly TaskRecord<unknown>[],
+  causes: ReadonlyMap<string, LateCause>,
+  holding: HoldingTask | null,
+  fmt: Formatter,
+  now: Date,
+): LateGroup[] {
+  const order: LateCause[] = ["cannot_run", "waits_for", "asleep", "not_started"];
+  const late = pending.filter((r) => causes.has(r.taskId)).sort((a, b) => dueAt(a) - dueAt(b));
+  return order.flatMap((cause) => {
+    const rows = late.filter((r) => causes.get(r.taskId) === cause);
+    if (rows.length === 0) return [];
+    const oldest = fmt.when(dueAt(rows[0]!));
+    const line = {
+      cannot_run: `Late because tasks cannot run · oldest due ${oldest}`,
+      waits_for: `${waitsForText(holding, now.getTime())} Due tasks start when it ends.`,
+      asleep: `Late because the ${machine()} was off or asleep · oldest due ${oldest}`,
+      not_started: `Late: not started at its time · oldest due ${oldest}`,
+    }[cause];
+    return [{ cause, count: rows.length, task_ids: rows.map((r) => r.taskId), line }];
+  });
+}
+
+/** The readiness, or undefined when the server has none or its read fails. */
+export async function readinessOrNone(ctx: Pick<ApiContext, "readiness">): Promise<Readiness | undefined> {
+  try {
+    return await ctx.readiness?.();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `GET /api/view/needs-you`: the counts and their groups, failures merged by
+ * cause and late tasks by cause, at the ledger change count `version`.
+ */
+export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
+  const now = ctx.now?.() ?? new Date();
+  const fmt = formatterFor(params, now);
+  const version = ctx.store.ledgerChangeCount();
+  const readiness = await readinessOrNone(ctx);
+  const pending = [...ctx.store.list({ status: "scheduled" }), ...ctx.store.list({ status: "queued" })];
+  const failures = ctx.store.listUnreadFailures();
+  const causes = lateCauses(pending, now, readiness);
+  const holding = holdingTask(ctx.store, readiness);
+  const counts = needsYouCounts({ unread: ctx.store.countUnread(), failed: failures.length, pending, now, readiness });
+  return {
+    status: 200,
+    body: {
+      version,
+      tz: fmt.zone,
+      ...counts,
+      readiness_line: notReadyLine(readiness, holding, fmt, now),
+      failed_groups: failedGroups(failures),
+      late_groups: lateGroups(pending, causes, holding, fmt, now),
+    },
+  };
+}

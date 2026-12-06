@@ -294,4 +294,16 @@ describe("GET /api/summary", () => {
   it("POST is 405", async () => {
     expect((await handleApi(ctx, "POST", "/api/summary", new URLSearchParams())).status).toBe(405);
   });
+
+  it("appends needs_you, badge and tooltip after every older field; tz picks the tooltip's zone", async () => {
+    store.upsert(row("c", { status: "completed", completedAt: at(9).toISOString(), scheduledFor: undefined }));
+    const body = (await get("tz=Asia/Tokyo")).body;
+    const keys = Object.keys(body);
+    expect(keys.slice(0, -3)).toEqual(Object.keys((await get()).body).slice(0, -3));
+    expect(keys.slice(-3)).toEqual(["needs_you", "badge", "tooltip"]);
+    expect(body.needs_you).toEqual({ count: 0, failed: 0, late: 0, new_results: 1 });
+    // Clean hours 14:00-17:00 UTC are 23:00-02:00 in Tokyo.
+    expect(body.tooltip).toEqual(["Tidegap", "Clean 23:00–02:00 · FR", "1 new result"]);
+    expect(body.badge).toEqual({ text: "4h", tone: "none" });
+  });
 });

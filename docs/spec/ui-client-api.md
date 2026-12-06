@@ -1,6 +1,6 @@
 # `tidegap ui` client API
 
-The contract the browser extension and the Mac app code against. Both are clients of the local `tidegap ui` server. They never read `queue.db`. Source: `packages/cli/src/ui/` (`server.ts`, `api.ts`, `jobs-api.ts`, `clients.ts`, `discovery.ts`, `summary.ts`). Tests: `packages/cli/test/ui-*.test.ts`.
+The contract the browser extension and the Mac app code against. Both are clients of the local `tidegap ui` server. They never read `queue.db`. Source: `packages/cli/src/ui/` (`server.ts`, `api.ts`, `jobs-api.ts`, `clients.ts`, `discovery.ts`, `summary.ts`, `views/`). Tests: `packages/cli/test/ui-*.test.ts`.
 
 Available from CLI 0.19.0. The job routes (`/api/jobs*`, "Jobs" below), the `jobs` and `next_job_run` summary fields, the task item's `job_id` and `job_title`, and the stream's `jobs` flag are available from the release after 0.19.0; older servers answer 404 on `/api/jobs*` and omit the fields. A 0.18 server answers 401 to every client token, because it checks the bearer before it routes. Readiness, `later_options`, `POST /api/tasks/<id>/postpone` and the client-token 403 on task creation arrive with the coherence batch (the release after 0.19.0); a 0.19.0 server lacks them, so treat a missing `readiness` or `later_options` as "not supported" and hide the line or the Later menu. `POST /api/tasks/<id>/retry`, `actions.retry`, the detail's attempt fields and `/api/settings/limits` are available from the release after 0.20.0; older servers answer 404 on the routes and omit the fields, so show Retry only when `actions.retry` is `true`.
 
@@ -88,6 +88,12 @@ One answer for a compact client.
 - `readiness` is the readiness object (see "Readiness" below), the same as in `/api/status`.
 - `jobs` counts the active and paused jobs. `next_job_run` is the active job whose queued or scheduled run starts first, its planned run or an extra run that Run now added (`at`: its planned hour, else its earliest start), or `null`.
 - `limits` is the Claude Code limit state in one line (see "Limits" below). A 0.19 server has no `limits`; `limits: null` means the read failed. Show `line` under the header when it is a non-empty string; show nothing otherwise.
+- After every field above come `needs_you`, `badge` and `tooltip` (from the release after 0.32.0; older servers omit them, so feature-detect `needs_you`). The fields above keep their values and their order:
+  - `needs_you`: `{"count": 3, "failed": 2, "late": 1, "new_results": 12}`. `failed` counts unread failed tasks (opening or dismissing one marks it read). `late` counts queued or scheduled tasks that are due and have not started: all of them while the background service is not running (`readiness` has `no_daemon` or `daemon_not_loaded`), else those whose due time is at least two check intervals (`readiness.ticker.interval_s`, 300 s without `readiness`) ago, so a task due now (Run now, Retry, a reply) is never late at once. `new_results` counts unread completed tasks. `count` is `failed + late`: the number the menu bar and the badge show.
+  - `badge`: `{"text": "3", "tone": "attention"}`, the badge rule's steps 3 to 6 and the `!` (see "Badge rule"). `tone` is `warn` (tasks will not run), `attention` (a number), `clean` (`now`) or `none`.
+  - `tooltip`: the menu bar tooltip, one string per line: `Tidegap`, the sentence of the first readiness problem when not ready (`Tasks will not run: the background service is off.`), the clean window (`Clean now until 17:00 · FR`, `Clean 04:00–09:00 · FR`, `Cleanest 14:00 · FR`, `Forecast unavailable`), the counts (`3 need you · 12 new results · 1 running · 23 waiting`, `1 needs you`, zeros left out, `Nothing waiting` when all are zero) and the Claude limit when read (`Claude 5h 72% · resets 16:30`).
+  - `tz` (optional query parameter): the IANA time zone the tooltip's times are written in; an unknown zone or none takes the server's.
+  - When the server cannot build them, the three are left out and the fields above answer as before; a client then keeps its own rule, as against an older server.
 
 - `active` is the sum of `counts`. `unread` counts completed or failed tasks nobody has opened.
 - `next_run` is the queued or scheduled task with the earliest `scheduled_for`, or `null`.
@@ -228,6 +234,21 @@ An item:
 - `later_options` lists the four presets in this order, for every task. `not_before` is the earliest start the preset would write (ISO-8601; show it in local time), `null` when `available` is false. `reason` (only when unavailable) is one line to show as the disabled item's hint, for example `already planned for 23:00`, `less than one hour of tonight is left`, `needs the reset time`, or the task's state.
 - `not_before` on the item is the stored earliest start, `null` when none.
 - `job_id` and `job_title` name the job a task is a run of (the job's current title), `null` for other tasks. Show a job badge on such rows.
+- `states=1` (from the release after 0.32.0; older servers ignore it) adds `action_states` and `action_note` after every other field of each item, here and on `GET /api/tasks/<id>`; without it the answer is byte for byte the one before. `tz` sets the zone of the times in them. See "Action states".
+
+### Action states
+
+`action_states` maps each action of this task, for this caller, to `{"allowed": true}` or `{"allowed": false, "reason": "<sentence>"}`. An action the caller can never have on this task is absent: draw it grey with the reason when `allowed` is `false`, and not at all when absent. An action that asks first carries `confirm: {"title", "body", "keep", "go", "command"?, "folder"?}`, the question's words (`keep` is the way back). The keys are those of `actions`.
+
+- `runNow`, `reschedule`, `later`: a waiting task that is no `command` task. `runNow` is `{"allowed": false, "reason": "Tasks cannot run now"}` while the background service is not running (`no_daemon` or `daemon_not_loaded`); Move, Later, Retry and Reply stay allowed then, since they only set a time. A running task has the three with `Run now and Move are off while a task runs.`, a task in a provider batch with `Already sent to the provider`.
+- `reply`: a completed task that is no `command` task, for the page and the Mac app; never for an extension.
+- `retry`: as `actions.retry`; a `command` task's carries `confirm` with the command in `command` and its folder in `folder` (`~` when it names none).
+- `stopSeries` carries `confirm` (`Stop this series?`).
+- `action_note` is the one line that explains the actions a task lacks, or `null`:
+  - a `command` task: `A command task runs at the time it was given. It cannot be moved, run early or replied to.`;
+  - a cancelled task, a cancelled `command` task and a cancelled run of a job, each with its own line;
+  - a failed task the provider may have run and billed (its Batch submit was cut off, or its batch was lost): `No Retry: the provider may have run this task and billed it. …`;
+  - a failed run of a job: `No Retry on a job's run: the job retries by itself.`, plus `This is failure N of 3; …` on the latest run of an active job; a job that paused itself and an ended or removed job have their own line.
 
 ### `POST /api/tasks/<id>/postpone`
 
@@ -384,6 +405,7 @@ A job runs a prompt, or a command plus an optional LLM step, at the cleanest hou
 - `ends` is the job's end condition, `null` for a job with none: `until` is the end date as given (`YYYY-MM-DD`, the last local day in `time_zone` a run may start, or an ISO instant a run must start before), `runs_left` the runs before the job ends (a retry is part of its run; a skipped run and an extra run from Run now do not count); either is `null` when not set. `ended_at` and `end_reason` (`until` or `count`) are set on an ended job, else `null`. An ended job sends one notice on the channels, whatever `notify` says, in place of its last run's own.
 - `wake` is `null` for a job bound to no session, else `{"on": "failures" | "match", "pattern": "^ALERT" | null, "session_id": "…"}`: the Claude Code session the job wakes, on a run that failed for good (`failures`) or on a completed run whose output matches `pattern` (`match`). Only the CLI (`tidegap jobs add|edit --wake`) and MCP `schedule_task` set it, from inside that session; `wake` is no `JobInput` key, and a page edit keeps it.
 - `actions` say which buttons to show, for this caller: `edit` and `remove` are `false` for an extension token or any token from an extension origin; `run_now` is `false` while a run is running, or while one is due or starts within 5 minutes; on an ended job every action but `remove` is `false`.
+- `states=1` on `GET /api/jobs` and `GET /api/jobs/<id>` (from the release after 0.32.0) adds `action_states` after every other field of each `Job`, in the shape of "Action states" above, with the keys of `actions`: `edit` and `remove` only for a caller that may author jobs; `pause` on an active job, `resume` on a paused one; `run_now` on an active job (`A run is running now`, `A run already starts at 14:35, within 5 minutes.`, `A secret is missing`, `Claude limit until 16:30` when it may not) and on a paused one (`Resume it first`); `remove` carries `confirm` with what the removal does: its queued and scheduled runs are cancelled, a running one finishes, its finished runs stay. A job whose stored template does not parse (`pause_reason` `corrupt template`) has only `remove`. A removed job has none. Without `states=1` the answer is the one before.
 
 `Run`: `{"task_id", "status", "scheduled_for", "started_at", "completed_at", "receipt_id", "carbon_g", "via_batch", "late", "error", "preview"}`. `late` follows the `last_run.late` rule (`false` for a run that has not finished). `receipt_id` is the id `tidegap verify` takes (the run's task id), `null` without a receipt. `error` and `preview` follow the `last_run.preview` rule.
 
@@ -413,6 +435,18 @@ Creates a task. Agents create tasks (MCP `schedule_task`, `tidegap` CLI); this r
 | `retry_delay_s` | no | seconds from 1 to 604 800; `null` or absent follows the settings |
 
 Answer: 201 with the task's list item. The new id goes to the event stream. The server schedules the task and never dispatches it; `tidegap tick` runs it.
+
+## Views for the page
+
+`GET /api/view/<name>` (from the release after 0.32.0): answers that carry what the page draws, ready to draw, so the page counts, sorts and words nothing itself. The page token and a `macos` client token without an extension origin may read every view; an extension token (or any token from an extension origin) only `words`, and gets 403 on every other known view. An unknown view is 404, any method but GET 405.
+
+- `tz`: the IANA time zone the page runs in. Every time in an answer is written in it, with 24-hour times; an unknown zone or none takes the server's.
+- `version`: each answer that reads the ledger carries the ledger's change count it was read at.
+
+| View | Answer |
+|---|---|
+| `words` | `{"version": "<12 hex>", "words": {…}}`: every fixed label the page shows, keyed by group (`nav`, `status`, `states`, `agenda`, `tags`, `acts`, `pane`, `move`, `shortcuts`, `jobs`, `form`, `settings`, `loading`). `version` changes whenever a word does; read the list once and cache it by version |
+| `needs-you` | `{"version", "tz", "count", "failed", "late", "new_results", "readiness_line", "failed_groups", "late_groups"}`: the counts of `/api/summary`'s `needs_you`; `readiness_line` the sentence of the first readiness problem, or `null`; `failed_groups` the unread failures merged by the first line of their error (`{cause, count, task_ids, title, line}`, the newest first; `line` is `Same cause · 3 failed` or `null`); `late_groups` the late tasks by cause (`{cause, count, task_ids, line}`, `cause` one of `cannot_run`, `waits_for`, `asleep`, `not_started`, in that order) |
 
 ## Routes for the page only
 
@@ -533,6 +567,8 @@ Every error body is `{"error": "<one line>"}`, never a stack or a path from a pr
 | 500 | anything else, with a fixed message |
 
 ## Badge rule (KTD6)
+
+From the release after 0.32.0 the server applies steps 3 to 6 and the `!` itself and sends the result as `badge` in `/api/summary`, with `needs_you.count` in place of `active` in step 3 (failed and late tasks only; new results go in the tooltip). Draw `badge.text` when the summary has `badge`; a client keeps steps 1 and 2, which only it can see, and the rule below for an older server. With `badge`, the not-ready text is `!` alone or `! 2` with the number.
 
 Both clients use one priority order:
 

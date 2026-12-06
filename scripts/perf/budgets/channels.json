@@ -1,6 +1,6 @@
 {
   "area": "channels",
-  "note": "The code the resident processes load: the channels daemon (`channels serve` with one paired Telegram chat on the fake Telegram) 3 s after its start, and the page server (`ui-commit`) when it has printed its link. The channels daemon's window counts follow the long-poll timing and are reported only. Started at the values of main after 0.30.0; the resident-entry PR lowers them, so the page server's code budgets live here and not in ui.json.",
+  "note": "The code the resident processes load: the channels daemon (`channels serve` with one paired Telegram chat on the fake Telegram) 3 s after its start, and the page server (`ui-commit`) when it has printed its link. The channels daemon's window counts follow the long-poll timing and are reported only. Started at the values of main after 0.30.0; the resident-entry PR lowers them, so the page server's code budgets live here and not in ui.json. Raised by the redesign's view code (PR2): the page server's bundle now carries the word list, the formatters, the action states and the needs-you rule (ui-commit moduleBytes 617,325 -> measured 630,876 plus 3 %); the channels daemon and the CLI program do not load it.",
   "baseline": "0.30.0",
   "budgets": [
     {
@@ -25,7 +25,7 @@
       "workload": "ui-commit",
       "ledger": "20k",
       "metric": "moduleBytes",
-      "max": 617325
+      "max": 649802
     }
   ]
 }
