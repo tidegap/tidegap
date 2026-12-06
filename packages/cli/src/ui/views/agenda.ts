@@ -209,7 +209,7 @@ const GROUP_RE =
 const DAY_KEY_BY_ZONE = new Map<string, Intl.DateTimeFormat>();
 
 /** `2026-12-05`: the calendar day of `ms` in the answer's zone. */
-function dayKey(fmt: Formatter, ms: number): string {
+export function dayKey(fmt: Formatter, ms: number): string {
   let f = DAY_KEY_BY_ZONE.get(fmt.zone);
   if (!f) DAY_KEY_BY_ZONE.set(fmt.zone, (f = new Intl.DateTimeFormat("en-CA", { timeZone: fmt.zone, year: "numeric", month: "2-digit", day: "2-digit" })));
   return f.format(ms);
