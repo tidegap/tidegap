@@ -11,7 +11,7 @@
  * may edit jobs gets it, cut to {@link JOB_PANE.textMax} characters.
  */
 
-import { MAX_RETRIES, runOutcome, runPreview, type JobRecord, type TaskRecord } from "@tidegap/core";
+import { getMany, type JobRecord, jobRunTotals, listJobRuns, MAX_RETRIES, runOutcome, runPreview, type TaskRecord } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams } from "../jobs-api.js";
@@ -114,12 +114,12 @@ function runItem(run: TaskRecord<unknown>, attempts: readonly TaskRecord<unknown
 
 /** One page of runs, older than `before`, with what is left after it: the page's rows, their retries (one read), and one count. */
 function runsPage(ctx: ApiContext, job: JobRecord, before: Cursor | null, fmt: Formatter) {
-  const runs = ctx.store.listJobRuns(job.jobId, { before: before ?? undefined, limit: JOB_PANE.page });
+  const runs = listJobRuns(ctx.store, job.jobId, { before: before ?? undefined, limit: JOB_PANE.page });
   const failed = runs.filter((r) => r.status === "failed");
-  const retries = new Map(ctx.store.getMany(failed.flatMap((r) => retryIdsOf(r.taskId))).map((r) => [r.taskId, r]));
+  const retries = new Map(getMany(ctx.store, failed.flatMap((r) => retryIdsOf(r.taskId))).map((r) => [r.taskId, r]));
   const lastRun = runs[runs.length - 1];
   const after = lastRun?.completedAt ? { at: lastRun.completedAt, id: lastRun.taskId } : null;
-  const older = after && runs.length === JOB_PANE.page ? ctx.store.jobRunTotals(job.jobId, { before: after }).count : 0;
+  const older = after && runs.length === JOB_PANE.page ? jobRunTotals(ctx.store, job.jobId, { before: after }).count : 0;
   return {
     items: runs.map((r) => runItem(r, r.status === "failed" ? retryIdsOf(r.taskId).flatMap((id) => retries.get(id) ?? []) : [], fmt)),
     more:
@@ -150,7 +150,7 @@ export async function jobPaneView(ctx: ApiContext, jobId: string, params: URLSea
   const [f] = jobFacts(ctx.store, [job], secrets, now);
   const state = jobState(f!, nowMs);
   const lastRow = job.lastTaskId ? ctx.store.get(job.lastTaskId) : undefined;
-  const totals = ctx.store.jobRunTotals(job.jobId);
+  const totals = jobRunTotals(ctx.store, job.jobId);
   const w: WordsInput = {
     fmt,
     nowMs,

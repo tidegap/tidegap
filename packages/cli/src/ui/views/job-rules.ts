@@ -7,16 +7,7 @@
  * import none, so no view module imports another in a circle through it.
  */
 
-import {
-  isCalendarAnchored,
-  jobAutoPauseReason,
-  validateJobSchedule,
-  type JobRecord,
-  type JobSchedule,
-  type TaskRecord,
-  type TaskStore,
-  type Weekday,
-} from "@tidegap/core";
+import { getMany, isCalendarAnchored, jobAutoPauseReason, type JobRecord, type JobSchedule, listJobsThatMayNeedYou, listTaskEventsOf, type TaskRecord, type TaskStore, validateJobSchedule, type Weekday } from "@tidegap/core";
 
 import { guardedJobSecretNames, type ApiContext } from "../api.js";
 import { deferredUntil } from "../jobs-api.js";
@@ -135,7 +126,7 @@ export function nextRunKey(f: JobFacts): number {
 export function jobFacts(store: TaskStore, jobs: readonly JobRecord[], secrets: SecretNames, now: Date, known: readonly TaskRecord<unknown>[] = []): JobFacts[] {
   const rows = new Map(known.map((r) => [r.taskId, r]));
   const ids = jobs.flatMap((j) => [j.pendingTaskId, j.extraTaskId].filter((id): id is string => typeof id === "string" && !rows.has(id)));
-  for (const r of store.getMany(ids)) rows.set(r.taskId, r);
+  for (const r of getMany(store, ids)) rows.set(r.taskId, r);
   const lives = jobs.map((job) => {
     const live = [job.pendingTaskId, job.extraTaskId]
       .map((id) => (id ? rows.get(id) : undefined))
@@ -147,7 +138,7 @@ export function jobFacts(store: TaskStore, jobs: readonly JobRecord[], secrets: 
   const candidates = lives
     .map((l) => l.next)
     .filter((t): t is TaskRecord<unknown> => !!t && (t.status === "queued" || t.status === "scheduled") && Date.parse(t.notBefore ?? "") > now.getTime());
-  const events = store.listTaskEventsOf(
+  const events = listTaskEventsOf(store, 
     candidates.map((t) => t.taskId),
     ["deferred", "dispatched"],
   );
@@ -190,7 +181,7 @@ export function groupOf(state: JobState): JobGroup {
  * that set, reading the live runs of those jobs only.
  */
 export function jobsNeedYouCount(ctx: Pick<ApiContext, "store" | "jobSecretNames" | "guard">, now: Date): number {
-  const maybe = ctx.store.listJobsThatMayNeedYou();
+  const maybe = listJobsThatMayNeedYou(ctx.store);
   if (maybe.length === 0) return 0;
   const nowMs = now.getTime();
   return jobFacts(ctx.store, maybe, secretNamesOf(ctx, maybe), now).filter((f) => GROUP_OF[jobState(f, nowMs)] === "needs_you").length;

@@ -19,7 +19,7 @@
  * (both cores' form), and every other row is placed in memory by its key.
  */
 
-import { JOB_AUTO_PAUSE_FAILURES, REGION_CATALOG, taskActions, taskProvider, type JobRecord, type TaskRecord, type TaskStore } from "@tidegap/core";
+import { countWaitingAfter, getMany, JOB_AUTO_PAUSE_FAILURES, type JobRecord, listUnreadCompleted, listWaitingAfter, listWaitingOddAfter, REGION_CATALOG, taskActions, taskProvider, type TaskRecord, type TaskStore, unreadCompletedIds } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
 import { cachedForecast, regionNow, type ApiContext, type ApiResponse, type ForecastBody } from "../api.js";
@@ -408,8 +408,7 @@ function memorySource(rows: readonly Keyed[]): RowSource {
 function ledgerSource(store: TaskStore, nowIso: string, nowMs: number): RowSource {
   return {
     after: (c, limit) =>
-      store
-        .listWaitingAfter(nowIso, { ...(c && c.k > nowMs ? { cursor: { at: new Date(c.k).toISOString(), id: c.id } } : {}), limit })
+      listWaitingAfter(store, nowIso, { ...(c && c.k > nowMs ? { cursor: { at: new Date(c.k).toISOString(), id: c.id } } : {}), limit })
         .map((r) => ({ r, key: Date.parse(r.scheduledFor!) })),
   };
 }
@@ -432,7 +431,7 @@ export function waitingMemory(store: TaskStore, needs: NeedsYouRead, now: Date, 
     const d = dueAt(r);
     memory.push({ r, key: Number.isFinite(d) && d > nowMs ? d : Math.min(Number.isFinite(d) ? d : nowMs - 1, nowMs - 1) });
   }
-  for (const r of store.listWaitingOddAfter(now.toISOString())) {
+  for (const r of listWaitingOddAfter(store, now.toISOString())) {
     const d = dueAt(r);
     memory.push({ r, key: r.scheduledFor && Number.isFinite(d) ? Math.max(d, nowMs + 1) : nowMs });
   }
@@ -444,7 +443,7 @@ export function waitingRows(store: TaskStore, memory: readonly Keyed[], now: Dat
   const nowIso = now.toISOString();
   return {
     source: mergedSource(ledgerSource(store, nowIso, now.getTime()), memorySource(memory)),
-    entries: [...store.countWaitingAfter(nowIso).map((c) => ({ key: Date.parse(c.at), count: c.count })), ...memory.map((e) => ({ key: e.key, count: 1 }))],
+    entries: [...countWaitingAfter(store, nowIso).map((c) => ({ key: Date.parse(c.at), count: c.count })), ...memory.map((e) => ({ key: e.key, count: 1 }))],
   };
 }
 
@@ -601,14 +600,14 @@ function needsYouGroup(b: Build): Group {
 
   // Failures: the first items, each a row or a bucket of one cause.
   const shownFailed = groups.slice(0, AGENDA.needsItems);
-  const full = new Map(ctx.store.getMany(shownFailed.flatMap((g) => g.task_ids)).map((r) => [r.taskId, r]));
+  const full = new Map(getMany(ctx.store, shownFailed.flatMap((g) => g.task_ids)).map((r) => [r.taskId, r]));
   const failedItems = shownFailed.map((g) => failureItem(g, full, b)).filter((i): i is Item => i !== null);
   const failedRest = groups.slice(shownFailed.length).reduce((n, g) => n + g.count, 0);
   const failedNote = b.match ? null : failedMoreLine(Math.max(0, counts.failed - needs.failures.length));
 
   // New results: the newest few, the rest by cursor.
   const resultsShown = dense ? AGENDA.resultsDense : AGENDA.results;
-  const resultRows = b.filteredResults ?? ctx.store.listUnreadCompleted({ limit: resultsShown });
+  const resultRows = b.filteredResults ?? listUnreadCompleted(ctx.store, { limit: resultsShown });
   const resultsN = b.filteredResults ? b.filteredResults.length : counts.new_results;
   const results = resultRows.slice(0, resultsShown);
   const lastResult = results[results.length - 1];
@@ -646,7 +645,7 @@ function needsYouGroup(b: Build): Group {
     acts.push({ key: "bulk", label, state: allowed, bulk: { act: "dismiss", group: "failed", ids } });
   }
   if (resultsN > 1 && !b.match) {
-    const ids = ctx.store.unreadCompletedIds(AGENDA.bulkMax);
+    const ids = unreadCompletedIds(ctx.store, AGENDA.bulkMax);
     const label = ids.length < counts.new_results ? `Mark the newest ${countText(ids.length)} results read` : `Mark ${plural(ids.length, "result", "results")} read`;
     acts.push({ key: "bulk", label, state: allowed, bulk: { act: "read", group: "results", ids } });
   }
@@ -852,7 +851,7 @@ function dayGroup(b: Build, g: { key: string; later: boolean; days: DayIndex[] }
 function jobPendingRuns(store: TaskStore, jobs: readonly JobRecord[], nowMs: number): Map<string, { at: number; r: TaskRecord<unknown> }> {
   const active = jobs.filter((j) => j.status === "active" && j.pendingTaskId);
   const out = new Map<string, { at: number; r: TaskRecord<unknown> }>();
-  for (const r of store.getMany(active.map((j) => j.pendingTaskId!))) {
+  for (const r of getMany(store, active.map((j) => j.pendingTaskId!))) {
     const at = dueAt(r);
     if ((r.status !== "scheduled" && r.status !== "queued") || !(at > nowMs) || !r.jobId) continue;
     out.set(r.jobId, { at, r });
@@ -943,7 +942,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   let filteredResults: TaskRecord<unknown>[] | null = null;
   if (match) {
     // A filter reads at most AGENDA.filterMax planned rows and new results; a cut is said, never silent.
-    const planned = ctx.store.listWaitingAfter(nowIso, { limit: AGENDA.filterMax + 1 }).map((r) => ({ r, key: Date.parse(r.scheduledFor!) }));
+    const planned = listWaitingAfter(ctx.store, nowIso, { limit: AGENDA.filterMax + 1 }).map((r) => ({ r, key: Date.parse(r.scheduledFor!) }));
     let rows = [...memory, ...planned];
     if (planned.length > AGENDA.filterMax) {
       // Searched every waiting task planned before the first one not read.
@@ -954,7 +953,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     const kept = rows.filter((e) => match(e.r));
     source = memorySource(kept);
     entries = kept.map((e) => ({ key: e.key, count: 1 }));
-    const results = ctx.store.listUnreadCompleted({ limit: AGENDA.filterMax + 1 });
+    const results = listUnreadCompleted(ctx.store, { limit: AGENDA.filterMax + 1 });
     if (results.length > AGENDA.filterMax) filterCuts.push(`the newest ${countText(AGENDA.filterMax)} new results`);
     filteredResults = results.slice(0, AGENDA.filterMax).filter(match);
     if (needs.counts.failed > needs.failures.length) filterCuts.unshift(`the newest ${countText(needs.failures.length)} failures`);
@@ -996,7 +995,7 @@ function groupPage(b: Build, group: string, cursor: Cursor | null): ApiResponse 
       const from = before ? all.findIndex((r) => (r.completedAt ?? "") < before.at || ((r.completedAt ?? "") === before.at && r.taskId < before.id)) : 0;
       rows = from < 0 ? [] : all.slice(from, from + page + 1);
     } else {
-      rows = b.ctx.store.listUnreadCompleted({ ...(before ? { before } : {}), limit: page + 1 });
+      rows = listUnreadCompleted(b.ctx.store, { ...(before ? { before } : {}), limit: page + 1 });
     }
     const shown = rows.slice(0, page);
     items = shown.map((r) => presentRow(r, "result", b.rows));
@@ -1005,12 +1004,12 @@ function groupPage(b: Build, group: string, cursor: Cursor | null): ApiResponse 
   } else if (group === "failed") {
     const groups = failedGroups(failures);
     const slice = groups.slice(offset, offset + page);
-    const full = new Map(b.ctx.store.getMany(slice.flatMap((g) => g.task_ids)).map((r) => [r.taskId, r]));
+    const full = new Map(getMany(b.ctx.store, slice.flatMap((g) => g.task_ids)).map((r) => [r.taskId, r]));
     items = slice.map((g) => failureItem(g, full, b)).filter((i): i is Item => i !== null);
     next = offset + page < groups.length ? { m: offset + page } : null;
   } else if (group.startsWith("failed:")) {
     const g = failedGroups(failures).find((x) => `failed:${causeKey(x.cause)}` === group);
-    inMemory(g ? b.ctx.store.getMany(g.task_ids) : [], "failed");
+    inMemory(g ? getMany(b.ctx.store, g.task_ids) : [], "failed");
   } else if (group === "late" || group.startsWith("late:")) {
     const cause = group === "late" ? undefined : (group.slice(5) as LateCause);
     const rows = b.needs.due.filter((r) => b.needs.causes.has(r.taskId) && (!cause || b.needs.causes.get(r.taskId) === cause) && (!b.match || b.match(r))).sort(byDue);
@@ -1070,7 +1069,7 @@ export async function listPlace(ctx: ApiContext, params: URLSearchParams, group:
   let count = 0;
   let where = PLACE_WORDS[group] ?? "";
   if (group === "results") {
-    ids = ctx.store.listUnreadCompleted({ limit: POSITION_MAX + 1 }).map((r) => r.taskId);
+    ids = listUnreadCompleted(ctx.store, { limit: POSITION_MAX + 1 }).map((r) => r.taskId);
     count = b.needs.counts.new_results;
   } else if (group === "failed" || group.startsWith("failed:")) {
     const groups = failedGroups(b.needs.failures).filter((g) => group === "failed" || `failed:${causeKey(g.cause)}` === group);
