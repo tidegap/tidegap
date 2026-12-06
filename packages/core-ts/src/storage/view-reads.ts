@@ -220,29 +220,38 @@ export function listJobRuns(store: TaskStore, jobId: string, opts: { before?: { 
  * and in a `result` pass the words around the match.
  */
 export function listFinishedPage(store: TaskStore, filter: FinishedFilter, opts: { from?: string; to?: string; before?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
-  const { terms, params } = finishedWhere(filter);
-  terms.push(CANONICAL_DONE_SQL);
-  if (opts.from !== undefined) {
-    terms.push(`completed_at >= ?`);
-    params.push(opts.from);
+  const db = TaskStore.handleOf(store);
+  const limit = Math.max(0, Math.floor(opts.limit));
+  // The keys of each status's newest rows, walking its `(status, completed_at)` index from the top: a page reads its own rows, not every
+  // finished row (one statement over several statuses sorts them all). `completed_at IS NOT NULL` keeps the planner on that index.
+  // A search reads the text of nearly every row it passes, and the index order reads them out of the file's order: there one
+  // statement over the statuses, in the file's order, is faster.
+  const keys: { r: number; at: string; id: string }[] = [];
+  for (const status of filter.text ? [undefined] : finishedStatuses(filter)) {
+    const { terms, params } = finishedWhere(filter, status);
+    terms.push(`completed_at IS NOT NULL`, CANONICAL_DONE_SQL);
+    if (opts.from !== undefined) {
+      terms.push(`completed_at >= ?`);
+      params.push(opts.from);
+    }
+    if (opts.to !== undefined) {
+      terms.push(`completed_at < ?`);
+      params.push(opts.to);
+    }
+    if (opts.before) {
+      terms.push(`(completed_at < ? OR (completed_at = ? AND task_id < ?))`);
+      params.push(opts.before.at, opts.before.at, opts.before.id);
+    }
+    const rows = db.prepare(`SELECT rowid AS r, completed_at AS at, task_id AS id FROM tasks WHERE ${terms.join(" AND ")} ORDER BY completed_at DESC, task_id DESC LIMIT ?`).all(...params, limit);
+    for (const row of rows) keys.push({ r: Number(row.r), at: String(row.at), id: String(row.id) });
   }
-  if (opts.to !== undefined) {
-    terms.push(`completed_at < ?`);
-    params.push(opts.to);
-  }
-  if (opts.before) {
-    terms.push(`(completed_at < ? OR (completed_at = ? AND task_id < ?))`);
-    params.push(opts.before.at, opts.before.at, opts.before.id);
-  }
-  params.push(Math.max(0, Math.floor(opts.limit)));
+  const page = keys.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0)).slice(0, limit);
+  if (page.length === 0) return [];
+  // Then the columns of the page's rows: sorting whole rows costs more than reading them.
   const columns = finishedColumns(filter);
-  // The order and the limit on the keys alone, then the columns of the page's rows: sorting whole rows costs more than reading them.
-  return TaskStore.handleOf(store)
-    .prepare(
-      `SELECT ${columns.sql} FROM tasks WHERE rowid IN (SELECT rowid FROM tasks WHERE ${terms.join(" AND ")} ORDER BY completed_at DESC, task_id DESC LIMIT ?)
-        ORDER BY completed_at DESC, task_id DESC`,
-    )
-    .all(...columns.params, ...params)
+  return db
+    .prepare(`SELECT ${columns.sql} FROM tasks WHERE rowid IN (${page.map(() => "?").join(", ")}) ORDER BY completed_at DESC, task_id DESC`)
+    .all(...columns.params, ...page.map((k) => k.r))
     .map(rowToRecord);
 }
 
@@ -277,51 +286,43 @@ export function listFinishedOdd(store: TaskStore, filter: FinishedFilter): TaskR
 }
 
 /**
- * The Journal's counts in one statement: every finished task, the unread
- * completed ones (new results), the rows {@link listFinishedPage} holds
- * for `filter` within `[from, to)`, and the same in each of `spans`
- * (`[from, to)`, either end open). The last two count only rows in both
- * cores' form; the caller adds {@link listFinishedOdd}'s.
+ * The Journal's counts: every finished task and the unread completed ones
+ * (new results), one statement on the `(status, read_at)` index; with
+ * `matches`, the rows {@link listFinishedPage} holds for `filter` within
+ * `[from, to)` (one statement over every finished row: the view asks only
+ * under a filter, as without one every finished task matches); and the
+ * same in each of `spans` (`[from, to)`, either end open), one statement
+ * each on the `(status, completed_at)` index, reading only the span's rows.
+ * The last two count only rows in both cores' form; the caller adds
+ * {@link listFinishedOdd}'s.
  */
-export function countFinished(store: TaskStore, filter: FinishedFilter, opts: { from?: string; to?: string; spans?: readonly { from?: string; to?: string }[] } = {}): { total: number; newResults: number; matches: number; spans: number[] } {
-  const { terms, params } = finishedWhere(filter);
-  terms.push(CANONICAL_DONE_SQL);
-  const bound = (from: string | undefined, to: string | undefined, out: unknown[]): string => {
-    const parts: string[] = [];
+export function countFinished(
+  store: TaskStore,
+  filter: FinishedFilter,
+  opts: { from?: string; to?: string; matches?: boolean; spans?: readonly { from?: string; to?: string }[] } = {},
+): { total: number; newResults: number; matches: number; spans: number[] } {
+  const db = TaskStore.handleOf(store);
+  const bounded = (from: string | undefined, to: string | undefined): number => {
+    const { terms, params } = finishedWhere(filter);
+    terms.push(`completed_at IS NOT NULL`, CANONICAL_DONE_SQL);
     if (from !== undefined) {
-      parts.push(`completed_at >= ?`);
-      out.push(from);
+      terms.push(`completed_at >= ?`);
+      params.push(from);
     }
     if (to !== undefined) {
-      parts.push(`completed_at < ?`);
-      out.push(to);
+      terms.push(`completed_at < ?`);
+      params.push(to);
     }
-    return parts.join(" AND ");
+    return Number(db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE ${terms.join(" AND ")}`).get(...params)?.n ?? 0);
   };
-  const matchParams: unknown[] = [...params];
-  const range = bound(opts.from, opts.to, matchParams);
-  const match = [...terms, ...(range ? [range] : [])].join(" AND ");
-  const spans = opts.spans ?? [];
-  const spanParams: unknown[] = [];
-  const spanSql = spans.map((sp, i) => {
-    const p: unknown[] = [...params];
-    const b = bound(sp.from, sp.to, p);
-    spanParams.push(...p);
-    return `, SUM(CASE WHEN ${[...terms, ...(b ? [b] : [])].join(" AND ")} THEN 1 ELSE 0 END) AS s${i}`;
-  });
-  const row = TaskStore.handleOf(store)
-    .prepare(
-      `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN status = 'completed' AND read_at IS NULL THEN 1 ELSE 0 END) AS fresh,
-              SUM(CASE WHEN ${match} THEN 1 ELSE 0 END) AS matches${spanSql.join("")}
-         FROM tasks WHERE status IN ('completed', 'failed', 'cancelled')`,
-    )
-    .get(...matchParams, ...spanParams);
+  const row = db
+    .prepare(`SELECT COUNT(*) AS total, TOTAL(status = 'completed' AND read_at IS NULL) AS fresh FROM tasks WHERE status IN ('completed', 'failed', 'cancelled')`)
+    .get();
   return {
     total: Number(row?.total ?? 0),
     newResults: Number(row?.fresh ?? 0),
-    matches: Number(row?.matches ?? 0),
-    spans: spans.map((_, i) => Number(row?.[`s${i}`] ?? 0)),
+    matches: opts.matches === false ? 0 : bounded(opts.from, opts.to),
+    spans: (opts.spans ?? []).map((sp) => bounded(sp.from, sp.to)),
   };
 }
 
@@ -388,10 +389,17 @@ function likeAnywhere(text: string): string {
 /** A JSON field of a column, or NULL when the column is not valid JSON (`json_extract` throws on it). */
 const jsonField = (column: string, path: string): string => `(CASE WHEN json_valid(${column}) THEN json_extract(${column}, '${path}') END)`;
 
-/** The WHERE terms (without `WHERE`) and parameters of a {@link FinishedFilter}. */
-function finishedWhere(filter: FinishedFilter): { terms: string[]; params: unknown[] } {
+/** The statuses a {@link FinishedFilter} keeps: new results are completed tasks. */
+function finishedStatuses(filter: FinishedFilter): readonly FinishedStatus[] {
   const statuses = filter.statuses && filter.statuses.length > 0 ? filter.statuses : FINISHED;
-  const terms = [`status IN (${statuses.map(() => "?").join(", ")})`];
+  return filter.newResults ? statuses.filter((s) => s === "completed") : statuses;
+}
+
+/** The WHERE terms (without `WHERE`) and parameters of a {@link FinishedFilter}; `status` narrows it to one of its statuses. */
+function finishedWhere(filter: FinishedFilter, status?: FinishedStatus): { terms: string[]; params: unknown[] } {
+  const statuses = status ? [status] : finishedStatuses(filter);
+  // No status left (new results among failed tasks only): a term no row meets.
+  const terms = [statuses.length === 0 ? "0" : statuses.length === 1 ? `status = ?` : `status IN (${statuses.map(() => "?").join(", ")})`];
   const params: unknown[] = [...statuses];
   if (filter.newResults) terms.push(`status = 'completed' AND read_at IS NULL`);
   if (filter.jobId !== undefined) {

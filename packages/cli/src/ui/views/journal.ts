@@ -210,6 +210,27 @@ function isoBound(ms: number): string | undefined {
   return ms > UNKNOWN + 1 && ms < Number.MAX_SAFE_INTEGER ? new Date(ms).toISOString() : undefined;
 }
 
+/**
+ * Reads that are a function of the ledger change count alone (the key the
+ * readiness cache uses): a filter's counts and its rows in another time
+ * form, so paging, a filter toggled back and a second open read them once.
+ * Every row write to the ledger moves the count, so an entry is never read
+ * after the ledger changed; each page server keeps only its newest count's.
+ */
+const memo = new WeakMap<object, { version: number; values: Map<string, unknown> }>();
+const MEMO_MAX = 64;
+
+function remembered<T>(ctx: ApiContext, version: number, key: string, read: () => T): T {
+  let m = memo.get(ctx.store);
+  if (m && version < m.version) return read();
+  if (!m || m.version !== version) memo.set(ctx.store, (m = { version, values: new Map() }));
+  if (m.values.has(key)) return m.values.get(key) as T;
+  const value = read();
+  if (m.values.size >= MEMO_MAX) m.values.clear();
+  m.values.set(key, value);
+  return value;
+}
+
 interface Pass {
   pass: 1 | 2;
   filter: FinishedFilter;
@@ -224,6 +245,7 @@ class Reader {
 
   constructor(
     private readonly ctx: ApiContext,
+    private readonly version: number,
     private readonly base: FinishedFilter,
     private readonly text: { query: string; jobIds: string[] } | null,
     private readonly rangeMs: { from: number; to: number } | null,
@@ -253,7 +275,7 @@ class Reader {
   /** Every odd row of a pass in the range, newest first. */
   private odd(pass: Pass): Keyed[] {
     if (!pass.odd) {
-      pass.odd = listFinishedOdd(this.ctx.store, pass.filter)
+      pass.odd = remembered(this.ctx, this.version, `odd ${JSON.stringify(pass.filter)}`, () => listFinishedOdd(this.ctx.store, pass.filter))
         .map((r) => ({ r, key: keyOf(r), pass: pass.pass }))
         .filter((e) => this.inRange(e.key))
         .sort(newestFirst);
@@ -410,7 +432,10 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
   };
   const text = q.q ? { query: q.q, jobIds: jobs.filter((j) => fold(j.title).includes(fold(q.q))).map((j) => j.jobId) } : null;
   const range = dateRange(q, fmt, nowMs);
-  const reader = new Reader(ctx, base, text, range);
+  const reader = new Reader(ctx, version, base, text, range);
+  // Filters beside the search narrow what it covers: the sentences say so.
+  const narrowed = !!(q.status || q.job || q.runner || q.date || q.from || q.to || q.newOnly);
+  const filtered = !!q.q || narrowed;
 
   // The page: from the top, after a cursor, or from the end of a jump day.
   const start: Cursor | null = q.jump ? { k: dayStart(fmt.zone, addDays(q.jump, 1)), id: "", n: 0, j: q.jump } : q.cursor;
@@ -423,12 +448,11 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
   const spanDays = [...partial].filter((d) => d !== "unknown");
   const clip = (from: number, to: number) => ({ from: Math.max(from, range?.from ?? from), to: Math.min(to, range?.to ?? to) });
   const spanMs = spanDays.map((d) => clip(dayStart(fmt.zone, d), dayStart(fmt.zone, addDays(d, 1))));
-  const counts = countFinished(ctx.store, reader.countFilter, {
-    ...reader.rangeIso,
-    spans: spanMs.map(isoRange),
-  });
+  // Without a filter every finished task matches: no count over every row for it.
+  const countOpts = { ...reader.rangeIso, matches: filtered, spans: spanMs.map(isoRange) };
+  const counts = remembered(ctx, version, `count ${JSON.stringify([reader.countFilter, countOpts])}`, () => countFinished(ctx.store, reader.countFilter, countOpts));
   const odd = reader.oddMatches();
-  const matches = counts.matches + odd.length;
+  const matches = filtered ? counts.matches + odd.length : counts.total;
   const dayCount = new Map<string, number>();
   for (const e of shown) dayCount.set(dayOf(e), (dayCount.get(dayOf(e)) ?? 0) + 1);
   spanDays.forEach((d, i) => dayCount.set(d, counts.spans[i]! + odd.filter((e) => e.key >= spanMs[i]!.from && e.key < spanMs[i]!.to).length));
@@ -455,9 +479,6 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
   }
 
   const total = counts.total;
-  // Filters beside the search narrow what it covers: the sentences say so.
-  const narrowed = !!(q.status || q.job || q.runner || q.date || q.from || q.to || q.newOnly);
-  const filtered = !!q.q || narrowed;
   const covered = narrowed ? " Search covered every finished task within these filters." : ` Search covered all ${countText(total)} finished tasks.`;
   const loaded = (start?.n ?? 0) + shown.length;
 

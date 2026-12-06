@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { assessReadiness, DEFAULT_JOB_CAPS, mockGridFeed, TaskStore, type JobRecord, type Readiness, type TaskRecord } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { forms, inZone, ODD_TIMES, ZONES } from "../../core-ts/test/fixtures/time-forms.js";
 import { handleApi, type ApiContext } from "../src/ui/api.js";
 
 const MIN = 60_000;
@@ -294,6 +295,124 @@ describe("GET /api/view/journal", () => {
     }
     expect(seen).toEqual(["canon-new", "offset", "canon-old", "none"]);
     expect(ids(await view("date=today"))).toEqual(["canon-new", "offset", "canon-old"]);
+  });
+
+  /** Every page of `query`, from the top, following `end.more`; `between` runs before each next page. */
+  const walk = async (query: string, between: (page: number) => void = () => undefined) => {
+    const pages: Record<string, any>[] = [];
+    let cursor = "";
+    for (let i = 0; i < 500; i++) {
+      const page = await view(`${query}${cursor ? `&cursor=${cursor}` : ""}`);
+      pages.push(page);
+      if (!page.end?.more) break;
+      cursor = page.end.more.cursor;
+      between(i);
+    }
+    return pages;
+  };
+  /** The order the Journal promises: the finish time as Date.parse reads it, newest first (none last), then the task id, descending. */
+  const expected = (rows: { id: string; at: string | null }[]) =>
+    rows
+      .map((r) => ({ id: r.id, k: Number.isFinite(Date.parse(r.at ?? "")) ? Date.parse(r.at!) : -Infinity }))
+      .sort((a, b) => b.k - a.k || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      .map((r) => r.id);
+
+  it("walking every page returns each finished task once, in order, for every stored time form, ties and zone, while tasks finish between pages", async () => {
+    // Ties: three rows per stored value; every form of times around the shot clock, and the odd values.
+    const values = [...[-3 * DAY, -DAY - 1, -HOUR, -1, 0].flatMap((d) => forms(T0 - 2 * HOUR + d)), ...ODD_TIMES];
+    const rows: { id: string; at: string | null }[] = [];
+    let n = 0;
+    for (const at of values) {
+      for (let k = 0; k < 3; k++) {
+        const id = `w${String(n++).padStart(4, "0")}`;
+        rows.push({ id, at });
+        put(done(id, at ?? undefined, { status: (["completed", "failed", "cancelled"] as const)[n % 3]! }));
+      }
+    }
+    for (const zone of ZONES) {
+      await inZone(zone, async () => {
+        for (const limit of [7, 1000]) {
+          let fresh = 0;
+          const pages = await walk(`limit=${limit}`, () => {
+            // A task finishing now never moves the pages after the cursor.
+            put(done(`zz-${zone}-${limit}-${fresh++}`, T0));
+          });
+          const seen = pages.flatMap(ids);
+          expect(seen, `${zone} ${limit}`).toEqual(expected(rows));
+          expect(pages.every((p) => ids(p).length <= limit)).toBe(true);
+          // Each day group counts the day's rows in all, wherever the page cuts it.
+          const perDay = new Map<string, number>();
+          for (const p of pages) for (const g of p.groups) perDay.set(g.id, (perDay.get(g.id) ?? 0) + g.items.length);
+          for (const p of pages) for (const g of p.groups) expect(g.count, `${zone} ${g.id}`).toBe(perDay.get(g.id));
+          for (let i = 0; i < fresh; i++) store.upsert({ ...done(`zz-${zone}-${limit}-${i}`, T0), status: "cancelled" });
+          // Clean the finished-now rows for the next walk.
+          for (let i = 0; i < fresh; i++) store.upsert({ ...done(`zz-${zone}-${limit}-${i}`, T0), status: "queued", completedAt: undefined } as TaskRecord<unknown>);
+        }
+      });
+    }
+  });
+
+  it("a search pages one stream: each day once, its count the day's matches; a filter's total is the sum of its rows", async () => {
+    // Per day: 3 matches in the title and 3 only in the result, interleaved in time.
+    for (let d = 0; d < 4; d++) {
+      for (let i = 0; i < 6; i++) {
+        const at = paris(`2026-12-0${5 - d}T0${i + 1}:00:00`);
+        put(done(`d${d}-${i}`, at, i % 2 === 0 ? { title: `inbox note ${i}` } : { title: `Other ${i}`, result: { text: `Mentions the inbox in passing ${i}.` } }));
+      }
+      put(done(`d${d}-miss`, paris(`2026-12-0${5 - d}T09:00:00`)));
+    }
+    for (const limit of [4, 5, 1000]) {
+      const pages = await walk(`q=inbox&limit=${limit}`);
+      const seen = pages.flatMap(ids);
+      expect(seen).toHaveLength(24);
+      expect(new Set(seen).size).toBe(24);
+      for (const p of pages) {
+        const days = p.groups.map((g: any) => g.id);
+        expect(new Set(days).size, `limit ${limit}`).toBe(days.length);
+        for (const g of p.groups) expect(g.count).toBe(6);
+      }
+      // Days run newest first across pages: a day never comes back on a later page.
+      const order = pages.flatMap((p) => p.groups.map((g: any) => g.id));
+      expect([...new Set(order)]).toEqual(["day:2026-12-05", "day:2026-12-04", "day:2026-12-03", "day:2026-12-02"]);
+      expect(order.filter((id, i) => i > 0 && id !== order[i - 1] && order.slice(0, i).includes(id))).toEqual([]);
+      expect(pages[0].matches).toBe(24);
+    }
+    // A filter's total is the sum of its rows: under each filter, walk it all.
+    for (const query of ["status=completed", "status=failed", "q=inbox&date=7d", "from=2026-12-03&to=2026-12-04", "new=1", "runner=anthropic"]) {
+      const pages = await walk(`${query}&limit=5`);
+      expect(pages.flatMap(ids).length, query).toBe(pages[0].matches);
+    }
+  });
+
+  it("Cancelled by you when this page cancelled it, else Cancelled; one read of the page's cancelled rows", async () => {
+    put(done("by-page", T0 - HOUR, { status: "cancelled", result: undefined }));
+    store.recordEvent("by-page", { kind: "cancelled", actor: "page", details: {} });
+    put(done("by-agent", T0 - 2 * HOUR, { status: "cancelled", result: undefined }));
+    store.recordEvent("by-agent", { kind: "cancelled", actor: "agent:laptop", details: {} });
+    put(done("by-cli", T0 - 3 * HOUR, { status: "cancelled", result: undefined }));
+    store.recordEvent("by-cli", { kind: "cancelled", actor: "system", details: {} });
+    put(done("unknown", T0 - 4 * HOUR, { status: "cancelled", result: undefined }));
+    const body = await view();
+    const tag = (id: string) => body.groups.flatMap((g: any) => g.items).find((i: any) => i.task_id === id).tags[0].text;
+    expect(["by-page", "by-agent", "by-cli", "unknown"].map(tag)).toEqual(["Cancelled by you", "Cancelled", "Cancelled", "Cancelled"]);
+    expect(body.groups[0].items.find((i: any) => i.task_id === "by-page").meta).toBe("nothing ran");
+  });
+
+  it("Mark all read says what it marks: the newest 200 of 230, then the rest; marking twice changes nothing", async () => {
+    for (let i = 0; i < 230; i++) put(done(`u${String(i).padStart(3, "0")}`, T0 - (i + 1) * MIN, { readAt: undefined }));
+    const before = await view();
+    expect(before.sub).toBe("230 finished · 230 new");
+    const act = before.acts[0];
+    expect(act.label).toBe("Mark the newest 200 read");
+    expect(act.bulk.ids).toEqual(Array.from({ length: 200 }, (_, i) => `u${String(i).padStart(3, "0")}`));
+    const post = (ids: string[]) => handleApi(ctx, "POST", "/api/view/bulk", new URLSearchParams(), { act: "read", group: "results", version: store.ledgerChangeCount(), ids });
+    expect((await post(act.bulk.ids)).body).toMatchObject({ done: 200 });
+    const after = await view();
+    expect(after.sub).toBe("230 finished · 30 new");
+    expect(after.acts[0]).toMatchObject({ label: "Mark all read", bulk: { ids: expect.arrayContaining(["u229"]) } });
+    expect(after.acts[0].bulk.ids).toHaveLength(30);
+    expect((await post(act.bulk.ids)).body).toMatchObject({ done: 0 });
+    expect((await view()).sub).toBe("230 finished · 30 new");
   });
 
   it("refuses what it cannot read, and an extension token", async () => {
