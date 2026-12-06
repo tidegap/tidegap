@@ -56,7 +56,7 @@ export interface HoldingTask {
 }
 
 /** When a pending row becomes due: its planned time, or its earliest start when later; NaN without a planned time. */
-function dueAt(row: TaskRecord<unknown>): number {
+export function dueAt(row: TaskRecord<unknown>): number {
   const planned = Date.parse(row.scheduledFor ?? "");
   const earliest = Date.parse(row.notBefore ?? "");
   return earliest > planned ? earliest : planned;
@@ -140,7 +140,7 @@ export function heldFor(holding: HoldingTask, nowMs: number, long = false): stri
 }
 
 /** "Waits for “…”, which has run for 95 min." */
-function waitsForText(holding: HoldingTask | null, nowMs: number): string {
+export function waitsForText(holding: HoldingTask | null, nowMs: number): string {
   if (!holding) return "Waits for a running task.";
   const ran = heldFor(holding, nowMs);
   return `Waits for “${holding.title}”${ran ? `, which has run for ${ran}` : ""}.`;
@@ -337,6 +337,41 @@ export async function readinessOrNone(ctx: Pick<ApiContext, "readiness">): Promi
 /** Most unread failures the view groups: the newest; the count of all stays exact. */
 export const NEEDS_YOU_FAILED_MAX = 100;
 
+/** What "Needs you" reads, once per answer: the needs-you view and the Agenda share it. */
+export interface NeedsYouRead {
+  readiness: Readiness | undefined;
+  /** The queued and scheduled rows planned for now or earlier (the late rule's rows). */
+  due: TaskRecord<unknown>[];
+  /** The newest {@link NEEDS_YOU_FAILED_MAX} unread failures. */
+  failures: TaskRecord<unknown>[];
+  causes: Map<string, LateCause>;
+  holding: HoldingTask | null;
+  counts: NeedsYouCounts;
+}
+
+/**
+ * The reads of "Needs you": the readiness (the server's shared answer), the
+ * due rows only (the due sweep's bounded read: a row without a planned
+ * time, or planned later, is never late), the newest unread failures, and
+ * the unread counts.
+ */
+export async function readNeedsYou(ctx: ApiContext, now: Date): Promise<NeedsYouRead> {
+  const readiness = await readinessOrNone(ctx);
+  const dueBy = now.toISOString();
+  const due = [...ctx.store.list({ status: "scheduled", scheduledBy: dueBy }), ...ctx.store.list({ status: "queued", scheduledBy: dueBy })];
+  const failures = ctx.store.listUnreadFailures(NEEDS_YOU_FAILED_MAX);
+  const failed = ctx.store.countUnread({ status: "failed" });
+  const causes = lateCauses(due, now, readiness);
+  const holding = holdingTask(ctx.store, readiness);
+  const counts = needsYouCounts({ unread: ctx.store.countUnread(), failed, pending: due, now, readiness });
+  return { readiness, due, failures, causes, holding, counts };
+}
+
+/** "30 older failures are not listed here.", or null. */
+export function failedMoreLine(more: number): string | null {
+  return more > 0 ? `${plural(more, "older failure is", "older failures are")} not listed here.` : null;
+}
+
 /**
  * `GET /api/view/needs-you`: the counts and their groups, failures merged by
  * cause and late tasks by cause, at the ledger change count `version`. The
@@ -347,27 +382,19 @@ export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Pr
   const now = ctx.now?.() ?? new Date();
   const fmt = formatterFor(params, now);
   const version = ctx.store.ledgerChangeCount();
-  const readiness = await readinessOrNone(ctx);
-  // Only rows planned for now or earlier can be late (a row without a planned time never is): the due sweep's bounded read.
-  const dueBy = now.toISOString();
-  const pending = [...ctx.store.list({ status: "scheduled", scheduledBy: dueBy }), ...ctx.store.list({ status: "queued", scheduledBy: dueBy })];
-  const failures = ctx.store.listUnreadFailures(NEEDS_YOU_FAILED_MAX);
-  const failed = ctx.store.countUnread({ status: "failed" });
-  const causes = lateCauses(pending, now, readiness);
-  const holding = holdingTask(ctx.store, readiness);
-  const counts = needsYouCounts({ unread: ctx.store.countUnread(), failed, pending, now, readiness });
-  const more = Math.max(0, failed - failures.length);
+  const read = await readNeedsYou(ctx, now);
+  const more = Math.max(0, read.counts.failed - read.failures.length);
   return {
     status: 200,
     body: {
       version,
       tz: fmt.zone,
-      ...counts,
-      readiness_line: notReadyLine(readiness, holding, fmt, now),
-      failed_groups: failedGroups(failures),
+      ...read.counts,
+      readiness_line: notReadyLine(read.readiness, read.holding, fmt, now),
+      failed_groups: failedGroups(read.failures),
       failed_more: more,
-      failed_more_line: more > 0 ? `${plural(more, "older failure is", "older failures are")} not listed here.` : null,
-      late_groups: lateGroups(pending, causes, holding, fmt, now),
+      failed_more_line: failedMoreLine(more),
+      late_groups: lateGroups(read.due, read.causes, read.holding, fmt, now),
     },
   };
 }

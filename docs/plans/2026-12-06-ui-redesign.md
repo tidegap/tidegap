@@ -699,6 +699,8 @@ Waits on: PR2 (needed to start); PR4 (merge order only). Separate PR: KD3.
   2. The strip: region, "clean now until 17:00", the 72-hour band ribbon from a forecast helper this unit creates in `views/agenda.ts` and U33 reuses; the jobs line.
   3. Empty state with its three steps.
   4. Moves: `agenda.js:59,69,96,102,144-163,185-232`, `agenda.js:88-106` (drop labels: removed with DnD), `timeline.js:39`, `state.js:73-79,132-160,188`.
+  5. Layout rules the mockups imply, as named constants in `views/agenda.ts` (`AGENDA`), so the page never re-derives them: the Agenda is dense from 30 tasks in all (needs you, running, waiting): `agenda` (23 waiting and a few more: under 30) is drawn open, `agenda-many` (50 waiting, 25 needing you) dense; new results show 3, and 2 when dense (`agenda-many`: 2 drawn, "Show 18 more results"); Today and Tomorrow open by date, Today only when dense; an hour with 3 or more tasks is one bucket; an open day shows 4 items. Each side of each boundary has a test.
+  6. Order of the days: a waiting row sits at the time `Date.parse` reads (SQL narrows, JavaScript orders). The ledger pages only planned times in both cores' form, whose stored text sorts as the time; the rows without a planned time ("not planned yet") or in another form are placed in memory.
 - **Mockups:** feeds `agenda`, `agenda-many`, `agenda-empty`.
 - **Acceptance:** `volume` at 20k answers with at most the pending rows, the shown unread rows and the counts (enforced in `ui-view-agenda`); the day header never prints `null` (#343).
 - **Test scenarios:** fresh; day; volume; a day without forecast; 10 tasks in one hour; 20 unread results (3 shown, "Show 17 more"); paging a group by cursor while a task is added (the cursor stays stable); clock sweep across midnight; `version` moves on a task write.
@@ -710,7 +712,7 @@ Waits on: PR2 (needed to start); PR4 (merge order only). Separate PR: KD3.
 - **Goal:** "Mark N results read", "Dismiss N failures", "Retry N" as one request each (R8).
 - **Requirements:** R8, R26.
 - **Files:** `packages/cli/src/ui/views/bulk.ts` (new), `views/router.ts`, `packages/cli/test/ui-view-bulk.test.ts` (new), `docs/spec/ui-client-api.md`.
-- **Approach:** `POST /api/view/bulk { act, group, version }` acts on the rows the caller saw at `version` (ids resolved server-side from the group at that version, capped at the group size); per-row refusals return as one sentence ("2 of 5 could not be retried: …"); each row goes through the same core call as its single act.
+- **Approach:** `POST /api/view/bulk { act, group, version }` acts on the rows the caller saw at `version` (ids resolved server-side from the group at that version, capped at the group size); per-row refusals return as one sentence ("2 of 5 could not be retried: …"); each row goes through the same core call as its single act. As built: the body carries the act's `ids` (at most 200), each checked against its state now; `version` refuses only a value ahead of the ledger; read and dismiss write in one transaction; a row already in the state asked for counts as already done.
 - **Mockups:** feeds `agenda`, `agenda-many`.
 - **Acceptance:** a bulk act changes exactly the rows of the group seen; a row that changed since is skipped and named.
 - **Test scenarios:** read 20, dismiss 5, retry 3 with one already retried; a stale `version`; an extension token gets 403; rate limit.

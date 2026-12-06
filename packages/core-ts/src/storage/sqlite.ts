@@ -1272,6 +1272,29 @@ export class TaskStore {
     return Number(res.changes) === 1;
   }
 
+  /**
+   * Mark the tasks of `ids` read in one write transaction: only rows still
+   * unread and in `status` change. Returns the ids it marked, in the order
+   * of `ids`; the check and the write see the same rows, so the count is
+   * what was written.
+   */
+  markReadMany(ids: readonly string[], status: "completed" | "failed", at: Date | string = new Date()): string[] {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return [];
+    const iso = typeof at === "string" ? at : at.toISOString();
+    return this.tx(() => {
+      const hit = new Set(
+        this.db
+          .prepare(`SELECT task_id FROM tasks WHERE task_id IN (${unique.map(() => "?").join(", ")}) AND read_at IS NULL AND status = ?`)
+          .all(...unique, status)
+          .map((r) => r.task_id as string),
+      );
+      const marked = unique.filter((id) => hit.has(id));
+      if (marked.length > 0) this.db.prepare(`UPDATE tasks SET read_at = ? WHERE task_id IN (${marked.map(() => "?").join(", ")})`).run(iso, ...marked);
+      return marked;
+    });
+  }
+
   /** Clear a task's read marker. Returns true iff the marker was set. */
   markUnread(taskId: string): boolean {
     const res = this.db
@@ -1449,6 +1472,113 @@ export class TaskStore {
       .prepare(`SELECT enqueued_at FROM tasks${clause} ORDER BY enqueued_at DESC LIMIT 1 OFFSET ?`)
       .get(...params, Math.floor(n) - 1);
     return row?.enqueued_at as string | undefined;
+  }
+
+  /**
+   * The waiting rows (`queued`, `scheduled`) that the due read
+   * `list({ status, scheduledBy: after })` leaves out, split in two reads
+   * (redesign KTD5: the Agenda's days). This one holds the rows whose
+   * planned time is in the form both cores write
+   * (`YYYY-MM-DDTHH:MM:SS.sssZ`, a real time: SQLite writes it back the
+   * same) and certainly after `after`: for these, the stored text sorts as
+   * the time does, so the order is exact and pages by the stored text.
+   * {@link listWaitingOddAfter} holds the rest: no planned time, or any
+   * other form. The due read and the two hold every waiting row once.
+   * Ordered by the planned time, then the task id; `cursor` starts after
+   * one row of that order (`at` is its stored planned time).
+   */
+  listWaitingAfter(after: string, opts: { cursor?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
+    const params: unknown[] = [after];
+    let page = "";
+    if (opts.cursor) {
+      page = ` AND (scheduled_for > ? OR (scheduled_for = ? AND task_id > ?))`;
+      params.push(opts.cursor.at, opts.cursor.at, opts.cursor.id);
+    }
+    params.push(Math.max(0, Math.floor(opts.limit)));
+    return this.db
+      .prepare(
+        `SELECT * FROM tasks
+          WHERE status IN ('queued', 'scheduled') AND ${isoBeyondSql("scheduled_for", 1)} AND ${CANONICAL_ISO_SQL}${page}
+          ORDER BY scheduled_for ASC, task_id ASC LIMIT ?`,
+      )
+      .all(...params)
+      .map(rowToRecord);
+  }
+
+  /**
+   * How many rows {@link listWaitingAfter} holds without a cursor or a
+   * limit, per stored planned time, in one statement: the Agenda counts its
+   * days and hours from it without reading the rows.
+   */
+  countWaitingAfter(after: string): { at: string; count: number }[] {
+    return this.db
+      .prepare(
+        `SELECT scheduled_for AS at, COUNT(*) AS n FROM tasks
+          WHERE status IN ('queued', 'scheduled') AND ${isoBeyondSql("scheduled_for", 1)} AND ${CANONICAL_ISO_SQL}
+          GROUP BY scheduled_for`,
+      )
+      .all(after)
+      .map((r) => ({ at: r.at as string, count: Number(r.n) }));
+  }
+
+  /**
+   * The other waiting rows the due read leaves out: no planned time, or a
+   * time certainly after `after` in a form other than both cores' (a hand
+   * edit, an older writer). No current writer makes them, so they are read
+   * whole and JavaScript places them by `Date.parse`.
+   */
+  listWaitingOddAfter(after: string): TaskRecord<unknown>[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM tasks
+          WHERE status IN ('queued', 'scheduled') AND (scheduled_for IS NULL OR (${isoBeyondSql("scheduled_for", 1)} AND NOT ${CANONICAL_ISO_SQL}))
+          ORDER BY task_id`,
+      )
+      .all(after)
+      .map(rowToRecord);
+  }
+
+  /**
+   * Unread completed tasks, the newest finish first (then the task id,
+   * descending; a row without a finish time last), at most `limit`;
+   * `before` starts after one row of that order (`at` is its finish time,
+   * `''` for none). The count of all of them is `countUnread({ status: "completed" })`.
+   */
+  listUnreadCompleted(opts: { before?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
+    const params: unknown[] = [];
+    let page = "";
+    if (opts.before) {
+      page = ` AND (COALESCE(completed_at, '') < ? OR (COALESCE(completed_at, '') = ? AND task_id < ?))`;
+      params.push(opts.before.at, opts.before.at, opts.before.id);
+    }
+    params.push(Math.max(0, Math.floor(opts.limit)));
+    return this.db
+      .prepare(
+        `SELECT * FROM tasks WHERE status = 'completed' AND read_at IS NULL${page}
+          ORDER BY COALESCE(completed_at, '') DESC, task_id DESC LIMIT ?`,
+      )
+      .all(...params)
+      .map(rowToRecord);
+  }
+
+  /** The ids of {@link listUnreadCompleted}'s first `limit` rows, without the rows. */
+  unreadCompletedIds(limit: number): string[] {
+    return this.db
+      .prepare(`SELECT task_id FROM tasks WHERE status = 'completed' AND read_at IS NULL ORDER BY COALESCE(completed_at, '') DESC, task_id DESC LIMIT ?`)
+      .all(Math.max(0, Math.floor(limit)))
+      .map((r) => r.task_id as string);
+  }
+
+  /** The tasks of `ids` that exist, in one statement, in the order of `ids`. */
+  getMany(ids: readonly string[]): TaskRecord<unknown>[] {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return [];
+    const byId = new Map<string, TaskRecord<unknown>>();
+    for (const row of this.db.prepare(`SELECT * FROM tasks WHERE task_id IN (${unique.map(() => "?").join(", ")})`).all(...unique)) {
+      const r = rowToRecord(row);
+      byId.set(r.taskId, r);
+    }
+    return unique.flatMap((id) => byId.get(id) ?? []);
   }
 
   /**
@@ -1916,6 +2046,14 @@ function rowToEvent(row: Record<string, unknown>, kind: TaskEventKind): TaskEven
  *   UTC and `Date.parse` as local time, and no zone is a day from UTC.
  * The bound is the same `now` the caller's JavaScript check uses.
  */
+/**
+ * SQL true for a `scheduled_for` in the exact form both cores write
+ * (`2026-12-05T10:40:00.000Z`) that names a real time: SQLite writes it back
+ * unchanged. For these values the text order is the time order, and
+ * `Date.parse` reads the time SQLite reads.
+ */
+const CANONICAL_ISO_SQL = `(scheduled_for GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z' AND COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', scheduled_for) = scheduled_for, 0))`;
+
 const isoBeyondSql = (column: string, sign: 1 | -1): string =>
   `(${column} GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]*' AND substr(${column}, 12, 2) < '24' AND (substr(${column}, 17, 1) <> ':' OR substr(${column}, 18, 2) GLOB '[0-5][0-9]') AND ${column} NOT GLOB '*[^0-9TZ:.+-]*' AND COALESCE(${sign} * (julianday(${column}) - julianday(?)) > CASE WHEN ${column} GLOB '*Z' OR ${column} GLOB '*[+-][0-9][0-9]:[0-9][0-9]' THEN 1.0 / 1440 ELSE 1 END, 0))`;
 

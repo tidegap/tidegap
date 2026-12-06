@@ -38,6 +38,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { openEvents, getRaw, startPageServer, staticPaths, stopProcess } from "./drivers/ui-client.mjs";
 import { median, round } from "./report.mjs";
 import { copyLedger } from "./seed.mjs";
+import { clockEnv, SHOT_NOW } from "../ui-states/clock.mjs";
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite");
@@ -688,8 +689,38 @@ function uiCommit() {
   };
 }
 
-/** One page-server request set, counted (count mode) or timed `reps` times (time mode). */
-function uiRequests({ id, title, ledgers, requests, area = "ui" }) {
+/**
+ * Moves every stored time of the ledger at `dbPath` by `deltaMs`: each text
+ * column of every table whose whole value is a time in both cores' form.
+ * The seeded ledger's times are relative to its seed's "now"; moved by the
+ * seed's age, they are relative to a fixed instant.
+ */
+function shiftLedgerTimes(dbPath, deltaMs) {
+  const db = new DatabaseSync(dbPath, { timeout: 10_000 });
+  try {
+    db.exec("BEGIN");
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map((r) => r.name);
+    for (const table of tables) {
+      for (const { name, type } of db.prepare(`PRAGMA table_info("${table}")`).all()) {
+        if (!/TEXT/i.test(type)) continue;
+        db.prepare(
+          `UPDATE "${table}" SET "${name}" = strftime('%Y-%m-%dT%H:%M:%fZ', "${name}", ?) WHERE "${name}" GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'`,
+        ).run(`${deltaMs / 1000} seconds`);
+      }
+    }
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * One page-server request set, counted (count mode) or timed `reps` times
+ * (time mode). `clock`: the server runs on this fixed instant (the shot
+ * clock), the ledger's times moved to it, so an answer that depends on the
+ * hour (days, hours, the forecast) is the same at any hour of the run.
+ */
+function uiRequests({ id, title, ledgers, requests, area = "ui", clock }) {
   return {
     id,
     area,
@@ -699,6 +730,10 @@ function uiRequests({ id, title, ledgers, requests, area = "ui" }) {
     node: true,
     timedRuns: 3,
     async run(ctx, home, ledger, { mode, env }) {
+      if (clock !== undefined) {
+        shiftLedgerTimes(join(home.home, ".tidegap", "queue.db"), clock - ctx.ledgerAnchor(ledger));
+        env = { ...env, ...clockEnv(clock, env) };
+      }
       const server = await startPageServer(ctx, home, env, await ctx.nextPort());
       const off = ctx.onAbort(() => server.child.kill("SIGKILL"));
       try {
@@ -785,6 +820,14 @@ function uiWorkloads() {
       title: "page server: the needs-you view (unread failures bounded to the newest 100, the count exact)",
       ledgers: ALL,
       requests: () => [{ name: "needsYou", paths: async () => ["/api/view/needs-you?tz=UTC"] }],
+    }),
+    uiRequests({
+      id: "ui-view-agenda",
+      area: "ui-views",
+      title: "page server: the Agenda view on the shot clock (the due rows, one count per planned time of the other waiting rows, and only the rows it shows)",
+      ledgers: ALL,
+      clock: SHOT_NOW,
+      requests: () => [{ name: "agenda", paths: async () => ["/api/view/agenda?tz=UTC"] }],
     }),
     uiRequests({
       id: "ui-view-usage",

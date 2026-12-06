@@ -1,7 +1,7 @@
 {
   "area": "ui-views",
-  "note": "The new page's view answers (the redesign), one request each on 0, 1,000 and 20,000 tasks, read cold, so each includes the readiness read (the harness runs no background service, so the status view also reads the waiting and job counts of its banner). Counts exact, row and answer bytes plus 3 % (the answers carry relative times). The needs-you view groups only the newest 100 unread failures (the 20,000-task ledger has 160) and counts all of them with one count; it reads only the waiting rows planned by now (the late rule's rows: 2,170 -> 1,120 rows at 20,000 tasks). The usage view is held to what it reads with limit reads off: the change counter only. The words view, whose answer does not touch the ledger, has no workload.",
-  "baseline": "main after PR4 of the redesign",
+  "note": "The new page's view answers (the redesign), one request each on 0, 1,000 and 20,000 tasks, read cold, so each includes the readiness read (the harness runs no background service, so the status view also reads the waiting and job counts of its banner). Counts exact, row and answer bytes plus 3 % (the answers carry relative times). The needs-you view groups only the newest 100 unread failures (the 20,000-task ledger has 160) and counts all of them with one count; it reads only the waiting rows planned by now (the late rule's rows: 2,170 -> 1,120 rows at 20,000 tasks). The Agenda view reads the due rows of the late rule (shared with needs-you), one count per planned time of the other waiting rows (1,050 at 20,000 tasks, counted, not read), the newest 100 unread failures, the ids of the newest 200 unread results for its group act, the waiting rows no current writer makes (no planned time, another time form: none in the seed), the pending run of each active job for the jobs line (50 at 20,000 tasks), and only the rows it shows: 1,479 rows in 33 statements at 20,000 tasks. It runs on the shot clock (Sat 5 Dec 2026 11:40 Paris) with the seeded ledger's times moved to it, so its days, hours, forecast and answer bytes are the same at any hour of the run: its budgets are the measured values, without margin. The usage view is held to what it reads with limit reads off: the change counter only. The words view, whose answer does not touch the ledger, has no workload.",
+  "baseline": "main after PR6 of the redesign",
   "budgets": [
     {
       "workload": "ui-view-status",
@@ -146,6 +146,78 @@
       "ledger": "20k",
       "metric": "needsYouBytes",
       "max": 230
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "0",
+      "metric": "agendaStatements",
+      "max": 29
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "0",
+      "metric": "agendaRows",
+      "max": 67
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "0",
+      "metric": "agendaRowBytes",
+      "max": 704
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "0",
+      "metric": "agendaBytes",
+      "max": 1263
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "1k",
+      "metric": "agendaStatements",
+      "max": 30
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "1k",
+      "metric": "agendaRows",
+      "max": 231
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "1k",
+      "metric": "agendaRowBytes",
+      "max": 34578
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "1k",
+      "metric": "agendaBytes",
+      "max": 11884
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "20k",
+      "metric": "agendaStatements",
+      "max": 33
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "20k",
+      "metric": "agendaRows",
+      "max": 1479
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "20k",
+      "metric": "agendaRowBytes",
+      "max": 429697
+    },
+    {
+      "workload": "ui-view-agenda",
+      "ledger": "20k",
+      "metric": "agendaBytes",
+      "max": 16528
     },
     {
       "workload": "ui-view-usage",
