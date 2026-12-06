@@ -12,9 +12,10 @@
  *     only; `tidegap clients`). A client token never reaches `/api/clients*`
  *     and never creates a task (`POST /api/tasks`: 403);
  *   - `POST /api/tasks/<id>/reply`, `/api/integrations*` (the Telegram bot
- *     token's screen), `/api/settings*` (the grid region, the run limits) and
+ *     token's screen), `/api/settings*` (the grid region, the run limits),
  *     `/api/usage/statusline` (Connect Claude Code, which edits
- *     `~/.claude/settings.json`) answer the page token and a `macos` client token only,
+ *     `~/.claude/settings.json`) and `/api/service*` ("Start it with the
+ *     Mac", which installs the background service) answer the page token and a `macos` client token only,
  *     and never an extension origin, whatever the token (403). A caller that
  *     cannot reply gets `actions.reply: false`;
  *   - `GET /api/tasks/<id>/attachments/<n>` (a run's stored file) answers
@@ -45,7 +46,7 @@
  *     application/json` (415 otherwise: a cross-site form cannot send it
  *     without a preflight, which gets no CORS answer) and at most 64 KiB
  *     (413); body-less routes (read, unread, run-now, retry, dispatcher/start,
- *     revoke, usage/statusline) refuse a non-empty body (400); bodies are strict JSON objects.
+ *     revoke, usage/statusline, service/install) refuse a non-empty body (400); bodies are strict JSON objects.
  *     No cookie is ever set.
  * The static page holds no data; it reads the token from the URL fragment,
  * which browsers never send to the server.
@@ -60,7 +61,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-import { ATTACHMENT_TYPES, taskAttachments, TaskStore } from "@tidegap/core";
+import { ATTACHMENT_TYPES, LAST_TICK_META_KEY, taskAttachments, TaskStore, type Readiness } from "@tidegap/core";
 
 import { resolveLauncher } from "../commands/install.js";
 import { claudeSettingsPath, hookLauncher } from "../commands/statusline-setup.js";
@@ -75,6 +76,7 @@ import { DispatcherControl, type Spawner } from "./dispatcher.js";
 import { TaskEvents } from "./events.js";
 import { Integrations, type IntegrationsConfig } from "./integrations.js";
 import { rateLimited, SlidingWindowLimiter } from "./rate-limit.js";
+import { ServiceInstaller } from "./service-install.js";
 
 /** Largest POST body read, in bytes. */
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -220,6 +222,42 @@ export interface UiServer {
   server: Server;
   events: TaskEvents;
   close(): Promise<void>;
+}
+
+/** How long one readiness answer is reused while neither the ledger nor the last check moved. */
+export const READINESS_CACHE_MS = 30_000;
+
+/**
+ * The readiness read shared by every request of one server (the summary
+ * polls, the status view). Reading it opens the ledger and lists the waiting
+ * tasks: about 20 ms and 1,100 rows at 20,000 tasks. One answer is reused for
+ * {@link READINESS_CACHE_MS}, keyed by the ledger's change count and the
+ * last check's time, so a task, a job or a check written by any process
+ * (the background service, the CLI, this server) is read again at once; only
+ * a time threshold (a check turning late, a run turning long) and a key
+ * added to the key file show up to 30 s later. Concurrent misses share one
+ * read; a failed read is not kept.
+ */
+export function cachedReadiness(read: () => Promise<Readiness>, store: TaskStore, now: () => number = Date.now): () => Promise<Readiness> {
+  let hit: { key: string; at: number; value: Promise<Readiness> } | undefined;
+  return () => {
+    let key: string;
+    try {
+      key = `${store.ledgerChangeCount()}|${store.getMeta(LAST_TICK_META_KEY) ?? ""}`;
+    } catch {
+      // A busy ledger: read without the cache.
+      return read();
+    }
+    const at = now();
+    if (hit && hit.key === key && at - hit.at < READINESS_CACHE_MS) return hit.value;
+    const value = read();
+    const entry = { key, at, value };
+    hit = entry;
+    value.catch(() => {
+      if (hit === entry) hit = undefined;
+    });
+    return value;
+  };
 }
 
 /** Most replies one token may send in a minute. */
@@ -494,7 +532,10 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
     : undefined;
   // Connect Claude Code stores the same launcher, with the node path that survives an upgrade.
   const statusline = opts.statusline ?? { settingsPath: claudeSettingsPath(), launcher: hookLauncher(launcher) };
-  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline };
+  // "Start it with the Mac" installs the same launcher Start it runs, for this ledger.
+  const serviceInstall = opts.serviceInstall ?? new ServiceInstaller({ launcher, dbPath: opts.dbPath, ...(opts.now ? { now: opts.now } : {}) });
+  const readiness = opts.readiness ? cachedReadiness(opts.readiness, store, () => (opts.now?.() ?? new Date()).getTime()) : undefined;
+  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, ...(readiness ? { readiness } : {}) };
   // The start switch is read once: a running server never changes pages.
   const staticFiles = process.env.TIDEGAP_UI_NEXT === "1" ? UI_NEXT_STATIC_FILES : STATIC_FILES;
   const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir(), staticFiles);
@@ -569,6 +610,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
           isSettingsRoute(url.pathname) ||
           isTaskReplyRoute(method, url.pathname) ||
           isUsageStatuslineRoute(url.pathname) ||
+          isApiRoute(url.pathname, "service") ||
           jobAuthor ||
           isAttachmentRoute(segments);
         if (pageOrMacOnly && !pageOrMac) {
