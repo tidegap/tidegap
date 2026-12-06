@@ -121,8 +121,11 @@ export const RUNNER_NAMES: Readonly<Record<string, string>> = {
   command: "command",
 };
 
+/** Why tasks of a runner Tidegap does not know cannot start. */
+export const NO_RUNNER = "nothing on this computer can run them";
+
 /** Why tasks of one runner cannot start, in plain words. */
-const RUNNER_MISSING: Readonly<Record<string, string>> = {
+export const RUNNER_MISSING: Readonly<Record<string, string>> = {
   anthropic: "there is no Anthropic key and Claude Code is not installed",
   openai: "there is no OpenAI key",
   gemini: "there is no Gemini key",
@@ -131,9 +134,9 @@ const RUNNER_MISSING: Readonly<Record<string, string>> = {
   command: "commands run only from the background service",
 };
 
-/** How long the holding task has run (`95 min`), or null when no dispatch is recorded. */
-export function heldFor(holding: HoldingTask, nowMs: number): string | null {
-  return holding.since ? durationText(nowMs - Date.parse(holding.since)) : null;
+/** How long the holding task has run (`95 min`; `long`: `95 minutes`), or null when no dispatch is recorded. */
+export function heldFor(holding: HoldingTask, nowMs: number, long = false): string | null {
+  return holding.since ? durationText(nowMs - Date.parse(holding.since), long) : null;
 }
 
 /** "Waits for “…”, which has run for 95 min." */
@@ -143,24 +146,27 @@ function waitsForText(holding: HoldingTask | null, nowMs: number): string {
   return `Waits for “${holding.title}”${ran ? `, which has run for ${ran}` : ""}.`;
 }
 
-/** One sentence for a problem that stops tasks; never an internal word. */
-export function problemText(p: ReadinessProblem, readiness: Readiness, holding: HoldingTask | null, fmt: Formatter, nowMs: number): string {
+/**
+ * One sentence for a problem that stops tasks; never an internal word.
+ * `long` spells durations out (`42 minutes ago`), as the readiness dialog does.
+ */
+export function problemText(p: ReadinessProblem, readiness: Readiness, holding: HoldingTask | null, fmt: Formatter, nowMs: number, long = false): string {
   switch (p.code) {
     case "no_daemon":
     case "daemon_not_loaded":
       return "Tasks will not run: the background service is off.";
     case "daemon_stale": {
       const last = readiness.ticker.last_tick_at;
-      return last ? `Tasks may not run: the last check was ${fmt.ago(last)}.` : "Tasks may not run: no check has run yet.";
+      return last ? `Tasks may not run: the last check was ${fmt.ago(last, long)}.` : "Tasks may not run: no check has run yet.";
     }
     case "long_run": {
       if (!holding) return "A running task holds the due tasks until it ends.";
-      const ran = heldFor(holding, nowMs);
+      const ran = heldFor(holding, nowMs, long);
       return `“${holding.title}” ${ran ? `has run for ${ran}` : "is running"}; due tasks wait until it ends.`;
     }
     case "no_runner": {
       const name = RUNNER_NAMES[p.provider ?? ""] ?? p.provider ?? "Some";
-      const why = RUNNER_MISSING[p.provider ?? ""] ?? "nothing on this computer can run them";
+      const why = RUNNER_MISSING[p.provider ?? ""] ?? NO_RUNNER;
       return `${plural(p.tasks ?? 0, `${name} task cannot`, `${name} tasks cannot`)} start: ${why}.`;
     }
   }

@@ -16,7 +16,7 @@ import { envFilePath } from "../../commands/env-file.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { DispatcherState } from "../dispatcher.js";
 import { INSTALL_COMMAND } from "../service-install.js";
-import { heldFor, holdingTask, plural, problemText, readinessOrNone, RUNNER_NAMES, type HoldingTask } from "./needs-you.js";
+import { heldFor, holdingTask, NO_RUNNER, plural, problemText, readinessOrNone, RUNNER_MISSING, RUNNER_NAMES, type HoldingTask } from "./needs-you.js";
 import { durationText, formatterFor, machine, type Formatter } from "./words.js";
 import type { ActionState } from "./actions.js";
 
@@ -116,12 +116,12 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
           : "It is set up but has not checked since."
         : `Start it with the ${where} sets it up again.`;
       const chip: Fix = loaded ? { kind: "copy", label: "Copy", lead: "To see why, run this in a terminal:", value: TICK_ONCE } : installChip;
-      return { code: p.code, text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs), hint, fixes: buttons(f.start, loaded ? null : f.install, chip) };
+      return { code: p.code, text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true), hint, fixes: buttons(f.start, loaded ? null : f.install, chip) };
     }
     case "long_run":
       return {
         code: p.code,
-        text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs),
+        text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
         hint: null,
         fixes: p.task_id
           ? [
@@ -136,14 +136,14 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
       if (provider === "command") {
         return {
           code: p.code,
-          text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs),
+          text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
           hint: `Start the background service with the ${where}; command tasks start at their hour after that.`,
           fixes: buttons(f.install, installChip),
         };
       }
       return {
         code: p.code,
-        text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs),
+        text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
         hint: `${keyHint ?? "Set it up in Tidegap's key file"}; they start at their hour after that.`,
         fixes: [{ kind: "copy", label: "Copy path", value: keyFile() }],
       };
@@ -189,8 +189,13 @@ function bannerTitle(p: ReadinessProblem, text: string, f: Facts): string {
     case "daemon_not_loaded":
       return `Tasks will not run: ${text}`;
     case "long_run": {
-      const ran = f.holding ? heldFor(f.holding, f.nowMs) : null;
+      const ran = f.holding ? heldFor(f.holding, f.nowMs, true) : null;
       return f.holding ? `Tasks may not run: “${f.holding.title}” ${ran ? `has run for ${ran}` : "is running"}.` : `Tasks may not run: ${text}`;
+    }
+    case "no_runner": {
+      const name = RUNNER_NAMES[p.provider ?? ""] ?? p.provider ?? "Some";
+      const why = RUNNER_MISSING[p.provider ?? ""] ?? NO_RUNNER;
+      return `Tasks will not run: ${plural(p.tasks ?? 0, `${name} task cannot`, `${name} tasks cannot`)} start because ${why}.`;
     }
     default:
       return text;
@@ -211,14 +216,14 @@ function problemsLine(problems: number, waiting: number): string {
   return problems > 1 ? `${head} Fix them in this order.` : head;
 }
 
-/** "Last check 2 min ago; the next in 3 min. Every runner your waiting tasks need is ready." */
+/** "Last check 2 minutes ago; the next in 3 minutes. Every runner your waiting tasks need is ready." */
 function readyLine(readiness: Readiness, fmt: Formatter, nowMs: number): string {
   const last = readiness.ticker.last_tick_at;
   const runners = readiness.runners.source !== "unknown" ? " Every runner your waiting tasks need is ready." : "";
   if (!last) return `The first check runs within 5 minutes.${runners}`;
   const next = Date.parse(last) + readiness.ticker.interval_s * 1000 - nowMs;
-  const when = next > 60_000 ? `the next in ${durationText(next)}` : "the next within a minute";
-  return `Last check ${fmt.ago(last)}; ${when}.${runners}`;
+  const when = next > 60_000 ? `the next in ${durationText(next, true)}` : "the next within a minute";
+  return `Last check ${fmt.ago(last, true)}; ${when}.${runners}`;
 }
 
 /** The lines under the problems that are not problems. */
