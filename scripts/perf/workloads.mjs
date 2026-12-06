@@ -846,6 +846,25 @@ function uiWorkloads() {
       requests: () => [{ name: "agenda", paths: async () => ["/api/view/agenda?tz=UTC"] }],
     }),
     uiRequests({
+      id: "ui-view-journal",
+      area: "ui-views",
+      title: "page server: the Journal view on the shot clock, its newest page and a search (at most 1,000 rows, the finished rows in another time form, one count statement, the jobs, the ids of Mark all read)",
+      ledgers: ALL,
+      clock: SHOT_NOW,
+      requests: () => [
+        { name: "journal", paths: async () => ["/api/view/journal?tz=UTC"] },
+        { name: "journalSearch", paths: async () => ["/api/view/journal?tz=UTC&q=perf%20task%2019"] },
+      ],
+    }),
+    uiRequests({
+      id: "ui-view-timeline",
+      area: "ui-views",
+      title: "page server: the Timeline view on the shot clock (the due rows, one count per planned time and per deadline of the waiting rows, and only the rows its list shows)",
+      ledgers: ALL,
+      clock: SHOT_NOW,
+      requests: () => [{ name: "timeline", paths: async () => ["/api/view/timeline?tz=UTC"] }],
+    }),
+    uiRequests({
       id: "ui-view-task",
       area: "ui-views",
       title: "page server: the task pane view of the newest completed task on the shot clock (its row, its events, its job, and the readiness of a cold request)",

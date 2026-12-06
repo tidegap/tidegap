@@ -12,10 +12,23 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { assessReadiness, mockGridFeed, TaskStore, type Readiness } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
 import { jobRecord, run } from "./fixtures/view-jobs.js";
+
+/** The tasks the views ask for by id, counted where they call the read. */
+const reads = vi.hoisted(() => ({ gets: 0 }));
+vi.mock("@tidegap/core", async (importOriginal) => {
+  const core = await importOriginal<typeof import("@tidegap/core")>();
+  return {
+    ...core,
+    getMany: (...args: Parameters<typeof core.getMany>) => {
+      reads.gets += args[1].length;
+      return core.getMany(...args);
+    },
+  };
+});
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -276,13 +289,8 @@ describe("GET /api/view/jobs", () => {
         }),
       );
     }
-    let gets = 0;
-    const counted = Object.create(store) as TaskStore;
-    counted.getMany = (ids) => {
-      gets += ids.length;
-      return store.getMany(ids);
-    };
-    const body = await view("", { ...ctx, store: counted });
+    reads.gets = 0;
+    const body = await view("", ctx);
     expect(body.dense).toBe(true);
     expect(body.sub).toBe("200 jobs · 5 need you");
     expect(body.columns).toEqual(["Job", "Repeats", "Next run", "Last run"]);
@@ -292,7 +300,7 @@ describe("GET /api/view/jobs", () => {
     expect([planned.open, planned.rows.length, planned.expand]).toEqual([false, 0, { label: "Show 190", group: "planned" }]);
     expect(body.groups.find((g: any) => g.id === "needs_you").rows).toHaveLength(5);
     // The live runs of 190 jobs once, then the last runs of the 5 shown rows: no read per hidden row.
-    expect(gets).toBeLessThanOrEqual(190 + 5);
+    expect(reads.gets).toBeLessThanOrEqual(190 + 5);
     const page1 = (await get("&group=planned")).body as Record<string, any>;
     expect(page1.rows).toHaveLength(50);
     expect(page1.more).toMatchObject({ label: "Show 50 more" });

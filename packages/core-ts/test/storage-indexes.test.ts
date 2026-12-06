@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { TaskStore } from "../src/index.js";
 import type { TaskRecord, TaskStatus } from "../src/index.js";
+import { listJobRuns } from "../src/storage/view-reads.js";
 
 interface RawStatement {
   all(...a: unknown[]): Array<Record<string, unknown>>;
@@ -276,10 +277,10 @@ describe("hot statements use the read indexes", () => {
         "tasks_status_enqueued_idx",
       ],
       ["newest cutoff", () => store.newestCutoff(["completed"], 20), /^SELECT enqueued_at FROM tasks/, "tasks_status_enqueued_idx"],
-      ["a job's newest runs", () => store.listJobRuns("job-0000000a", { limit: 20 }), /ORDER BY completed_at DESC/, "tasks_job_completed_idx"],
+      ["a job's newest runs", () => listJobRuns(store, "job-0000000a", { limit: 20 }), /ORDER BY completed_at DESC/, "tasks_job_completed_idx"],
       [
         "a job's older runs",
-        () => store.listJobRuns("job-0000000a", { before: { at: "2026-11-01T00:30:00.000Z", id: "t030" }, limit: 20 }),
+        () => listJobRuns(store, "job-0000000a", { before: { at: "2026-11-01T00:30:00.000Z", id: "t030" }, limit: 20 }),
         /ORDER BY completed_at DESC/,
         "tasks_job_completed_idx",
       ],

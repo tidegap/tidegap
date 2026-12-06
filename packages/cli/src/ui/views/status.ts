@@ -16,6 +16,7 @@ import { envFilePath } from "../../commands/env-file.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { DispatcherState } from "../dispatcher.js";
 import { INSTALL_COMMAND } from "../service-install.js";
+import { agendaForecast, timelineHint } from "./agenda.js";
 import { heldFor, holdingTask, plural, problemText, readinessOrNone, RUNNER_NAMES, type HoldingTask } from "./needs-you.js";
 import { durationText, formatterFor, machine, type Formatter } from "./words.js";
 import { cancelConfirm, type ActionState, type Confirm } from "./actions.js";
@@ -264,7 +265,8 @@ export async function statusView(ctx: ApiContext, params: URLSearchParams): Prom
   const nowMs = now.getTime();
   const fmt = formatterFor(params, now);
   const version = ctx.store.ledgerChangeCount();
-  const readiness = await readinessOrNone(ctx);
+  // The forecast comes from the server's cache the Agenda and the Timeline share: no second feed call.
+  const [readiness, forecast] = await Promise.all([readinessOrNone(ctx), agendaForecast(ctx)]);
   const dispatcher = ctx.dispatcher?.state(readiness?.ticker) ?? null;
   const installer = ctx.serviceInstall?.supported ? ctx.serviceInstall : undefined;
   const start: Fix | null = ctx.dispatcher
@@ -323,6 +325,8 @@ export async function statusView(ctx: ApiContext, params: URLSearchParams): Prom
         details: detailsOf(readiness, dispatcher, ctx.dbPath, fmt),
       },
       can_open_settings: ctx.caller !== "extension",
+      // The Timeline's word in the sidebar (`clean now`, `cleanest 03:00`), refreshed with the status; null without a live forecast.
+      timeline_hint: timelineHint(forecast, fmt, now),
       install: installer?.last ? { state: installer.last.state, line: installer.last.line, ...(installer.last.state === "failed" ? { command: INSTALL_COMMAND } : {}) } : null,
     },
   };

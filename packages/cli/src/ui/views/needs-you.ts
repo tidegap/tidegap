@@ -16,14 +16,7 @@
  * in the tooltip.
  */
 
-import {
-  firstErrorLine,
-  TICKER_CODES,
-  type Readiness,
-  type ReadinessProblem,
-  type TaskRecord,
-  type TaskStore,
-} from "@tidegap/core";
+import { firstErrorLine, listUnreadFailures, type Readiness, type ReadinessProblem, type TaskRecord, type TaskStore, TICKER_CODES } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
 import type { ApiContext, ApiResponse } from "../api.js";
@@ -358,7 +351,7 @@ export async function readNeedsYou(ctx: ApiContext, now: Date): Promise<NeedsYou
   const readiness = await readinessOrNone(ctx);
   const dueBy = now.toISOString();
   const due = [...ctx.store.list({ status: "scheduled", scheduledBy: dueBy }), ...ctx.store.list({ status: "queued", scheduledBy: dueBy })];
-  const failures = ctx.store.listUnreadFailures(NEEDS_YOU_FAILED_MAX);
+  const failures = listUnreadFailures(ctx.store, NEEDS_YOU_FAILED_MAX);
   const failed = ctx.store.countUnread({ status: "failed" });
   const causes = lateCauses(due, now, readiness);
   const holding = holdingTask(ctx.store, readiness);

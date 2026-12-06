@@ -650,6 +650,222 @@
       "ledger": "20k",
       "metric": "taskBytes",
       "max": 5123
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "0",
+      "metric": "journalStatements",
+      "max": 7
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "0",
+      "metric": "journalRows",
+      "max": 1
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "0",
+      "metric": "journalRowBytes",
+      "max": 8
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "0",
+      "metric": "journalBytes",
+      "max": 583
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "0",
+      "metric": "journalSearchStatements",
+      "max": 9
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "0",
+      "metric": "journalSearchRows",
+      "max": 1
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "0",
+      "metric": "journalSearchRowBytes",
+      "max": 8
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "0",
+      "metric": "journalSearchBytes",
+      "max": 745
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "1k",
+      "metric": "journalStatements",
+      "max": 7
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "1k",
+      "metric": "journalRows",
+      "max": 1043
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "1k",
+      "metric": "journalRowBytes",
+      "max": 1724785
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "1k",
+      "metric": "journalBytes",
+      "max": 402742
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "1k",
+      "metric": "journalSearchStatements",
+      "max": 9
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "1k",
+      "metric": "journalSearchRows",
+      "max": 99
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "1k",
+      "metric": "journalSearchRowBytes",
+      "max": 4291
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "1k",
+      "metric": "journalSearchBytes",
+      "max": 5220
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "20k",
+      "metric": "journalStatements",
+      "max": 7
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "20k",
+      "metric": "journalRows",
+      "max": 1254
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "20k",
+      "metric": "journalRowBytes",
+      "max": 1830888
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "20k",
+      "metric": "journalBytes",
+      "max": 430782
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "20k",
+      "metric": "journalSearchStatements",
+      "max": 8
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "20k",
+      "metric": "journalSearchRows",
+      "max": 1254
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "20k",
+      "metric": "journalSearchRowBytes",
+      "max": 1830837
+    },
+    {
+      "workload": "ui-view-journal",
+      "ledger": "20k",
+      "metric": "journalSearchBytes",
+      "max": 467941
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "0",
+      "metric": "timelineStatements",
+      "max": 26
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "0",
+      "metric": "timelineRows",
+      "max": 67
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "0",
+      "metric": "timelineRowBytes",
+      "max": 704
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "0",
+      "metric": "timelineBytes",
+      "max": 4100
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "1k",
+      "metric": "timelineStatements",
+      "max": 36
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "1k",
+      "metric": "timelineRows",
+      "max": 160
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "1k",
+      "metric": "timelineRowBytes",
+      "max": 25524
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "1k",
+      "metric": "timelineBytes",
+      "max": 23674
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "20k",
+      "metric": "timelineStatements",
+      "max": 56
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "20k",
+      "metric": "timelineRows",
+      "max": 1890
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "20k",
+      "metric": "timelineRowBytes",
+      "max": 627252
+    },
+    {
+      "workload": "ui-view-timeline",
+      "ledger": "20k",
+      "metric": "timelineBytes",
+      "max": 53234
     }
   ]
 }
