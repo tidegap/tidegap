@@ -205,7 +205,7 @@ function windowFromJson(v: unknown): JobWindow {
  * job's own value (the setting or default applies), and puts a budget or
  * output cap back to its default.
  */
-function capsFromJson(v: unknown): JobCapsPatch {
+export function capsFromJson(v: unknown): JobCapsPatch {
   if (!v || typeof v !== "object" || Array.isArray(v)) return bad("caps must be an object");
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(v as Record<string, unknown>)) {
@@ -388,8 +388,8 @@ function startedAt(scheduler: Scheduler | undefined, taskId: string): string | n
  * event came after it, and the row still waits for it (`notBefore` is that
  * time; Run now or a reschedule moves it); else null.
  */
-function deferredUntil(scheduler: Scheduler | undefined, task: TaskRecord<unknown>, now: Date): string | null {
-  const events = scheduler?.listTaskEvents(task.taskId) ?? [];
+export function deferredUntil(source: Pick<Scheduler, "listTaskEvents"> | undefined, task: TaskRecord<unknown>, now: Date): string | null {
+  const events = source?.listTaskEvents(task.taskId) ?? [];
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!;
     if (e.kind === "dispatched") return null;
@@ -773,26 +773,38 @@ async function preview_(ctx: JobsContext, body: Body): Promise<JobsResponse> {
   } catch (err) {
     return refusal(err);
   }
-  const now = ctx.now?.() ?? new Date();
-  const occ = nextOccurrence(schedule, { now });
-  let planned: { at: string | null; g: number | null } = { at: null, g: null };
-  try {
-    const earliest = new Date(occ.earliest);
-    const p = await ctx.scheduler.previewProviderCall(
-      { type: "provider_call", provider: "anthropic", model: DEFAULT_MODEL_BY_PROVIDER.anthropic, prompt: "preview" },
-      { deadline: occ.deadline, ...(earliest.getTime() > now.getTime() ? { notBefore: earliest } : {}) },
-    );
-    planned = { at: p.scheduledFor, g: p.intensityGCo2PerKwh };
-  } catch {
-    // A forecast failure leaves the planned hour unknown; the rule still answers.
-  }
+  const first = await firstRun(ctx.scheduler, schedule, ctx.now?.() ?? new Date());
   return {
     status: 200,
     body: {
       guarantee: guaranteeText(schedule),
-      first_run: { earliest: occ.earliest, deadline: occ.deadline, planned_at: planned.at, intensity_g_per_kwh: planned.g },
+      first_run: { earliest: first.earliest, deadline: first.deadline, planned_at: first.planned_at, intensity_g_per_kwh: first.intensity_g_per_kwh },
     },
   };
+}
+
+/**
+ * A valid schedule's first run: its slot, and the hour the forecast plans in
+ * it (`planned_at`, null when the forecast does not cover it yet).
+ * `forecast_failed` when the forecast could not be read: the planned hour is
+ * unknown, the rule still answers.
+ */
+export async function firstRun(
+  scheduler: Scheduler,
+  schedule: JobSchedule,
+  now: Date,
+): Promise<{ earliest: string; deadline: string; planned_at: string | null; intensity_g_per_kwh: number | null; forecast_failed: boolean }> {
+  const occ = nextOccurrence(schedule, { now });
+  try {
+    const earliest = new Date(occ.earliest);
+    const p = await scheduler.previewProviderCall(
+      { type: "provider_call", provider: "anthropic", model: DEFAULT_MODEL_BY_PROVIDER.anthropic, prompt: "preview" },
+      { deadline: occ.deadline, ...(earliest.getTime() > now.getTime() ? { notBefore: earliest } : {}) },
+    );
+    return { earliest: occ.earliest, deadline: occ.deadline, planned_at: p.scheduledFor, intensity_g_per_kwh: p.intensityGCo2PerKwh, forecast_failed: false };
+  } catch {
+    return { earliest: occ.earliest, deadline: occ.deadline, planned_at: null, intensity_g_per_kwh: null, forecast_failed: true };
+  }
 }
 
 function actOn(ctx: JobsContext, jobId: string, action: string): Promise<JobsResponse> {
@@ -819,9 +831,15 @@ export const JOB_WRITES_PER_MINUTE = 60;
  */
 export const JOB_PREVIEWS_PER_MINUTE = 20;
 
-/** `POST /api/jobs/preview`; `route` starts at `jobs`. */
+/**
+ * `POST /api/jobs/preview`, and the job form's check (`POST
+ * /api/view/job-form/check`), which plans the first run from the same
+ * forecast; `route` is the path after `/api`.
+ */
 export function isJobPreviewRoute(method: string, route: readonly string[]): boolean {
-  return method === "POST" && route.length === 2 && route[0] === "jobs" && route[1] === "preview";
+  if (method !== "POST" || route.length < 2) return false;
+  if (route.length === 2) return route[0] === "jobs" && route[1] === "preview";
+  return route.length === 3 && route[0] === "view" && route[1] === "job-form" && route[2] === "check";
 }
 
 /** The routes under `/api/jobs` that only the page and a `macos` token may call (KTD13). */

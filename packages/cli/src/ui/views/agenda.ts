@@ -19,7 +19,7 @@
  * (both cores' form), and every other row is placed in memory by its key.
  */
 
-import { JOB_AUTO_PAUSE_FAILURES, REGION_CATALOG, taskActions, taskProvider, type JobRecord, type TaskRecord, type TaskStore } from "@tidegap/core";
+import { REGION_CATALOG, taskActions, taskProvider, type JobRecord, type TaskRecord, type TaskStore } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
 import { cachedForecast, regionNow, type ApiContext, type ApiResponse, type ForecastBody } from "../api.js";
@@ -37,6 +37,7 @@ import {
   type LateCause,
   type NeedsYouRead,
 } from "./needs-you.js";
+import { jobsHealth, jobsLine } from "./jobs.js";
 import { clipEnd, presentRow, projectedNext, runnerName, shortWhen, type Band, type ProjectedRow, type Row, type RowAct, type RowContext, type RowPlace, type Tag } from "./rows.js";
 import { bandOf, countText, formatterFor, WORDS, type Formatter } from "./words.js";
 
@@ -780,26 +781,6 @@ function dayGroup(b: Build, g: { key: string; later: boolean; days: DayIndex[] }
 
 // Jobs ───────────────────────────────────────────────────────────────────
 
-/** A job that paused itself after {@link JOB_AUTO_PAUSE_FAILURES} failures in a row (its pause reason starts with `auto`). */
-function autoPaused(j: JobRecord): boolean {
-  return j.status === "paused" && (j.pauseReason ?? "").startsWith("auto");
-}
-
-/** "Jobs: 4 active · next Nightly report at Sun 02:00", "Jobs: 200 · 3 need you (1 paused after 3 failures)", or null without jobs. */
-function jobsLine(jobs: readonly JobRecord[], next: { title: string; at: number } | null, fmt: Formatter): { text: string; link: string } | null {
-  const active = jobs.filter((j) => j.status === "active");
-  const paused = jobs.filter((j) => j.status === "paused");
-  const total = active.length + paused.length;
-  if (total === 0) return null;
-  const selfPaused = paused.filter(autoPaused).length;
-  const failing = active.filter((j) => j.lastOutcome === "failed").length;
-  const need = failing + selfPaused;
-  let text: string;
-  if (need > 0) text = `Jobs: ${countText(total)} · ${countText(need)} ${need === 1 ? "needs" : "need"} you${selfPaused > 0 ? ` (${countText(selfPaused)} paused after ${JOB_AUTO_PAUSE_FAILURES} failures)` : ""}`;
-  else text = `Jobs: ${countText(active.length)} active${paused.length > 0 ? `, ${countText(paused.length)} paused` : ""}${next ? ` · next ${next.title} at ${shortWhen(fmt, next.at)}` : ""}`;
-  return { text, link: WORDS.jobs.title };
-}
-
 /** The waiting run of each active job, after now, by job id (one read, one row per job). */
 function jobPendingRuns(store: TaskStore, jobs: readonly JobRecord[], nowMs: number): Map<string, { at: number; r: TaskRecord<unknown> }> {
   const active = jobs.filter((j) => j.status === "active" && j.pendingTaskId);
@@ -810,15 +791,6 @@ function jobPendingRuns(store: TaskStore, jobs: readonly JobRecord[], nowMs: num
     out.set(r.jobId, { at, r });
   }
   return out;
-}
-
-/** The next run of an active job: the earliest of the jobs' waiting runs. */
-function nextJobRun(jobs: ReadonlyMap<string, JobRecord>, pending: ReadonlyMap<string, { at: number; r: TaskRecord<unknown> }>): { title: string; at: number } | null {
-  let best: { title: string; at: number } | null = null;
-  for (const [jobId, { at, r }] of pending) {
-    if (!best || at < best.at) best = { title: jobs.get(jobId)?.title ?? String(taskSummary(r).display_title), at };
-  }
-  return best;
 }
 
 // Empty ──────────────────────────────────────────────────────────────────
@@ -1137,7 +1109,7 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
           },
       jumps,
       groups: empty ? [] : groups,
-      jobs_line: jobsLine(jobsList, nextJobRun(b.rows.jobs, b.jobRuns), fmt),
+      jobs_line: jobsLine(jobsHealth(ctx, jobsList, now), fmt),
       empty: empty ? emptyOf(b.forecast) : null,
     },
   };

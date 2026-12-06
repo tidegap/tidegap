@@ -1,0 +1,290 @@
+/**
+ * The Jobs list view (redesign U24): `GET /api/view/jobs` answers the jobs
+ * grouped by health with the design's lines, one rule for "a job needs you"
+ * shared with the sidebar count and the Agenda's jobs line, and
+ * `status_line` on `/api/jobs?states=1`. Time is injected: the shot clock's
+ * Sat 5 Dec 2026 11:40 in Paris.
+ */
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { assessReadiness, mockGridFeed, TaskStore, type Readiness } from "@tidegap/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { handleApi, type ApiContext } from "../src/ui/api.js";
+import { jobRecord, run } from "./fixtures/view-jobs.js";
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const BANNED = [/\btick/i, /dispatcher/i, /daemon/i, /ledger/i, /\bmcp\b/i, /quota reset/i, /enqueued/i, /task id/i, /\bnull\b/, /\bundefined\b/, /NaN/];
+/** Sat 5 Dec 2026, 11:40 in Paris: the shot clock. */
+const T0 = Date.parse("2026-12-05T11:40:00+01:00");
+const iso = (ms: number) => new Date(ms).toISOString();
+const paris = (local: string) => Date.parse(`${local}+01:00`);
+const SECRET_LINE = "curl -H 'Authorization: Bearer s3cr3t-value' https://example.invalid";
+
+function ready(now: number): Readiness {
+  return assessReadiness({ daemon: "loaded", lastTickAt: iso(now - MIN), runners: null, pendingByProvider: {}, now: new Date(now) });
+}
+
+/** Every string in an answer, keys excluded. */
+function strings(v: unknown, out: string[] = []): string[] {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) v.forEach((x) => strings(x, out));
+  else if (v && typeof v === "object") Object.entries(v).forEach(([k, x]) => (["job_id", "cursor", "state", "group", "id", "key", "tz", "version", "generated_at", "copy"].includes(k) ? undefined : strings(x, out)));
+  return out;
+}
+
+describe("GET /api/view/jobs", () => {
+  let dir: string;
+  let store: TaskStore;
+  let now: number;
+  let ctx: ApiContext;
+  let secrets: string[];
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-view-jobs-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    now = T0;
+    secrets = ["CAL_TOKEN"];
+    ctx = {
+      store,
+      dbPath: join(dir, "queue.db"),
+      feed: mockGridFeed(() => new Date(now)),
+      defaultRegion: "FR",
+      quota: () => ({}),
+      daemonStatus: () => "unknown",
+      now: () => new Date(now),
+      readiness: async () => ready(now),
+      caller: "page",
+      jobSecretNames: () => secrets,
+    };
+  });
+  afterEach(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const get = async (query = "", c: ApiContext = ctx) => handleApi(c, "GET", "/api/view/jobs", new URLSearchParams(`tz=Europe/Paris${query}`));
+  const view = async (query = "", c?: ApiContext) => (await get(query, c)).body as Record<string, any>;
+  const rows = (body: Record<string, any>) => (body.groups as any[]).flatMap((g) => g.rows);
+  const row = (body: Record<string, any>, id: string) => rows(body).find((r: any) => r.job_id === id);
+
+  /** The `jobs` mockup's twelve jobs, one per state. */
+  function seedDay(): void {
+    // Needs you: failing, paused itself, a secret missing, held by the Claude limit.
+    store.upsert(run("cal~1", "cal", { status: "failed", error: "calsync: token expired\nat line 2", completedAt: iso(paris("2026-12-05T05:12:00")) }));
+    store.upsert(run("cal~2", "cal", { scheduledFor: undefined, notBefore: iso(paris("2026-12-07T05:00:00")), deadline: iso(paris("2026-12-07T07:00:00")) }));
+    store.insertJob(
+      jobRecord("cal", "Sync calendar", {
+        cadence: { kind: "weekdays" },
+        window: { start: "05:00", end: "07:00" },
+        template: { runner: "command", command: SECRET_LINE, secrets: ["CAL_TOKEN"], cwd: "~" },
+        pendingTaskId: "cal~2",
+        lastTaskId: "cal~1",
+        lastOutcome: "failed",
+        consecutiveFailures: 2,
+      }),
+    );
+    store.upsert(run("ip~1", "ip", { status: "failed", error: "Claude Code is not signed in on this Mac.", completedAt: iso(paris("2026-12-05T03:12:00")) }));
+    store.insertJob(jobRecord("ip", "Inbox summary – personal", { status: "paused", pauseReason: "auto: Claude Code is not signed in on this Mac.", consecutiveFailures: 3, lastTaskId: "ip~1", lastOutcome: "failed" }));
+    store.upsert(run("mail~1", "mail", { scheduledFor: iso(paris("2026-12-07T06:30:00")) }));
+    store.insertJob(
+      jobRecord("mail", "Mail triage", { template: { runner: "command", command: "~/bin/triage.sh --all", secrets: ["MAIL_PASSWORD"] }, pendingTaskId: "mail~1" }),
+    );
+    store.upsert(run("sw~2", "sw", { notBefore: iso(paris("2026-12-05T16:30:00")), scheduledFor: iso(paris("2026-12-05T16:31:00")), deadline: iso(paris("2026-12-06T08:00:00")) }));
+    store.recordEvent("sw~2", { kind: "deferred", details: { retry_at: iso(paris("2026-12-05T16:30:00")), reason: "Claude limit" } });
+    store.insertJob(jobRecord("sw", "Summarize inbox – work", { pendingTaskId: "sw~2" }));
+    // Running.
+    store.upsert(run("disk~9", "disk", { status: "running" }));
+    store.insertJob(jobRecord("disk", "Disk check", { cadence: { kind: "hours", every: 6 }, window: undefined, template: { runner: "command", command: "df -h", secrets: [] }, pendingTaskId: "disk~9" }));
+    // Planned: a retry, a late one, one that ends, a bound one, a plain one.
+    store.upsert(run("tag~3", "tag", { status: "failed", error: "OpenAI: 429 rate limit", completedAt: iso(paris("2026-12-05T11:12:00")) }));
+    store.upsert(run("tag~3r", "tag", { scheduledFor: iso(paris("2026-12-05T14:42:00")), deadline: iso(paris("2026-12-05T16:00:00")) }));
+    store.insertJob(jobRecord("tag", "Tag new issues", { pendingTaskId: "tag~3r", lastTaskId: "tag~3", lastOutcome: "failed" }));
+    store.upsert(run("news~4", "news", { scheduledFor: iso(paris("2026-12-05T04:00:00")), deadline: iso(paris("2026-12-05T16:00:00")) }));
+    store.insertJob(jobRecord("news", "News scan", { pendingTaskId: "news~4" }));
+    store.upsert(run("launch~2", "launch", { scheduledFor: iso(paris("2026-12-06T05:00:00")) }));
+    store.insertJob(jobRecord("launch", "Launch watch", { window: undefined, until: "2026-12-14", runsLeft: 3, pendingTaskId: "launch~2" }));
+    store.upsert(run("night~1", "night", { status: "completed", completedAt: iso(paris("2026-12-05T03:00:00")), result: { text: "All green." }, receipt: { estimatedCarbonGCo2: 0.1 } as never }));
+    store.upsert(run("night~2", "night", { scheduledFor: iso(paris("2026-12-06T02:00:00")) }));
+    store.insertJob(
+      jobRecord("night", "Nightly report", {
+        pendingTaskId: "night~2",
+        lastTaskId: "night~1",
+        lastOutcome: "ok",
+        wake: { on: "failures", boundAt: iso(T0 - DAY) },
+        originSessionId: "11111111-2222-4333-8444-555555555555",
+      }),
+    );
+    store.upsert(run("wd~1", "wd", { status: "completed", completedAt: iso(paris("2026-12-03T04:00:00")), result: { text: "Five quiet wins this week, and one loud one." } }));
+    store.upsert(run("wd~2", "wd", { scheduledFor: iso(paris("2026-12-07T03:00:00")) }));
+    store.insertJob(jobRecord("wd", "Weekly digest", { cadence: { kind: "weekly", days: ["mon", "thu"] }, pendingTaskId: "wd~2", lastTaskId: "wd~1", lastOutcome: "ok" }));
+    // Paused and ended.
+    store.insertJob(jobRecord("bk", "Backup check", { status: "paused", pauseReason: "manual", pausedAt: iso(paris("2026-12-02T10:00:00")), window: undefined }));
+    for (let i = 1; i <= 12; i++) store.upsert(run(`promo~${i}`, "promo", { status: "completed", completedAt: iso(paris("2026-11-30T01:00:00") - i * DAY) }));
+    store.insertJob(jobRecord("promo", "Holiday promo copy", { status: "ended", endReason: "count", endedAt: iso(paris("2026-11-30T02:00:00")) }));
+  }
+
+  it("day: each state gives the design's group and line, the header counts, the sidebar and the Agenda agree", async () => {
+    seedDay();
+    const body = await view();
+    expect(body.title).toBe("Jobs");
+    expect(body.sub).toBe("12 jobs · 4 need you");
+    expect(body.dense).toBe(false);
+    expect(body.columns).toEqual(["Job", "Next run", "Last run"]);
+    expect(body.groups.map((g: any) => [g.title, g.count])).toEqual([
+      ["Needs you", 4],
+      ["Running", 1],
+      ["Planned", 5],
+      ["Paused and ended", 2],
+    ]);
+    const line = (id: string) => row(body, id).line?.text;
+    expect(line("cal")).toBe("2 runs in a row failed: “calsync: token expired”. One more failure pauses the job.");
+    expect(row(body, "cal").about).toBe("Every weekday, 05:00–07:00 · Command");
+    expect(line("ip")).toBe("Paused itself after 3 failed runs in a row: Claude Code is not signed in on this Mac.");
+    expect(row(body, "ip").action_states).toMatchObject({ resume: { allowed: true }, run_now: { allowed: false, reason: "Resume it first" } });
+    expect(row(body, "mail").line).toEqual({ text: "MAIL_PASSWORD is not set, so its runs fail. Set it in a terminal:", tone: "danger", copy: "tidegap jobs secrets set MAIL_PASSWORD" });
+    expect(row(body, "mail").action_states.run_now).toEqual({ allowed: false, reason: "A secret is missing" });
+    expect(line("sw")).toBe("Held by your Claude limit until 16:30, then runs before tomorrow 08:00.");
+    expect(row(body, "sw").next.text).toBe("after 16:30");
+    expect(row(body, "disk").next.text).toBe("running now");
+    expect(row(body, "disk").about).toBe("Every 6 hours · Command");
+    expect(row(body, "disk").action_states.run_now).toEqual({ allowed: false, reason: "A run is running now" });
+    expect(line("tag")).toBe("Retry planned 14:42, before 16:00. The last run failed: “OpenAI: 429 rate limit”.");
+    expect(row(body, "tag").next.text).toBe("retry 14:42");
+    expect(line("news")).toBe(`Waiting to run: the ${process.platform === "darwin" ? "Mac" : "computer"} was off or asleep at 04:00. It runs at the next chance, before 16:00.`);
+    expect(row(body, "news").next.text).toBe("next chance");
+    expect(row(body, "launch")).toMatchObject({ badge: "3 runs left", about: "Every day · ends after 14 Dec", line: null });
+    expect(row(body, "night").about).toBe("Every day, 00:00–08:00 · on a failure it wakes Claude Code session 11111111 (set from Claude Code)");
+    expect(row(body, "night").last).toEqual({ text: "ok today 03:00 · 0.1 g", tone: null });
+    expect(row(body, "wd").about).toBe("Every Mon and Thu, 00:00–08:00 · last said: “Five quiet wins this week, and one loud one”");
+    expect(line("bk")).toBe("Paused by you on 2 Dec · Every day");
+    expect(row(body, "bk").next.text).toBe("none while paused");
+    expect(line("promo")).toBe("Ended 30 Nov: its runs are done. An ended job can only be removed; its 12 runs stay in the Journal.");
+    expect(Object.keys(row(body, "promo").action_states)).toEqual(["remove"]);
+    expect(row(body, "wd").run_now_toast).toBe("“Weekly digest” runs once more within 5 minutes. Its planned run Mon 03:00 stays.");
+    // Fixed button places: Pause or Resume and Run now on every open job.
+    for (const r of rows(body).filter((x: any) => x.group !== "ended")) {
+      expect(Object.keys(r.action_states)).toEqual(expect.arrayContaining([r.state === "paused" || r.state === "paused_itself" ? "resume" : "pause", "run_now"]));
+    }
+    // Sorted by next run inside Planned.
+    expect(body.groups[2].rows.map((r: any) => r.job_id)).toEqual(["news", "tag", "night", "launch", "wd"]);
+    // One rule: the sidebar count and the Agenda's jobs line say the same number.
+    const needs = (await handleApi(ctx, "GET", "/api/view/needs-you", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+    expect(needs.jobs_need_you).toBe(4);
+    const agenda = (await handleApi(ctx, "GET", "/api/view/agenda", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+    expect(agenda.jobs_line.text).toBe("Jobs: 11 · 4 need you (1 paused after 3 failures)");
+    // Plain words, and never a command line in the list.
+    for (const text of strings(body)) for (const word of BANNED) expect([text, word.test(text)]).toEqual([text, false]);
+    expect(JSON.stringify(body)).not.toContain("s3cr3t");
+    expect(JSON.stringify(body)).not.toContain("--all");
+  });
+
+  it("states=1 on /api/jobs adds the job's group and the menu's status line by the same rule", async () => {
+    seedDay();
+    const res = await handleApi({ ...ctx, scheduler: undefined }, "GET", "/api/jobs", new URLSearchParams("states=1&tz=Europe/Paris"));
+    const jobs = (res.body as { jobs: Record<string, any>[] }).jobs;
+    const of = (id: string) => jobs.find((j) => j.job_id === id)!;
+    expect([of("cal").group, of("cal").status_line]).toEqual(["needs_you", "2 runs failed · next Mon 07:00"]);
+    expect([of("ip").group, of("ip").status_line]).toEqual(["needs_you", "paused after 3 failures"]);
+    expect([of("night").group, of("night").status_line]).toEqual(["planned", "next Sun 02:00 · last ok 03:00"]);
+    expect([of("disk").group, of("disk").status_line]).toEqual(["running", "running now"]);
+    expect([of("bk").group, of("bk").status_line]).toEqual(["paused", "paused"]);
+  });
+
+  it("empty: the one sentence, New job and the templates; an extension-like caller gets no New job", async () => {
+    const body = await view();
+    expect(body.sub).toBe("No jobs yet");
+    expect(body.groups).toEqual([]);
+    expect(body.filter).toBeNull();
+    expect(body.empty.title).toBe("No jobs yet.");
+    expect(body.empty.templates.map((t: any) => t.line)).toEqual([
+      "A prompt to Claude Code · weekdays, 00:00–08:00",
+      "A command, then a short summary · every day, 00:00–06:00",
+    ]);
+    expect(body.empty.ask).toBe("Or ask your agent: “check my mail every weekday morning”.");
+    const reader = await view("", { ...ctx, canAuthorJobs: false });
+    expect([reader.new_job, reader.empty.new_job, reader.empty.templates]).toEqual([null, null, []]);
+  });
+
+  it("200 jobs: dense, state buttons with counts, only Needs you open, Planned paged by 50, rows built for the shown page only", async () => {
+    for (let i = 0; i < 200; i++) {
+      const id = `j${String(i).padStart(3, "0")}`;
+      const paused = i % 20 === 0;
+      store.upsert(run(`${id}~1`, id, { scheduledFor: iso(T0 + (i + 1) * MIN) }));
+      store.insertJob(
+        jobRecord(id, i % 2 === 0 ? `Inbox summary – work ${i}` : `Inbox summary – home ${i}`, {
+          status: paused ? "paused" : "active",
+          pauseReason: paused ? (i % 40 === 0 ? "auto: boom" : "manual") : undefined,
+          pendingTaskId: paused ? undefined : `${id}~1`,
+          template: { runner: "prompt", prompt: "p", provider: "claude-code", tools: "none", cwd: i % 2 === 0 ? "/home/u/work-inbox" : "/home/u/home-inbox" },
+        }),
+      );
+    }
+    let gets = 0;
+    const counted = Object.create(store) as TaskStore;
+    counted.getMany = (ids) => {
+      gets += ids.length;
+      return store.getMany(ids);
+    };
+    const body = await view("", { ...ctx, store: counted });
+    expect(body.dense).toBe(true);
+    expect(body.sub).toBe("200 jobs · 5 need you");
+    expect(body.columns).toEqual(["Job", "Repeats", "Next run", "Last run"]);
+    expect(body.states.map((s: any) => `${s.label} ${s.count}`)).toEqual(["All 200", "Needs you 5", "Running 0", "Planned 190", "Paused 5", "Ended 0"]);
+    expect(body.sort_line).toBe("Sorted by next run");
+    const planned = body.groups.find((g: any) => g.id === "planned");
+    expect([planned.open, planned.rows.length, planned.expand]).toEqual([false, 0, { label: "Show 190", group: "planned" }]);
+    expect(body.groups.find((g: any) => g.id === "needs_you").rows).toHaveLength(5);
+    // The live runs of 190 jobs once, then the last runs of the 5 shown rows: no read per hidden row.
+    expect(gets).toBeLessThanOrEqual(190 + 5);
+    const page1 = (await get("&group=planned")).body as Record<string, any>;
+    expect(page1.rows).toHaveLength(50);
+    expect(page1.more).toEqual({ label: "Show 50 more", cursor: "50" });
+    const last = (await get("&group=planned&cursor=150")).body as Record<string, any>;
+    expect([last.rows.length, last.more]).toEqual([40, null]);
+    const ids = new Set<string>();
+    for (let c: string | null = "0"; c !== null; ) {
+      const p = (await get(`&group=planned&cursor=${c}`)).body as Record<string, any>;
+      for (const r of p.rows) ids.add(r.job_id);
+      c = p.more?.cursor ?? null;
+    }
+    expect(ids.size).toBe(190);
+    expect((await get("&group=planned&cursor=x")).status).toBe(400);
+    expect((await get("&group=nope")).status).toBe(400);
+  });
+
+  it("the filter keeps look-alike names apart by what each runs and where", async () => {
+    store.insertJob(jobRecord("a", "Inbox summary", { template: { runner: "prompt", prompt: "p", provider: "claude-code", tools: "none", cwd: "/home/u/work-inbox" } }));
+    store.insertJob(jobRecord("b", "Inbox summary", { template: { runner: "prompt", prompt: "p", provider: "claude-code", tools: "none", cwd: "/home/u/home-inbox" } }));
+    store.insertJob(jobRecord("c", "Labels", { template: { runner: "command", command: "~/bin/labels.sh", secrets: [] } }));
+    const all = await view();
+    expect(rows(all).map((r: any) => r.runs).sort()).toEqual(["Claude Code · home-inbox", "Claude Code · work-inbox", "Command · labels.sh"]);
+    const work = await view("&q=work-inbox");
+    expect(rows(work).map((r: any) => r.job_id)).toEqual(["a"]);
+    expect(work.filter.line).toBe("1 matches");
+    const none = await view("&q=larch");
+    expect(none.filter.line).toBe("No job matches “larch”.");
+    expect(rows(await view("&q=LABELS.SH")).map((r: any) => r.job_id)).toEqual(["c"]);
+  });
+
+  it("a job in another zone names its zone after the window", async () => {
+    store.insertJob(jobRecord("ny", "New York report", { timeZone: "America/New_York" }));
+    store.insertJob(jobRecord("pa", "Paris report"));
+    const body = await view();
+    expect(row(body, "ny").about).toMatch(/^Every day, 00:00–08:00 (EST|GMT-5)$/);
+    expect(row(body, "pa").about).toBe("Every day, 00:00–08:00");
+  });
+
+  it("with the background service off a late run says tasks cannot run, and Run now's toast says so", async () => {
+    store.upsert(run("news~4", "news", { scheduledFor: iso(paris("2026-12-05T04:00:00")), deadline: iso(paris("2026-12-05T16:00:00")) }));
+    store.insertJob(jobRecord("news", "News scan", { pendingTaskId: "news~4" }));
+    const off = { ...ctx, readiness: async () => assessReadiness({ daemon: "not_installed", lastTickAt: null, runners: null, pendingByProvider: {}, now: new Date(now) }) };
+    const body = await view("", off);
+    expect(row(body, "news").line.text).toBe("Waiting to run: tasks cannot run now. It runs once they can, before 16:00.");
+  });
+});

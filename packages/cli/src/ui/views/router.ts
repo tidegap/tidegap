@@ -3,6 +3,7 @@
  * a surface draws, ready to draw. One module per view registers here; a
  * view of one task takes its id: `GET /api/view/task/<id>`, `/move/<id>`.
  * `POST /api/view/bulk` is the one write: a group act of the Agenda (U17).
+ * `POST /api/view/job-form/check` reads only: the job form's check (U26).
  *
  * Scope: every view answers the page token and a `macos` client token; a
  * view marked `extension` also answers an extension token. A known view the
@@ -16,6 +17,9 @@
 import type { ApiContext, ApiResponse } from "../api.js";
 import { agendaView } from "./agenda.js";
 import { bulkAct } from "./bulk.js";
+import { jobPaneView } from "./job.js";
+import { jobFormCheck, jobFormView } from "./job-form.js";
+import { jobsView } from "./jobs.js";
 import { moveView } from "./move.js";
 import { needsYouView } from "./needs-you.js";
 import { statusView } from "./status.js";
@@ -42,6 +46,11 @@ const VIEWS: Readonly<Record<string, View>> = {
   bulk: { method: "POST", answer: (ctx, _params, body) => bulkAct(ctx, body) },
   task: { byId: true, answer: (ctx, params, _body, id) => taskView(ctx, params, id) },
   move: { byId: true, answer: (ctx, params, _body, id) => moveView(ctx, params, id) },
+  jobs: { answer: jobsView },
+  job: { byId: true, answer: (ctx, params, _body, id) => jobPaneView(ctx, id, params) },
+  "job-form": { answer: jobFormView },
+  // Two fixed segments: the job form's check reads only.
+  "job-form/check": { method: "POST", answer: jobFormCheck },
 };
 
 /** The names of the registered views that answer a GET without an id (`bulk` is the one write). */
@@ -49,8 +58,10 @@ export const VIEW_NAMES: readonly string[] = Object.keys(VIEWS).filter((name) =>
 
 /** Route one `/api/view/<name>` request; `route` is the path after `/api/view`. */
 export async function handleView(ctx: ApiContext, method: string, route: readonly string[], params: URLSearchParams, body: Record<string, unknown> = {}): Promise<ApiResponse> {
-  const view = Object.hasOwn(VIEWS, route[0] ?? "") ? VIEWS[route[0]!] : undefined;
-  if (!view || route.length !== (view.byId ? 2 : 1)) return { status: 404, body: { error: "not found" } };
+  const pair = route.length === 2 ? `${route[0]}/${route[1]}` : "";
+  const name = Object.hasOwn(VIEWS, pair) ? pair : (route[0] ?? "");
+  const view = Object.hasOwn(VIEWS, name) ? VIEWS[name] : undefined;
+  if (!view || route.length !== (view.byId || name === pair ? 2 : 1)) return { status: 404, body: { error: "not found" } };
   if (ctx.caller === "extension" && !view.extension) return { status: 403, body: { error: "forbidden" } };
   if (method !== (view.method ?? "GET")) return { status: 405, body: { error: "method not allowed" } };
   let id = "";

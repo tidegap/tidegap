@@ -77,7 +77,8 @@ import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
 import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary, type JobsContext } from "./jobs-api.js";
-import { commandOf, jobStatesFor, taskActionStates } from "./views/actions.js";
+import { commandOf, taskActionStates } from "./views/actions.js";
+import { jobRouteStates } from "./views/jobs.js";
 import { badgeOf, holdingTask, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, tooltipLines } from "./views/needs-you.js";
 import { handleView } from "./views/router.js";
 import { formatterFor } from "./views/words.js";
@@ -180,7 +181,7 @@ export function jobsContext(ctx: ApiContext): JobsContext {
   return { ...ctx, jobSecretNames: ctx.jobSecretNames ?? (() => guardedJobSecretNames(ctx.guard)) };
 }
 
-function guardedJobSecretNames(guard: GuardOptions | undefined): string[] {
+export function guardedJobSecretNames(guard: GuardOptions | undefined): string[] {
   const refused = guard && guardedLinkError([jobSecretsPath()], guard);
   if (refused) throw refused;
   return listJobSecretNames();
@@ -212,6 +213,7 @@ export function postBodyKind(pathname: string): "json" | "none" | undefined {
   if (route.length === 2 && route[0] === "settings" && (route[1] === "region" || route[1] === "limits" || route[1] === "appearance")) return "json";
   if (route.length === 2 && route[0] === "service" && route[1] === "install") return "none";
   if (route.length === 2 && route[0] === "view" && route[1] === "bulk") return "json";
+  if (route.length === 3 && route[0] === "view" && route[1] === "job-form" && route[2] === "check") return "json";
   if (route[0] === "jobs") return jobsPostBodyKind(route);
   if (route.length !== 3 || route[0] !== "tasks") return undefined;
   if (route[2] === "cancel" || route[2] === "reschedule" || route[2] === "reply" || route[2] === "postpone") return "json";
@@ -1173,7 +1175,7 @@ export async function handleApi(
   }
   if (route[0] === "jobs") {
     return handleJobs(
-      { ...jobsContext(ctx), states: jobStatesFor },
+      { ...jobsContext(ctx), states: jobRouteStates },
       method,
       route,
       params,

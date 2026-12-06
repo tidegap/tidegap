@@ -28,6 +28,7 @@ import {
 import { taskSummary } from "../../commands/queue.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { CleanWindow } from "../summary.js";
+import { jobsHealth } from "./jobs.js";
 import { countText, durationText, formatterFor, machine, type Formatter } from "./words.js";
 
 /** Seconds between two checks when the readiness does not say: the background service's interval. */
@@ -378,7 +379,8 @@ export function failedMoreLine(more: number): string | null {
  * `GET /api/view/needs-you`: the counts and their groups, failures merged by
  * cause and late tasks by cause, at the ledger change count `version`. The
  * groups hold the newest {@link NEEDS_YOU_FAILED_MAX} unread failures;
- * `failed_more` counts the rest.
+ * `failed_more` counts the rest. `jobs_need_you` is the count beside Jobs
+ * in the sidebar: the jobs the Jobs list puts under Needs you.
  */
 export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
   const now = ctx.now?.() ?? new Date();
@@ -397,6 +399,7 @@ export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Pr
       failed_more: more,
       failed_more_line: failedMoreLine(more),
       late_groups: lateGroups(read.due, read.causes, read.holding, fmt, now),
+      jobs_need_you: jobsHealth(ctx, ctx.store.listJobs({ status: ["active", "paused"] }), now).needYou,
     },
   };
 }
