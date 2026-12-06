@@ -274,4 +274,29 @@ describe("gatherReadiness", () => {
     await gatherReadiness(opts({ platform: "darwin", exec: probe, uid: 501, now: new Date(NOW.getTime() + 31_000) }));
     expect(calls).toHaveLength(2);
   });
+
+  it("fresh probes again within 30 s, and its answer replaces the kept one", async () => {
+    plist();
+    const calls: string[][] = [];
+    let status = 113;
+    const probe: ProbeExec = (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { status, stdout: "" };
+    };
+    expect((await gatherReadiness(opts({ platform: "darwin", exec: probe, uid: 501 }))).ticker.daemon).toBe("installed_not_loaded");
+    status = 0;
+    expect((await gatherReadiness(opts({ platform: "darwin", exec: probe, uid: 501, now: new Date(NOW.getTime() + 1_000) }))).ticker.daemon).toBe("installed_not_loaded");
+    expect((await gatherReadiness(opts({ platform: "darwin", exec: probe, uid: 501, fresh: true, now: new Date(NOW.getTime() + 2_000) }))).ticker.daemon).toBe("loaded");
+    expect((await gatherReadiness(opts({ platform: "darwin", exec: probe, uid: 501, now: new Date(NOW.getTime() + 3_000) }))).ticker.daemon).toBe("loaded");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("a ledger that exists but cannot be read calls onLedgerError; a missing one does not", async () => {
+    let errors = 0;
+    await gatherReadiness(opts({ platform: "win32", onLedgerError: () => errors++ }));
+    expect(errors).toBe(0);
+    writeFileSync(dbPath, "not a database, just text long enough to be read as a header ............................................");
+    await gatherReadiness(opts({ platform: "win32", onLedgerError: () => errors++ }));
+    expect(errors).toBe(1);
+  });
 });

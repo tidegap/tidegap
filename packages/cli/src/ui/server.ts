@@ -61,14 +61,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-import { ATTACHMENT_TYPES, LAST_TICK_META_KEY, taskAttachments, TaskStore, type Readiness } from "@tidegap/core";
+import { ATTACHMENT_TYPES, LAST_TICK_META_KEY, taskAttachments, TaskStore, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, type Readiness } from "@tidegap/core";
 
 import { resolveLauncher } from "../commands/install.js";
 import { claudeSettingsPath, hookLauncher } from "../commands/statusline-setup.js";
 import { actionScheduler } from "../commands/queue.js";
 import { attachmentPath, attachmentsRoot } from "../jobs/attachments.js";
 import { regionGetter } from "../region.js";
-import { handleApi, postBodyKind, type ApiContext } from "./api.js";
+import { handleApi, postBodyKind, type ApiContext, type ReadinessRead } from "./api.js";
 import { isJobAuthorRoute, isJobPreviewRoute, isJobWriteRoute, JOB_PREVIEWS_PER_MINUTE, JOB_WRITES_PER_MINUTE } from "./jobs-api.js";
 import { ClientRegistry } from "./clients.js";
 import { DEFAULT_UI_PORT } from "./discovery.js";
@@ -228,37 +228,65 @@ export interface UiServer {
 /** How long one readiness answer is reused while neither the ledger nor the last check moved. */
 export const READINESS_CACHE_MS = 30_000;
 
+/** The meta values a tick writes that readiness reads: the last check, the runners it saw, the sleep reading. */
+const READINESS_META_KEYS = [LAST_TICK_META_KEY, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY] as const;
+
+/** The shared readiness read; {@link CachedReadiness.forget} drops the kept answer. */
+export interface CachedReadiness {
+  (): Promise<Readiness>;
+  /** The next read reads again and probes the service and the runners anew (the server's own install or start). */
+  forget(): void;
+}
+
 /**
  * The readiness read shared by every request of one server (the summary
- * polls, the status view). Reading it opens the ledger and lists the waiting
- * tasks: about 20 ms and 1,100 rows at 20,000 tasks. One answer is reused for
- * {@link READINESS_CACHE_MS}, keyed by the ledger's change count and the
- * last check's time, so a task, a job or a check written by any process
- * (the background service, the CLI, this server) is read again at once; only
- * a time threshold (a check turning late, a run turning long) and a key
- * added to the key file show up to 30 s later. Concurrent misses share one
- * read; a failed read is not kept.
+ * polls, the status view, needs-you). Reading it opens the ledger and lists
+ * the waiting tasks: about 20 ms and 1,100 rows at 20,000 tasks. One answer
+ * is reused for {@link READINESS_CACHE_MS}, keyed in one statement by the
+ * ledger's change count and the meta a tick writes (the last check, its
+ * runners, its sleep reading), so a task, a job or a check written by any
+ * process is read again at once; the server forgets it after its own
+ * "Start it with the Mac" or Start it. What the key does not see
+ * shows up to 30 s later, on top of the 30 s the service and runner probes
+ * keep their own answers: a time threshold (a check turning late, a run
+ * turning long), the service unloaded or a key added outside Tidegap.
+ * Concurrent misses share one read; a failed read, or one that could not
+ * read the ledger, is not kept.
  */
-export function cachedReadiness(read: () => Promise<Readiness>, store: TaskStore, now: () => number = Date.now): () => Promise<Readiness> {
+export function cachedReadiness(read: (opts: ReadinessRead) => Promise<Readiness>, store: TaskStore, now: () => number = Date.now): CachedReadiness {
   let hit: { key: string; at: number; value: Promise<Readiness> } | undefined;
-  return () => {
+  let fresh = false;
+  const get = (() => {
     let key: string;
     try {
-      key = `${store.ledgerChangeCount()}|${store.getMeta(LAST_TICK_META_KEY) ?? ""}`;
+      const { count, meta } = store.changeCountAndMeta(READINESS_META_KEYS);
+      key = JSON.stringify([count, ...READINESS_META_KEYS.map((k) => meta.get(k) ?? null)]);
     } catch {
       // A busy ledger: read without the cache.
-      return read();
+      return read({});
     }
     const at = now();
-    if (hit && hit.key === key && at - hit.at < READINESS_CACHE_MS) return hit.value;
-    const value = read();
-    const entry = { key, at, value };
-    hit = entry;
-    value.catch(() => {
-      if (hit === entry) hit = undefined;
-    });
+    // A clock set back counts as expired.
+    if (hit && hit.key === key && at >= hit.at && at - hit.at < READINESS_CACHE_MS) return hit.value;
+    let entry: { key: string; at: number; value: Promise<Readiness> } | undefined;
+    let kept = true;
+    // The ledger error can come before the read returns (its first step is synchronous).
+    const drop = () => {
+      kept = false;
+      if (entry && hit === entry) hit = undefined;
+    };
+    const value = read({ ...(fresh ? { fresh: true } : {}), onLedgerError: drop });
+    fresh = false;
+    entry = { key, at, value };
+    if (kept) hit = entry;
+    value.catch(drop);
     return value;
+  }) as CachedReadiness;
+  get.forget = () => {
+    hit = undefined;
+    fresh = true;
   };
+  return get;
 }
 
 /** Most replies one token may send in a minute. */
@@ -689,6 +717,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
           body,
         );
         if (out.changedIds || out.jobsChanged) events.emit(out.changedIds ?? [], out.jobsChanged === true);
+        // "Start it with the Mac" and Start it change readiness where the ledger does not show it (a refused install can leave its file).
+        if (method === "POST" && (isApiRoute(url.pathname, "service") || isApiRoute(url.pathname, "dispatcher"))) readiness?.forget();
         return send(res, out.status, out.body);
       }
       if (origin === "extension") return send(res, 403, { error: "forbidden origin" });

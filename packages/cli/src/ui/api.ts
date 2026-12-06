@@ -85,6 +85,14 @@ import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
 import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
 import { guardedLinkError, type GuardOptions } from "../providers/macos-privacy.js";
 
+/** How the page server's shared readiness read asks for one answer (see `cachedReadiness`). */
+export interface ReadinessRead {
+  /** Probe again: the server's own install or start just changed the answer. */
+  fresh?: boolean;
+  /** The ledger could not be read: the answer is not kept. */
+  onLedgerError?: () => void;
+}
+
 export interface ApiContext {
   store: TaskStore;
   dbPath: string;
@@ -110,7 +118,7 @@ export interface ApiContext {
   /** Client token registry (native clients); absent = no `/api/clients` routes. */
   clients?: ClientRegistry;
   /** "Will queued tasks run?" (coherence U8); absent = no `readiness` field. */
-  readiness?: () => Promise<Readiness>;
+  readiness?: (read?: ReadinessRead) => Promise<Readiness>;
   /**
    * The limit-reset source `later_options` resolves "after limit reset"
    * with; the same one the action scheduler was built with.

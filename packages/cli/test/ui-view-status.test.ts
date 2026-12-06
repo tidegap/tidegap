@@ -4,16 +4,16 @@
  * nothing reads the wall clock, nothing starts a process.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { assessReadiness, DEFAULT_JOB_CAPS, LAST_TICK_META_KEY, mockGridFeed, TaskStore, type Readiness, type ReadinessFacts, type TaskRecord } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { assessReadiness, DEFAULT_JOB_CAPS, LAST_TICK_META_KEY, mockGridFeed, TaskStore, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, type Readiness, type ReadinessFacts, type TaskRecord } from "@tidegap/core";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { handleApi, type ApiContext } from "../src/ui/api.js";
+import { handleApi, type ApiContext, type ReadinessRead } from "../src/ui/api.js";
 import { DispatcherControl } from "../src/ui/dispatcher.js";
-import { cachedReadiness, READINESS_CACHE_MS } from "../src/ui/server.js";
+import { cachedReadiness, READINESS_CACHE_MS, startUiServer, type CachedReadiness, type UiServer } from "../src/ui/server.js";
 import { ServiceInstaller } from "../src/ui/service-install.js";
 
 const MIN = 60_000;
@@ -82,7 +82,7 @@ describe("the status view", () => {
     const v = await view();
     expect(v).toMatchObject({ state: "run", tone: "ok", title: "Tasks run", line: "Checked 2 min ago", banner: null, tz: "Europe/Paris", install: null });
     expect(typeof v.version).toBe("number");
-    expect(v.dialog).toMatchObject({ title: "Will tasks run? Yes.", line: "Last check 2 min ago; the next in 3 min.", problems: [] });
+    expect(v.dialog).toMatchObject({ title: "Will tasks run? Yes.", line: "Last check 2 minutes ago; the next in 3 minutes.", problems: [] });
     expect(v.dialog.details.map((d: { label: string }) => d.label)).toEqual(["Last check", "Checks", "Started from this page", "Log file", "Data file"]);
     expect(v.dialog.details[0].value).toBe("2 min ago (14:06)");
     expect(v.dialog.details[1].value).toBe("every 5 minutes");
@@ -91,7 +91,7 @@ describe("the status view", () => {
 
   it("a runner fact adds that every runner is ready", async () => {
     readiness = assess({ runners: { providers: ["gemini"], unknown: [], source: "snapshot" } });
-    expect((await view()).dialog.line).toBe("Last check 2 min ago; the next in 3 min. Every runner your waiting tasks need is ready.");
+    expect((await view()).dialog.line).toBe("Last check 2 minutes ago; the next in 3 minutes. Every runner your waiting tasks need is ready.");
   });
 
   it("the service is off: will not run, one banner with Start it, the dialog with both fixes and the command", async () => {
@@ -149,10 +149,10 @@ describe("the status view", () => {
     readiness = assess({ lastTickAt: iso(T0 - 42 * MIN) });
     const v = await view();
     expect(v).toMatchObject({ state: "may_not_run", tone: "attention", title: "Tasks may not run", line: "Last check 42 min ago" });
-    expect(v.banner.title).toBe("Tasks may not run: the last check was 42 min ago.");
+    expect(v.banner.title).toBe("Tasks may not run: the last check was 42 minutes ago.");
     expect(v.dialog.problems[0]).toMatchObject({
       code: "daemon_stale",
-      text: "Tasks may not run: the last check was 42 min ago.",
+      text: "Tasks may not run: the last check was 42 minutes ago.",
       hint: "It is set up but has not checked since.",
     });
     expect(v.dialog.problems[0].fixes.map((f: { kind: string }) => f.kind)).toEqual(["start", "copy"]);
@@ -172,7 +172,7 @@ describe("the status view", () => {
         fixes: [{ kind: "copy", label: "Copy path", value: expect.stringMatching(/\.config\/tidegap\/env$/) }],
       },
     ]);
-    expect(v.banner).toMatchObject({ title: "3 Gemini tasks cannot start: there is no Gemini key.", fixes: [] });
+    expect(v.banner).toMatchObject({ title: "Tasks will not run: 3 Gemini tasks cannot start because there is no Gemini key.", fixes: [] });
   });
 
   it("a long run holds the due tasks: its title, Open task and Cancel it", async () => {
@@ -183,14 +183,14 @@ describe("the status view", () => {
     expect(v).toMatchObject({ state: "may_not_run", line: "Waits for “Refactor the date helpers”" });
     expect(v.dialog.problems[0]).toEqual({
       code: "long_run",
-      text: "“Refactor the date helpers” has run for 95 min; due tasks wait until it ends.",
+      text: "“Refactor the date helpers” has run for 95 minutes; due tasks wait until it ends.",
       hint: null,
       fixes: [
         { kind: "open_task", label: "Open task", task_id: "long" },
         { kind: "cancel_task", label: "Cancel it…", task_id: "long" },
       ],
     });
-    expect(v.banner).toMatchObject({ title: "Tasks may not run: “Refactor the date helpers” has run for 95 min.", body: "Due tasks start when it ends." });
+    expect(v.banner).toMatchObject({ title: "Tasks may not run: “Refactor the date helpers” has run for 95 minutes.", body: "Due tasks start when it ends." });
   });
 
   it("several problems: in order, and the dialog says to fix them in this order", async () => {
@@ -254,21 +254,24 @@ describe("the status view", () => {
 describe("the readiness read shared by the summary and the status view", () => {
   let dir: string;
   let store: TaskStore;
-  let reads: number;
+  let reads: ReadinessRead[];
   let now: number;
   let fail: boolean;
-  let get: () => Promise<Readiness>;
+  let ledgerError: boolean;
+  let get: CachedReadiness;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "tidegap-readiness-cache-"));
     store = new TaskStore({ dbPath: join(dir, "queue.db") });
-    reads = 0;
+    reads = [];
     now = T0;
     fail = false;
+    ledgerError = false;
     get = cachedReadiness(
-      async () => {
-        reads++;
+      async (read) => {
+        reads.push(read);
         if (fail) throw new Error("busy");
+        if (ledgerError) read.onLedgerError?.();
         return assess({});
       },
       store,
@@ -280,15 +283,26 @@ describe("the readiness read shared by the summary and the status view", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("the window is 30 s", () => {
+    expect(READINESS_CACHE_MS).toBe(30_000);
+  });
+
   it("reads once while nothing moved, for at most 30 s; concurrent misses share the read", async () => {
     await Promise.all([get(), get(), get()]);
-    expect(reads).toBe(1);
+    expect(reads).toHaveLength(1);
     now = T0 + READINESS_CACHE_MS - 1;
     await get();
-    expect(reads).toBe(1);
+    expect(reads).toHaveLength(1);
     now = T0 + READINESS_CACHE_MS;
     await get();
-    expect(reads).toBe(2);
+    expect(reads).toHaveLength(2);
+  });
+
+  it("a clock set back reads again", async () => {
+    await get();
+    now = T0 - 1;
+    await get();
+    expect(reads).toHaveLength(2);
   });
 
   it("a task written by any process is never served from an older read", async () => {
@@ -297,16 +311,26 @@ describe("the readiness read shared by the summary and the status view", () => {
     other.upsert(row("new"));
     other.close();
     await get();
-    expect(reads).toBe(2);
+    expect(reads).toHaveLength(2);
   });
 
-  it("a check by the background service is never served from an older read", async () => {
+  it("each meta value a check writes is read again at once", async () => {
     await get();
-    store.setMeta(LAST_TICK_META_KEY, iso(T0));
+    for (const [i, key] of [LAST_TICK_META_KEY, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY].entries()) {
+      store.setMeta(key, `v${i}`);
+      await get();
+      expect([key, reads.length]).toEqual([key, i + 2]);
+    }
     await get();
-    expect(reads).toBe(2);
+    expect(reads).toHaveLength(4);
+  });
+
+  it("forget: the next read reads again and probes anew, once", async () => {
     await get();
-    expect(reads).toBe(2);
+    get.forget();
+    await get();
+    await get();
+    expect(reads).toEqual([{ onLedgerError: expect.any(Function) }, { fresh: true, onLedgerError: expect.any(Function) }]);
   });
 
   it("a failed read is not kept", async () => {
@@ -314,6 +338,62 @@ describe("the readiness read shared by the summary and the status view", () => {
     await expect(get()).rejects.toThrow("busy");
     fail = false;
     await get();
-    expect(reads).toBe(2);
+    expect(reads).toHaveLength(2);
+  });
+
+  it("an answer read without the ledger is not kept", async () => {
+    ledgerError = true;
+    await get();
+    ledgerError = false;
+    await get();
+    await get();
+    expect(reads).toHaveLength(2);
+  });
+});
+
+describe("the server's readiness read", () => {
+  const TOKEN = "readiness-cache-page-token-0123456789";
+  let dir: string;
+  let ui: UiServer;
+  let reads: ReadinessRead[];
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-readiness-srv-"));
+    const assetDir = join(dir, "ui");
+    mkdirSync(assetDir);
+    writeFileSync(join(assetDir, "index.html"), "<!doctype html><title>tidegap</title>");
+    reads = [];
+    const installer = new ServiceInstaller({ launcher: ["tidegap"], dbPath: join(dir, "queue.db"), install: { platform: "windows" } });
+    ui = await startUiServer({
+      token: TOKEN,
+      port: 0,
+      dbPath: join(dir, "queue.db"),
+      stateDir: dir,
+      assetDir,
+      feed: mockGridFeed(),
+      defaultRegion: "FR",
+      quota: () => ({}),
+      daemonStatus: () => "unknown",
+      readiness: async (read) => {
+        reads.push(read ?? {});
+        return assess({});
+      },
+      serviceInstall: installer,
+    });
+  });
+  afterAll(async () => {
+    await ui.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const call = (path: string, method = "GET") => fetch(`${ui.url}${path}`, { method, headers: { authorization: `Bearer ${TOKEN}` } });
+
+  it("one page refresh (summary, status, needs-you) reads readiness once; an install click makes the next read probe anew", async () => {
+    for (const path of ["api/summary", "api/view/status", "api/view/needs-you", "api/status"]) expect([path, (await call(path)).status]).toEqual([path, 200]);
+    expect(reads).toHaveLength(1);
+    await call("api/service/install", "POST");
+    await call("api/view/status");
+    expect(reads).toHaveLength(2);
+    expect(reads[1]).toMatchObject({ fresh: true });
   });
 });
