@@ -256,9 +256,10 @@ export function afternoonZone(now = Date.now()) {
  * SMTP server `portBase + 70`. Pushover goes to the sink
  * (TIDEGAP_PUSHOVER_API_BASE), Shortcuts to the fake bin.
  */
-export function createQaEnv({ stream, portBase, baseDir = join(tmpdir(), "tidegap-qa"), realHome = REAL_HOME }) {
+export function createQaEnv({ stream, portBase, baseDir = join(tmpdir(), "tidegap-qa"), realHome = REAL_HOME, name }) {
   if (portBase === 47821) throw new Error("qa env: port 47821 is the real default; pick another --port-base");
-  const home = join(baseDir, `${stream}-${randomBytes(4).toString("hex")}`);
+  // `name`: a fixed folder name (the shot harness, whose pictures may show paths); else a random one.
+  const home = join(baseDir, name ?? `${stream}-${randomBytes(4).toString("hex")}`);
   assertNotRealHome(home, realHome);
   const shimDir = join(home, ".qa-shims");
   mkdirSync(shimDir, { recursive: true });
