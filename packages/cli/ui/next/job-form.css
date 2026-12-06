@@ -76,9 +76,14 @@
 
 /* The days of "Some days": one pressed button each. */
 .jfo-days {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: var(--sp-1);
+}
+
+.jfo-day {
+  justify-content: center;
 }
 
 .jfo-day[aria-pressed="true"] {
@@ -94,8 +99,11 @@
   background: none;
   color: var(--accent);
   font: inherit;
-  text-decoration: underline;
   cursor: pointer;
+}
+
+.jfo-lk:hover {
+  text-decoration: underline;
 }
 
 .jfo-save {
@@ -115,6 +123,10 @@
   flex-direction: column;
   gap: var(--sp-3);
   flex: 1;
+}
+
+.jfo-ro > .kv {
+  padding: 0 var(--sp-4);
 }
 
 /* The limits line: what applies now, under the questions. */
@@ -223,4 +235,15 @@ details.jfo-lim {
   .jfo > .ftr > .prev {
     flex-basis: 100%;
   }
+}
+
+/* The places Runs on cannot use, one reason a line. */
+.jfo-why {
+  display: block;
+}
+
+/* The first run's note, under its time and band. */
+.jfo > .ftr > .prev small.jfo-note {
+  display: block;
+  margin-top: var(--sp-05);
 }

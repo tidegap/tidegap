@@ -127,13 +127,14 @@ export default [
     surface: "page",
     scenario: "day",
     route: "#/jobs/new",
-    viewport: "window",
+    viewport: ["window", "wide"],
     chrome: "title bar",
-    note: "three wrong fields after Save; a job changed elsewhere; the Discard question on leaving a changed form",
+    note: "three wrong fields after Save; a job changed elsewhere; the Discard question on leaving a changed form (mockup: confirmations)",
+    // The mockup's second window is too short for the narrow frame's footer: Discard renders in the first window's size.
     variants: [
       { name: "fields", window: 0 },
       { name: "elsewhere", window: 1 },
-      { name: "discard", window: 1 },
+      { name: "discard", window: 0 },
     ],
     open: async (hook) => {
       const { page, base, token, ids, variant } = hook;
@@ -178,7 +179,7 @@ export default [
     surface: "page",
     scenario: "day",
     route: "#/jobs/edit/{job-release}",
-    viewport: "window",
+    viewport: ["window", "wide"],
     chrome: "title bar",
     note: "an ended job: its rows and the server's reason in place of the fields",
     steps: async ({ page }) => {

@@ -381,7 +381,8 @@ export function render(root, words, ctx) {
     });
     const f = field({ label: w.runsOn, control: el });
     reg("provider", el);
-    for (const reason of new Set(list.filter((o) => o.disabled && o.reason).map((o) => o.reason))) f.append(h("span", { class: "why" }, reason));
+    const reasons = [...new Set(list.filter((o) => o.disabled && o.reason).map((o) => o.reason))];
+    if (reasons.length) f.append(h("span", { class: "why" }, reasons.map((r) => h("span", { class: "jfo-why" }, r))));
     return f;
   }
 
@@ -596,14 +597,14 @@ export function render(root, words, ctx) {
   /** A read-only job: the server's reason and rows in place of the fields. */
   function readOnlyEl() {
     const ro = answer.read_only;
-    return h("div", { class: ["form", "jfo-ro"] }, banner({ tone: "plain", icon: "lock", title: ro.line }), ro.rows?.length ? keyValues(ro.rows) : null);
+    return h("div", { class: "jfo-ro" }, banner({ tone: "plain", icon: "info", title: ro.line }), ro.rows?.length ? keyValues(ro.rows) : null);
   }
 
   /** What the check gives beside the fields: the conflict or gone banner, the errors, the schedule's sentence, the folder hint, the secrets. */
   function drawLines() {
     const elsewhere = check?.changed_elsewhere ?? conflict;
     const notices = [];
-    if (elsewhere) notices.push(banner({ tone: "warn", title: elsewhere.title, detail: elsewhere.body, actions: [button({ label: elsewhere.action ?? w.reload, size: "sm", onClick: () => void reloadAnswer(), attrs: { "data-k": "reload" } })] }));
+    if (elsewhere) notices.push(banner({ tone: "warn", icon: "info", title: elsewhere.title, detail: elsewhere.body, actions: [button({ label: elsewhere.action ?? w.reload, size: "sm", onClick: () => void reloadAnswer(), attrs: { "data-k": "reload" } })] }));
     else if (check?.read_only) notices.push(banner({ tone: "failed", title: check.read_only.line }));
     slots.notice.replaceChildren(...notices);
     slots.guarantee.replaceChildren(...(check?.guarantee ? [callout({ tone: "accent", body: check.guarantee })] : []));
@@ -640,15 +641,15 @@ export function render(root, words, ctx) {
   function reasonLine(save, fieldsNamed) {
     const joined = fieldsNamed.map((f) => f.label).join(", ");
     const at = joined ? save.reason.indexOf(joined) : -1;
-    if (at < 0) return h("div", { class: ["prev", "warn"] }, save.reason);
+    if (at < 0) return h("div", { class: "prev" }, save.reason);
     const links = fieldsNamed.flatMap((f, i) => [i ? ", " : null, h("button", { type: "button", class: "jfo-lk", onclick: () => focusIn(errSlots.get(f.key)?.control) }, f.label)]);
-    return h("div", { class: ["prev", "warn"] }, save.reason.slice(0, at), links, save.reason.slice(at + joined.length));
+    return h("div", { class: "prev" }, save.reason.slice(0, at), links, save.reason.slice(at + joined.length));
   }
 
   function firstRunLine(first) {
     if (!first.at) return h("div", { class: ["prev", first.tone === "warn" && "warn"] }, first.text);
     const chip = bandChip(first.band);
-    return h("div", { class: "prev" }, h("b", {}, first.at), chip ? [" ", chip] : null, first.note ? [" ", h("small", {}, first.note)] : null);
+    return h("div", { class: "prev" }, h("b", {}, first.at), chip ? [" ", chip] : null, first.note ? h("small", { class: "jfo-note" }, first.note) : null);
   }
 
   function drawFooter() {
@@ -669,7 +670,7 @@ export function render(root, words, ctx) {
     let line;
     if (checkFailed) line = h("div", { class: ["prev", "bad"] }, h("b", {}, w.checkFailed), " ", h("small", {}, w.checkFailedNote), " ", h("button", { type: "button", class: "jfo-lk", onclick: () => void runCheck() }, w.tryAgain));
     else if (showChecking) line = h("div", { class: "prev", "aria-busy": "true" }, spinner(), " ", h("b", {}, w.checking), " ", h("small", {}, w.checkingNote));
-    else if (conflict && !check?.changed_elsewhere) line = h("div", { class: ["prev", "warn"] }, conflict.save_off);
+    else if (conflict && !check?.changed_elsewhere) line = h("div", { class: "prev" }, conflict.save_off);
     else if (save && !save.allowed && save.reason) line = reasonLine(save, check.save_fields ?? []);
     else if (check?.first_run) line = firstRunLine(check.first_run);
     else if (checking) line = h("div", { class: "prev", "aria-busy": "true" }, spinner());
