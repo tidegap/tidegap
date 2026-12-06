@@ -154,11 +154,23 @@ describe("GET /api/view/task/<id>", () => {
     store.upsert(row("due", { scheduledFor: iso(T0 - MIN) }));
     store.upsert(row("pin", { scheduledFor: iso(paris("2026-12-05T16:30:00")), notBefore: iso(paris("2026-12-05T16:30:00")) }));
     expect((await view("due")).head.line).toBe("starts within 5 minutes");
-    const pin = await view("pin", "&group=day:2026-12-05&pos=2&of=14");
+    store.upsert(row("eve", { scheduledFor: iso(paris("2026-12-05T18:00:00")) }));
+    store.upsert(row("tmw", { scheduledFor: iso(paris("2026-12-06T10:00:00")) }));
+    // The place comes from the group the Agenda gave the row; the server counts and orders, the page sends no number.
+    const pin = await view("pin", "&group=day:2026-12-05");
     expect(section(pin, "why").text).toBe("Why 16:30: you picked this exact time.");
-    expect(pin.head.position).toBe("2 of 14 today");
-    expect((await view("pin", "&group=needs_you&pos=1&of=3")).head.position).toBe("1 of 3 in Needs you");
-    expect((await view("pin", "&pos=9&of=3")).head.position).toBeNull();
+    expect(pin.head.position).toEqual({ text: "2 of 3 today", previous: "due", next: "eve" });
+    expect((await view("tmw", "&group=day:2026-12-06")).head.position).toEqual({ text: "1 of 1 tomorrow", previous: null, next: null });
+    expect((await view("eve", "&group=hour:2026-12-05T18")).head.position).toEqual({ text: "1 of 1", previous: null, next: null });
+    // Not in that group, an unknown group, or none named: no place.
+    expect((await view("pin", "&group=day:2026-12-06")).head.position).toBeNull();
+    expect((await view("pin", "&group=results")).head.position).toBeNull();
+    expect((await view("pin", "&group=nowhere")).head.position).toBeNull();
+    expect((await view("pin")).head.position).toBeNull();
+    // A Needs you section: newest failure first, counted with all unread failures.
+    store.upsert(row("f1", { status: "failed", error: "boom", completedAt: iso(T0 - MIN) }));
+    store.upsert(row("f2", { status: "failed", error: "bang", completedAt: iso(T0 - HOUR) }));
+    expect((await view("f2", "&group=failed")).head.position).toEqual({ text: "2 of 2 failed", previous: "f1", next: null });
   });
 
   it("running Claude Code: the prompt hidden, no conversation, Run now and Move grey with their reason", async () => {

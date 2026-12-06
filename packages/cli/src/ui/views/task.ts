@@ -13,8 +13,9 @@
  * in the task's own folder, never a file path.
  *
  * `?open=1` marks an unread finished task read in the same request (once:
- * the second open finds it read). `?group=<id>&pos=<n>&of=<m>` words where
- * the pane sits in the list it was opened from (`2 of 14 today`).
+ * the second open finds it read). `?group=<id>`, the Agenda group the pane
+ * was opened from, gives where it sits there (`2 of 14 today`) and the
+ * previous and next task ids, in the Agenda's order.
  */
 
 import {
@@ -46,6 +47,7 @@ import { taskSummary, taskProviderModel } from "../../commands/queue.js";
 import { ATTACH_KEEP_DAYS, attachmentExists, attachmentsRoot } from "../../jobs/attachments.js";
 import { cachedForecast, jobsContext, type ApiContext, type ApiResponse } from "../api.js";
 import { attachmentSaveState, commandOf, jobRunNowState, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
+import { listPlace } from "./agenda.js";
 import { attemptsOf, classifyFailure, plainText } from "./failures.js";
 import { dueAt, readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
 import { cancelLabel, clipEnd, runnerName, taskMenu, type Band } from "./rows.js";
@@ -481,33 +483,6 @@ function detailsRows(ctx: ApiContext, r: TaskRecord<unknown>, events: readonly T
   return rows;
 }
 
-const POSITION_WORDS: Readonly<Record<string, string>> = {
-  needs_you: " in Needs you",
-  failed: " failed",
-  results: " new results",
-  late: " late",
-  running: " running",
-  later: " later",
-};
-
-/** "2 of 14 today": where the pane sits in the list it was opened from; null when the request does not say. */
-function positionText(params: URLSearchParams, fmt: Formatter): string | null {
-  const pos = Number(params.get("pos"));
-  const of = Number(params.get("of"));
-  if (!Number.isSafeInteger(pos) || !Number.isSafeInteger(of) || pos < 1 || of < pos) return null;
-  const group = params.get("group") ?? "";
-  const day = /^day:(\d{4})-(\d{2})-(\d{2})$/.exec(group);
-  let where = "";
-  if (day) {
-    const noon = Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3]), 12);
-    const word = fmt.day(noon);
-    where = word === "today" || word === "tomorrow" ? ` ${word}` : ` on ${fmt.date(noon)}`;
-  } else {
-    where = POSITION_WORDS[group] ?? (group.startsWith("failed:") ? " with this cause" : group.startsWith("late:") ? " late" : "");
-  }
-  return `${countText(pos)} of ${countText(of)}${where}`;
-}
-
 /** The progress lines of a running command, and how many came after `since`. */
 function progressSection(events: readonly TaskEvent[], params: URLSearchParams): Section | null {
   const lines = events.filter((e) => e.kind === "progress" && typeof e.details?.line === "string");
@@ -636,7 +611,7 @@ async function statesOf(ctx: ApiContext, r: TaskRecord<unknown>, job: JobRecord 
 }
 
 /**
- * `GET /api/view/task/<id>[?tz=&open=1&group=&pos=&of=&since=&full=&menu=1]`:
+ * `GET /api/view/task/<id>[?tz=&open=1&group=&since=&full=&menu=1]`:
  * the task pane. `full=<section>` answers that one section in full;
  * `menu=1` the row menu alone, read when it opens.
  */
@@ -756,6 +731,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   if (history.length > 0) sections.push({ id: "history", title: WORDS.pane.history, lines: history });
   sections.push({ id: "details", title: WORDS.pane.details, folded: true, rows: detailsRows(ctx, r, events, fmt) });
 
+  const group = params.get("group");
   const band = r.status === "completed" && typeof r.receipt?.intensityGCo2PerKwh === "number" ? bandOf(r.receipt.intensityGCo2PerKwh) : (why?.band ?? null);
   return {
     status: 200,
@@ -773,7 +749,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
         title,
         line: headLine(r, events, attempts.count, fmt, nowMs),
         band,
-        position: positionText(params, fmt),
+        position: group ? await listPlace(ctx, params, group, id) : null,
         unread: (r.status === "completed" || r.status === "failed") && !r.readAt,
       },
       acts: actsOf(r, runner, states, title, job, jobRunNow, copies),
