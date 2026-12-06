@@ -607,7 +607,25 @@ export {
   taskEventJson,
 } from "./task-events.js";
 export type { ProgressRecorder, TaskEvent, TaskEventActor, TaskEventInput, TaskEventKind } from "./task-events.js";
-export type { FinishedFilter, FinishedStatus, JobNotice, SessionNotice, TaskListFilter, TaskStoreOptions } from "./storage/sqlite.js";
+export type { JobNotice, SessionNotice, TaskListFilter, TaskStoreOptions } from "./storage/sqlite.js";
+export {
+  countFinished,
+  countWaitingAfter,
+  countWaitingByDeadline,
+  getMany,
+  jobRunTotals,
+  listFinishedOdd,
+  listFinishedPage,
+  listJobRuns,
+  listJobsThatMayNeedYou,
+  listTaskEventsOf,
+  listUnreadCompleted,
+  listUnreadFailures,
+  listWaitingAfter,
+  listWaitingOddAfter,
+  unreadCompletedIds,
+} from "./storage/view-reads.js";
+export type { FinishedFilter, FinishedStatus } from "./storage/view-reads.js";
 export {
   FALLBACK_REGION,
   REGION_SETTING_KEY,

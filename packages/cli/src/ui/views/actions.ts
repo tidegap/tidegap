@@ -8,18 +8,7 @@
  * `/api/jobs` add them only with `states=1`, so their bodies stay as before.
  */
 
-import {
-  BATCH_SUBMIT_INTERRUPTED_ERROR,
-  isBatchLostError,
-  isRepeating,
-  JOB_AUTO_PAUSE_FAILURES,
-  runNowRefusal,
-  taskActions,
-  taskProvider,
-  type JobRecord,
-  type TaskRecord,
-  type TaskStore,
-} from "@tidegap/core";
+import { BATCH_SUBMIT_INTERRUPTED_ERROR, isBatchLostError, isRepeating, JOB_AUTO_PAUSE_FAILURES, type JobRecord, jobRunTotals, runNowRefusal, taskActions, taskProvider, type TaskRecord, type TaskStore } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
 import { countText, machine, plainText, type Formatter } from "./words.js";
@@ -310,7 +299,7 @@ function removeConfirm(job: JobRecord, store: TaskStore): Confirm {
   const waitingN = (byStatus.queued ?? 0) + (byStatus.scheduled ?? 0);
   const runningN = (byStatus.running ?? 0) + (byStatus.submitted ?? 0);
   // The job pane's count: one per occurrence, its retries in it.
-  const finished = store.jobRunTotals(job.jobId).count;
+  const finished = jobRunTotals(store, job.jobId).count;
   const waiting =
     waitingN === 0 ? (runningN === 0 ? "Nothing waits to run." : "") : waitingN === 1 ? "Its waiting run is cancelled." : `Its ${countText(waitingN)} waiting runs are cancelled.`;
   const running = runningN === 0 ? "" : runningN === 1 ? "Its run that is running now is not stopped; it finishes." : `Its ${countText(runningN)} runs that are running now are not stopped; they finish.`;

@@ -13,7 +13,7 @@
  * not narrow them.
  */
 
-import { TaskActionError, TITLE_MAX_CHARS, taskActions, taskProvider, type TaskRecord, type TaskStore } from "@tidegap/core";
+import { getMany, TaskActionError, taskActions, taskProvider, type TaskRecord, type TaskStore, TITLE_MAX_CHARS } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
 import type { ApiContext, ApiResponse } from "../api.js";
@@ -145,7 +145,7 @@ export async function bulkAct(ctx: ApiContext, body: Record<string, unknown>): P
   let written: string[];
   if (input.act === "retry") {
     written = [];
-    for (const r of ctx.store.getMany(input.ids)) {
+    for (const r of getMany(ctx.store, input.ids)) {
       if (!retryable(r)) continue;
       try {
         ctx.scheduler!.retryLater(r.taskId, { actor: ctx.actor });
@@ -164,7 +164,7 @@ export async function bulkAct(ctx: ApiContext, body: Record<string, unknown>): P
 
   // What was not written: already done, changed otherwise, or gone. Read after the write.
   const done = new Set(written);
-  const after = new Map(ctx.store.getMany(input.ids.filter((id) => !done.has(id))).map((r) => [r.taskId, r]));
+  const after = new Map(getMany(ctx.store, input.ids.filter((id) => !done.has(id))).map((r) => [r.taskId, r]));
   let already = 0;
   let removed = 0;
   const skipped: { task_id: string; title: string }[] = [];
