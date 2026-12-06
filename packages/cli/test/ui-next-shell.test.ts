@@ -749,9 +749,9 @@ describe("the app", () => {
 
   it("draws the window, the view the route names and follows the route; the token stays out of the address", async () => {
     fakeServer();
-    const root = await startApp("#/jobs");
+    const root = await startApp("#/timeline");
     expect(root.dataset.state).toBe("view");
-    expect(root.dataset.view).toBe("jobs");
+    expect(root.dataset.view).toBe("timeline");
     expect(texts(root.querySelector(".content")!)).toEqual([BOOT_WORDS.not_built]);
     expect(root.querySelector(".sb a[href=#/settings]")!.hidden).toBe(false);
     win.location.hash = "#/journal";

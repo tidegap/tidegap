@@ -1,0 +1,176 @@
+// The Jobs list and the job pane in a real browser: the server's groups
+// drawn, Pause and Resume moving a row once the server answered, Run now's
+// toast and its grey state after, the keyboard (j, Enter, Escape), a run
+// opened from the pane and Back to it, Remove… asking first, a change from
+// elsewhere read once, and the list beside an open pane at five widths.
+
+export default async function jobs({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
+  const auth = { authorization: `Bearer ${token}` };
+  const api = async (path, body) => {
+    const res = await fetch(`${base}${path}`, body === undefined ? { headers: auth } : { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
+    return res.json();
+  };
+  const drawn = (p) => p.waitForSelector("#content .jr[data-id]", { timeout: 10_000 });
+  const paneDrawn = (p) => p.waitForSelector("#pane .pnb h2", { timeout: 10_000 });
+  const groupOf = (p, id) => p.evaluate((x) => document.querySelector(`#content .jr[data-id="${x}"]`)?.closest(".jg")?.getAttribute("data-group") ?? null, id);
+  const open = async (p) => {
+    await p.goto(link);
+    await p.waitForSelector("#content");
+    await p.evaluate(() => (location.hash = "#/jobs"));
+    await drawn(p);
+  };
+
+  // Two jobs from the server's own templates: the form's values are what the create route takes.
+  const made = [];
+  for (const [template, title] of [
+    ["inbox-summary", "QA inbox summary"],
+    ["inbox-summary", "QA weekly notes"],
+  ]) {
+    const form = await api(`/api/view/job-form?template=${template}`);
+    const job = await api("/api/jobs", { ...form.values, title });
+    made.push(job.job_id ?? job.id);
+  }
+  const [first, second] = made;
+
+  await step("N5.1", "the Jobs list draws the server's groups and its line under the title, with no page error", async () => {
+    const before = pageErrors.length;
+    const p = await newPage();
+    await open(p);
+    const answer = await api("/api/view/jobs");
+    const groups = await p.$$eval("#content .jg", (els) => els.map((e) => e.getAttribute("data-group")));
+    expect(JSON.stringify(groups) === JSON.stringify(answer.groups.map((g) => g.id)), `groups ${groups}`);
+    expect((await p.textContent(".vh .sub")) === answer.sub, "the line under the title is not the server's");
+    expect(pageErrors.length === before, `page errors: ${pageErrors.slice(before).join("; ")}`);
+    await p.close();
+  });
+
+  await step("N5.2", "Pause moves the row to its group once the server answered; Resume moves it back", async () => {
+    const p = await newPage();
+    await open(p);
+    const was = await groupOf(p, first);
+    await p.click(`#content .jr[data-id="${first}"] .jpl .btn >> text=Pause`);
+    const now = await waitFor(async () => ((await groupOf(p, first)) !== was ? groupOf(p, first) : null), 10_000, 100);
+    expect(now === "paused_and_ended" || now === "paused", `paused row in ${now}`);
+    await p.click(`#content .jr[data-id="${first}"] .jpl .btn >> text=Resume`);
+    const back = await waitFor(async () => ((await groupOf(p, first)) === was ? was : null), 10_000, 100);
+    expect(back === was, `resumed row in ${await groupOf(p, first)}`);
+    await p.close();
+  });
+
+  await step("N5.3", "Run now shows the server's toast; then Run now is grey with the server's reason under it", async () => {
+    const p = await newPage();
+    await open(p);
+    const row = (await api("/api/view/jobs")).groups.flatMap((g) => g.rows).find((r) => r.job_id === second);
+    await p.click(`#content .jr[data-id="${second}"] .jpl .btn >> text=Run now`);
+    const toast = await waitFor(() => p.evaluate(() => document.querySelector(".toasts .toast")?.textContent), 10_000, 100);
+    expect(toast?.startsWith(row.run_now_toast), `toast ${toast}`);
+    const why = await waitFor(() => p.evaluate((x) => document.querySelector(`#content .jr[data-id="${x}"] .jpl .why`)?.textContent ?? null, second), 10_000, 100);
+    const after = (await api("/api/view/jobs")).groups.flatMap((g) => g.rows).find((r) => r.job_id === second);
+    expect(why === after.action_states.run_now.reason, `reason ${why}`);
+    await p.close();
+  });
+
+  await step("N5.4", "j selects a row, Enter opens its pane with the heading focused, Escape closes it and focus comes back to the row", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.keyboard.press("j");
+    const id = await p.evaluate(() => document.activeElement?.getAttribute("data-id"));
+    expect(Boolean(id), "j selected no row");
+    await p.keyboard.press("Enter");
+    await waitFor(() => p.evaluate(() => location.hash.includes("/job/")), 5_000, 50);
+    await waitFor(() => p.evaluate(() => document.activeElement?.matches("#pane .pnb h2")), 5_000, 50);
+    await p.keyboard.press("Escape");
+    await waitFor(() => p.evaluate(() => !location.hash.includes("/job/")), 5_000, 50);
+    const back = await waitFor(() => p.evaluate(() => document.activeElement?.getAttribute("data-id")), 5_000, 50);
+    expect(back === id, `focus came back to ${back}`);
+    await p.close();
+  });
+
+  await step("N5.5", "a run in the job pane opens the task pane; its Close returns to the job pane", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.evaluate((x) => (location.hash = `#/jobs/job/${x}`), second);
+    await paneDrawn(p);
+    await p.waitForSelector("#pane .jrr");
+    await p.click("#pane .jrr");
+    await waitFor(() => p.evaluate(() => location.hash.includes("/task/")), 5_000, 50);
+    await paneDrawn(p);
+    await p.click("#pane .pcl");
+    const hash = await waitFor(() => p.evaluate(() => (location.hash.includes("/job/") ? location.hash : null)), 5_000, 50);
+    expect(hash?.endsWith(`/job/${second}`), `back to ${hash}`);
+    await p.close();
+  });
+
+  await step("N5.6", "the list beside an open job pane: one-line rows, titles readable, no overlap, no sideways scroll", async () => {
+    const bad = [];
+    for (const width of [900, 1100, 1280, 1440, 1920]) {
+      const p = await newPage();
+      await p.setViewportSize({ width, height: 900 });
+      await open(p);
+      await p.evaluate((x) => (location.hash = `#/jobs/job/${x}`), first);
+      await paneDrawn(p);
+      const found = await p.evaluate(() => {
+        const out = [];
+        const shown = (el) => Boolean(el) && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+        const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+        const line = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row-h")) + 1;
+        for (const row of document.querySelectorAll("#content .jr[data-id]")) {
+          if (!shown(row)) continue;
+          const name = row.getAttribute("data-id");
+          const r = row.getBoundingClientRect();
+          if (r.height > line) out.push(`${name}: ${Math.round(r.height)} px high`);
+          const tt = row.querySelector(".tt");
+          const t = tt.getBoundingClientRect();
+          if (t.width < 96) out.push(`${name}: title box ${Math.round(t.width)} px`);
+          const cells = [...row.children].filter((c) => c !== tt.parentElement && shown(c) && c.textContent);
+          for (const c of cells) if (meet(c.getBoundingClientRect(), t)) out.push(`${name}: a cell over the title`);
+        }
+        const main = document.querySelector(".main");
+        if (main.scrollWidth > main.clientWidth + 1) out.push(`sideways scroll ${main.scrollWidth} > ${main.clientWidth}`);
+        return out;
+      });
+      for (const f of found) bad.push(`${width}: ${f}`);
+      await p.close();
+    }
+    expect(bad.length === 0, bad.join("; "));
+  });
+
+  await step("N5.7", "a change from elsewhere (Pause through the API) reads the list once; the row moves", async () => {
+    const p = await newPage();
+    await open(p);
+    // Settle: the page's own reads are done before counting.
+    await p.waitForTimeout(5_000);
+    let reads = 0;
+    p.on("request", (r) => {
+      if (new URL(r.url()).pathname === "/api/view/jobs") reads++;
+    });
+    await api(`/api/jobs/${encodeURIComponent(second)}/pause`, {});
+    await waitFor(async () => ((await groupOf(p, second))?.startsWith("paused") ? true : null), 10_000, 100);
+    await p.waitForTimeout(5_000);
+    expect(reads === 1, `${reads} reads of the list`);
+    await api(`/api/jobs/${encodeURIComponent(second)}/resume`, {});
+    await p.close();
+  });
+
+  await step("N5.8", "Remove… asks in the server's words; Keep removes nothing; Remove job removes the row", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.evaluate((x) => (location.hash = `#/jobs/job/${x}`), first);
+    await paneDrawn(p);
+    const ask = (await api(`/api/view/job/${encodeURIComponent(first)}`)).action_states.remove.confirm;
+    await p.click("#pane .jpa .more");
+    await p.click(".pop .mi >> text=Remove…");
+    await p.waitForSelector(".scrim .dlg");
+    expect((await p.textContent(".scrim .dlg h3")) === ask.title, "the question is not the server's");
+    await p.click(".scrim .dlg .btn >> text=Keep");
+    await p.waitForSelector(".scrim", { state: "detached" });
+    expect(Boolean(await p.$(`#content .jr[data-id="${first}"]`)), "Keep removed the row");
+    await p.click("#pane .jpa .more");
+    await p.click(".pop .mi >> text=Remove…");
+    await p.click(`.scrim .dlg .btn >> text=${ask.go}`);
+    await waitFor(() => p.evaluate((x) => !document.querySelector(`#content .jr[data-id="${x}"]`) && !location.hash.includes("/job/"), first), 10_000, 100);
+    const toast = await p.evaluate(() => [...document.querySelectorAll(".toasts .toast")].map((t) => t.textContent).join(" | "));
+    expect(toast.length > 0, "the pane closed without the server's sentence");
+    await p.close();
+  });
+}

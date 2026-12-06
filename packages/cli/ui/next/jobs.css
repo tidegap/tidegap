@@ -1,1 +1,429 @@
-/* Stub: filled by its screen. */
+/* The Jobs list (jobs.js; mockups `jobs`, `jobs-many`, `jobs-empty`,
+   `job-run-now`). The rows' look is the kit's row (components.css); this
+   file lays out the columns and the acts' fixed places. Tokens only. */
+
+.jb {
+  --jb-next: calc(var(--sp-7) * 5);
+  --jb-last: calc(var(--sp-7) * 4.5);
+  --jb-rep: calc(var(--sp-7) * 5.5);
+  --jb-place: calc(var(--sp-7) * 2.5);
+  --jb-acts: calc(var(--jb-place) * 2 + var(--more) + var(--sp-15) * 2);
+}
+
+/* The header's end: the filter, then New job. */
+.jhe {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-25);
+}
+
+/* The filter in the header, and across the dense list; its match count sits inside at the right. */
+.jf {
+  display: flex;
+  align-items: center;
+  position: relative;
+  width: var(--filter-w);
+}
+
+.jf > .i {
+  position: absolute;
+  left: var(--sp-25);
+  color: var(--fg-3);
+  pointer-events: none;
+}
+
+.jf > .inp {
+  padding-left: calc(var(--sp-25) + var(--ic-s) + var(--sp-2));
+}
+
+.jf > .jfm {
+  position: absolute;
+  right: var(--sp-25);
+  color: var(--fg-3);
+  font-size: var(--fs-meta);
+  pointer-events: none;
+}
+
+.jf:has(> .jfm:not(:empty)) > .inp {
+  padding-right: calc(var(--sp-7) * 2.5);
+}
+
+.jfb > .jf {
+  width: 100%;
+}
+
+.jfb {
+  margin: var(--sp-1) 0 var(--sp-2);
+}
+
+/* The dense list's state buttons and its sort line. */
+.jsb {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+
+.jss {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-15);
+}
+
+.jst {
+  height: var(--tag-h);
+  padding: 0 var(--sp-15);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-tag);
+  background: var(--surface);
+  color: var(--fg-2);
+  font: inherit;
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.jst:hover {
+  background: var(--surface-2);
+}
+
+.jst.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+.jso {
+  margin-left: auto;
+  color: var(--fg-3);
+  font-size: var(--fs-meta);
+}
+
+/* A row: the mark, the job, (Repeats,) Next run, Last run, the acts. */
+.jr {
+  grid-template-columns: var(--ic) minmax(0, 1fr) var(--jb-next) var(--jb-last) var(--jb-acts);
+  align-items: start;
+  min-height: var(--row-h2);
+  padding: var(--tag-pad) var(--sp-2);
+  cursor: default;
+}
+
+.dn {
+  --jb-rep: calc(var(--sp-7) * 5);
+  --jb-next: calc(var(--sp-7) * 4);
+  --jb-last: calc(var(--sp-7) * 3.5);
+  --jb-place: calc(var(--sp-7) * 2.25);
+}
+
+.dn .jr {
+  grid-template-columns: var(--ic) minmax(0, 1fr) var(--jb-rep) var(--jb-next) var(--jb-last) var(--jb-acts);
+  align-items: center;
+}
+
+.jr > .si {
+  margin-top: 1px;
+}
+
+.dn .jr > .si {
+  margin-top: 0;
+}
+
+/* The columns' heads. */
+.jr.jhd {
+  min-height: 0;
+  padding-top: var(--sp-1);
+  padding-bottom: var(--sp-15);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--fg-2);
+}
+
+.jr.jhd:hover {
+  background: none;
+}
+
+.jc {
+  min-width: 0;
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+  line-height: 1.45;
+}
+
+.dn .jc {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jc > small {
+  display: block;
+  color: var(--fg-3);
+  font-size: var(--fs-small);
+  line-height: 1.35;
+}
+
+.jnx {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-15);
+}
+
+.jr .t2 {
+  white-space: normal;
+  line-height: 1.45;
+}
+
+.jru {
+  color: var(--fg-3);
+  font-size: var(--fs-small);
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+/* The problem or state line, in its tone, with what helps after it. */
+.jln {
+  font-size: var(--fs-label);
+  line-height: 1.45;
+  color: var(--fg-2);
+}
+
+/* The answer's tones on a job's words (the list's and the pane's). */
+:is(.jln, .jc, .jrs > span)[data-tone="danger"] {
+  color: var(--danger);
+}
+
+:is(.jln, .jc, .jrs > span)[data-tone="warn"] {
+  color: var(--warn);
+}
+
+:is(.jln, .jc, .jrs > span)[data-tone="muted"] {
+  color: var(--fg-3);
+}
+
+.jcp {
+  margin-top: var(--sp-1);
+}
+
+/* The acts' fixed places: the state act, Run now, ⋯. A grey act's reason sits under it, at the right edge. */
+.jac {
+  display: flex;
+  gap: var(--sp-15);
+  align-items: flex-start;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.jpl {
+  width: var(--jb-place);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.jpl > .dw {
+  align-items: flex-end;
+}
+
+.jpl .why {
+  white-space: nowrap;
+}
+
+.jac > .why.off {
+  flex-basis: 100%;
+  text-align: right;
+}
+
+/* Group heads: an open group's title and count; a closed one is a button with its chevron. */
+.jg .gh .gt {
+  font-weight: 600;
+}
+
+.jgh {
+  display: contents;
+}
+
+.jg .gh.jfh {
+  padding: 0;
+}
+
+.jtg {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 100%;
+  padding: 0 var(--sp-2);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--r-ctl);
+}
+
+.jtg > .i {
+  color: var(--fg-3);
+}
+
+.jtg:hover {
+  background: var(--surface-2);
+}
+
+.jmo {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) 0 var(--sp-1) calc(var(--sp-2) + var(--ic) + var(--sp-25) - var(--sp-2));
+}
+
+.jmo > .btn.qt {
+  color: var(--accent);
+}
+
+.jno {
+  padding: var(--sp-3) var(--sp-2);
+}
+
+/* No jobs yet: the starting points open the form filled in. */
+.jem {
+  max-width: calc(var(--sp-7) * 16);
+}
+
+.jtp {
+  display: grid;
+  gap: var(--sp-25);
+  margin-top: var(--sp-45);
+}
+
+.jtl {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-05);
+  padding: var(--sp-35) var(--sp-4);
+  border: 0;
+  border-radius: var(--r-card);
+  background: var(--surface-2);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.jtl:hover {
+  background: var(--surface-3);
+}
+
+.jtl > span {
+  color: var(--fg-2);
+  font-size: var(--fs-label);
+}
+
+.jem > .hint {
+  margin-top: var(--sp-35);
+}
+
+/* Narrow: the job over its next and last run, the acts under them. */
+@media (max-width: 719.98px) {
+  .jr,
+  .dn .jr {
+    grid-template-columns: var(--ic) minmax(0, 1fr);
+    row-gap: var(--sp-1);
+  }
+
+  .jr > :nth-child(n + 3) {
+    grid-column: 2;
+  }
+
+  .jr.jhd {
+    display: none;
+  }
+
+  .jac {
+    justify-content: flex-start;
+  }
+
+  .jpl {
+    width: auto;
+    align-items: flex-start;
+  }
+
+  .jpl > .dw {
+    align-items: flex-start;
+  }
+
+  .jf {
+    width: 100%;
+  }
+}
+
+/* Beside a pane, and in a list column under 640 px wide: one line per row,
+   the mark, the next run and the title (mockup `job-history`); the acts are
+   in the pane, the menu and the keys. The column is the `list` container
+   (shell.css). */
+@media (min-width: 720px) {
+  .app[data-pane] > .main .jr,
+  .app[data-pane] > .main .dn .jr {
+    grid-template-columns: var(--ic) var(--time-col) minmax(0, 1fr);
+    align-items: center;
+    min-height: var(--row-h);
+    padding: var(--sp-1) var(--sp-2);
+  }
+
+  .app[data-pane] > .main .jr > :nth-child(2) {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .app[data-pane] > .main .jr > .jc:nth-last-child(3) {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .app[data-pane] > .main .jr > :is(.jc:not(:nth-last-child(3)), .jac),
+  .app[data-pane] > .main .jr :is(.t2, .jln, .jru, .tag, .jnx > .chip, .jc > small),
+  .app[data-pane] > .main :is(.jr.jhd, .jfb, .jsb) {
+    display: none;
+  }
+
+  .app[data-pane] > .main .jr .tt,
+  .app[data-pane] > .main .jr > .jc {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .app[data-pane] > .main .jhe {
+    display: none;
+  }
+
+  @container list (max-width: 639.98px) {
+    .jr,
+    .dn .jr {
+      grid-template-columns: var(--ic) var(--time-col) minmax(0, 1fr);
+      align-items: center;
+      min-height: var(--row-h);
+      padding: var(--sp-1) var(--sp-2);
+    }
+
+    .jr > :nth-child(2) {
+      grid-column: 3;
+      grid-row: 1;
+    }
+
+    .jr > .jc:nth-last-child(3) {
+      grid-column: 2;
+      grid-row: 1;
+    }
+
+    .jr > :is(.jc:not(:nth-last-child(3)), .jac),
+    .jr :is(.t2, .jln, .jru, .tag, .jnx > .chip, .jc > small),
+    :is(.jr.jhd, .jsb) {
+      display: none;
+    }
+  }
+}
