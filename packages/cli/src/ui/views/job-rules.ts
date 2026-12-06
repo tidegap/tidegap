@@ -257,12 +257,16 @@ export function dayList(days: readonly Weekday[]): string {
   return names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-/** The job zone's short name ("EST") when its offset differs from the caller's now, else empty. */
-function zoneNote(job: Pick<JobRecord, "timeZone">, fmt: Formatter, nowMs: number): string {
+/**
+ * The job zone's short name after a time (" EST") when its offset differs
+ * from the caller's at `atMs`, the instant the words show (a change to or
+ * from summer time between now and then counts), else empty.
+ */
+export function zoneNote(job: Pick<JobRecord, "timeZone">, fmt: Formatter, atMs: number): string {
   if (job.timeZone === fmt.zone) return "";
   const name = (zone: string, style: "short" | "longOffset") => {
     try {
-      return new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: style }).formatToParts(nowMs).find((p) => p.type === "timeZoneName")?.value;
+      return new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: style }).formatToParts(atMs).find((p) => p.type === "timeZoneName")?.value;
     } catch {
       return undefined;
     }
