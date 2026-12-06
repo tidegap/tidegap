@@ -290,14 +290,14 @@ describe("GET /api/view/move/<id>", () => {
     // A measured feed (not the sample curve): 40 g/kWh at 10:00 UTC each day, more after it; with `gap`, that hour of 6 Dec is missing.
     const live = (gap: boolean): ApiContext["feed"] => ({
       // Two names: the page server caches a forecast by its feed's source.
-      source: gap ? "electricity-maps" : "entsoe",
+      source: gap ? "electricityMaps" : "entsoe",
       async fetchForecast(region: string, hours: number) {
         const start = Math.floor(now / HOUR) * HOUR;
         const entries = Array.from({ length: hours }, (_, i) => {
           const g = gap && i === 24 ? (null as unknown as number) : 40 + (i % 24) * 10;
           return { datetime: iso(start + i * HOUR), carbonIntensityGCo2PerKwh: g, band: "clean" as const };
         });
-        return { region, source: gap ? "electricity-maps" : "entsoe", generatedAt: iso(now), kind: "forecast" as const, entries };
+        return { region, source: gap ? ("electricityMaps" as const) : ("entsoe" as const), generatedAt: iso(now), kind: "forecast" as const, entries };
       },
     });
     ctx = { ...ctx, feed: live(false) };

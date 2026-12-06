@@ -67,29 +67,29 @@ describe("rows", () => {
   it("a row is a list item named by its time, title and status word; its buttons say whose they are; only the selected row is a Tab stop", () => {
     const { el } = draw(FAILED, { where: "failed", layout: "acts" });
     expect(el.getAttribute("role")).toBe("listitem");
-    const named = el.getAttribute("aria-labelledby")!.split(" ").map((id) => el.querySelector(`#${id}`)!.textContent);
+    const named = el.getAttribute("aria-labelledby")!.split(" ").map((id: string) => el.querySelector(`#${id}`)!.textContent);
     expect(named).toEqual(["07:36", "Summarize the unread review comments", FAILED.state]);
     const titleId = el.querySelector(".tt .x")!.getAttribute("id");
     const buttons = el.querySelectorAll("button");
     expect(buttons.length).toBeGreaterThan(0);
-    for (const b of buttons) {
+    for (const b of buttons as Any[]) {
       expect(b.getAttribute("aria-describedby")!.split(" ")).toContain(titleId);
       expect(b.getAttribute("tabindex")).toBe("-1");
     }
     expect(el.hasAttribute("aria-selected")).toBe(false);
     rowMod.markSelected(el, true);
-    expect([el.getAttribute("aria-current"), el.getAttribute("tabindex"), buttons.every((b) => b.getAttribute("tabindex") === "0")]).toEqual(["true", "0", true]);
+    expect([el.getAttribute("aria-current"), el.getAttribute("tabindex"), buttons.every((b: Any) => b.getAttribute("tabindex") === "0")]).toEqual(["true", "0", true]);
     rowMod.markSelected(el, false);
-    expect([el.hasAttribute("aria-current"), el.getAttribute("tabindex"), buttons.every((b) => b.getAttribute("tabindex") === "-1")]).toEqual([false, "-1", true]);
+    expect([el.hasAttribute("aria-current"), el.getAttribute("tabindex"), buttons.every((b: Any) => b.getAttribute("tabindex") === "-1")]).toEqual([false, "-1", true]);
   });
 
   it("while the link is lost every act is grey, with the reason once after them", () => {
     const { el } = draw(FAILED, { where: "failed", layout: "acts", off: "Changes are off until the link is back." });
     const acts = el.querySelectorAll(".ac .btn");
-    expect(acts.map((b) => [b.textContent, b.getAttribute("aria-disabled")])).toEqual([["Retry", "true"], ["Dismiss", "true"]]);
+    expect(acts.map((b: Any) => [b.textContent, b.getAttribute("aria-disabled")])).toEqual([["Retry", "true"], ["Dismiss", "true"]]);
     const why = el.querySelectorAll(".ac .why");
-    expect(why.map((w) => w.textContent)).toEqual(["Changes are off until the link is back."]);
-    expect(acts.every((b) => b.getAttribute("aria-describedby")!.split(" ").includes(why[0]!.getAttribute("id")!))).toBe(true);
+    expect(why.map((w: Any) => w.textContent)).toEqual(["Changes are off until the link is back."]);
+    expect(acts.every((b: Any) => b.getAttribute("aria-describedby")!.split(" ").includes(why[0]!.getAttribute("id")!))).toBe(true);
   });
 
   it("an unread result leads with the dot and reads bold", () => {

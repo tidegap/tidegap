@@ -526,14 +526,14 @@ describe("held acts, the list's place and the link (review of PR8)", () => {
     expect(views).toEqual([{ name: "agenda", group: "day:2026-12-05", cursor: "c-today" }]);
     buttonNamed(root, WORDS.acts.showMore).click();
     await flush();
-    const shown = rowIds(root).filter((id) => id.startsWith("t-") && ["t-a", "t-series", "t-b", "t-c"].includes(id));
+    const shown = rowIds(root).filter((id) => ["t-a", "t-series", "t-b", "t-c"].includes(id ?? ""));
     expect(shown).toEqual(["t-a", "t-series", "t-b", "t-c"]);
     views.length = 0;
     await handle.reload();
     await flush();
     // Two rows of the answer and two pages: read again from the start until four rows are back.
     expect(views).toEqual([{ name: "agenda" }, { name: "agenda", group: "day:2026-12-05" }, { name: "agenda", group: "day:2026-12-05", cursor: "s2" }]);
-    expect(rowIds(root).filter((id) => ["t-a", "t-series", "t-b", "t-c"].includes(id))).toEqual(["t-a", "t-series", "t-b", "t-c"]);
+    expect(rowIds(root).filter((id) => ["t-a", "t-series", "t-b", "t-c"].includes(id ?? ""))).toEqual(["t-a", "t-series", "t-b", "t-c"]);
   });
 
   it("while the link is lost the row acts are grey with the frame's reason; back, they are the server's again", async () => {
