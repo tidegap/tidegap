@@ -1,7 +1,7 @@
 /**
  * `GET /api/view/<name>` (redesign KTD2): page-only answers that carry what
  * a surface draws, ready to draw. One module per view registers here; a
- * view of one task takes its id: `GET /api/view/task/<id>`.
+ * view of one task takes its id: `GET /api/view/task/<id>`, `/move/<id>`.
  * `POST /api/view/bulk` is the one write: a group act of the Agenda (U17).
  *
  * Scope: every view answers the page token and a `macos` client token; a
@@ -16,6 +16,7 @@
 import type { ApiContext, ApiResponse } from "../api.js";
 import { agendaView } from "./agenda.js";
 import { bulkAct } from "./bulk.js";
+import { moveView } from "./move.js";
 import { needsYouView } from "./needs-you.js";
 import { statusView } from "./status.js";
 import { taskView } from "./task.js";
@@ -40,6 +41,7 @@ const VIEWS: Readonly<Record<string, View>> = {
   agenda: { answer: agendaView },
   bulk: { method: "POST", answer: (ctx, _params, body) => bulkAct(ctx, body) },
   task: { byId: true, answer: (ctx, params, _body, id) => taskView(ctx, params, id) },
+  move: { byId: true, answer: (ctx, params, _body, id) => moveView(ctx, params, id) },
 };
 
 /** The names of the registered views that answer a GET without an id (`bulk` is the one write). */
