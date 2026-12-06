@@ -124,6 +124,8 @@ for (const { out, text } of outputs) {
   // escapes strings and templates, not regex literals or String.raw: write those characters as \u escapes.
   const wide = /[^\0-\xff]/.exec(text);
   if (wide) throw new Error(`bundle: ${out} holds U+${wide[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")} near ${JSON.stringify(text.slice(Math.max(0, wide.index - 60), wide.index + 20))}; write it as a \\u escape`);
+}
+for (const { out, text } of outputs) {
   writeFileSync(out, text.replace(STAMP, stamp));
   rmSync(`${out}.map`, { force: true });
 }
