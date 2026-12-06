@@ -393,12 +393,12 @@ describe("GET /api/view/journal", () => {
       const order = pages.flatMap((p) => p.groups.map((g: any) => g.id));
       expect([...new Set(order)]).toEqual(["day:2026-12-05", "day:2026-12-04", "day:2026-12-03", "day:2026-12-02"]);
       expect(order.filter((id, i) => i > 0 && id !== order[i - 1] && order.slice(0, i).includes(id))).toEqual([]);
-      expect(pages[0].matches).toBe(24);
+      expect(pages[0]!.matches).toBe(24);
     }
     // A filter's total is the sum of its rows: under each filter, walk it all.
     for (const query of ["status=completed", "status=failed", "q=inbox&date=7d", "from=2026-12-03&to=2026-12-04", "new=1", "runner=anthropic"]) {
       const pages = await walk(`${query}&limit=5`);
-      expect(pages.flatMap(ids).length, query).toBe(pages[0].matches);
+      expect(pages.flatMap(ids).length, query).toBe(pages[0]!.matches);
     }
   });
 
