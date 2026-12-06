@@ -157,7 +157,6 @@
    the keys. A held act keeps its tag and "Undo in 4 s". The column is the
    `list` container (shell.css). */
 @media (min-width: 720px) {
-  .app[data-pane] > .main .row,
   .app[data-pane] > .main .row.two {
     min-height: var(--row-h);
     align-items: center;
@@ -175,7 +174,6 @@
   }
 
   @container list (max-width: 639.98px) {
-    .row,
     .row.two {
       min-height: var(--row-h);
       align-items: center;

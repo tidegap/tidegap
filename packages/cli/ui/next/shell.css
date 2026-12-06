@@ -244,10 +244,6 @@ button.nav > kbd {
   border-radius: var(--r-seg);
 }
 
-.rail > .rst .sdot {
-  gap: 0;
-}
-
 .rail > .rst .sdot::before {
   width: var(--dot);
   height: var(--dot);
