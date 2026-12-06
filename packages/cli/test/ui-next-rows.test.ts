@@ -52,7 +52,6 @@ function menuLines(pop: FakeEl) {
   });
 }
 
-const handlers = { run: () => {}, open: () => {}, copyTitle: () => {} };
 
 describe("rows", () => {
   it("a failure in Needs you: its mark, time, title, tags, line in the failure tone, the acts and ⋯", () => {
@@ -109,65 +108,125 @@ describe("rows", () => {
   });
 });
 
+/** Menus as `GET /api/view/task/<id>?menu=1` answers them (the day scenario's three row kinds). */
+const MENUS: Any = {
+  series: [
+    { key: "open", label: "Open", state: { allowed: true }, shortcut: "↵" },
+    { key: "runNow", label: "Run now", state: { allowed: false, reason: "Tasks cannot run now: the background service is off." }, shortcut: "n" },
+    { key: "later", label: "Move…", state: { allowed: true }, shortcut: "m" },
+    { key: "copyTitle", label: "Copy title", state: { allowed: true }, shortcut: null, copy: "Check the weekly limit list" },
+    { key: "cancel", label: "Cancel this run", state: { allowed: true, undo: { line: "Cancelled.", kept: "Kept." } }, shortcut: "c" },
+    { key: "stopSeries", label: "Stop series…", state: { allowed: true, confirm: { title: "Stop this series?", body: "b", keep: "Keep", go: "Stop series" } }, shortcut: "⇧C", hint: "Asks first. Ends the daily repeat." },
+  ],
+  jobRun: [
+    { key: "open", label: "Open", state: { allowed: true }, shortcut: "↵" },
+    { key: "retry", label: "Retry", state: { allowed: false, reason: "The job retries its runs. Next try 05:42." }, shortcut: null },
+    { key: "run_job_now", label: "Run the job now", state: { allowed: true }, shortcut: null, job_id: "job-1" },
+    { key: "open_job", label: "Open job “Nightly report”", state: { allowed: true }, shortcut: null, job_id: "job-1" },
+    { key: "markRead", label: "Mark read", state: { allowed: true }, shortcut: "u" },
+    { key: "dismiss", label: "Dismiss", state: { allowed: true }, shortcut: "⌫" },
+  ],
+  command: [
+    { key: "open", label: "Open", state: { allowed: true }, shortcut: "↵" },
+    { key: "copyCommand", label: "Copy command", state: { allowed: true }, shortcut: null, copy: "make index" },
+    { key: "cancel", label: "Cancel", state: { allowed: true }, shortcut: "c" },
+  ],
+};
+
+/** Opens a menu with the server's answer `menu` (or a failure); returns the popover and the calls. */
+async function openWith(item: Any, menu: Any) {
+  const anchor = new FakeEl("button");
+  doc.body.append(anchor);
+  const ran: Any[] = [];
+  const refused: Any[] = [];
+  const gets: string[] = [];
+  const api = {
+    get: async (path: string) => {
+      gets.push(path);
+      if (menu instanceof Error) throw menu;
+      return { menu };
+    },
+  };
+  const opening = menuMod.openRowMenu(anchor, item, { api, refused: (l: string, e: Error) => refused.push([l, e.message]), words: WORDS }, { run: (e: Any) => ran.push(e.key) });
+  // While it loads: the kit's loading state inside the menu.
+  const loading = doc.body.querySelector(".pop .skel");
+  const pop = await opening;
+  return { pop, ran, refused, gets, loading };
+}
+
 describe("the row menu", () => {
-  it("a waiting task in a series while tasks cannot run: Run now grey with the reason; Cancel and Stop series in red", () => {
-    const anchor = new FakeEl("button");
-    doc.body.append(anchor);
-    const pop = menuMod.openRowMenu(anchor, SERIES, WORDS, handlers);
+  it("asks the server when it opens and shows the loading state meanwhile", async () => {
+    const { pop, gets, loading } = await openWith(SERIES, MENUS.series);
+    expect(loading).not.toBeNull();
+    expect(gets[0]).toMatch(/^\/api\/view\/task\/t-series\?menu=1/);
+    pop.close(false);
+  });
+
+  it("draws the server's items in its order: keys, grey items with their reason, hints, lines between the groups", async () => {
+    const { pop } = await openWith(SERIES, MENUS.series);
     expect(menuLines(pop.element)).toEqual([
       ["Open", "↵", false, null],
-      ["Run now", "n", true, "Tasks cannot run now"],
+      ["Run now", "n", true, "Tasks cannot run now: the background service is off."],
       ["Move…", "m", false, null],
       ["Copy title", null, false, null],
-      ["Cancel", "c", false, null],
-      ["Stop series…", "⇧C", false, null],
+      ["Cancel this run", "c", false, null],
+      ["Stop series…", "⇧C", false, "Asks first. Ends the daily repeat."],
     ]);
-    expect(pop.element.querySelectorAll(".mi.dg").map((m: Any) => m.textContent)).toEqual(["Cancelc", "Stop series…⇧C"]);
+    expect(pop.element.querySelectorAll(".msep")).toHaveLength(1);
+    expect(pop.element.querySelectorAll(".mi.dg").map((m: Any) => m.children[1].textContent)).toEqual(["Cancel this run", "Stop series…"]);
     pop.close(false);
   });
 
-  it("a failed run of a job: Open job, Mark read, Dismiss, and the server's note", () => {
-    const anchor = new FakeEl("button");
-    doc.body.append(anchor);
-    const pop = menuMod.openRowMenu(anchor, JOB_RUN_FAILED, WORDS, handlers);
-    expect(menuLines(pop.element).map((l) => l[0])).toEqual(["Open", "Open job", "Copy title", "Mark read", "Dismiss"]);
-    expect(pop.element.querySelector(".mnote")!.textContent).toBe(JOB_RUN_FAILED.action_note);
+  it("a failed run of a job: Retry grey with its reason, Run the job now, Open job with its name, ⌫ for Dismiss", async () => {
+    const { pop } = await openWith(JOB_RUN_FAILED, MENUS.jobRun);
+    expect(menuLines(pop.element).map((l) => [l[0], l[1]])).toEqual([
+      ["Open", "↵"],
+      ["Retry", null],
+      ["Run the job now", null],
+      ["Open job “Nightly report”", null],
+      ["Mark read", "u"],
+      ["Dismiss", "⌫"],
+    ]);
     pop.close(false);
   });
 
-  it("a waiting command task: no Move, Run now or Reply, and the note says why", () => {
-    const anchor = new FakeEl("button");
-    doc.body.append(anchor);
-    const pop = menuMod.openRowMenu(anchor, COMMAND, WORDS, handlers);
-    expect(menuLines(pop.element).map((l) => l[0])).toEqual(["Open", "Copy title", "Cancel"]);
+  it("a waiting command task: Copy command, Cancel, and the row's note", async () => {
+    const { pop } = await openWith(COMMAND, MENUS.command);
+    expect(menuLines(pop.element).map((l) => l[0])).toEqual(["Open", "Copy command", "Cancel"]);
     expect(pop.element.querySelector(".mnote")!.textContent).toBe(COMMAND.action_note);
     pop.close(false);
   });
 
-  it("an item runs the act by its key and state; a grey item does nothing", () => {
-    const ran: Any[] = [];
-    const anchor = new FakeEl("button");
-    doc.body.append(anchor);
-    const pop = menuMod.openRowMenu(anchor, SERIES, WORDS, { ...handlers, run: (k: string, s: Any) => ran.push([k, s.allowed]) });
+  it("an item runs by its key; a grey item does nothing", async () => {
+    const { pop, ran } = await openWith(SERIES, MENUS.series);
     const items = pop.element.querySelectorAll(".mi");
     items[1]!.click();
     items[2]!.click();
-    expect(ran).toEqual([["later", true]]);
+    expect(ran).toEqual(["later"]);
+  });
+
+  it("a failed load is a refusal, not an empty menu", async () => {
+    const { pop, refused } = await openWith(SERIES, new Error("not found"));
+    expect(pop).toBeNull();
+    expect(doc.body.querySelector(".pop")).toBeNull();
+    expect(refused).toEqual([[WORDS.acts.open, "not found"]]);
   });
 
   it("`.` on the selected row and right-click on it open the same menu", async () => {
     const root = new FakeEl("div");
     doc.body.append(root);
-    const ctx = { route: { view: "agenda", pane: null }, go: () => {}, offline: () => false, refused: () => {}, toasts: { show: () => {} }, setHeader: () => {}, api: { view: async () => dayAnswer(), post: async () => ({}) } };
+    const ctx = { route: { view: "agenda", pane: null }, go: () => {}, offline: () => false, refused: () => {}, toasts: { show: () => ({ dismiss() {} }) }, setHeader: () => {}, api: { view: async () => dayAnswer(), get: async () => ({ menu: MENUS.jobRun }), post: async () => ({}) } };
     const handle = agenda.render(root, WORDS, ctx);
     await flush();
     handle.actions.next();
     handle.actions.menu();
+    await flush();
     const byKey = menuLines(doc.body.querySelector(".pop")!);
     doc.body.querySelector(".pop")!.fire("keydown", { key: "Escape" });
     root.querySelector(".row[tabindex]")!.fire("contextmenu");
+    await flush();
     expect(menuLines(doc.body.querySelector(".pop")!)).toEqual(byKey);
-    expect(byKey.map((l) => l[0])).toEqual(["Open", "Retry", "Copy title", "Mark read", "Dismiss"]);
+    expect(byKey.map((l) => l[0])).toEqual(["Open", "Retry", "Run the job now", "Open job “Nightly report”", "Mark read", "Dismiss"]);
   });
 });
 

@@ -271,6 +271,8 @@
   /* The Agenda: the filter field and the strip's 72-hour ribbon at most. */
   --filter-w: 280px;
   --ribbon-w: 340px;
+  --move-w: 330px;
+  --pick-w: 320px;
   /* States: disabled button 42 %, dim row 55 % (design.md "States"). */
   --disabled: .42;
   --dim: .55;

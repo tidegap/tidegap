@@ -116,6 +116,11 @@ describe("routes", () => {
       expect(shell.routeHash(shell.parseRoute(hash))).toBe(hash);
     }
     expect(shell.mainKey(shell.parseRoute("#/agenda/task/a"))).toBe("#/agenda");
+    // A pane's group stays with the pane: the view under it is the same view.
+    const withGroup = shell.parseRoute("#/agenda/task/a?group=day%3A2026-12-05");
+    expect(withGroup.pane).toEqual({ kind: "task", id: "a", group: "day:2026-12-05" });
+    expect(shell.mainKey(withGroup)).toBe("#/agenda");
+    expect(shell.routeHash(withGroup)).toBe("#/agenda/task/a?group=day%3A2026-12-05");
   });
 });
 

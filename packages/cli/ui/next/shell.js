@@ -12,6 +12,8 @@ import { button, copyChip, count, errorCard, h, icon, kbd, loadingBlock, navLink
 
 /** The views, in the sidebar's order; the keys 1 to 4 open the first four. */
 export const VIEWS = ["agenda", "journal", "jobs", "timeline", "settings"];
+/** The query key of the list a pane was opened from. */
+const GROUP_KEY = "group";
 const NAV_ICONS = { agenda: "agenda", journal: "journal", jobs: "jobs", timeline: "wave", settings: "gear" };
 
 function decode(part) {
@@ -24,7 +26,8 @@ function decode(part) {
 
 /**
  * The route of an address fragment: `#/<view>[/task|job/<id>][?query]`, plus
- * `#/jobs/new`, `#/jobs/edit/<id>` (the job form), `#/jobs/<id>` (the Mac
+ * `#/jobs/new`, `#/jobs/edit/<id>` (the job form), a pane's `?group=<id>` (the
+ * list it was opened from, kept on the pane), `#/jobs/<id>` (the Mac
  * app's link to a job) and `#/settings/<section>`. Anything else is the Agenda.
  */
 export function parseRoute(hash) {
@@ -35,8 +38,12 @@ export function parseRoute(hash) {
   const known = VIEWS.includes(parts[0]);
   const view = known ? parts[0] : "agenda";
   const rest = known ? parts.slice(1) : [];
-  const route = { view, pane: null, form: null, section: null, query: at < 0 ? "" : raw.slice(at + 1) };
-  if ((rest[0] === "task" || rest[0] === "job") && rest[1]) route.pane = { kind: rest[0], id: rest[1] };
+  // `group` names the list a pane was opened from; it belongs to the pane, not to the view's query.
+  const pairs = (at < 0 ? "" : raw.slice(at + 1)).split("&").filter(Boolean);
+  const groupPair = pairs.find((p) => p.startsWith(`${GROUP_KEY}=`));
+  const group = groupPair ? decode(groupPair.slice(GROUP_KEY.length + 1)) : null;
+  const route = { view, pane: null, form: null, section: null, query: pairs.filter((p) => p !== groupPair).join("&") };
+  if ((rest[0] === "task" || rest[0] === "job") && rest[1]) route.pane = { kind: rest[0], id: rest[1], group };
   else if (view === "jobs" && rest[0] === "new") route.form = { id: null };
   else if (view === "jobs" && rest[0] === "edit" && rest[1]) route.form = { id: rest[1] };
   else if (view === "jobs" && rest[0]) route.pane = { kind: "job", id: rest[0] };
@@ -50,7 +57,8 @@ export function routeHash({ view, pane, form, section, query }) {
   if (form) path += form.id ? `/edit/${encodeURIComponent(form.id)}` : "/new";
   else if (pane) path += `/${pane.kind}/${encodeURIComponent(pane.id)}`;
   else if (section) path += `/${encodeURIComponent(section)}`;
-  return query ? `${path}?${query}` : path;
+  const text = [query, pane?.group ? `${GROUP_KEY}=${encodeURIComponent(pane.group)}` : ""].filter(Boolean).join("&");
+  return text ? `${path}?${text}` : path;
 }
 
 /** The main column's part of a route (what the view draws); the pane is apart. */

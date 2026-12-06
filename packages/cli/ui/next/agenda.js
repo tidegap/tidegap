@@ -21,8 +21,10 @@ import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS, fill } from "./boot-words.js";
 import { announce, button, confirmDialog, copyChip, emptyBlock, errorCard, h, icon, loadingBlock, ribbon } from "./kit.js";
 import { BANDS, actButtons, bandChip, itemRow, markSelected } from "./row.js";
+import { openMove } from "./move.js";
 import { openRowMenu } from "./row-menu.js";
 import { routeHash } from "./shell.js";
+import { createUndo } from "./undo.js";
 
 /** Waiting this long after the last key before the filter asks the server. */
 export const FILTER_WAIT_MS = 250;
@@ -41,7 +43,7 @@ const POSTS = {
 /** Acts that ask with the danger button (the others ask with the primary one: Run again). */
 const DANGER = new Set(["cancel", "stopSeries"]);
 /** The key actions of keys.js and the action keys they run on the selected row. */
-const KEY_ACTS = { runNow: ["runNow"], move: ["later", "reschedule"], cancel: ["cancel"], stopSeries: ["stopSeries"], read: ["markRead", "markUnread"], reply: ["reply"] };
+const KEY_ACTS = { runNow: ["runNow"], move: ["later", "reschedule"], cancel: ["cancel"], stopSeries: ["stopSeries"], read: ["markRead", "markUnread"], reply: ["reply"], dismiss: ["dismiss"] };
 /** Where the empty Agenda's buttons and links go. */
 const EMPTY_ROUTES = { new_job: "#/jobs/new", change_region: "#/settings/region", notifications: "#/settings/notifications", extension: "#/settings/extension" };
 
@@ -68,6 +70,8 @@ export function render(root, words, ctx) {
   const pages = new Map();
   /** Each drawn row's item, by row element. */
   const items = new Map();
+  /** The acts held for their 5 seconds (Cancel and Move); made at the first one. They outlive the view: a held act is sent even after the view left. */
+  let undo = null;
 
   const list = h("div", { class: "ag-l" });
   const filterInput = h("input", { type: "search", class: "inp" });
@@ -302,7 +306,8 @@ export function render(root, words, ctx) {
    * own, or, once fetched again from the group's start, in their place.
    */
   function sectionEl(g, s, page) {
-    const opts = { where: s.id, layout: g.kind === "needs_you" ? "acts" : g.kind === "running" ? "running" : "list" };
+    // `group`: the id the pane is opened with, to say where the task sits (a needs-you section, else the group).
+    const opts = { where: s.id, group: g.kind === "needs_you" ? s.id : g.id, layout: g.kind === "needs_you" ? "acts" : g.kind === "running" ? "running" : "list" };
     const body = h("div", { class: "rows" });
     appendRows(body, page?.fromStart ? page.items : [...s.items, ...(page?.items ?? [])], opts);
     return h(
@@ -373,6 +378,19 @@ export function render(root, words, ctx) {
       onOpen: () => openTask(item, el),
     });
     items.set(el, item);
+    if (opts.group) el.setAttribute("data-list", opts.group);
+    // A row that takes focus (Tab, a click) is the selected row: the keys act on it.
+    el.addEventListener("focus", () => {
+      if (selected === el.getAttribute("data-id")) return;
+      for (const r of rows()) if (r !== el) markSelected(r, false);
+      selected = el.getAttribute("data-id");
+      markSelected(el, true);
+    });
+    const held = item.kind === "task" ? undo?.holds(item.task_id) : null;
+    if (held) {
+      el.classList.add("dim");
+      if (held.kind === "cancel") el.querySelector(".tt .x")?.classList.add("del");
+    }
     return el;
   }
 
@@ -383,8 +401,9 @@ export function render(root, words, ctx) {
     if (!page) slot.append(rowEl(bucket, opts));
     else {
       const body = h("div", { class: "rows" });
-      appendRows(body, page.items, opts);
-      slot.append(body, moreSlot(body, page.more, null, bucket.group, opts));
+      const inner = { ...opts, group: bucket.group };
+      appendRows(body, page.items, inner);
+      slot.append(body, moreSlot(body, page.more, null, bucket.group, inner));
     }
     return slot;
   }
@@ -442,27 +461,39 @@ export function render(root, words, ctx) {
     return el ? { el, item: items.get(el) } : null;
   }
 
+  /** Opens the task in the pane, naming the list it was opened from (`group`) so the pane can say where it sits. */
   function openTask(item, el) {
     if (el) focusRow(el);
     if (item.kind !== "task") return;
-    ctx.go(routeHash({ ...ctx.route, pane: { kind: "task", id: item.task_id } }));
+    const group = el?.getAttribute("data-list") ?? null;
+    ctx.go(routeHash({ view: "agenda", pane: { kind: "task", id: item.task_id, group } }));
   }
 
-  function openMenuFor(item, anchor) {
+  async function openMenuFor(item, anchor) {
     if (item.kind !== "task") return;
     const el = anchor.closest?.(".row") ?? selectedRow();
     if (el) focusRow(el);
-    menu = openRowMenu(anchor, item, words, {
-      run: (key, state) => run(item, key, state),
-      open: () => openTask(item, el),
-      copyTitle: async () => {
-        await globalThis.navigator?.clipboard?.writeText(item.title);
-        announce(BOOT_WORDS.copied);
-      },
+    let handle = null;
+    menu = null;
+    handle = await openRowMenu(anchor, item, { api: ctx.api, refused: ctx.refused, words }, {
+      run: (entry) => menuAct(item, entry, el),
       onClose: () => {
-        menu = null;
+        if (menu === handle) menu = null;
       },
     });
+    menu = handle;
+  }
+
+  /** One item of the row menu, by its key. */
+  async function menuAct(item, entry, el) {
+    if (entry.key === "open") return openTask(item, el);
+    if (entry.copy !== undefined) {
+      await globalThis.navigator?.clipboard?.writeText(entry.copy);
+      return announce(BOOT_WORDS.copied);
+    }
+    if (entry.key === "open_job") return run({ ...item, job_id: entry.job_id }, "open_job", entry.state);
+    if (entry.key === "run_job_now") return post(item, entry.label, `/api/jobs/${encodeURIComponent(entry.job_id)}/run-now`, undefined, entry.state);
+    return run(item, entry.key, entry.state, { anchor: el?.querySelector(".more") ?? el });
   }
 
   function openFilter() {
@@ -485,26 +516,89 @@ export function render(root, words, ctx) {
    * says it); a question, the server's words first; then the write, and one
    * refetch. Reply and Move open the task's pane, where they live.
    */
-  async function run(item, key, state) {
+  async function run(item, key, state, { anchor } = {}) {
     if (key === "open_task") return openTask({ kind: "task", task_id: item.acts.find((a) => a.key === "open_task")?.task_id ?? item.task_id });
     if (key === "open_job") return ctx.go(routeHash({ view: "jobs", pane: { kind: "job", id: item.job_id } }));
     if (!state) return;
     if (!state.allowed) return ctx.toasts?.show({ text: state.reason });
     if (ctx.offline()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
-    if (key === "reply" || key === "later" || key === "reschedule") return openTask(item, selectedRow());
-    const post = POSTS[key];
-    if (!post) return;
+    if (key === "reply") return openTask(item, selectedRow());
+    if (key === "later" || key === "reschedule") return move(item, anchor);
+    const req = POSTS[key];
+    if (!req) return;
+    const path = `/api/tasks/${encodeURIComponent(item.task_id)}/${req.path}`;
+    // A Cancel the server undoes is held 5 seconds and sent as "only if it still waits".
+    if (key === "cancel" && state.undo && !state.confirm) return holdAct(item, { ...state.undo, send: { method: "POST", path, body: { waiting: true } } }, "cancel");
     if (state.confirm && !(await confirmDialog(state.confirm, { danger: DANGER.has(key) })).go) return refocus(item.task_id);
+    await post(item, actLabel(words, key), path, req.body, state);
+  }
+
+  /** Sends one act now, then one refetch; focus comes back to the row. */
+  async function post(item, label, path, body, state = { allowed: true }) {
+    if (!state.allowed) return ctx.toasts?.show({ text: state.reason });
     try {
-      await ctx.api.post(`/api/tasks/${encodeURIComponent(item.task_id)}/${post.path}`, post.body);
+      await ctx.api.post(path, body);
       own++;
-      // An act the server undoes rather than asks about: its line, until U23 brings the undo bar.
-      if (state.undo) ctx.toasts?.show({ text: state.undo.line });
     } catch (err) {
-      ctx.refused(actLabel(words, key), err);
+      ctx.refused(label, err);
     }
     await load();
     refocus(item.task_id);
+  }
+
+  /** Move at the row: the server's choices; a choice is held 5 seconds, then sent as the server wrote it. */
+  async function move(item, anchor) {
+    const el = rows().find((r) => r.getAttribute("data-id") === item.task_id);
+    const at = anchor ?? [...(el?.querySelectorAll(".ac .btn") ?? [])].find((b) => b.textContent === words.acts.move) ?? el?.querySelector(".more") ?? el;
+    if (!at) return;
+    menu?.close(false);
+    menu = await openMove(at, item.task_id, { api: ctx.api, refused: ctx.refused, words, label: words.acts.move }, {
+      onChoose: (choice) => holdAct(item, choice, "move"),
+      onAct: (act) => act.key === "connect_claude_code" && openLimits({ preventDefault() {} }),
+      onClose: () => {
+        menu = null;
+      },
+    });
+  }
+
+  /**
+   * Holds an act for 5 seconds with the server's undo words; the row shows
+   * its after-state meanwhile. Undo (or ⌘Z) puts the row back; when the bar
+   * ends the act is sent, and a refusal (the task started meanwhile) is the
+   * server's sentence in a refusal toast; then one refetch.
+   */
+  function holdAct(item, u, kind) {
+    undo ??= createUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body) });
+    const label = kind === "cancel" ? words.acts.cancel : words.acts.move;
+    undo.hold({
+      id: item.task_id,
+      kind,
+      line: u.line,
+      kept: u.kept,
+      send: u.send,
+      onUndo: () => {
+        heldState(item.task_id, null);
+        refocus(item.task_id);
+      },
+      onSent: () => {
+        own++;
+        if (!left) void load();
+      },
+      onRefused: (err) => {
+        ctx.refused(label, err);
+        if (!left) void load();
+      },
+    });
+    heldState(item.task_id, kind);
+    refocus(item.task_id);
+  }
+
+  /** Draws the row of `id` as its held act leaves it (dim; struck when cancelled), or as it was. */
+  function heldState(id, kind) {
+    const el = rows().find((r) => r.getAttribute("data-id") === id);
+    if (!el) return;
+    el.classList[kind ? "add" : "remove"]("dim");
+    el.querySelector(".tt .x")?.classList[kind === "cancel" ? "add" : "remove"]("del");
   }
 
   /** A group act: the ids as the answer gave them, the server's sentence in a toast, one refetch. */
@@ -525,7 +619,7 @@ export function render(root, words, ctx) {
   function keyAct(action) {
     const sel = selectedItem();
     if (!sel || sel.item?.kind !== "task") return;
-    const states = sel.item.action_states ?? {};
+    const states = { ...Object.fromEntries((sel.item.acts ?? []).map((x) => [x.key, x.state])), ...sel.item.action_states };
     const key = KEY_ACTS[action].find((k) => states[k]);
     if (key) void run(sel.item, key, states[key]);
   }
@@ -565,6 +659,9 @@ export function render(root, words, ctx) {
       stopSeries: () => keyAct("stopSeries"),
       read: () => keyAct("read"),
       reply: () => keyAct("reply"),
+      dismiss: () => keyAct("dismiss"),
+      // ⌘Z: the last Cancel or Move still held is not sent.
+      undo: () => undo?.undoLast(),
     },
     leave() {
       left = true;

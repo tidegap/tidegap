@@ -1,6 +1,7 @@
 // The Agenda in a real browser: the server's groups drawn, the keyboard
 // (j/k, Enter, `.`), the row menu, a change from elsewhere that moves no
-// row, and a group act with the server's sentence in a toast.
+// row, a group act with the server's sentence in a toast, and the held
+// acts: Move with a preset and Undo, Cancel left to run out, Cancel and ⌘Z.
 
 export default async function agenda({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
   const drawn = (p) => p.waitForSelector("#content .grp", { timeout: 10_000 });
@@ -76,6 +77,59 @@ export default async function agenda({ step, newPage, link, base, token, pageErr
     await act.click();
     const toast = await waitFor(() => p.evaluate(() => document.querySelector(".toasts .toast")?.textContent), 10_000, 100);
     expect(/\.$/.test(toast ?? ""), `toast ${toast}`);
+    await p.close();
+  });
+
+  /** The task as the server has it now. */
+  const task = async (id) => (await fetch(`${base}/api/tasks/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${token}` } })).json();
+  /** The waiting rows of the days, in order. */
+  const waitingIds = (p) => p.$$eval("#content .row[data-list^='day:'][data-kind=task]", (els) => els.map((e) => e.getAttribute("data-id")));
+  const toastText = (p) => p.evaluate(() => document.querySelector(".toasts .toast")?.firstChild?.textContent ?? null);
+
+  await step("N3.6", "Move with a preset is held: Undo sends nothing and the task keeps its time", async () => {
+    const p = await newPage(link);
+    await drawn(p);
+    const id = (await waitingIds(p))[0];
+    const before = await task(id);
+    await p.focus(`.row[data-id="${id}"]`);
+    await p.keyboard.press("m");
+    await p.waitForSelector("body > .pop.mv [role=menu] .mi");
+    await p.evaluate(() => [...document.querySelectorAll("body > .pop.mv .mi")].find((b) => b.getAttribute("aria-disabled") !== "true").click());
+    await p.waitForSelector(".toasts .toast .ta button");
+    const held = await p.evaluate((x) => document.querySelector(`.row[data-id="${x}"]`)?.classList.contains("dim"), id);
+    expect(held, "the row is not drawn as moved while the act is held");
+    await p.click(".toasts .toast .ta button");
+    await p.waitForTimeout(6_000);
+    const after = await task(id);
+    expect(after.scheduled_for === before.scheduled_for && after.status === before.status, `the task changed: ${before.scheduled_for} → ${after.scheduled_for}`);
+    await p.close();
+  });
+
+  await step("N3.7", "Cancel on a waiting task is sent only when the bar runs out", async () => {
+    const p = await newPage(link);
+    await drawn(p);
+    const id = (await waitingIds(p))[0];
+    await p.focus(`.row[data-id="${id}"]`);
+    await p.keyboard.press("c");
+    await p.waitForSelector(".toasts .toast .ta button");
+    expect((await task(id)).status !== "cancelled", "Cancel was sent before the bar ran out");
+    const cancelled = await waitFor(async () => (await task(id)).status === "cancelled", 10_000, 250);
+    expect(cancelled, `the task was not cancelled: ${(await task(id)).status}`);
+    await p.close();
+  });
+
+  await step("N3.8", "Cancel and ⌘Z: nothing is sent and the server's kept line shows", async () => {
+    const p = await newPage(link);
+    await drawn(p);
+    const id = (await waitingIds(p))[0];
+    await p.focus(`.row[data-id="${id}"]`);
+    await p.keyboard.press("c");
+    await p.waitForSelector(".toasts .toast .ta button");
+    await p.keyboard.press("ControlOrMeta+z");
+    const kept = await waitFor(() => toastText(p).then((t) => (t && t.startsWith("Kept") ? t : null)), 3_000, 100);
+    expect(Boolean(kept), "no kept line after ⌘Z");
+    await p.waitForTimeout(6_000);
+    expect((await task(id)).status !== "cancelled", "⌘Z did not keep the task");
     await p.close();
   });
 }

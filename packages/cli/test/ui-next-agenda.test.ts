@@ -24,7 +24,7 @@ const flush = async (n = 8) => {
 
 
 /** A context as the app hands one to a view, with the server's answers queued per request. */
-function setup({ answers = [dayAnswer()], pages = {}, words = WORDS as Any, post = async () => ({}) }: Any = {}) {
+function setup({ answers = [dayAnswer()], pages = {}, gets = {}, words = WORDS as Any, post = async () => ({}) }: Any = {}) {
   const root = new FakeEl("div");
   doc.body.append(root);
   const views: Any[] = [];
@@ -41,7 +41,7 @@ function setup({ answers = [dayAnswer()], pages = {}, words = WORDS as Any, post
     },
     offline: () => false,
     refused: (label: string, err: Error) => refused.push([label, err.message]),
-    toasts: { show: (t: Any) => toasts.push(t) },
+    toasts: { show: (t: Any) => (toasts.push(t), { dismiss: () => {} }) },
     setHeader: (parts: Any) => Object.assign(header, parts),
     api: {
       view: async (name: string, params: Any = {}) => {
@@ -55,6 +55,13 @@ function setup({ answers = [dayAnswer()], pages = {}, words = WORDS as Any, post
         const next = queue.length > 1 ? queue.shift() : queue[0];
         if (next instanceof Error) throw next;
         return next;
+      },
+      get: async (path: string) => {
+        views.push({ get: path.replace(/\?.*$/, "") });
+        const hit = gets[path.replace(/[?&]tz=[^&]*/, "")] ?? gets[path.replace(/\?.*$/, "")];
+        if (hit instanceof Error) throw hit;
+        if (!hit) throw new Error(`no get ${path}`);
+        return typeof hit === "function" ? hit(path) : hit;
       },
       post: async (path: string, body: Any) => {
         posts.push([path, body]);
@@ -134,30 +141,74 @@ describe("blocks and questions as the server sends them", () => {
     expect(root.querySelector("[data-group=running]")).not.toBeNull();
   });
 
-  it("a Cancel the server undoes asks nothing and shows its line; one with a question asks first", async () => {
+  it("a Cancel the server undoes is held: the row shows it, Undo sends nothing, the end of the bar sends it as waiting only", async () => {
     const undo = { line: "Cancelled “Translate”.", kept: "Kept “Translate”." };
     const answer = dayAnswer();
     answer.groups[2].sections[0].items[0].action_states.cancel = { allowed: true, undo };
-    const { root, handle, posts, toasts } = setup({ answers: [answer] });
+    const { root, handle, posts, toasts, views } = setup({ answers: [answer] });
     await flush();
     rowOf(root, "t-a").click();
     handle.actions.cancel();
     await flush();
     expect(doc.body.querySelector("[role=alertdialog]")).toBeNull();
-    expect(posts).toEqual([["/api/tasks/t-a/cancel", {}]]);
-    expect(toasts).toEqual([{ text: undo.line }]);
-    // Running: the server sends a question.
+    expect(posts).toEqual([]);
+    expect(toasts.at(-1).text).toBe(undo.line);
+    expect(toasts.at(-1).undo.label).toBe(WORDS.acts.undo);
+    // The row in its after-state while the act is held.
+    expect(rowOf(root, "t-a").classList.contains("dim")).toBe(true);
+    expect(rowOf(root, "t-a").querySelector(".tt .x")!.classList.contains("del")).toBe(true);
+    // ⌘Z: nothing is sent, the server's "kept" says so, the row is back.
+    handle.actions.undo();
+    expect(toasts.at(-1)).toEqual({ text: undo.kept });
+    expect(rowOf(root, "t-a").classList.contains("dim")).toBe(false);
+    // Again, and the bar runs out: Cancel goes as "only if it still waits", then one refetch.
+    handle.actions.cancel();
+    views.length = 0;
+    toasts.at(-1).undo.onExpire();
+    await flush();
+    expect(posts).toEqual([["/api/tasks/t-a/cancel", { waiting: true }]]);
+    expect(views).toEqual([{ name: "agenda" }]);
+  });
+
+  it("a held Cancel the server refuses (the task started) is the server's sentence, then a refetch", async () => {
+    const answer = dayAnswer();
+    answer.groups[2].sections[0].items[0].action_states.cancel = { allowed: true, undo: { line: "Cancelled.", kept: "Kept." } };
+    const { root, handle, toasts, refused } = setup({
+      answers: [answer],
+      post: async () => {
+        throw new Error("It started before the undo time ended, so it was not cancelled. Cancel it again to stop its run.");
+      },
+    });
+    await flush();
+    rowOf(root, "t-a").click();
+    handle.actions.cancel();
+    toasts.at(-1).undo.onExpire();
+    await flush();
+    expect(refused).toEqual([[WORDS.acts.cancel, "It started before the undo time ended, so it was not cancelled. Cancel it again to stop its run."]]);
+  });
+
+  it("a Cancel with a question (running) asks first and has no undo", async () => {
     const ask = { title: "Cancel this task?", body: "Its run is stopped.", keep: "Keep", go: "Yes, cancel" };
-    const running = answer.groups[1].sections[0].items[0];
-    running.acts[0].state = { allowed: true, confirm: ask };
-    await handle.reload();
+    const answer = dayAnswer();
+    answer.groups[1].sections[0].items[0].acts[0].state = { allowed: true, confirm: ask };
+    const { root, posts } = setup({ answers: [answer] });
     await flush();
     buttonNamed(rowOf(root, "t-running"), "Cancel").click();
     await flush();
-    expect(texts(doc.body.querySelector("[role=alertdialog]")!)).toEqual([ask.title, ask.body, ask.keep, ask.go]);
-    buttonNamed(doc.body.querySelector("[role=alertdialog]")!, "Keep").click();
+    const dlg = doc.body.querySelector("[role=alertdialog]")!;
+    expect(texts(dlg)).toEqual([ask.title, ask.body, ask.keep, ask.go]);
+    buttonNamed(dlg, "Yes, cancel").click();
     await flush();
-    expect(posts).toHaveLength(1);
+    expect(posts).toEqual([["/api/tasks/t-running/cancel", {}]]);
+  });
+
+  it("the pane opens with the list the row came from", async () => {
+    const { root } = setup();
+    await flush();
+    rowOf(root, "t-a").click();
+    expect(win.location.hash).toBe("#/agenda/task/t-a?group=day%3A2026-12-05");
+    rowOf(root, "t-result").click();
+    expect(win.location.hash).toBe("#/agenda/task/t-result?group=results");
   });
 });
 
@@ -325,12 +376,12 @@ describe("acts", () => {
     await flush();
     handle.actions.next();
     handle.actions.open();
-    expect(win.location.hash).toBe("#/agenda/task/t-failed");
+    expect(win.location.hash).toBe("#/agenda/task/t-failed?group=failed");
     handle.actions.next();
-    expect(win.location.hash).toBe("#/agenda/task/t-job-failed");
+    expect(win.location.hash).toBe("#/agenda/task/t-job-failed?group=failed");
     // A click on the row (not on its buttons) opens it too.
     rowOf(root, "t-result").click();
-    expect(win.location.hash).toBe("#/agenda/task/t-result");
+    expect(win.location.hash).toBe("#/agenda/task/t-result?group=results");
   });
 
   it("f opens the filter, and typing asks the server once the typing stops", async () => {

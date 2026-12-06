@@ -1013,6 +1013,19 @@ select.inp {
   background: var(--toast-acc);
 }
 
+/* The undo bar runs down to nothing over the time left (kit.js sets the duration). */
+@media (prefers-reduced-motion: no-preference) {
+  .toast .bar {
+    animation: undo-bar linear forwards;
+  }
+}
+
+@keyframes undo-bar {
+  to {
+    width: 0;
+  }
+}
+
 /* Focus inside a toast is drawn in its act colour: the accent fails on the inverse surface. */
 .toast:focus-visible,
 .toast :focus-visible {

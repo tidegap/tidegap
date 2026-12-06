@@ -692,7 +692,7 @@ export function toastHost(host, { max = 3, now = () => Date.now() } = {}) {
       element: el,
       undo: Boolean(undo),
       dismiss() {
-        clearInterval(ticker);
+        clearTimeout(ticker);
         clearTimeout(timer);
         el.remove();
         if (live.includes(handle)) live.splice(live.indexOf(handle), 1);
@@ -702,24 +702,29 @@ export function toastHost(host, { max = 3, now = () => Date.now() } = {}) {
     if (undo) {
       const total = undo.total ?? 5000;
       const deadline = undo.deadline ?? now() + total;
+      const rest = Math.max(0, deadline - now());
       // The count and the line are for the eye; the toast's words say it once.
       const left = h("span", { class: "left", "aria-hidden": "true" });
+      // The bar runs down in one CSS animation from where it stands now; no timer draws it.
       const bar = h("i", { class: "bar", "aria-hidden": "true" });
-      const tick = () => {
-        const rest = Math.max(0, deadline - now());
-        const words = undo.left?.replace("{n}", String(Math.ceil(rest / 1000)));
-        if (words !== undefined && words !== left.textContent) left.replaceChildren(document.createTextNode(words));
-        bar.style.width = `${(rest / total) * 100}%`;
-        if (rest === 0) {
-          handle.dismiss();
-          undo.onExpire?.();
-        }
+      bar.style.width = `${(rest / total) * 100}%`;
+      bar.style.animationDuration = `${rest}ms`;
+      const count = () => {
+        const ms = Math.max(0, deadline - now());
+        left.replaceChildren(document.createTextNode(undo.left.replace("{n}", String(Math.ceil(ms / 1000)))));
+        // The next whole second, once a second: the count changes no more often than that.
+        if (ms > 0) ticker = setTimeout(count, ms % 1000 || 1000);
       };
       acts.append(h("button", { type: "button", onclick: () => (handle.dismiss(), undo.onUndo?.()) }, undo.label));
-      if (undo.left) acts.append(left);
+      if (undo.left) {
+        acts.append(left);
+        count();
+      }
       el.append(acts, bar);
-      tick();
-      ticker = setInterval(tick, 200);
+      timer = setTimeout(() => {
+        handle.dismiss();
+        undo.onExpire?.();
+      }, rest);
     } else if (action) {
       acts.append(h("button", { type: "button", onclick: () => (handle.dismiss(), action.onClick?.()) }, action.label));
       el.append(acts);

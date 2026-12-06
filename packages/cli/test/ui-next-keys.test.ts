@@ -131,7 +131,7 @@ describe("the shortcuts dialog", () => {
     const want = [...s.lines.moveAround, ...s.lines.selectedTask];
     expect(lines.map((li) => li.childNodes.map((n) => ((n as FakeEl).tagName === "kbd" ? { key: n.textContent } : { text: n.textContent })))).toEqual(want);
     const kbds = box.querySelectorAll("kbd").map((k) => k.textContent);
-    expect(kbds).toEqual(["j", "k", "↵", "Esc", "1", "4", "/", "f", ".", "?", "n", "m", "c", "⇧C", "u", "R", "⌘↵", "⌘Z"]);
+    expect(kbds).toEqual(["j", "k", "↵", "Esc", "1", "4", "/", "f", ".", "?", "n", "m", "c", "⇧C", "u", "⌫", "R", "⌘↵", "⌘Z"]);
     box.querySelector(".dft button")!.click();
     expect(onClose).toHaveBeenCalledOnce();
   });

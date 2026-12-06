@@ -644,8 +644,10 @@ describe("toasts", () => {
     // The count is for the eye: a screen reader would hear it five times a second.
     expect([left.getAttribute("aria-hidden"), bar.getAttribute("aria-hidden")]).toEqual(["true", "true"]);
     expect(left.textContent).toBe("5 s");
-    expect(bar.style.width).toBe("100%");
+    // One CSS animation runs the bar down over the time left; no timer redraws it.
+    expect([bar.style.width, bar.style.animationDuration]).toEqual(["100%", "5000ms"]);
     vi.advanceTimersByTime(1_200);
+    expect(bar.style.width).toBe("100%");
     expect(left.textContent).toBe("4 s");
     vi.advanceTimersByTime(4_000);
     expect(onExpire).toHaveBeenCalledOnce();

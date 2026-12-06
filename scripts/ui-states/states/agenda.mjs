@@ -43,18 +43,73 @@ export default [
     surface: "page",
     scenario: "day",
     route: "#/agenda",
-    viewport: "wide",
+    viewport: "window",
     chrome: "title bar",
     note: "Move presets: m on a waiting row",
-    ready: false,
+    steps: async ({ page }) => {
+      await drawn(page);
+      await page.focus('.row[data-id="seed-translate"]');
+      await page.keyboard.press("m");
+      await page.waitForSelector("body > .pop.mv [role=menu] .mi");
+    },
+    ready: true,
   },
   {
     id: "reschedule",
     surface: "page",
     scenario: "day",
     route: "#/agenda",
-    viewport: "wide",
-    note: "Move, Pick a time, each mode",
-    ready: false,
+    viewport: "block",
+    block: "#shot-stage",
+    note: "Move, Pick a time: each way, then a time that has passed",
+    steps: async ({ page }) => {
+      await drawn(page);
+      await page.evaluate(() => {
+        const stage = document.createElement("div");
+        stage.id = "shot-stage";
+        Object.assign(stage.style, { position: "fixed", inset: "0 auto auto 0", width: "1376px", display: "flex", gap: "28px", alignItems: "flex-start", zIndex: "99", background: "var(--bg)" });
+        document.body.append(stage);
+      });
+      const clone = () =>
+        page.evaluate(() => {
+          const part = document.querySelector("body > .pop").cloneNode(true);
+          Object.assign(part.style, { position: "static", flex: "none" });
+          document.getElementById("shot-stage").append(part);
+        });
+      const settled = () => page.waitForTimeout(700);
+      await page.focus('.row[data-id="seed-translate"]');
+      await page.keyboard.press("m");
+      await page.waitForSelector("body > .pop.mv [role=menu] .mi");
+      // The popover may sit past the window's foot: its parts are pressed and filled in the page.
+      const press = (sel, n) => page.evaluate(([s, i]) => [...document.querySelectorAll(s)].at(i).click(), [sel, n]);
+      const fill = (type, value) =>
+        page.evaluate(([t, v]) => {
+          const el = document.querySelector(`body > .pop.mv input[type=${t}]`);
+          el.value = v;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }, [type, value]);
+      await press("body > .pop.mv .mi", -1);
+      await page.waitForSelector("body > .pop.mv .mvk");
+      // Exact, on tomorrow 07:30; then each other way; then a time that has passed.
+      await fill("date", "2026-12-06");
+      await fill("time", "07:30");
+      await settled();
+      await clone();
+      for (const n of [1, 2]) {
+        await press("body > .pop.mv .seg button", n);
+        if (n === 2) await fill("date", "2026-12-07");
+        await settled();
+        await clone();
+      }
+      await press("body > .pop.mv .seg button", 0);
+      await fill("date", "2026-12-05");
+      await fill("time", "11:00");
+      await settled();
+      await clone();
+      await page.evaluate(() => {
+        for (const el of document.querySelectorAll("#app, body > .pop")) el.style.visibility = "hidden";
+      });
+    },
+    ready: true,
   },
 ];

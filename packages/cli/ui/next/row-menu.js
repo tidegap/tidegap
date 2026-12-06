@@ -1,45 +1,78 @@
 // The row menu (design.md "Row menu"; mockup `row-menu`): every act of a
-// task, opened by right-click, the row's ⋯ button or the `.` key. Each item
-// is the task's action state as the server sent it: allowed, an item; not
-// allowed now, a grey item with the server's reason under it; absent, no
-// item. The keys at the end are the page's own shortcuts. The server's note
-// on the acts a task lacks closes the menu.
+// task, opened by right-click, the row's ⋯ button or the `.` key. The items
+// are the server's (`GET /api/view/task/<id>?menu=1`, read when the menu
+// opens), in its order: label, key, state (a grey item keeps its reason),
+// hint, the text a copy item copies. The menu shows the kit's loading state
+// while it loads; a failed load is a refusal toast, never an empty menu.
+// The page adds only the lines between the groups of acts and the row's
+// note on the acts the task lacks.
 
-import { h, openMenu } from "./kit.js";
+import { h, loadingBlock, menu, openPopover } from "./kit.js";
+import { taskView } from "./move.js";
 
-/**
- * The items of `item`'s menu. `run(key, state)` carries out an act by its
- * action key (as the row's buttons do); `open()` opens the task in the pane;
- * `copyTitle()` copies its title.
- */
-export function rowMenuItems(item, words, { run, open, copyTitle }) {
-  const a = words.acts;
-  const s = item.action_states ?? {};
-  const actOf = (key) => item.acts?.find((x) => x.key === key);
-  const move = s.later ?? s.reschedule;
-  const dismiss = actOf("dismiss");
-  const items = [
-    { icon: "ext", label: a.open, end: "↵", onSelect: open },
-    { icon: "reply", label: a.reply, end: "R", state: s.reply, onSelect: () => run("reply", s.reply) },
-    { icon: "play", label: a.runNow, end: "n", state: s.runNow, onSelect: () => run("runNow", s.runNow) },
-    { icon: "clock", label: a.move, end: "m", state: move, onSelect: () => run("later", move) },
-    { icon: "retry", label: a.retry, state: s.retry, onSelect: () => run("retry", s.retry) },
-    item.job_id ? { icon: "jobs", label: a.openJob, onSelect: () => run("open_job", { allowed: true }) } : null,
-    { icon: "copy", label: a.copyTitle, onSelect: copyTitle },
-    { separator: true },
-    { icon: "check", label: a.markRead, end: "u", state: s.markRead, onSelect: () => run("markRead", s.markRead) },
-    { icon: "check", label: a.markUnread, end: "u", state: s.markUnread, onSelect: () => run("markUnread", s.markUnread) },
-    { icon: "x", label: a.dismiss, state: dismiss?.state, onSelect: () => run("dismiss", dismiss?.state) },
-    { icon: "x", label: a.cancel, end: "c", state: s.cancel, danger: true, onSelect: () => run("cancel", s.cancel) },
-    { icon: "retry", label: a.stopSeries, end: "⇧" + "C", state: s.stopSeries, danger: true, onSelect: () => run("stopSeries", s.stopSeries) },
-  ].filter((x) => x && !("state" in x && !x.state));
-  // No separator at the end, nor two in a row.
-  return items.filter((x, i) => !x.separator || (i > 0 && i < items.length - 1 && !items[i + 1].separator));
+/** The icon of each item, by its key. */
+const ICONS = {
+  open: "ext",
+  runNow: "play",
+  later: "clock",
+  reschedule: "clock",
+  retry: "retry",
+  reply: "reply",
+  run_job_now: "play",
+  open_job: "jobs",
+  copyTitle: "copy",
+  copyCommand: "copy",
+  markRead: "check",
+  markUnread: "check",
+  dismiss: "x",
+  cancel: "x",
+  stopSeries: "retry",
+};
+/** Acts drawn in red. */
+const DANGER = new Set(["cancel", "stopSeries"]);
+/** The first key of each group after the first: a line goes above it. */
+const GROUPS = [new Set(["markRead", "markUnread", "dismiss"]), new Set(["cancel", "stopSeries"])];
+
+/** The kit menu items of the server's `menu`; `run(entry)` carries out one. */
+export function rowMenuItems(entries, run) {
+  const items = [];
+  let group = -1;
+  for (const e of entries) {
+    const at = GROUPS.findIndex((g) => g.has(e.key));
+    if (at > group) {
+      if (items.length) items.push({ separator: true });
+      group = at;
+    }
+    items.push({ icon: ICONS[e.key], label: e.label, end: e.shortcut ?? undefined, state: e.state, danger: DANGER.has(e.key), hint: e.hint, onSelect: () => run(e) });
+  }
+  return items;
 }
 
-/** Opens `item`'s menu at `anchor`; returns the popover handle. */
-export function openRowMenu(anchor, item, words, handlers) {
-  const pop = openMenu(anchor, { label: item.title, items: rowMenuItems(item, words, handlers), onClose: handlers.onClose });
-  if (item.action_note) pop.element.append(h("p", { class: "mnote" }, item.action_note));
+/**
+ * Opens the menu of `item` at `anchor`: loading first, then the server's
+ * items. ctx: { api, refused, words }; `run(entry)` carries out an item;
+ * `onClose()`. Returns the popover handle, or null when the load failed.
+ */
+export async function openRowMenu(anchor, item, { api, refused, words }, { run, onClose }) {
+  const pop = openPopover(anchor, loadingBlock({ label: words.loading.loading, lines: [60, 45, 52] }), { role: "presentation", onClose });
+  let answer;
+  try {
+    answer = await taskView(api, "task", item.task_id, { menu: "1" });
+  } catch (err) {
+    pop.close(true);
+    refused(words.acts.open, err);
+    return null;
+  }
+  // Closed meanwhile (another menu opened, Escape): nothing to draw into.
+  if (!pop.element.parentNode) return null;
+  const items = rowMenuItems(answer.menu, run);
+  const list = menu({ label: item.title, items, done: () => pop.close(true) });
+  // A hint under its item (Stop series: "Asks first."); a grey item's reason is the kit's.
+  const buttons = [...list.querySelectorAll(".mi")];
+  items.filter((x) => !x.separator).forEach((x, i) => {
+    if (x.hint && buttons[i]) buttons[i].append(h("span", { class: "r" }, x.hint));
+  });
+  pop.element.replaceChildren(...[list, item.action_note ? h("p", { class: "mnote" }, item.action_note) : null].filter(Boolean));
+  buttons[0]?.focus();
   return pop;
 }
