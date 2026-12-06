@@ -271,6 +271,11 @@ describe("GET /api/view/jobs", () => {
     expect([ids.size, sizes]).toEqual([190, [50, 50, 50, 40]]);
     expect((await get("&group=planned&cursor=x")).status).toBe(400);
     expect((await get("&group=planned&cursor=50")).status).toBe(400);
+    // A state button with no job: its list says so.
+    expect(body.none_line).toBeNull();
+    const running = await view("&state=running");
+    expect([running.groups, running.none_line]).toEqual([[], "No job is running."]);
+    expect((await view("&state=paused")).none_line).toBeNull();
     expect((await get("&group=nope")).status).toBe(400);
   });
 

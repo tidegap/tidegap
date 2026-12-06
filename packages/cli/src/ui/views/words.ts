@@ -255,6 +255,14 @@ export const WORDS = {
     ended: "Ended",
     all: "All",
     sortedByNextRun: "Sorted by next run",
+    /** The line of a state button's list with no job in it. */
+    noneIn: {
+      needs_you: "No job needs you.",
+      running: "No job is running.",
+      planned: "No job is planned.",
+      paused: "No job is paused.",
+      ended: "No job has ended.",
+    },
   },
   form: {
     newJob: "New job",

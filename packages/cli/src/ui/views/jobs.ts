@@ -706,6 +706,8 @@ export async function jobsView(ctx: ApiContext, params: URLSearchParams): Promis
         : [],
       sort_line: b.dense ? WORDS.jobs.sortedByNextRun : null,
       groups: total === 0 ? [] : groups,
+      // A state button whose list is empty says so; without it the list would be blank.
+      none_line: total > 0 && selected !== null && groups.length === 0 ? WORDS.jobs.noneIn[selected as JobGroup] : null,
       empty:
         total === 0
           ? {
