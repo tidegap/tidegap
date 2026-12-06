@@ -397,6 +397,10 @@ describe("GET /api/view/task/<id>", () => {
       expect(b.acts.find((a: any) => a.key === "run_job_now")).toMatchObject({ label: "Run the job now", state: { allowed: true } });
       expect(section(b, "from").line).toBe("A run of the job “Nightly report”, today 09:10");
     }
+    // A job's run takes its time limit from the job: the help says where to raise it.
+    store.upsert(row("jobrun", { status: "failed", jobId: "job1", error: "claude-code: timed out after 600s", completedAt: iso(paris("2026-12-05T02:10:00")) }));
+    expect(section(await view("jobrun"), "failure").help).toBe("Raise the time limit in the job's form, or ask for less in one run.");
+    store.upsert(row("jobrun", { status: "failed", jobId: "job1", error: "fetch failed", completedAt: iso(paris("2026-12-05T02:10:00")) }));
     // The row menu, read when it opens: the same states, and the same Run the job now as the pane.
     const menu = (await view("jobrun", "&menu=1")).menu as any[];
     expect(menu.map((m) => [m.key, m.label, m.shortcut, m.state.allowed ? (m.hint ?? null) : m.state.reason])).toEqual([

@@ -656,7 +656,9 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   const copies = new Map<string, boolean>();
   if (r.status === "failed") {
     const f = classifyFailure(r.error, provider, !!states.retry);
-    sections.push({ id: "failure", title: null, sentence: f.sentence, help: f.help, copy: f.copy, tried: attempts.tried });
+    // A job's run takes its time limit from the job, not from Settings.
+    const help = f.kind === "time_limit" && r.jobId ? "Raise the time limit in the job's form, or ask for less in one run." : f.help;
+    sections.push({ id: "failure", title: null, sentence: f.sentence, help, copy: f.copy, tried: attempts.tried });
     if (attempts.lines.length > 1) sections.push({ id: "attempts", title: WORDS.pane.attempts, lines: attempts.lines });
     if (r.error) {
       const block = bounded(r.error, "error");
