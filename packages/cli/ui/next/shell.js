@@ -264,11 +264,12 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
       asOf.replaceChildren(...(text ? [text] : []));
       sub.hidden = Boolean(text);
     },
-    /** The counts beside Agenda (what needs you) and Journal (new results), from the needs-you view. */
+    /** The counts beside Agenda (what needs you), Journal (new results) and Jobs (jobs that need you), from the needs-you view. */
     setCounts(needsYou) {
       for (const map of [links, rail, tabs]) {
         countNodes(map, "agenda", needsYou?.count, "accent", words.agenda.needsYou);
         countNodes(map, "journal", needsYou?.new_results, undefined, words.agenda.newResults);
+        countNodes(map, "jobs", needsYou?.jobs_need_you, "danger", words.jobs.needsYou);
       }
     },
     /** Settings shows to a caller the status view says may open it (`can_open_settings`). */

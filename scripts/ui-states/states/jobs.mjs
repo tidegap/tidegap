@@ -12,7 +12,7 @@ export default [
     surface: "page",
     scenario: "day",
     route: "#/jobs",
-    viewport: "wide",
+    viewport: ["wide", "narrow"],
     chrome: "browser bar",
     note: "Jobs in each state",
     steps: ({ page }) => listDrawn(page),
@@ -49,7 +49,7 @@ export default [
     surface: "page",
     scenario: "day",
     route: "#/jobs/job/{job-calsync}",
-    viewport: "window",
+    viewport: ["window", "wide", "narrow"],
     chrome: "title bar",
     variants: [
       { name: "pane", window: 0 },

@@ -106,4 +106,13 @@
   .jrr > .jrs {
     grid-column: 1 / -1;
   }
+
+  .jrr > .jro {
+    justify-self: start;
+  }
+
+  .jrr > .jre {
+    grid-column: 3;
+    grid-row: 1;
+  }
 }

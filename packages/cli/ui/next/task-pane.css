@@ -331,4 +331,9 @@
   .pnb {
     padding: var(--sp-35) var(--sp-4);
   }
+
+  /* The ⋯ button is a 44 px touch target here: it stays centred on the buttons' line. */
+  .pnb > .acts > .more {
+    margin-block: calc((var(--btn-h) - var(--touch)) / 2);
+  }
 }

@@ -117,6 +117,7 @@
 .dn .jr {
   grid-template-columns: var(--ic) minmax(0, 1fr) var(--jb-rep) var(--jb-next) var(--jb-last) var(--jb-acts);
   align-items: center;
+  min-height: var(--row-h);
 }
 
 .jr > .si {
@@ -177,6 +178,7 @@
 }
 
 .jru {
+  flex-shrink: 100;
   color: var(--fg-3);
   font-size: var(--fs-small);
   font-weight: 400;
@@ -343,13 +345,24 @@
     display: none;
   }
 
+  /* One line of acts: a grey act's reason wraps under its button. */
   .jac {
     justify-content: flex-start;
+    flex-wrap: nowrap;
+  }
+
+  /* The ⋯ button is a 44 px touch target here: it stays centred on the buttons' line. */
+  .jac > .more {
+    margin-block: calc((var(--btn-h-sm) - var(--touch)) / 2);
   }
 
   .jpl {
     width: auto;
     align-items: flex-start;
+  }
+
+  .jpl .why {
+    white-space: normal;
   }
 
   .jpl > .dw {
@@ -391,10 +404,15 @@
   }
 
   .app[data-pane] > .main .jr .tt,
-  .app[data-pane] > .main .jr > .jc {
+  .app[data-pane] > .main .jr > .jc,
+  .app[data-pane] > .main .jr .jnx {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .app[data-pane] > .main .jr .jnx {
+    display: block;
   }
 
   .app[data-pane] > .main .jhe {

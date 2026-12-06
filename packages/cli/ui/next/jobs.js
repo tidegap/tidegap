@@ -145,7 +145,8 @@ export function render(root, words, ctx) {
   let filterTimer = null;
   let seq = 0;
   let left = false;
-  let selected = null;
+  /** The selected row's job: on a route with the job pane open, that job's. */
+  let selected = ctx.route?.pane?.kind === "job" ? ctx.route.pane.id : null;
   /** Menus and questions open now: a refetch draws when the last one closes. */
   let open = 0;
   let drawWaits = false;
