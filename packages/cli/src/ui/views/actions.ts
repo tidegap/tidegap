@@ -38,7 +38,6 @@ export interface Confirm {
 }
 
 /**
-/**
  * An action the page undoes for 5 seconds instead of asking: nothing is sent
  * until the window ends. `line` is the toast with Undo, `kept` the toast after Undo.
  */
@@ -49,16 +48,16 @@ export interface Undo {
 
 /**
  * An action is allowed (with the question it asks first or its undo toast,
- * and a grey line that says what it does now when that differs from its
- * label), or not allowed now with the reason.
+ * a grey line that says what it does now when that differs from its label,
+ * and a hint line under its label in a menu), or not allowed now with the reason.
  */
-export type ActionState = { allowed: true; confirm?: Confirm; undo?: Undo; note?: string } | { allowed: false; reason: string };
+export type ActionState = { allowed: true; confirm?: Confirm; undo?: Undo; note?: string; hint?: string } | { allowed: false; reason: string };
 
 export type ActionStates = Record<string, ActionState>;
 
 /** Reasons and notes, as `design.md` words them. */
 export const REASONS = {
-  cannotRun: "Tasks cannot run now",
+  cannotRun: "Tasks cannot run now: the background service is off.",
   whileRunning: "Run now and Move are off while a task runs.",
   sentToProvider: "Already sent to the provider",
   runRunning: "A run is running now",
@@ -80,9 +79,10 @@ export const NOTES = {
   cancelledCommand:
     "Run now, Move, Retry and Reply are gone: a cancelled task does not run again. To do this work, ask the agent to queue it again; you can copy the command below.",
   cancelledJobRun: "Run now, Move, Retry and Reply are gone: a cancelled run does not run again. The job makes its next run by itself.",
-  jobRetry: "No Retry on a job's run: the job retries by itself.",
-  jobPaused: "No Retry on a job's run. The job paused itself after 3 failed runs in a row; resume it to run again.",
-  jobStopped: "No Retry on a job's run: the job does not run any more.",
+  jobRetry: "The job retries its runs.",
+  jobPaused: "The job paused itself after 3 failed runs in a row; resume it to run again.",
+  jobPausedByYou: "The job is paused; resume it to run again.",
+  jobStopped: "The job does not run any more.",
   mayHaveBilled: "No Retry: the provider may have run this task and billed it. Check the provider's batch list before you ask for it again.",
 } as const;
 
@@ -170,21 +170,30 @@ function commandRetryConfirm(command: { run: string; cwd?: string } | undefined)
   };
 }
 
-/**
- * Why a failed run of a job has no Retry. The failure count shows only on
- * the job's latest run while the job is active: an older run, or a job that
- * paused itself or ended, would read a count that is not this run's.
- */
-function jobRetryNote(r: TaskRecord<unknown>, input: TaskStateInput): string {
+/** Why a failed run of a job has no Retry: the disabled Retry's reason, with the job's next try when it is known. */
+function jobRetryReason(input: TaskStateInput): string {
   const job = input.job;
-  if (!job) return NOTES.jobRetry;
-  if (job.status === "ended" || job.status === "removed") return NOTES.jobStopped;
-  if (job.status === "paused") return job.consecutiveFailures >= JOB_AUTO_PAUSE_FAILURES ? NOTES.jobPaused : NOTES.jobRetry;
-  const next = input.nextRun ? ` Next try ${input.fmt.when(input.nextRun.at)}${input.nextRun.by ? `, before ${input.fmt.when(input.nextRun.by)}` : ""}.` : "";
-  if (job.lastTaskId !== r.taskId || job.consecutiveFailures < 1) return `${NOTES.jobRetry}${next}`;
-  const n = Math.min(job.consecutiveFailures, JOB_AUTO_PAUSE_FAILURES);
-  return `${NOTES.jobRetry}${next} This is failure ${n} of ${JOB_AUTO_PAUSE_FAILURES}; after ${JOB_AUTO_PAUSE_FAILURES} in a row the job pauses itself.`;
+  if (job?.status === "ended" || job?.status === "removed") return NOTES.jobStopped;
+  if (job?.status === "paused") return job.consecutiveFailures >= JOB_AUTO_PAUSE_FAILURES ? NOTES.jobPaused : NOTES.jobPausedByYou;
+  return input.nextRun ? `${NOTES.jobRetry} Next try ${input.fmt.when(input.nextRun.at)}.` : NOTES.jobRetry;
 }
+
+/**
+ * The failure count of a job's latest run while the job is active, or null:
+ * an older run, or a job that paused itself or ended, would read a count
+ * that is not this run's.
+ */
+function jobFailureNote(r: TaskRecord<unknown>, job: JobRecord | undefined): string | null {
+  if (job?.status !== "active" || job.lastTaskId !== r.taskId || job.consecutiveFailures < 1) return null;
+  const n = Math.min(job.consecutiveFailures, JOB_AUTO_PAUSE_FAILURES);
+  return `This is failure ${n} of ${JOB_AUTO_PAUSE_FAILURES}; after ${JOB_AUTO_PAUSE_FAILURES} in a row the job pauses itself.`;
+}
+
+const REPEAT_HINT: Readonly<Record<string, string>> = {
+  daily: "Asks first. Ends the daily repeat.",
+  weekly: "Asks first. Ends the weekly repeat.",
+  quota_reset: "Asks first. Ends the repeat after each limit reset.",
+};
 
 /** A failure the provider may have run and billed (a Batch submit cut off, a lost batch): no Retry, from anyone. */
 function mayHaveBilled(r: TaskRecord<unknown>): boolean {
@@ -202,7 +211,7 @@ export function taskActionStates(r: TaskRecord<unknown>, input: TaskStateInput):
   const states: ActionStates = {};
   let note: string | null = command ? NOTES.command : null;
   if (base.cancel) states.cancel = cancelState(r);
-  if (base.stopSeries) states.stopSeries = { allowed: true, confirm: stopSeriesConfirm(r, input.fmt) };
+  if (base.stopSeries) states.stopSeries = { allowed: true, confirm: stopSeriesConfirm(r, input.fmt), hint: REPEAT_HINT[r.repeat ?? ""] ?? "Asks first. Ends the repeat." };
   // Run now and Move: a provider call that is not a command, while it waits.
   if (!command) {
     const moves = (reason: string | undefined) => {
@@ -219,16 +228,18 @@ export function taskActionStates(r: TaskRecord<unknown>, input: TaskStateInput):
     } else if (r.status === "running") moves(REASONS.whileRunning);
     else if (r.status === "submitted") moves(REASONS.sentToProvider);
   }
-  // Retry and Reply only set a time, so they stay allowed while tasks cannot run, and say so.
   if (base.reply && input.canReply && !command) states.reply = input.serviceOff ? { allowed: true, note: QUEUES_ONLY.reply } : ALLOWED;
   if (base.markRead) states.markRead = ALLOWED;
   if (base.retry) {
     const queues = input.serviceOff ? { note: QUEUES_ONLY.retry } : {};
-    states.retry = command ? { allowed: true, confirm: commandRetryConfirm(commandOf(r)), ...queues } : input.serviceOff ? { allowed: true, ...queues } : ALLOWED;
+    const confirm = command ? { confirm: commandRetryConfirm(commandOf(r)) } : {};
+    states.retry = command || input.serviceOff ? { allowed: true, ...confirm, ...queues } : ALLOWED;
   } else if (r.status === "failed" && mayHaveBilled(r)) {
     note = NOTES.mayHaveBilled;
   } else if (r.status === "failed" && r.jobId) {
-    note = jobRetryNote(r, input);
+    // A job's run has Retry grey with the reason: the job retries by itself.
+    states.retry = blocked(jobRetryReason(input));
+    note = jobFailureNote(r, input.job);
   }
   if (r.status === "cancelled") note = r.jobId ? NOTES.cancelledJobRun : command ? NOTES.cancelledCommand : NOTES.cancelled;
   return { states, note };

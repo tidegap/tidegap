@@ -11,6 +11,7 @@
  */
 
 import {
+  isRepeating,
   taskProvider,
   taskResultText,
   taskSummaryText,
@@ -20,7 +21,7 @@ import {
 } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import { taskActionStates, type ActionState, type ActionStates } from "./actions.js";
+import { commandOf, REASONS, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
 import { failureSentence } from "./failures.js";
 import { dueAt, RUNNER_NAMES, waitsForText, type HoldingTask, type LateCause } from "./needs-you.js";
 import { bandOf, durationText, machine, WORDS, type Formatter } from "./words.js";
@@ -66,8 +67,22 @@ export interface Row {
   unread: boolean;
   job_id: string | null;
   acts: RowAct[];
+  /** Every act of the row's menu in order, each with its key hint; a grey one keeps its reason. */
+  menu: MenuItem[];
   action_states: ActionStates;
   action_note: string | null;
+}
+
+/** One line of the row menu: an act, its key, and (`copy`) the text a copy act copies. */
+export interface MenuItem {
+  /** An `action_states` key, `open`, `dismiss`, `copyTitle`, `copyCommand`, `open_job` or `run_job_now` (with `job_id`). */
+  key: string;
+  label: string;
+  state: ActionState;
+  /** The key that does it (`n`, `⇧C`, `⌫`), or null. */
+  shortcut: string | null;
+  copy?: string;
+  job_id?: string;
 }
 
 /** A series' next run, not queued yet (it is queued when the current one ends). */
@@ -99,6 +114,8 @@ export interface RowContext {
   runningSince: ReadonlyMap<string, string>;
   /** Leave out the Failed and New result tags: the group's sub-head says it. */
   subheads?: boolean;
+  /** When each active job runs next (ISO), by job id: a failed run's "Next try". */
+  jobNext?: ReadonlyMap<string, string>;
 }
 
 const STATE_WORDS: Readonly<Record<TaskStatus, string>> = {
@@ -191,6 +208,14 @@ function failureLine(r: TaskRecord<unknown>): string {
   return clipEnd(failureSentence(r.error, taskProvider(r)), LINE_MAX);
 }
 
+/** Why a waiting row runs at its hour: "cleanest hour before today 23:59"; null for a picked time or a reply. */
+function cleanestLine(r: TaskRecord<unknown>, ctx: RowContext): string | null {
+  if (r.parentTaskId || (r.notBefore && r.notBefore === r.scheduledFor) || taskProvider(r) === "command") return null;
+  const by = deadlineText(r, ctx.fmt);
+  if (!by) return null;
+  return by.startsWith("by ") ? `cleanest hour before ${ctx.fmt.when(r.deadline!)}` : `cleanest hour ${by}`;
+}
+
 function lateLine(cause: LateCause | undefined, ctx: RowContext): string {
   switch (cause) {
     case "cannot_run":
@@ -234,9 +259,10 @@ function actsOf(r: TaskRecord<unknown>, place: RowPlace, states: ActionStates, c
   switch (place) {
     case "failed":
       return [
-        ...act(states, "retry", WORDS.acts.retry),
-        // A job's run has no Retry (the job retries by itself): its job opens instead.
-        ...(r.jobId && !states.retry ? [{ key: "open_job", label: WORDS.acts.openJob, state: { allowed: true } as ActionState, job_id: r.jobId }] : []),
+        // A job's run has no Retry (the job retries by itself): its job opens instead; the menu keeps Retry grey.
+        ...(r.jobId && states.retry?.allowed === false
+          ? [{ key: "open_job", label: WORDS.acts.openJob, state: { allowed: true } as ActionState, job_id: r.jobId }]
+          : act(states, "retry", WORDS.acts.retry)),
         ...(states.markRead ? [{ key: "dismiss", label: WORDS.acts.dismiss, state: states.markRead }] : []),
       ];
     case "result":
@@ -291,7 +317,7 @@ function lineOf(r: TaskRecord<unknown>, place: RowPlace, cause: LateCause | unde
       // No planned time: the due check never starts it, so it does not "start within 5 minutes".
       if (!r.scheduledFor) return NOT_PLANNED;
       const at = dueAt(r);
-      if (Number.isFinite(at) && at > ctx.now.getTime()) return null;
+      if (Number.isFinite(at) && at > ctx.now.getTime()) return cleanestLine(r, ctx);
       return r.parentTaskId ? "a reply starts within 5 minutes, not at a clean hour" : "starts within 5 minutes";
     }
     default:
@@ -311,12 +337,49 @@ function metaOf(r: TaskRecord<unknown>, place: RowPlace, ctx: RowContext): strin
   return null;
 }
 
+const ALLOWED: ActionState = { allowed: true };
+/** The longest text a copy act carries. */
+const COPY_MAX = 2000;
+
+/** The row menu: every act of this kind of task, in the design's order, with its key. */
+function menuOf(r: TaskRecord<unknown>, states: ActionStates, title: string, job: JobRecord | undefined): MenuItem[] {
+  const items: MenuItem[] = [{ key: "open", label: WORDS.acts.open, state: ALLOWED, shortcut: "↵" }];
+  const add = (key: string, label: string, shortcut: string | null = null) => {
+    const state = states[key];
+    if (state) items.push({ key, label, state, shortcut });
+  };
+  const command = commandOf(r);
+  add("runNow", WORDS.acts.runNow, "n");
+  add("later", WORDS.acts.move, "m");
+  add("retry", command ? WORDS.acts.runAgain : WORDS.acts.retry);
+  add("reply", WORDS.acts.reply, "R");
+  if (r.jobId && r.status === "failed") {
+    if (job?.status === "active") items.push({ key: "run_job_now", label: WORDS.acts.runJobNow, state: ALLOWED, shortcut: null, job_id: r.jobId });
+    else if (job?.status === "paused") items.push({ key: "run_job_now", label: WORDS.acts.runJobNow, state: { allowed: false, reason: REASONS.resumeFirst }, shortcut: null, job_id: r.jobId });
+    items.push({ key: "open_job", label: job ? `${WORDS.acts.openJob} “${clipEnd(job.title, 60)}”` : WORDS.acts.openJob, state: ALLOWED, shortcut: null, job_id: r.jobId });
+  }
+  items.push(
+    command
+      ? { key: "copyCommand", label: WORDS.acts.copyCommand, state: ALLOWED, shortcut: null, copy: command.run.slice(0, COPY_MAX) }
+      : { key: "copyTitle", label: WORDS.acts.copyTitle, state: ALLOWED, shortcut: null, copy: title },
+  );
+  if (states.markRead) {
+    items.push(r.readAt ? { key: "markUnread", label: WORDS.acts.markUnread, state: states.markRead, shortcut: "u" } : { key: "markRead", label: WORDS.acts.markRead, state: states.markRead, shortcut: "u" });
+    if (r.status === "failed" && !r.readAt) items.push({ key: "dismiss", label: WORDS.acts.dismiss, state: states.markRead, shortcut: "⌫" });
+  }
+  add("cancel", r.jobId || isRepeating(r) ? WORDS.acts.cancelRun : WORDS.acts.cancel, "c");
+  add("stopSeries", WORDS.acts.stopSeries, "⇧C");
+  return items;
+}
+
 /**
  * One task row. `place` says where it sits; `cause` is the late cause of a late row.
  */
 export function presentRow(r: TaskRecord<unknown>, place: RowPlace, ctx: RowContext, cause?: LateCause): Row {
   const job = r.jobId ? ctx.jobs.get(r.jobId) : undefined;
-  const { states, note } = taskActionStates(r, { canReply: ctx.canReply, serviceOff: ctx.serviceOff, ...(job ? { job } : {}), fmt: ctx.fmt });
+  const next = r.jobId ? ctx.jobNext?.get(r.jobId) : undefined;
+  const { states, note } = taskActionStates(r, { canReply: ctx.canReply, serviceOff: ctx.serviceOff, ...(job ? { job } : {}), ...(next ? { nextRun: { at: next } } : {}), fmt: ctx.fmt });
+  const title = clipEnd(String(taskSummary(r).display_title), 300);
   const due = dueAt(r);
   const lateMs = place === "late" && Number.isFinite(due) ? ctx.now.getTime() - due : null;
   return {
@@ -325,7 +388,7 @@ export function presentRow(r: TaskRecord<unknown>, place: RowPlace, ctx: RowCont
     status: r.status,
     state: STATE_WORDS[r.status],
     time: timeOf(r, place, ctx),
-    title: clipEnd(String(taskSummary(r).display_title), 300),
+    title,
     line: lineOf(r, place, cause, ctx),
     tags: tagsOf(r, place, ctx, lateMs),
     band: rowBand(r, place, ctx),
@@ -333,6 +396,7 @@ export function presentRow(r: TaskRecord<unknown>, place: RowPlace, ctx: RowCont
     unread: (r.status === "completed" || r.status === "failed") && !r.readAt,
     job_id: r.jobId ?? null,
     acts: actsOf(r, place, states, cause, ctx),
+    menu: menuOf(r, states, title, job),
     action_states: states,
     action_note: note,
   };

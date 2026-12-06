@@ -152,6 +152,12 @@ export interface Group {
   expand: ShowAct | null;
   acts: BulkAct[];
   sections: Section[];
+  /**
+   * Needs you only: `cut_lines[i]` is the line under the list when a narrow
+   * layout draws only its first `i` items in order (`2 more need you`), or
+   * null when nothing is left out.
+   */
+  cut_lines?: (string | null)[];
 }
 
 // ── Cursors and group ids ──────────────────────────────────────────────
@@ -437,6 +443,8 @@ interface Build {
   waiting: number;
   runningN: number;
   dense: boolean;
+  /** The waiting run of each active job, by job id. */
+  jobRuns: Map<string, { at: number; r: TaskRecord<unknown> }>;
 }
 
 const allowed: ActionState = { allowed: true };
@@ -575,6 +583,11 @@ function needsYouGroup(b: Build): Group {
     acts.push({ key: "bulk", label, state: allowed, bulk: { act: "read", group: "results", ids } });
   }
   const count = failedN + resultsN + lateN;
+  const drawn = sections.flatMap((x) => x.items).map((i) => (i.kind === "bucket" ? i.count : 1));
+  const cut_lines = drawn.concat(0).map((_, i) => {
+    const rest = count - drawn.slice(0, i).reduce((n, c) => n + c, 0);
+    return rest > 0 ? `${countText(rest)} more ${rest === 1 ? "needs" : "need"} you` : null;
+  });
   return {
     id: "needs_you",
     kind: "needs_you",
@@ -588,6 +601,7 @@ function needsYouGroup(b: Build): Group {
     expand: null,
     acts,
     sections,
+    cut_lines,
   };
 }
 
@@ -786,15 +800,23 @@ function jobsLine(jobs: readonly JobRecord[], next: { title: string; at: number 
   return { text, link: WORDS.jobs.title };
 }
 
-/** The next run of an active job: the earliest of the jobs' waiting runs after now (one read, one row per job). */
-function nextJobRun(store: TaskStore, jobs: readonly JobRecord[], nowMs: number): { title: string; at: number } | null {
+/** The waiting run of each active job, after now, by job id (one read, one row per job). */
+function jobPendingRuns(store: TaskStore, jobs: readonly JobRecord[], nowMs: number): Map<string, { at: number; r: TaskRecord<unknown> }> {
   const active = jobs.filter((j) => j.status === "active" && j.pendingTaskId);
-  let best: { title: string; at: number } | null = null;
-  const byId = new Map(active.map((j) => [j.jobId, j]));
+  const out = new Map<string, { at: number; r: TaskRecord<unknown> }>();
   for (const r of store.getMany(active.map((j) => j.pendingTaskId!))) {
     const at = dueAt(r);
-    if ((r.status !== "scheduled" && r.status !== "queued") || !(at > nowMs)) continue;
-    if (!best || at < best.at) best = { title: byId.get(r.jobId ?? "")?.title ?? String(taskSummary(r).display_title), at };
+    if ((r.status !== "scheduled" && r.status !== "queued") || !(at > nowMs) || !r.jobId) continue;
+    out.set(r.jobId, { at, r });
+  }
+  return out;
+}
+
+/** The next run of an active job: the earliest of the jobs' waiting runs. */
+function nextJobRun(jobs: ReadonlyMap<string, JobRecord>, pending: ReadonlyMap<string, { at: number; r: TaskRecord<unknown> }>): { title: string; at: number } | null {
+  let best: { title: string; at: number } | null = null;
+  for (const [jobId, { at, r }] of pending) {
+    if (!best || at < best.at) best = { title: jobs.get(jobId)?.title ?? String(taskSummary(r).display_title), at };
   }
   return best;
 }
@@ -843,6 +865,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   const [needs, forecast] = await Promise.all([readNeedsYou(ctx, now), agendaForecast(ctx)]);
   const jobsList = ctx.store.listJobs({ status: ["active", "paused"] });
   const jobs = new Map(jobsList.map((j) => [j.jobId, j]));
+  const jobRuns = jobPendingRuns(ctx.store, jobsList, now.getTime());
   const match = matcher(query, jobs);
   const nowIso = now.toISOString();
   const nowMs = now.getTime();
@@ -901,9 +924,10 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     bandAt: bandLookup(points ?? []),
     holding: needs.holding,
     runningSince: runningSince(ctx.store, running),
+    jobNext: new Map([...jobRuns].map(([id, p]) => [id, new Date(p.at).toISOString()])),
     subheads: dense,
   };
-  return { ctx, fmt, now, version, rows, needs, days: indexDays(entries, fmt, nowMs), source, forecast, points, match, filterCuts, filteredResults, running, waiting, runningN, dense };
+  return { ctx, fmt, now, version, rows, needs, days: indexDays(entries, fmt, nowMs), source, forecast, points, match, filterCuts, filteredResults, running, waiting, runningN, dense, jobRuns };
 }
 
 /** One page of a group: `?group=<id>&cursor=<c>`. */
@@ -1033,7 +1057,7 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
           },
       jumps,
       groups: empty ? [] : groups,
-      jobs_line: jobsLine(jobsList, nextJobRun(ctx.store, jobsList, nowMs), fmt),
+      jobs_line: jobsLine(jobsList, nextJobRun(b.rows.jobs, b.jobRuns), fmt),
       empty: empty ? emptyOf(b.forecast) : null,
     },
   };

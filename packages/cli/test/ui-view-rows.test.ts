@@ -65,8 +65,8 @@ describe("presentRow", () => {
       }
     }
     expect(out).toEqual([
-      "scheduled/anthropic: Waiting | 14:40 | - | by 23:40 · Anthropic | Run now,Move…",
-      "scheduled/claude-code: Waiting | 14:40 | - | by 23:40 · Claude Code | Run now,Move…",
+      "scheduled/anthropic: Waiting | 14:40 | cleanest hour before 23:40 | by 23:40 · Anthropic | Run now,Move…",
+      "scheduled/claude-code: Waiting | 14:40 | cleanest hour before 23:40 | by 23:40 · Claude Code | Run now,Move…",
       "scheduled/command: Waiting | 14:40 | - | by 23:40 · Command | Cancel",
       "running/anthropic: Running |  | - | Anthropic | Cancel",
       "running/claude-code: Running |  | - | Claude Code | Cancel",
@@ -119,10 +119,48 @@ describe("presentRow", () => {
 
   it("Run now is grey with its reason while the background service is off (AE3)", () => {
     const r = presentRow(task("scheduled"), "waiting", ctx({ serviceOff: true }));
-    expect(r.acts.find((a) => a.key === "runNow")!.state).toEqual({ allowed: false, reason: "Tasks cannot run now" });
+    expect(r.acts.find((a) => a.key === "runNow")!.state).toEqual({ allowed: false, reason: "Tasks cannot run now: the background service is off." });
     const cmd = presentRow(task("scheduled", "command"), "waiting", ctx({ serviceOff: true }));
     expect(cmd.acts.map((a) => a.key)).toEqual(["cancel"]);
     expect(cmd.action_note).toBe("A command task runs at the time it was given. It cannot be moved, run early or replied to.");
+  });
+
+  it("the row menu: every act with its key; a grey act keeps its reason (mockup row-menu)", () => {
+    const menu = (r: ReturnType<typeof presentRow>) =>
+      r.menu.map((m) => [m.label, m.shortcut, m.state.allowed ? (m.state.hint ?? null) : m.state.reason]);
+    const series = presentRow(task("scheduled", "anthropic", { repeat: "daily", seriesId: "s" }), "waiting", ctx({ serviceOff: true }));
+    expect(menu(series)).toEqual([
+      ["Open", "↵", null],
+      ["Run now", "n", "Tasks cannot run now: the background service is off."],
+      ["Move…", "m", null],
+      ["Copy title", null, null],
+      ["Cancel this run", "c", null],
+      ["Stop series…", "⇧C", "Asks first. Ends the daily repeat."],
+    ]);
+    expect(series.menu.find((m) => m.key === "copyTitle")!.copy).toBe("A scheduled anthropic task");
+    const job = { jobId: "j", title: "Nightly report", status: "active", consecutiveFailures: 1 } as unknown as JobRecord;
+    const run = presentRow(
+      task("failed", "anthropic", { jobId: "j" }),
+      "failed",
+      ctx({ jobs: new Map([["j", job]]), jobNext: new Map([["j", iso(Date.parse("2026-12-06T05:42:00+01:00"))]]) }),
+    );
+    expect(menu(run)).toEqual([
+      ["Open", "↵", null],
+      ["Retry", null, "The job retries its runs. Next try tomorrow 05:42."],
+      ["Run the job now", null, null],
+      ["Open job “Nightly report”", null, null],
+      ["Copy title", null, null],
+      ["Mark read", "u", null],
+      ["Dismiss", "⌫", null],
+    ]);
+    const cmd = presentRow(task("scheduled", "command"), "waiting", ctx());
+    expect(menu(cmd)).toEqual([
+      ["Open", "↵", null],
+      ["Copy command", null, null],
+      ["Cancel", "c", null],
+    ]);
+    expect(cmd.menu.find((m) => m.key === "copyCommand")!.copy).toBe("make");
+    expect(cmd.line).toBeNull();
   });
 
   it("a late row says why and since when; waiting for a running task links to it", () => {

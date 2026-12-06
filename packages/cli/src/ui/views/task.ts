@@ -380,7 +380,7 @@ function actsOf(r: TaskRecord<unknown>, runner: Runner, states: ActionStates, ti
   add("later", WORDS.acts.move);
   add("retry", runner === "command" ? WORDS.acts.runAgain : WORDS.acts.retry);
   add("reply", WORDS.acts.reply);
-  if (r.jobId && r.status === "failed" && !states.retry) {
+  if (r.jobId && r.status === "failed" && states.retry?.allowed !== true) {
     acts.push({ key: "open_job", label: WORDS.acts.openJob, state: ALLOWED, job_id: r.jobId });
     if (job && jobRunNow) acts.push({ key: "run_job_now", label: WORDS.acts.runJobNow, state: jobRunNow, job_id: r.jobId });
   }

@@ -89,6 +89,7 @@ export const WORDS = {
     move: "Move…",
     cancel: "Cancel",
     cancelTask: "Cancel task",
+    cancelRun: "Cancel this run",
     stopSeries: "Stop series…",
     runAgain: "Run again…",
     runJobNow: "Run the job now",
@@ -176,6 +177,7 @@ export const WORDS = {
     read: "mark read or unread",
     reply: "reply · ⌘↵ send the reply",
     undo: "undo the last Cancel or Move",
+    dismiss: "dismiss a failure",
     footer: "Every action here is also a button, in the row's menu (right-click or ⋯) and in the task's pane.",
     /** The same lines as key caps and words, in order, per column. */
     lines: {

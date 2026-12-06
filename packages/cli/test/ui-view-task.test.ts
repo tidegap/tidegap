@@ -324,7 +324,7 @@ describe("GET /api/view/task/<id>", () => {
     expect(section(b, "conversation")).toBeUndefined();
   });
 
-  it("failed job run: no Retry; the note says the next try and the failure count; Open job and Run the job now", async () => {
+  it("failed job run: Retry grey with the next try; the note says the failure count; Open job and Run the job now", async () => {
     const job: JobRecord = {
       jobId: "job1",
       title: "Nightly report",
@@ -349,11 +349,9 @@ describe("GET /api/view/task/<id>", () => {
     store.upsert(row("next", { jobId: "job1", scheduledFor: iso(paris("2026-12-06T05:42:00")), deadline: iso(paris("2026-12-06T08:00:00")) }));
     const b = await view("jobrun");
     expect(b.job_run).toBe(true);
-    expect(b.action_states.retry).toBeUndefined();
+    expect(b.action_states.retry).toEqual({ allowed: false, reason: "The job retries its runs. Next try tomorrow 05:42." });
     {
-      expect(b.action_note).toBe(
-        "No Retry on a job's run: the job retries by itself. Next try tomorrow 05:42, before tomorrow 08:00. This is failure 1 of 3; after 3 in a row the job pauses itself.",
-      );
+      expect(b.action_note).toBe("This is failure 1 of 3; after 3 in a row the job pauses itself.");
       expect(acts(b)).toContain("Open job");
       expect(b.acts.find((a: any) => a.key === "run_job_now")?.label).toBe("Run the job now");
       expect(section(b, "from").line).toBe("A run of the job “Nightly report”, today 09:10");
