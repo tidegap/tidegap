@@ -787,6 +787,13 @@ function uiWorkloads() {
       requests: () => [{ name: "needsYou", paths: async () => ["/api/view/needs-you?tz=UTC"] }],
     }),
     uiRequests({
+      id: "ui-view-usage",
+      area: "ui-views",
+      title: "page server: the usage view (limit reads are off in the harness): it reads nothing of the ledger beyond the change counter",
+      ledgers: ALL,
+      requests: () => [{ name: "usage", paths: async () => ["/api/view/usage?tz=UTC"] }],
+    }),
+    uiRequests({
       id: "ui-static",
       title: "page server: one page open's static files with accept-encoding: gzip, twice",
       ledgers: ["0"],

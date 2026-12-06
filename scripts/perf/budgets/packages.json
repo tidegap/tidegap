@@ -1,6 +1,6 @@
 {
   "area": "packages",
-  "note": "npm pack size and file count per published package; tarball bytes carry 2 % for compression differences between Node versions. install-unpacked-cli: the exact names of the packages that npm install --omit=dev puts inside the unpacked CLI tarball (the runtime folder shape), without the optional better-sqlite3 tree; its files and bytes are reported only. pack-core tarballBytes: 401,555 measured with the tick-read filters and the doc comments that explain their time rule, + 3 %. pack-openclaw tarballBytes: 186,221 measured with the sweep's after-tick adapter check and its comments, + 3 %. pack-cli tarballBytes: 788,819 measured with the status, usage and theme views, the theme setting and the install route in the page server's bundle (PR4 of the redesign), + 2 %.",
+  "note": "npm pack size and file count per published package; tarball bytes carry 2 % for compression differences between Node versions. install-unpacked-cli: the exact names of the packages that npm install --omit=dev puts inside the unpacked CLI tarball (the runtime folder shape), without the optional better-sqlite3 tree; its files and bytes are reported only. pack-core tarballBytes: 401,555 measured with the tick-read filters and the doc comments that explain their time rule, + 3 %. pack-openclaw tarballBytes: 186,221 measured with the sweep's after-tick adapter check and its comments, + 3 %. pack-cli tarballBytes: 785,396 measured with the status, usage and theme views and the theme setting in the page server's bundle (PR4 of the redesign; the install code stays in the program's bundle only), + 2 %.",
   "baseline": "0.29.1",
   "budgets": [
     {
@@ -19,7 +19,7 @@
       "workload": "pack-cli",
       "ledger": "-",
       "metric": "tarballBytes",
-      "max": 804596
+      "max": 801104
     },
     {
       "workload": "pack-cli",
