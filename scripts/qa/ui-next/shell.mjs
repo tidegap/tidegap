@@ -12,7 +12,7 @@ export default async function shell({ step, newPage, link, base, token, pageErro
     await framed(p);
     const nav = await p.$$eval(".sb .nav .nl", (els) => els.map((e) => e.textContent));
     expect(JSON.stringify(nav) === JSON.stringify(["Agenda", "Journal", "Jobs", "Timeline", "Settings", "Shortcuts"]), `nav ${nav}`);
-    expect((await p.textContent(".sbf .stat b")).trim().length > 0, "no status title");
+    expect((await p.textContent(".sbf .stat .stb")).trim().length > 0, "no status title");
     await p.click(".sb a[href='#/journal']");
     await waitFor(() => p.evaluate(() => document.getElementById("app").dataset.view === "journal"), 5_000, 50);
     expect((await p.textContent("#view-title")) === "Journal", "the view title did not follow");
@@ -74,6 +74,54 @@ export default async function shell({ step, newPage, link, base, token, pageErro
     const html = await (await fetch(`${base}/`)).text();
     expect(/<html[^>]*data-theme="dark"/.test(html), "index.html is not served dark");
     expect((await set("system")).ok, "the theme reset failed");
+    await p.close();
+  });
+
+  // Real time (about 100 s): the page's timers and the server's keep-alives must run together.
+  await step("N2.6", "the feed: idle 60 s asks status and usage once; a task change refetches needs-you and status once; hidden 30 s asks nothing, shown catches up once", async () => {
+    const api = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
+    const list = await (await api("/api/tasks?status=completed&limit=1")).json();
+    const id = list.tasks?.[0]?.task_id;
+    expect(Boolean(id), "the seed has no completed task");
+    const change = async () => {
+      for (const act of ["unread", "read"]) expect((await api(`/api/tasks/${encodeURIComponent(id)}/${act}`, { method: "POST" })).ok, `${act} failed`);
+    };
+    const p = await newPage();
+    const asked = [];
+    p.on("request", (r) => {
+      const path = new URL(r.url()).pathname;
+      if (path.startsWith("/api/") && path !== "/api/events") asked.push(path.replace(/^\/api\/view\//, ""));
+    });
+    await p.goto(link);
+    await framed(p);
+    const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+    const tally = () => asked.splice(0).sort().join(",");
+    await pause(1_500);
+    tally();
+    await pause(61_000);
+    const idle = tally();
+    expect(idle === "status,usage", `idle 60 s asked: ${idle}`);
+    await change();
+    await pause(2_000);
+    const changed = tally();
+    expect(changed === "needs-you,needs-you,status,status" || changed === "needs-you,status", `a task change asked: ${changed}`);
+    await p.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await change();
+    await pause(30_000);
+    const hidden = tally();
+    expect(hidden === "", `a hidden page asked: ${hidden}`);
+    await p.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await pause(2_000);
+    const shown = tally();
+    expect(shown === "needs-you,status", `shown again, the page asked: ${shown}`);
     await p.close();
   });
 }
