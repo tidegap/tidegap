@@ -607,7 +607,7 @@ export {
   taskEventJson,
 } from "./task-events.js";
 export type { ProgressRecorder, TaskEvent, TaskEventActor, TaskEventInput, TaskEventKind } from "./task-events.js";
-export type { JobNotice, SessionNotice, TaskListFilter, TaskStoreOptions } from "./storage/sqlite.js";
+export type { FinishedFilter, FinishedStatus, JobNotice, SessionNotice, TaskListFilter, TaskStoreOptions } from "./storage/sqlite.js";
 export {
   FALLBACK_REGION,
   REGION_SETTING_KEY,

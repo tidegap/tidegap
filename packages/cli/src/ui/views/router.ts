@@ -20,6 +20,7 @@ import { bulkAct } from "./bulk.js";
 import { jobPaneView } from "./job.js";
 import { jobFormCheck, jobFormView } from "./job-form.js";
 import { jobsView } from "./jobs.js";
+import { journalView } from "./journal.js";
 import { moveView } from "./move.js";
 import { needsYouView } from "./needs-you.js";
 import { statusView } from "./status.js";
@@ -43,6 +44,7 @@ const VIEWS: Readonly<Record<string, View>> = {
   status: { answer: statusView },
   usage: { answer: usageView },
   agenda: { answer: agendaView },
+  journal: { answer: journalView },
   bulk: { method: "POST", answer: (ctx, _params, body) => bulkAct(ctx, body) },
   task: { byId: true, answer: (ctx, params, _body, id) => taskView(ctx, params, id) },
   move: { byId: true, answer: (ctx, params, _body, id) => moveView(ctx, params, id) },

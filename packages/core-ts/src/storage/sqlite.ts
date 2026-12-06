@@ -493,6 +493,31 @@ function safeParse(s: string | null | undefined): unknown {
   }
 }
 
+export type FinishedStatus = "completed" | "failed" | "cancelled";
+
+/**
+ * What the Journal narrows its finished tasks on (redesign KTD5); every
+ * given field must match. Exact in SQL: the time order and the date bounds
+ * are applied only to rows whose `completed_at` is in both cores' form
+ * ({@link TaskStore.listFinishedPage}); the other rows are read whole
+ * ({@link TaskStore.listFinishedOdd}) and JavaScript places them.
+ */
+export interface FinishedFilter {
+  /** Any of these statuses (default all three). */
+  statuses?: readonly FinishedStatus[];
+  /** Only unread completed tasks: the new results. */
+  newResults?: boolean;
+  jobId?: string;
+  /** The runner the stored body names (`provider`). */
+  provider?: string;
+  /**
+   * `query` as written, anywhere (`LIKE`, A to Z without case). `first`: in
+   * the title, the prompt or the title of a job in `jobIds`; `result`: in
+   * the result text, the summary or the error, and not `first`; `any`: either.
+   */
+  text?: { query: string; jobIds: readonly string[]; pass: "first" | "result" | "any" };
+}
+
 /** Filters for {@link TaskStore.list}; all given filters must match. */
 export interface TaskListFilter {
   /** One status, or any of several. */
@@ -1611,6 +1636,45 @@ export class TaskStore {
   }
 
   /**
+   * One page of the Journal's finished tasks (redesign KTD5): the rows of
+   * `filter` whose `completed_at` is in both cores' form (for these the
+   * stored text sorts as the time, and `Date.parse` reads the time SQLite
+   * reads), the newest finish first, then the task id descending; `before`
+   * starts after one row of that order (`at` is its stored finish time).
+   * `from` and `to` bound the finish time `[from, to)`, as the same form.
+   * {@link listFinishedOdd} holds the rest of the filter's rows. The rows
+   * are lean: the body names only the runner (whole when the title comes
+   * from the prompt); the result holds the start of its text and summary,
+   * and in a `result` pass the words around the match.
+   */
+  listFinishedPage(filter: FinishedFilter, opts: { from?: string; to?: string; before?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
+    const { terms, params } = finishedWhere(filter);
+    terms.push(CANONICAL_DONE_SQL);
+    if (opts.from !== undefined) {
+      terms.push(`completed_at >= ?`);
+      params.push(opts.from);
+    }
+    if (opts.to !== undefined) {
+      terms.push(`completed_at < ?`);
+      params.push(opts.to);
+    }
+    if (opts.before) {
+      terms.push(`(completed_at < ? OR (completed_at = ? AND task_id < ?))`);
+      params.push(opts.before.at, opts.before.at, opts.before.id);
+    }
+    params.push(Math.max(0, Math.floor(opts.limit)));
+    const columns = finishedColumns(filter);
+    // The order and the limit on the keys alone, then the columns of the page's rows: sorting whole rows costs more than reading them.
+    return this.db
+      .prepare(
+        `SELECT ${columns.sql} FROM tasks WHERE rowid IN (SELECT rowid FROM tasks WHERE ${terms.join(" AND ")} ORDER BY completed_at DESC, task_id DESC LIMIT ?)
+          ORDER BY completed_at DESC, task_id DESC`,
+      )
+      .all(...columns.params, ...params)
+      .map(rowToRecord);
+  }
+
+  /**
    * How many runs {@link listJobRuns} holds (after `before` when given),
    * the one count of a job's runs every view says, and the grams of CO₂e
    * of every attempt in that span, retries included: per attempt its
@@ -1623,6 +1687,87 @@ export class TaskStore {
       .prepare(`SELECT TOTAL(NOT ${RETRY_ID_SQL}) AS n, TOTAL(${RECEIPT_GRAMS_SQL}) AS g FROM tasks WHERE ${JOB_RUNS_WHERE}${page}`)
       .get(jobId, ...params);
     return { count: Number(row?.n ?? 0), grams: Number(row?.g ?? 0) };
+  }
+
+  /**
+   * The finished rows of `filter` that {@link listFinishedPage} leaves out:
+   * no finish time, or one in another form (a hand edit, an older writer).
+   * No current writer makes them, so they are read whole, in task id order,
+   * and JavaScript places them by `Date.parse`.
+   */
+  listFinishedOdd(filter: FinishedFilter): TaskRecord<unknown>[] {
+    const { terms, params } = finishedWhere(filter);
+    const columns = finishedColumns(filter);
+    return this.db
+      .prepare(`SELECT ${columns.sql} FROM tasks WHERE ${terms.join(" AND ")} AND (completed_at IS NULL OR NOT ${CANONICAL_DONE_SQL}) ORDER BY task_id`)
+      .all(...columns.params, ...params)
+      .map(rowToRecord);
+  }
+
+  /**
+   * The Journal's counts in one statement: every finished task, the unread
+   * completed ones (new results), the rows {@link listFinishedPage} holds
+   * for `filter` within `[from, to)`, and the same in each of `spans`
+   * (`[from, to)`, either end open). The last two count only rows in both
+   * cores' form; the caller adds {@link listFinishedOdd}'s.
+   */
+  countFinished(filter: FinishedFilter, opts: { from?: string; to?: string; spans?: readonly { from?: string; to?: string }[] } = {}): { total: number; newResults: number; matches: number; spans: number[] } {
+    const { terms, params } = finishedWhere(filter);
+    terms.push(CANONICAL_DONE_SQL);
+    const bound = (from: string | undefined, to: string | undefined, out: unknown[]): string => {
+      const parts: string[] = [];
+      if (from !== undefined) {
+        parts.push(`completed_at >= ?`);
+        out.push(from);
+      }
+      if (to !== undefined) {
+        parts.push(`completed_at < ?`);
+        out.push(to);
+      }
+      return parts.join(" AND ");
+    };
+    const matchParams: unknown[] = [...params];
+    const range = bound(opts.from, opts.to, matchParams);
+    const match = [...terms, ...(range ? [range] : [])].join(" AND ");
+    const spans = opts.spans ?? [];
+    const spanParams: unknown[] = [];
+    const spanSql = spans.map((sp, i) => {
+      const p: unknown[] = [...params];
+      const b = bound(sp.from, sp.to, p);
+      spanParams.push(...p);
+      return `, SUM(CASE WHEN ${[...terms, ...(b ? [b] : [])].join(" AND ")} THEN 1 ELSE 0 END) AS s${i}`;
+    });
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN status = 'completed' AND read_at IS NULL THEN 1 ELSE 0 END) AS fresh,
+                SUM(CASE WHEN ${match} THEN 1 ELSE 0 END) AS matches${spanSql.join("")}
+           FROM tasks WHERE status IN ('completed', 'failed', 'cancelled')`,
+      )
+      .get(...matchParams, ...spanParams);
+    return {
+      total: Number(row?.total ?? 0),
+      newResults: Number(row?.fresh ?? 0),
+      matches: Number(row?.matches ?? 0),
+      spans: spans.map((_, i) => Number(row?.[`s${i}`] ?? 0)),
+    };
+  }
+
+  /**
+   * The waiting tasks (`queued`, `scheduled`) with a deadline of a time
+   * (not "before the limit resets"), counted per stored deadline in one
+   * statement, every stored form: the Timeline places the ticks in
+   * JavaScript by `Date.parse`.
+   */
+  countWaitingByDeadline(): { at: string; count: number }[] {
+    return this.db
+      .prepare(
+        `SELECT deadline AS at, COUNT(*) AS n FROM tasks
+          WHERE status IN ('queued', 'scheduled') AND deadline IS NOT NULL AND (deadline_kind IS NULL OR deadline_kind = 'absolute')
+          GROUP BY deadline`,
+      )
+      .all()
+      .map((r) => ({ at: String(r.at), count: Number(r.n) }));
   }
 
   /** The tasks of `ids` that exist, in one statement, in the order of `ids`. */
@@ -2122,7 +2267,109 @@ function rowToEvent(row: Record<string, unknown>, kind: TaskEventKind): TaskEven
  * unchanged. For these values the text order is the time order, and
  * `Date.parse` reads the time SQLite reads.
  */
-const CANONICAL_ISO_SQL = `(scheduled_for GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z' AND COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', scheduled_for) = scheduled_for, 0))`;
+const canonicalIsoSql = (column: string): string =>
+  `(${column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z' AND COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', ${column}) = ${column}, 0))`;
+const CANONICAL_ISO_SQL = canonicalIsoSql("scheduled_for");
+/** The same for `completed_at`: the Journal pages these by the stored text. */
+const CANONICAL_DONE_SQL = canonicalIsoSql("completed_at");
+
+/** `text` as a LIKE pattern that matches it anywhere: `%`, `_` and the backslash taken as written (the pattern's ESCAPE is the backslash). */
+function likeAnywhere(text: string): string {
+  return `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
+/** A JSON field of a column, or NULL when the column is not valid JSON (`json_extract` throws on it). */
+const jsonField = (column: string, path: string): string => `(CASE WHEN json_valid(${column}) THEN json_extract(${column}, '${path}') END)`;
+
+/** The WHERE terms (without `WHERE`) and parameters of a {@link FinishedFilter}. */
+function finishedWhere(filter: FinishedFilter): { terms: string[]; params: unknown[] } {
+  const statuses = filter.statuses && filter.statuses.length > 0 ? filter.statuses : FINISHED;
+  const terms = [`status IN (${statuses.map(() => "?").join(", ")})`];
+  const params: unknown[] = [...statuses];
+  if (filter.newResults) terms.push(`status = 'completed' AND read_at IS NULL`);
+  if (filter.jobId !== undefined) {
+    terms.push(`job_id = ?`);
+    params.push(filter.jobId);
+  }
+  if (filter.provider !== undefined) {
+    terms.push(`${jsonField("body_json", "$.provider")} = ?`);
+    params.push(filter.provider);
+  }
+  if (filter.text) {
+    const like = likeAnywhere(filter.text.query);
+    // A JSON column's raw text holds every match of its decoded text when the search has no character a
+    // writer may escape (quotes, the backslash, `<>&`, anything outside printable ASCII): a byte scan
+    // first, and the JSON is parsed only for the rows it keeps (the result of a finished task is kilobytes).
+    const raw = /^[\x20-\x7e]*$/.test(filter.text.query) && !/["\\<>&]/.test(filter.text.query);
+    const json = (column: string, paths: readonly string[]): { sql: string; params: unknown[] } => {
+      const parsed = paths.map((path) => `${jsonField(column, path)} LIKE ? ESCAPE '\\'`).join(" OR ");
+      return raw
+        ? // CASE, not AND: SQLite evaluates both sides of an AND inside an expression; CASE stops at the byte scan.
+          { sql: `(CASE WHEN ${column} LIKE ? ESCAPE '\\' THEN COALESCE(${parsed}, 0) ELSE 0 END)`, params: [like, ...paths.map(() => like)] }
+        : { sql: `COALESCE(${parsed}, 0)`, params: paths.map(() => like) };
+    };
+    const jobs = filter.text.jobIds;
+    const prompt = json("body_json", ["$.prompt"]);
+    const first = `(COALESCE(title LIKE ? ESCAPE '\\', 0) OR ${prompt.sql}${jobs.length > 0 ? ` OR COALESCE(job_id IN (${jobs.map(() => "?").join(", ")}), 0)` : ""})`;
+    const firstParams = [like, ...prompt.params, ...jobs];
+    const texts = json("result_json", ["$.text", "$.summary"]);
+    const result = `(${texts.sql} OR COALESCE(error LIKE ? ESCAPE '\\', 0))`;
+    const resultParams = [...texts.params, like];
+    if (filter.text.pass === "first") {
+      terms.push(first);
+      params.push(...firstParams);
+    } else if (filter.text.pass === "result") {
+      terms.push(`NOT ${first} AND ${result}`);
+      params.push(...firstParams, ...resultParams);
+    } else {
+      terms.push(`(${first} OR ${result})`);
+      params.push(...firstParams, ...resultParams);
+    }
+  }
+  return { terms, params };
+}
+
+const FINISHED: readonly FinishedStatus[] = ["completed", "failed", "cancelled"];
+
+/** The task columns a Journal row reads as stored: every column but the body, the result and the error. */
+const JOURNAL_PLAIN_COLUMNS = [
+  "task_id", "status", "enqueued_at", "scheduled_for", "completed_at", "region", "carbon_budget_g", "receipt_json", "intensity_source",
+  "estimated_carbon_g", "deadline", "batch_id", "routing_decision", "title", "origin_host", "origin_cwd", "read_at", "parent_task_id",
+  "deadline_kind", "quota_provider", "series_id", "repeat", "origin_session_id", "not_before", "job_id",
+] as const;
+
+/** Characters of a result text, a summary or an error a Journal row reads: its first line, or the words around a match. */
+const JOURNAL_TEXT_MAX = 800;
+
+/**
+ * The columns of a Journal row, lean: the body only for the runner (whole
+ * when the title must be derived from the prompt), the start of the result
+ * text and summary, and in a `result` pass the words around the first
+ * match in the text, the summary or the error (`lower` folds A to Z, as
+ * `LIKE` does). A finished row's result can be kilobytes; a page reads
+ * 1,000 of them.
+ */
+function finishedColumns(filter: FinishedFilter): { sql: string; params: unknown[] } {
+  const others = JOURNAL_PLAIN_COLUMNS.join(", ");
+  const params: unknown[] = [];
+  const query = filter.text?.pass === "result" ? filter.text.query : undefined;
+  const around = (expr: string, head: number): string => {
+    if (query === undefined) return `substr(${expr}, 1, ${head})`;
+    params.push(query, query);
+    return `CASE WHEN instr(lower(${expr}), lower(?)) > 0 THEN substr(${expr}, max(1, instr(lower(${expr}), lower(?)) - 200), ${JOURNAL_TEXT_MAX}) ELSE substr(${expr}, 1, ${head}) END`;
+  };
+  const field = (path: string) => `(CASE WHEN json_valid(result_json) AND json_type(result_json, '${path}') = 'text' THEN json_extract(result_json, '${path}') END)`;
+  const text = around(field("$.text"), JOURNAL_TEXT_MAX);
+  const summary = around(field("$.summary"), JOURNAL_TEXT_MAX);
+  const error = around("error", 2 * JOURNAL_TEXT_MAX);
+  return {
+    sql: `${others},
+      CASE WHEN body_json IS NULL THEN NULL WHEN title IS NULL OR NOT json_valid(body_json) THEN body_json ELSE json_object('provider', json_extract(body_json, '$.provider')) END AS body_json,
+      CASE WHEN json_valid(result_json) THEN json_object('text', ${text}, 'summary', ${summary}) END AS result_json,
+      ${error} AS error`,
+    params,
+  };
+}
 
 const isoBeyondSql = (column: string, sign: 1 | -1): string =>
   `(${column} GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]*' AND substr(${column}, 12, 2) < '24' AND (substr(${column}, 17, 1) <> ':' OR substr(${column}, 18, 2) GLOB '[0-5][0-9]') AND ${column} NOT GLOB '*[^0-9TZ:.+-]*' AND COALESCE(${sign} * (julianday(${column}) - julianday(?)) > CASE WHEN ${column} GLOB '*Z' OR ${column} GLOB '*[+-][0-9][0-9]:[0-9][0-9]' THEN 1.0 / 1440 ELSE 1 END, 0))`;

@@ -24,7 +24,7 @@ import { taskSummary } from "../../commands/queue.js";
 import { commandOf, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
 import { failureSentence, plainText } from "./failures.js";
 import { dueAt, RUNNER_NAMES, waitsForText, type HoldingTask, type LateCause } from "./needs-you.js";
-import { bandOf, durationText, machine, WORDS, type Formatter } from "./words.js";
+import { bandOf, durationText, gramsText, machine, WORDS, type Formatter } from "./words.js";
 
 /** Where a row sits; it decides the time column, the second line and the acts. */
 export type RowPlace = "failed" | "result" | "late" | "running" | "waiting" | "later";
@@ -35,7 +35,7 @@ export interface Band {
 }
 
 export interface Tag {
-  kind: "failed" | "new_result" | "late" | "job_run" | "repeats" | "next_in_series" | "same_cause";
+  kind: "failed" | "new_result" | "late" | "job_run" | "repeats" | "next_in_series" | "same_cause" | "cancelled";
   text: string;
 }
 
@@ -246,6 +246,11 @@ function rowBand(r: TaskRecord<unknown>, place: RowPlace, ctx: RowContext): Band
     const at = dueAt(r);
     return Number.isFinite(at) ? ctx.bandAt(at) : null;
   }
+  return receiptBand(r);
+}
+
+/** The band of the hour a completed task ran in, from its receipt. */
+function receiptBand(r: TaskRecord<unknown>): Band | null {
   const g = r.receipt?.intensityGCo2PerKwh;
   return r.status === "completed" && typeof g === "number" ? bandOf(g) : null;
 }
@@ -414,6 +419,69 @@ export function presentRow(r: TaskRecord<unknown>, place: RowPlace, ctx: RowCont
     acts: actsOf(r, place, states, cause, ctx),
     action_states: states,
     action_note: note,
+  };
+}
+
+/** A finished task's row in the Journal (redesign U32): no acts; the pane carries them when it opens. */
+export interface FinishedRow {
+  kind: "task";
+  task_id: string;
+  status: TaskStatus;
+  state: string;
+  /** The finish time in its day group (`10:12`), or empty when the ledger holds no readable one. */
+  time: string;
+  title: string;
+  /** The first line of the result (the summary of a command job's run), the plain failure sentence, or null. */
+  line: string | null;
+  tags: Tag[];
+  /** The receipt's band, or null. */
+  band: Band | null;
+  /** `0.4 g` from the receipt, `0.4 g · sample data` on a sample curve, the runner of a failure, `nothing ran`. */
+  meta: string | null;
+  unread: boolean;
+  job_id: string | null;
+}
+
+/** The first non-empty line of untrusted text, cleaned, cut to {@link LINE_MAX}; reads only the start of a long text. */
+function firstLine(text: string | undefined): string | null {
+  if (!text) return null;
+  const line = plainText(text.slice(0, 4 * LINE_MAX), { multiline: true })
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .find(Boolean);
+  return line ? clipEnd(line, LINE_MAX) : null;
+}
+
+/** The receipt's grams, said with their source: `sample data` when the grid curve was a sample, not a measurement. */
+function gramsOf(r: TaskRecord<unknown>): string | null {
+  const rc = r.receipt;
+  const g = rc?.actualCarbonGCo2 ?? rc?.estimatedCarbonGCo2;
+  if (typeof g !== "number") return null;
+  return rc?.gridSource === "mock" ? `${gramsText(g)} · sample data` : gramsText(g);
+}
+
+/** One row of the Journal: its outcome word, its finish time, its first line, the receipt's band and grams. */
+export function presentFinished(r: TaskRecord<unknown>, fmt: Formatter): FinishedRow {
+  const tags: Tag[] = [];
+  if (r.status === "failed") tags.push({ kind: "failed", text: WORDS.tags.failed });
+  if (r.status === "cancelled") tags.push({ kind: "cancelled", text: WORDS.states.cancelled });
+  if (r.jobId) tags.push({ kind: "job_run", text: WORDS.tags.jobRun });
+  const done = Date.parse(r.completedAt ?? "");
+  const line = r.status === "completed" ? firstLine(taskSummaryText(r) ?? taskResultText(r)) : r.status === "failed" ? failureLine(r) : null;
+  const meta = r.status === "completed" ? gramsOf(r) : r.status === "failed" ? runnerName(r) : r.receipt ? gramsOf(r) : "nothing ran";
+  return {
+    kind: "task",
+    task_id: r.taskId,
+    status: r.status,
+    state: STATE_WORDS[r.status],
+    time: Number.isFinite(done) ? fmt.time(done) : "",
+    title: clipEnd(plainText(String(taskSummary(r).display_title)), 300),
+    line,
+    tags,
+    band: receiptBand(r),
+    meta,
+    unread: (r.status === "completed" || r.status === "failed") && !r.readAt,
+    job_id: r.jobId ?? null,
   };
 }
 

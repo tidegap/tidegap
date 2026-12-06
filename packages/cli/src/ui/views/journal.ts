@@ -1,0 +1,570 @@
+/**
+ * `GET /api/view/journal` (redesign U32): every finished task (completed,
+ * failed, cancelled), newest first, grouped by day, ready to draw: the
+ * header's counts, the search and its sentence, the Status / Job / Date /
+ * Runner filters with their labels and options, "New only", "Mark all
+ * read", the day groups with their exact counts, the marked words of a
+ * search, the end line with "Load 1,000 older" and "Jump to a date…", and
+ * the empty and no-match states. The page counts, sorts and words nothing.
+ *
+ * Volume (KTD5): one page holds at most `limit` rows (1,000). SQL narrows,
+ * JavaScript orders: the ledger pages only rows whose finish time is in
+ * both cores' form, by the stored text, which sorts as the time; every
+ * other row (no finish time, another form: no current writer makes them)
+ * is read whole and placed in memory by `Date.parse`, and the two merge by
+ * one key. The counts are one statement. A search (`q`) is a `LIKE` over
+ * the title, the prompt and the job's title first, then over the result
+ * text and the error to fill the rest; no full-text index (deferred).
+ */
+
+import { localToUtcMs, type FinishedFilter, type FinishedStatus, type TaskRecord } from "@tidegap/core";
+
+import type { ApiContext, ApiResponse } from "../api.js";
+import type { ActionState } from "./actions.js";
+import { dayKey } from "./agenda.js";
+import { plainText } from "./failures.js";
+import { plural, RUNNER_NAMES } from "./needs-you.js";
+import { clipEnd, LINE_MAX, presentFinished, type FinishedRow } from "./rows.js";
+import { countText, formatterFor, WORDS, type Formatter } from "./words.js";
+
+export const JOURNAL = {
+  /** Rows of one page ("Load 1,000 older"). */
+  page: 1_000,
+  /** Longest search text. */
+  queryMax: 200,
+  /** Ids "Mark all read" carries (the bulk act's limit). */
+  bulkMax: 200,
+  /** Characters a result-only match shows before the matched words. */
+  before: 60,
+  /** Longest job name in a filter option or label. */
+  nameMax: 60,
+} as const;
+
+const STATUSES: readonly FinishedStatus[] = ["completed", "failed", "cancelled"];
+const DATE_PRESETS: Readonly<Record<string, string>> = { today: "Today", yesterday: "Yesterday", "7d": "Last 7 days", "30d": "Last 30 days" };
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** The key of a row the ledger holds no readable finish time for: after every dated row. */
+const UNKNOWN = -8_640_000_000_000_000;
+
+// ── Request ────────────────────────────────────────────────────────────
+
+interface Query {
+  q: string;
+  status: FinishedStatus | "";
+  job: string;
+  runner: string;
+  date: string;
+  from: string;
+  to: string;
+  newOnly: boolean;
+  limit: number;
+  cursor: Cursor | null;
+  jump: string;
+}
+
+/** A position in the list: the pass (1: titles, prompts, jobs; 2: results), the last row shown (none: the pass's start), rows loaded so far, and the jump date the list started at. */
+interface Cursor {
+  p: 1 | 2;
+  k?: number;
+  id?: string;
+  n: number;
+  j?: string;
+}
+
+function encodeCursor(c: Cursor): string {
+  return Buffer.from(JSON.stringify(c)).toString("base64url");
+}
+
+function decodeCursor(raw: string): Cursor | undefined {
+  if (raw.length > 500) return undefined;
+  try {
+    const c = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (!c || typeof c !== "object" || Array.isArray(c)) return undefined;
+    const { p, k, id, n, j } = c;
+    if (p !== 1 && p !== 2) return undefined;
+    if (!Number.isSafeInteger(n) || (n as number) < 0) return undefined;
+    if ((k === undefined) !== (id === undefined)) return undefined;
+    if (k !== undefined && !(Number.isSafeInteger(k) && (k as number) >= UNKNOWN)) return undefined;
+    if (id !== undefined && (typeof id !== "string" || id.length > 200)) return undefined;
+    if (j !== undefined && !(typeof j === "string" && validDay(j))) return undefined;
+    return { p, n: n as number, ...(k !== undefined ? { k: k as number, id: id as string } : {}), ...(j !== undefined ? { j: j as string } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+function validDay(key: string): boolean {
+  if (!DAY_RE.test(key)) return false;
+  const [y, m, d] = key.split("-").map(Number) as [number, number, number];
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+}
+
+function parseQuery(params: URLSearchParams): Query | string {
+  const status = params.get("status") ?? "";
+  if (status !== "" && !STATUSES.includes(status as FinishedStatus)) return "status must be completed, failed or cancelled";
+  const runner = params.get("runner") ?? "";
+  if (runner !== "" && !Object.hasOwn(RUNNER_NAMES, runner)) return "unknown runner";
+  const job = params.get("job") ?? "";
+  if (job.length > 200) return "bad job";
+  const date = params.get("date") ?? "";
+  if (date !== "" && !Object.hasOwn(DATE_PRESETS, date)) return "date must be today, yesterday, 7d or 30d";
+  const from = params.get("from") ?? "";
+  const to = params.get("to") ?? "";
+  if ((from !== "" && !validDay(from)) || (to !== "" && !validDay(to))) return "from and to must be days (YYYY-MM-DD)";
+  if (from !== "" && to !== "" && from > to) return "from must not be after to";
+  if (date !== "" && (from !== "" || to !== "")) return "give date or from and to, not both";
+  const jump = params.get("jump") ?? "";
+  if (jump !== "" && !validDay(jump)) return "jump must be a day (YYYY-MM-DD)";
+  const rawLimit = params.get("limit");
+  const limit = rawLimit === null ? JOURNAL.page : Number(rawLimit);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > JOURNAL.page) return `limit must be 1 to ${countText(JOURNAL.page)}`;
+  const rawCursor = params.get("cursor");
+  let cursor: Cursor | null = null;
+  if (rawCursor) {
+    const c = decodeCursor(rawCursor);
+    if (!c) return "bad cursor";
+    cursor = c;
+  }
+  if (cursor && jump !== "") return "give cursor or jump, not both";
+  const newFlag = params.get("new");
+  return {
+    q: (params.get("q") ?? "").trim().slice(0, JOURNAL.queryMax),
+    status: status as FinishedStatus | "",
+    job,
+    runner,
+    date,
+    from,
+    to,
+    newOnly: newFlag === "1" || newFlag === "true",
+    limit,
+    cursor,
+    jump,
+  };
+}
+
+// ── Days in the caller's zone ──────────────────────────────────────────
+
+/** The instant the day `key` (`2026-12-05`) starts in the zone. */
+function dayStart(zone: string, key: string): number {
+  const [y, m, d] = key.split("-").map(Number) as [number, number, number];
+  return localToUtcMs(y, m - 1, d, 0, 0, zone);
+}
+
+/** `key` moved by `days` calendar days. */
+function addDays(key: string, days: number): string {
+  const [y, m, d] = key.split("-").map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+/** The finish-time range the date filter keeps, `[from, to)`, or null without one. */
+function dateRange(q: Query, fmt: Formatter, nowMs: number): { from: number; to: number } | null {
+  const today = dayKey(fmt, nowMs);
+  const span = (first: string, last: string) => ({ from: dayStart(fmt.zone, first), to: dayStart(fmt.zone, addDays(last, 1)) });
+  switch (q.date) {
+    case "today":
+      return span(today, today);
+    case "yesterday":
+      return span(addDays(today, -1), addDays(today, -1));
+    case "7d":
+      return span(addDays(today, -6), today);
+    case "30d":
+      return span(addDays(today, -29), today);
+  }
+  if (q.from === "" && q.to === "") return null;
+  return { from: q.from ? dayStart(fmt.zone, q.from) : UNKNOWN + 1, to: q.to ? dayStart(fmt.zone, addDays(q.to, 1)) : Number.MAX_SAFE_INTEGER };
+}
+
+// ── Reading ────────────────────────────────────────────────────────────
+
+interface Keyed {
+  r: TaskRecord<unknown>;
+  key: number;
+  pass: 1 | 2;
+}
+
+/** The time a row sits at: its finish time as `Date.parse` reads it, or after every dated row. */
+function keyOf(r: TaskRecord<unknown>): number {
+  const t = Date.parse(r.completedAt ?? "");
+  return Number.isFinite(t) ? t : UNKNOWN;
+}
+
+/** Newest first, then the task id descending: the ledger's page order. */
+function newestFirst(a: { key: number; r: TaskRecord<unknown> }, b: { key: number; r: TaskRecord<unknown> }): number {
+  return b.key - a.key || (a.r.taskId < b.r.taskId ? 1 : a.r.taskId > b.r.taskId ? -1 : 0);
+}
+
+/** Whether `e` comes after the cursor position in {@link newestFirst} order. */
+function isAfter(e: { key: number; r: TaskRecord<unknown> }, c: { k: number; id: string } | null): boolean {
+  return !c || e.key < c.k || (e.key === c.k && e.r.taskId < c.id);
+}
+
+/** A range's ends in the stored form, an open end left out. */
+function isoRange(r: { from: number; to: number } | null): { from?: string; to?: string } {
+  const from = r ? isoBound(r.from) : undefined;
+  const to = r ? isoBound(r.to) : undefined;
+  return { ...(from ? { from } : {}), ...(to ? { to } : {}) };
+}
+
+/** Bounds as the stored form: the ledger compares the text. */
+function isoBound(ms: number): string | undefined {
+  return ms > UNKNOWN + 1 && ms < Number.MAX_SAFE_INTEGER ? new Date(ms).toISOString() : undefined;
+}
+
+interface Pass {
+  filter: FinishedFilter;
+  /** The odd rows of this pass in the range, read once per answer, in order. */
+  odd: Keyed[] | null;
+}
+
+class Reader {
+  private readonly passes: Pass[];
+  private readonly range: { from?: string; to?: string };
+
+  constructor(
+    private readonly ctx: ApiContext,
+    private readonly base: FinishedFilter,
+    private readonly text: { query: string; jobIds: string[] } | null,
+    private readonly rangeMs: { from: number; to: number } | null,
+  ) {
+    this.passes = text ? [{ filter: { ...base, text: { ...text, pass: "first" } }, odd: null }, { filter: { ...base, text: { ...text, pass: "result" } }, odd: null }] : [{ filter: base, odd: null }];
+    this.range = isoRange(rangeMs);
+  }
+
+  get passCount(): number {
+    return this.passes.length;
+  }
+
+  /** The filter that counts every match (both passes). */
+  get countFilter(): FinishedFilter {
+    return this.text ? { ...this.base, text: { ...this.text, pass: "any" } } : this.base;
+  }
+
+  get rangeIso(): { from?: string; to?: string } {
+    return this.range;
+  }
+
+  private inRange(key: number): boolean {
+    return !this.rangeMs || (key >= this.rangeMs.from && key < this.rangeMs.to);
+  }
+
+  /** Every odd row of pass `p` in the range, newest first. */
+  odd(p: 1 | 2): Keyed[] {
+    const pass = this.passes[p - 1]!;
+    if (!pass.odd) {
+      pass.odd = this.ctx.store
+        .listFinishedOdd(pass.filter)
+        .map((r) => ({ r, key: keyOf(r), pass: p }))
+        .filter((e) => this.inRange(e.key))
+        .sort(newestFirst);
+    }
+    return pass.odd;
+  }
+
+  /** At most `limit` rows of pass `p` after `c`, in order. */
+  after(p: 1 | 2, c: { k: number; id: string } | null, limit: number): Keyed[] {
+    if (limit <= 0) return [];
+    const before = c ? { at: new Date(c.k).toISOString(), id: c.id } : undefined;
+    // A cursor before every dated row: the ledger holds nothing after it.
+    const ledger =
+      c && c.k <= UNKNOWN
+        ? []
+        : this.ctx.store.listFinishedPage(this.passes[p - 1]!.filter, { ...this.range, ...(before ? { before } : {}), limit }).map((r) => ({ r, key: keyOf(r), pass: p }));
+    const odd = this.odd(p).filter((e) => isAfter(e, c)).slice(0, limit);
+    return odd.length === 0 ? ledger : [...ledger, ...odd].sort(newestFirst).slice(0, limit);
+  }
+
+  /** The odd rows of every pass that a count adds to the ledger's (they are in no count statement). */
+  oddMatches(): Keyed[] {
+    return this.passes.flatMap((_, i) => this.odd((i + 1) as 1 | 2));
+  }
+}
+
+/** One page: the rows in their pass order, and the cursor after them (null at the end). */
+function readPage(reader: Reader, start: Cursor | null, limit: number): { rows: Keyed[]; next: Cursor | null } {
+  const rows: Keyed[] = [];
+  const loaded = start?.n ?? 0;
+  const j = start?.j;
+  for (let p = (start?.p ?? 1) as 1 | 2; p <= reader.passCount; p = (p + 1) as 1 | 2) {
+    const from = start && start.p === p && start.k !== undefined ? { k: start.k, id: start.id! } : null;
+    const room = limit - rows.length;
+    const got = reader.after(p, from, room + 1);
+    const take = got.slice(0, room);
+    rows.push(...take);
+    if (got.length > take.length) {
+      const last = take[take.length - 1];
+      const next: Cursor = last ? { p, k: last.key, id: last.r.taskId, n: loaded + rows.length } : { p, n: loaded + rows.length };
+      return { rows, next: j ? { ...next, j } : next };
+    }
+  }
+  return { rows, next: null };
+}
+
+// ── Words ──────────────────────────────────────────────────────────────
+
+/** SQLite's `LIKE` folds A to Z only: marks fold the same way, so a mark is where the ledger matched. */
+function fold(text: string): string {
+  return text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+/** Where `query` occurs in `text`, as `[start, end)` ranges. */
+function ranges(text: string | null, query: string): [number, number][] {
+  if (!text || !query) return [];
+  const hay = fold(text);
+  const needle = fold(query);
+  const out: [number, number][] = [];
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) out.push([i, i + needle.length]);
+  return out;
+}
+
+/** The words around the first match in a result or an error: `…and the inbox summary job missed Friday`. */
+function excerpt(r: TaskRecord<unknown>, query: string): string | null {
+  const res = (r.result ?? {}) as Record<string, unknown>;
+  for (const raw of [res.text, res.summary, r.error]) {
+    if (typeof raw !== "string") continue;
+    const one = plainText(raw).replace(/\s+/g, " ").trim();
+    const at = fold(one).indexOf(fold(query));
+    if (at < 0) continue;
+    let start = Math.max(0, at - JOURNAL.before);
+    if (start > 0) {
+      const space = one.indexOf(" ", start);
+      start = space >= 0 && space < at ? space + 1 : start;
+    }
+    return clipEnd(`${start > 0 ? "…" : ""}${one.slice(start)}`, LINE_MAX);
+  }
+  return null;
+}
+
+type JournalRow = FinishedRow & { marks?: { title: [number, number][]; line: [number, number][] } };
+
+function rowOf(e: Keyed, fmt: Formatter, query: string): JournalRow {
+  const row: JournalRow = presentFinished(e.r, fmt);
+  if (!query) return row;
+  if (e.pass === 2) row.line = excerpt(e.r, query) ?? row.line;
+  row.marks = { title: ranges(row.title, query), line: ranges(row.line, query) };
+  return row;
+}
+
+interface DayGroup {
+  id: string;
+  title: string;
+  sub: string;
+  count: number;
+  items: JournalRow[];
+}
+
+/** `Today`, `Yesterday`, else the date; the sub-line has the date beside a relative title. */
+function dayHead(fmt: Formatter, key: number): { title: string; date: string | null } {
+  if (key === UNKNOWN) return { title: "Date unknown", date: null };
+  const offset = fmt.dayOffset(key);
+  if (offset === 0) return { title: WORDS.agenda.today, date: fmt.date(key) };
+  if (offset === -1) return { title: "Yesterday", date: fmt.date(key) };
+  return { title: fmt.date(key), date: null };
+}
+
+/** The status word a no-match sentence leads with. */
+const NOTHING: Readonly<Record<string, string>> = {
+  "": "No finished task",
+  completed: "Nothing completed",
+  failed: "Nothing failed",
+  cancelled: "Nothing was cancelled",
+};
+
+/** A runner as a filter names it: `Anthropic`, `Claude Code`, `Command`. */
+function runnerLabel(provider: string): string {
+  return provider === "command" ? "Command" : (RUNNER_NAMES[provider] ?? provider);
+}
+
+const STATUS_LABELS: Readonly<Record<string, string>> = { "": "All", completed: WORDS.states.completed, failed: WORDS.states.failed, cancelled: WORDS.states.cancelled };
+
+/** `28 Nov to 5 Dec`, `5 Dec`. */
+function daysLabel(fmt: Formatter, first: string, last: string): string {
+  const a = fmt.shortDate(Date.parse(`${first}T12:00:00Z`));
+  const b = fmt.shortDate(Date.parse(`${last}T12:00:00Z`));
+  return a === b ? a : `${a} to ${b}`;
+}
+
+// ── The view ───────────────────────────────────────────────────────────
+
+/**
+ * `GET /api/view/journal[?q=&status=&job=&date=|from=&to=&runner=&new=1&limit=&cursor=|jump=]`.
+ * Without a cursor, the newest page; with `cursor` (from `end.more`), the
+ * next older page; with `jump` (a day), the page that starts at the end of
+ * that day.
+ */
+export async function journalView(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
+  const q = parseQuery(params);
+  if (typeof q === "string") return { status: 400, body: { error: q } };
+  const now = ctx.now?.() ?? new Date();
+  const nowMs = now.getTime();
+  const fmt = formatterFor(params, now);
+  const version = ctx.store.ledgerChangeCount();
+  const jobs = ctx.store.listJobs().sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
+
+  const base: FinishedFilter = {
+    ...(q.status ? { statuses: [q.status] } : {}),
+    ...(q.newOnly ? { newResults: true } : {}),
+    ...(q.job ? { jobId: q.job } : {}),
+    ...(q.runner ? { provider: q.runner } : {}),
+  };
+  const text = q.q ? { query: q.q, jobIds: jobs.filter((j) => fold(j.title).includes(fold(q.q))).map((j) => j.jobId) } : null;
+  const range = dateRange(q, fmt, nowMs);
+  const reader = new Reader(ctx, base, text, range);
+
+  // The page: from the top, after a cursor, or from the end of a jump day.
+  const start: Cursor | null = q.jump ? { p: 1, k: dayStart(fmt.zone, addDays(q.jump, 1)), id: "", n: 0, j: q.jump } : q.cursor;
+  const { rows, next } = readPage(reader, start, q.limit);
+  const shown = [...rows].sort(newestFirst);
+
+  // Days a page may hold only part of: the first one after a cursor, the last one before the next; every day once the result pass is on the page.
+  const dayOf = (e: Keyed) => (e.key === UNKNOWN ? "unknown" : dayKey(fmt, e.key));
+  const days = [...new Set(shown.map(dayOf))];
+  const mixed = rows.some((e) => e.pass === 2) && (start !== null || next !== null);
+  // A jump starts at the end of a day: its first day is whole.
+  const partial = new Set<string>(mixed ? days : [...(q.cursor?.k !== undefined && days[0] ? [days[0]] : []), ...(next && days.length > 0 ? [days[days.length - 1]!] : [])]);
+  const spanDays = [...partial].filter((d) => d !== "unknown");
+  const clip = (from: number, to: number) => ({ from: Math.max(from, range?.from ?? from), to: Math.min(to, range?.to ?? to) });
+  const spanMs = spanDays.map((d) => clip(dayStart(fmt.zone, d), dayStart(fmt.zone, addDays(d, 1))));
+  const counts = ctx.store.countFinished(reader.countFilter, {
+    ...reader.rangeIso,
+    spans: spanMs.map(isoRange),
+  });
+  const odd = reader.oddMatches();
+  const matches = counts.matches + odd.length;
+  const dayCount = new Map<string, number>();
+  for (const e of shown) dayCount.set(dayOf(e), (dayCount.get(dayOf(e)) ?? 0) + 1);
+  spanDays.forEach((d, i) => dayCount.set(d, counts.spans[i]! + odd.filter((e) => e.key >= spanMs[i]!.from && e.key < spanMs[i]!.to).length));
+  if (partial.has("unknown")) dayCount.set("unknown", odd.filter((e) => e.key === UNKNOWN).length);
+
+  const groups: DayGroup[] = [];
+  for (const e of shown) {
+    const id = `day:${dayOf(e)}`;
+    let g = groups[groups.length - 1];
+    if (!g || g.id !== id) {
+      const head = dayHead(fmt, e.key);
+      const count = dayCount.get(dayOf(e)) ?? 0;
+      g = { id, title: head.title, sub: head.date ? `${head.date} · ${countText(count)}` : countText(count), count, items: [] };
+      groups.push(g);
+    }
+    g.items.push(rowOf(e, fmt, q.q));
+  }
+
+  const total = counts.total;
+  const filtered = !!(q.q || q.status || q.job || q.runner || q.date || q.from || q.to || q.newOnly);
+  const loaded = (start?.n ?? 0) + rows.length;
+
+  const sub =
+    total === 0
+      ? "Nothing finished yet"
+      : filtered
+        ? matches === 0
+          ? `0 matches in ${countText(total)}`
+          : `${plural(matches, "match", "matches")} in ${countText(total)} finished tasks`
+        : `${countText(total)} finished${counts.newResults > 0 ? ` · ${countText(counts.newResults)} new` : ""}`;
+  const markIds = counts.newResults > 0 ? ctx.store.unreadCompletedIds(JOURNAL.bulkMax) : [];
+  const markAll: { key: "bulk"; label: string; state: ActionState; bulk: { act: "read"; group: "results"; ids: string[] } } = {
+    key: "bulk",
+    label: counts.newResults > markIds.length ? `Mark the newest ${countText(markIds.length)} read` : "Mark all read",
+    state: counts.newResults > 0 ? { allowed: true } : { allowed: false, reason: "No new results." },
+    bulk: { act: "read", group: "results", ids: markIds },
+  };
+
+  const job = q.job ? jobs.find((j) => j.jobId === q.job) : undefined;
+  const jobName = (title: string) => clipEnd(plainText(title), JOURNAL.nameMax);
+  const dateLabel = q.date ? DATE_PRESETS[q.date]! : q.from || q.to ? (q.from && q.to ? daysLabel(fmt, q.from, q.to) : q.from ? `from ${daysLabel(fmt, q.from, q.from)}` : `to ${daysLabel(fmt, q.to, q.to)}`) : "Any";
+  const filters = [
+    { key: "status", label: `Status: ${STATUS_LABELS[q.status]}`, value: q.status, on: q.status !== "", options: STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s]!, selected: q.status === s })) },
+    { key: "job", label: `Job: ${q.job ? (job ? jobName(job.title) : "A removed job") : "Any"}`, value: q.job, on: q.job !== "", options: jobs.map((j) => ({ value: j.jobId, label: jobName(j.title), selected: j.jobId === q.job })) },
+    {
+      key: "date",
+      label: `Date: ${dateLabel}`,
+      value: q.date,
+      on: dateLabel !== "Any",
+      options: Object.entries(DATE_PRESETS).map(([value, label]) => ({ value, label, selected: q.date === value })),
+      between: { label: "Or between", from: q.from || (q.date && range ? dayKey(fmt, range.from) : addDays(dayKey(fmt, nowMs), -6)), to: q.to || dayKey(fmt, nowMs) },
+    },
+    { key: "runner", label: `Runner: ${q.runner ? runnerLabel(q.runner) : "Any"}`, value: q.runner, on: q.runner !== "", options: Object.keys(RUNNER_NAMES).map((value) => ({ value, label: runnerLabel(value), selected: q.runner === value })) },
+    { key: "new", label: "New only", value: q.newOnly ? "1" : "", on: q.newOnly, options: [] },
+  ];
+
+  let end: { line: string; more: { label: string; cursor: string } | null; jump: { label: string } | null } | null = null;
+  if (matches > 0 && rows.length > 0) {
+    const of = filtered ? `of ${plural(matches, "match", "matches")}` : `of ${countText(total)} finished tasks`;
+    const line = next
+      ? start?.j
+        ? `Showing ${countText(loaded)} from ${fmt.date(dayStart(fmt.zone, start.j) + 43_200_000)} back, ${of}.`
+        : `Showing the newest ${countText(loaded)} ${of}.`
+      : filtered
+        ? matches === 1
+          ? `That is the only match.${q.q ? ` Search covered all ${countText(total)} finished tasks.` : ""}`
+          : `That is all ${countText(matches)} matches.${q.q ? ` Search covered all ${countText(total)} finished tasks.` : ""}`
+        : total === 1
+          ? "That is the only finished task."
+          : `That is all ${countText(total)} finished tasks.`;
+    end = {
+      line,
+      more: next ? { label: `Load ${countText(Math.min(q.limit, Math.max(1, matches - loaded)))} older`, cursor: encodeCursor(next) } : null,
+      jump: next && !q.q ? { label: "Jump to a date…" } : null,
+    };
+  }
+
+  // A jump says when the day it asked for has no task.
+  let jump: { day: string; date: string; line: string | null } | null = null;
+  if (q.jump) {
+    const date = fmt.date(dayStart(fmt.zone, q.jump) + 43_200_000);
+    const first = shown[0];
+    jump = {
+      day: q.jump,
+      date,
+      line: !first ? `No task finished on or before ${date}.` : dayOf(first) === q.jump ? null : `No task finished on ${date}. The list starts with the tasks before it.`,
+    };
+  }
+
+  let empty: { title: string; body: string; action: { key: "agenda"; label: string } } | null = null;
+  if (total === 0) {
+    const pending = ctx.store.countByStatus({ status: ["queued", "scheduled", "submitted"] });
+    const waiting = (pending.queued ?? 0) + (pending.scheduled ?? 0) + (pending.submitted ?? 0);
+    empty = {
+      title: "Nothing finished yet.",
+      body: "Each task lands here when it ends, with its result, its errors and its carbon receipt. New results also show at the top of the Agenda.",
+      action: { key: "agenda", label: waiting > 0 ? `${plural(waiting, "task waits", "tasks wait")} in the Agenda` : `Open the ${WORDS.nav.agenda}` },
+    };
+  }
+  const noMatch =
+    total > 0 && matches === 0 && !q.jump && !q.cursor
+      ? {
+          title: "No task matches these filters.",
+          body: q.q
+            ? `${NOTHING[q.status]} with “${q.q}” in its title, prompt, job or result. Search covers all finished tasks.`
+            : "Clear a filter to see more.",
+          action: { key: "clear", label: WORDS.acts.clearFilters },
+        }
+      : null;
+
+  return {
+    status: 200,
+    body: {
+      version,
+      tz: fmt.zone,
+      generated_at: now.toISOString(),
+      title: WORDS.nav.journal,
+      sub,
+      total,
+      new_results: counts.newResults,
+      matches,
+      acts: total > 0 ? [markAll] : [],
+      search: {
+        query: q.q,
+        placeholder: "Search titles, prompts, jobs and results",
+        line: q.q ? `“${q.q}” as written, in titles, prompts and job names, then in results and errors. Upper and lower case match for A to Z.` : null,
+      },
+      filters: total > 0 ? filters : [],
+      clear: filtered ? { label: WORDS.acts.clearFilters } : null,
+      groups,
+      end,
+      jump,
+      empty,
+      no_match: noMatch,
+    },
+  };
+}
