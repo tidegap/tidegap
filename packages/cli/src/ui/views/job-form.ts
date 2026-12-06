@@ -13,6 +13,7 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   JOB_MAX_COUNT,
   jobRunLimits,
+  jobRunTotals,
   loadRunLimitSettings,
   resolveTaskRunLimits,
   untilBoundMs,
@@ -33,10 +34,11 @@ import { guardedJobSecretNames, type ApiContext, type ApiResponse } from "../api
 import { GuardedFolderError } from "../../providers/macos-privacy.js";
 import { capsFromJson, firstRun, jobInputRefusal, jobView } from "../jobs-api.js";
 import { plainText } from "./failures.js";
-import { DAY_SHORT, guaranteeSentence, scheduleText } from "./job-rules.js";
-import { readinessOrNone, RUNNER_MISSING, RUNNER_NAMES } from "./needs-you.js";
+import { DAY_SHORT, groupOf, guaranteeSentence, jobFacts, jobState, jobStatesOfFacts, scheduleText, secretNamesOf, type JobGroup } from "./job-rules.js";
+import { bandLookup, nextCell } from "./jobs.js";
+import { readinessOrNone, RUNNER_MISSING, RUNNER_NAMES, serviceOff } from "./needs-you.js";
 import { COLUMN_LABEL } from "./settings.js";
-import { bandOf, countText, durationText, formatterFor, machine, serverZone, WORDS, type Formatter } from "./words.js";
+import { bandOf, countText, durationText, formatterFor, gramsText, machine, serverZone, WORDS, type Formatter } from "./words.js";
 
 /** A template of "No jobs yet": opens the form already filled in. */
 export interface JobTemplateCard {
@@ -122,7 +124,7 @@ const FIELD_LABELS: readonly (readonly [string, string])[] = [
   ["secrets", WORDS.form.secrets],
   ["cwd", WORDS.form.folder],
   ["cadence", WORDS.jobs.repeats],
-  ["cadence.days", "Days"],
+  ["cadence.days", WORDS.form.days],
   ["cadence.every", "Every N hours"],
   ["window.start", "Window start"],
   ["window.end", "Window end"],
@@ -330,6 +332,10 @@ export interface RunsOnChoice {
   default: boolean;
   disabled: boolean;
   reason: string | null;
+  /** The option's text: the label, and for a choice that is off the short reason ("OpenAI · gpt-5 — no OpenAI key"). */
+  option: string;
+  /** The job's own choice whose provider this Mac cannot run now: it stays chosen and saveable; the line under the field. */
+  warning: string | null;
 }
 
 /** The providers in the order "Runs on" lists them: the default first. */
@@ -342,23 +348,40 @@ const modelWord = (model: string): string => model.replace(/^claude-/, "");
  * own model beside its provider. A provider this Mac cannot run now is off,
  * with the reason; when the runners are not known, none is off.
  */
-function runsOnChoices(readiness: Readiness | undefined, current: { provider?: unknown; model?: unknown }): RunsOnChoice[] {
+function runsOnChoices(readiness: Readiness | undefined, current: { provider?: unknown; model?: unknown }, saved: boolean): RunsOnChoice[] {
   const runners = readiness?.runners;
   const known = runners !== undefined && runners.source !== "unknown";
   const out: RunsOnChoice[] = [];
+  const currentModel = typeof current.model === "string" && current.model !== "" && current.model !== "default" ? current.model : null;
   for (const provider of PROVIDER_ORDER) {
-    const off = known && !runners.providers.includes(provider) && !runners.unknown.includes(provider);
+    const unavailable = known && !runners.providers.includes(provider) && !runners.unknown.includes(provider);
     const missing = RUNNER_MISSING[provider] ?? "";
-    const reason = off ? `${missing.charAt(0).toUpperCase()}${missing.slice(1)}.` : null;
+    const reason = unavailable ? `${missing.charAt(0).toUpperCase()}${missing.slice(1)}.` : null;
     const name = RUNNER_NAMES[provider] ?? provider;
     const defaultModel = DEFAULT_MODEL_BY_PROVIDER[provider];
-    const label = provider === "claude-code" || defaultModel === undefined ? `${name} · default model` : `${name} · ${modelWord(defaultModel)}`;
-    out.push({ provider, model: null, label, default: provider === DEFAULT_PROVIDER, disabled: off, reason });
-    const own = current.provider === provider && typeof current.model === "string" && current.model !== "" && current.model !== "default" && current.model !== defaultModel ? current.model : null;
-    if (own) out.push({ provider, model: own, label: `${name} · ${modelWord(plainText(own))}`, default: false, disabled: off, reason });
+    const own = current.provider === provider && currentModel !== null && currentModel !== defaultModel ? currentModel : null;
+    const choice = (model: string | null, label: string, isDefault: boolean): RunsOnChoice => {
+      // A saved job keeps its own choice: switching TO an unavailable provider is off, staying on it is not.
+      const mine = saved && current.provider === provider && (model ?? null) === (own ?? null);
+      const disabled = unavailable && !mine;
+      return { provider, model, label, default: isDefault, disabled, reason, option: disabled ? `${label} — ${missing.replace(/^there is /, "")}` : label, warning: unavailable && mine ? reason : null };
+    };
+    out.push(choice(null, provider === "claude-code" || defaultModel === undefined ? `${name} · default model` : `${name} · ${modelWord(defaultModel)}`, provider === DEFAULT_PROVIDER));
+    if (own) out.push(choice(own, `${name} · ${modelWord(plainText(own))}`, false));
   }
   return out;
 }
+
+/** The window's times, every half hour (design "job-cadences": selects), with a saved time off the half hour kept. */
+function windowTimes(window: unknown): FormChoice[] {
+  const times = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
+  const w = window && typeof window === "object" ? (window as Record<string, unknown>) : {};
+  for (const t of [w.start, w.end]) if (typeof t === "string" && HHMM.test(t) && !times.includes(t)) times.push(t);
+  return times.sort().map((t) => ({ value: t, label: t }));
+}
+
+/** The times a window gets when it is turned on (design "job-cadences": 00:00 and 08:00). */
+const WINDOW_DEFAULT = { start: "00:00", end: "08:00" };
 
 let zoneCache: { key: string; list: FormChoice[] } | null = null;
 
@@ -375,7 +398,7 @@ function zoneChoices(current: string, nowMs: number): FormChoice[] {
 }
 
 /** The choices the form draws, in its order (design "Job form"); the page maps no value to a word itself. */
-function choicesOf(readiness: Readiness | undefined, values: Record<string, unknown>, zone: string, nowMs: number) {
+function choicesOf(readiness: Readiness | undefined, values: Record<string, unknown>, zone: string, nowMs: number, saved = false) {
   const w = WORDS.form;
   return {
     runner: [
@@ -400,7 +423,8 @@ function choicesOf(readiness: Readiness | undefined, values: Record<string, unkn
       { value: "count", label: w.aNumberOfRuns },
     ],
     notify: NOTIFY_CHOICES,
-    runs_on: runsOnChoices(readiness, values),
+    runs_on: runsOnChoices(readiness, values, saved),
+    window_times: windowTimes(values.window),
     time_zone: zoneChoices(zone, nowMs),
   };
 }
@@ -574,6 +598,24 @@ async function firstRunLine(ctx: ApiContext, schedule: JobSchedule, fmt: Formatt
   return { text: `First run by ${by}; ${picked}`, tone: "ok", at: `First run by ${by}`, band: null, note: picked, toast: `${WORDS.form.saved} First run by ${by}.` };
 }
 
+/** One piece of why Save is off: text, or a field's name the page links to that field. */
+export type ReasonPart = { text: string } | { field: string; label: string };
+
+/** Save's state: when it is off, the reason as one sentence and as parts (the page builds the links from the parts). */
+export interface SaveState {
+  allowed: boolean;
+  reason?: string;
+  reason_parts?: ReasonPart[];
+}
+
+/** "Fix 3 fields to save: Title, Days, Window end" (fields left wrong) or "Fill in Title to save." (nothing left yet). */
+function saveRefusal(shown: boolean, fields: readonly { key: string; label: string }[]): SaveState {
+  const names: ReasonPart[] = fields.flatMap((f, i) => [...(i ? [{ text: ", " }] : []), { field: f.key, label: f.label }]);
+  const lead = shown ? `Fix ${countText(fields.length)} ${fields.length === 1 ? "field" : "fields"} to save: ` : "Fill in ";
+  const parts: ReasonPart[] = [{ text: lead }, ...names, ...(shown ? [] : [{ text: " to save." }])];
+  return { allowed: false, reason: parts.map((p) => ("text" in p ? p.text : p.label)).join(""), reason_parts: parts };
+}
+
 /**
  * `POST /api/view/job-form/check {fields, touched, job_id?, given?}`: the
  * form's errors and lines for what is typed now. With `job_id` (an edit) it
@@ -601,14 +643,7 @@ export async function jobFormCheck(ctx: ApiContext, params: URLSearchParams, bod
   const shownFields = fieldsOf(Object.keys(shown));
   const allFields = fieldsOf(Object.keys(errors));
   const saveFields = shownFields.length > 0 ? shownFields : allFields;
-  const names = saveFields.map((x) => x.label).join(", ");
-  let save: { allowed: boolean; reason?: string } =
-    allFields.length === 0
-      ? { allowed: true }
-      : {
-          allowed: false,
-          reason: shownFields.length > 0 ? `Fix ${countText(shownFields.length)} ${shownFields.length === 1 ? "field" : "fields"} to save: ${names}` : `Fill in ${names} to save.`,
-        };
+  let save: SaveState = allFields.length === 0 ? { allowed: true } : saveRefusal(shownFields.length > 0, saveFields);
   // An edit: the job as stored now decides whether the typed fields can still be saved at all.
   let changedElsewhere: typeof CONFLICT | null = null;
   let readOnly: { line: string } | null = null;
@@ -616,8 +651,8 @@ export async function jobFormCheck(ctx: ApiContext, params: URLSearchParams, bod
     const job = ctx.store.getJob(jobId);
     if (!job || job.status === "removed") readOnly = { line: job ? REMOVED : MISSING };
     else if (typeof f.revision === "number" && f.revision !== job.revision) changedElsewhere = CONFLICT;
-    if (readOnly) save = { allowed: false, reason: readOnly.line };
-    else if (changedElsewhere) save = { allowed: false, reason: CONFLICT.save_off };
+    if (readOnly) save = { allowed: false, reason: readOnly.line, reason_parts: [{ text: readOnly.line }] };
+    else if (changedElsewhere) save = { allowed: false, reason: CONFLICT.save_off, reason_parts: [{ text: CONFLICT.save_off }] };
   }
   return {
     status: 200,
@@ -659,6 +694,57 @@ function valuesOf(view: Record<string, unknown>, job: JobRecord): Record<string,
   return { ...Object.fromEntries(keys.map((k) => [k, view[k] ?? null])), until: job.until ?? null, count: job.runsLeft ?? null };
 }
 
+/** The tag beside a read-only job's title: its group's word (design "job-read-only": "Ended", "Planned"). */
+const GROUP_TAG: Readonly<Record<JobGroup, { text: string; tone: string | null }>> = {
+  needs_you: { text: WORDS.jobs.needsYou, tone: "failed" },
+  running: { text: WORDS.jobs.running, tone: "accent" },
+  planned: { text: WORDS.jobs.planned, tone: null },
+  paused: { text: WORDS.jobs.paused, tone: null },
+  ended: { text: WORDS.jobs.ended, tone: null },
+};
+
+/**
+ * What a read-only form shows in place of its fields (design
+ * "job-read-only"): the job's title and its group's tag for the heading,
+ * the reason, and rows. An ended job lists what it did (Repeated, until its
+ * end; Ran, its runs and grams); another lists what comes (Next run, Tell
+ * me). Remove job… carries the job pane's own question.
+ */
+async function readOnlyOf(ctx: ApiContext, job: JobRecord, line: string, author: boolean, fmt: Formatter, now: Date) {
+  const nowMs = now.getTime();
+  const [f] = jobFacts(ctx.store, [job], secretNamesOf(ctx, [job]), now);
+  const state = jobState(f!, nowMs);
+  const t = job.template;
+  const ended = job.status === "ended";
+  const until = job.until ? `, until ${fmt.shortDate(job.until)}` : "";
+  const rows: { label: string; value: string }[] = [{ label: WORDS.form.runs, value: runsRow(t) }];
+  if (ended) {
+    const totals = jobRunTotals(ctx.store, job.jobId);
+    const ran = [`${countText(totals.count)} ${totals.count === 1 ? "time" : "times"}`, ...(totals.grams > 0 ? [`${gramsText(totals.grams)} CO₂e`] : [])].join(" · ");
+    rows.push({ label: WORDS.form.repeated, value: `${scheduleText(job, fmt, nowMs)}${until}` }, { label: WORDS.form.ran, value: ran });
+    if (t.runner === "prompt") rows.push({ label: WORDS.form.prompt, value: plainText(t.prompt) });
+  } else {
+    rows.push({ label: WORDS.jobs.repeats, value: `${scheduleText(job, fmt, nowMs)}${until}` });
+    if (job.status !== "removed") {
+      const next = nextCell(f!, state, { fmt, nowMs, serviceOff: serviceOff(await readinessOrNone(ctx)), store: ctx.store, band: await bandLookup(ctx) });
+      rows.push({ label: WORDS.jobs.nextRun, value: next.sub ? `${next.text} · ${next.sub}` : next.text });
+    }
+    rows.push({ label: WORDS.form.tellMe, value: NOTIFY_CHOICES.find((c) => c.value === job.notify)?.label ?? String(job.notify) });
+  }
+  const removable = author && ended;
+  return {
+    line,
+    title: plainText(job.title),
+    tag: job.status === "removed" ? null : GROUP_TAG[groupOf(state)],
+    // The lock of "this access can only read jobs"; an ended or removed job gets the info mark.
+    icon: !author && !ended && job.status !== "removed" ? "lock" : "info",
+    remove: removable ? WORDS.acts.remove : null,
+    // The job pane's Remove…: its state and question, so the form asks in place.
+    remove_state: removable ? (jobStatesOfFacts(f!, ctx.store, author, now, fmt).remove ?? null) : null,
+    rows,
+  };
+}
+
 /**
  * `GET /api/view/job-form[?job=<id>|?template=<id>]`: what the form shows
  * before anything is typed. For a job the caller may not change, or one
@@ -687,6 +773,7 @@ export async function jobFormView(ctx: ApiContext, params: URLSearchParams): Pro
         read_only: author ? null : { line: NOT_AUTHOR },
         zone: { value: fmt.zone, label: zoneLabel(fmt.zone, nowMs) },
         choices: choicesOf(readiness, values, fmt.zone, nowMs),
+        window_default: WINDOW_DEFAULT,
         limits_line: limitsLine(limits, values.runner === "command" ? "command" : "prompt"),
         limits: limitRows(limits),
         secrets: [],
@@ -708,13 +795,7 @@ export async function jobFormView(ctx: ApiContext, params: URLSearchParams): Pro
   const values = author ? valuesOf(view, job) : { ...valuesOf(view, job), command: null };
   const limits = jobRunLimits(job, ctx.scheduler);
   const t = job.template;
-  // What a read-only form lists in place of its fields (design "job-read-only").
-  const rows = [
-    { label: WORDS.form.runs, value: runsRow(t) },
-    { label: WORDS.jobs.repeats, value: scheduleText(job, fmt, nowMs) },
-    ...(t.runner === "prompt" ? [{ label: WORDS.form.prompt, value: plainText(t.prompt) }] : []),
-    { label: WORDS.form.tellMe, value: NOTIFY_CHOICES.find((c) => c.value === job.notify)?.label ?? String(job.notify) },
-  ];
+  const readOnly = line ? await readOnlyOf(ctx, job, line, author, fmt, now) : null;
   return {
     status: 200,
     body: {
@@ -724,11 +805,12 @@ export async function jobFormView(ctx: ApiContext, params: URLSearchParams): Pro
       revision: job.revision,
       // A command line is the user's text and may hold a secret: only for a caller that may edit jobs.
       values,
-      read_only: line ? { line, remove: author && job.status === "ended" ? WORDS.acts.remove : null, rows } : null,
+      read_only: readOnly,
       // Which limits the job sets itself (the others come from Settings): beside `values`, never saved.
       caps_set: view.caps_set,
       zone: { value: job.timeZone, label: zoneLabel(job.timeZone, nowMs) },
-      choices: choicesOf(readiness, values, job.timeZone, nowMs),
+      choices: choicesOf(readiness, values, job.timeZone, nowMs, true),
+      window_default: WINDOW_DEFAULT,
       guarantee: guaranteeSentence({ cadence: job.cadence, window: job.window, timeZone: job.timeZone }, fmt, nowMs),
       limits_line: limitsLine(limits, t.runner),
       limits: limitRows(limits),

@@ -291,6 +291,11 @@ export const WORDS = {
     weekdays: "Weekdays",
     someDays: "Some days",
     everyFewHours: "Every few hours",
+    /** The name of the "Some days" buttons' group. */
+    days: "Days",
+    /** A read-only job's rows: "Repeated" (an ended job), "Ran" (its finished runs). */
+    repeated: "Repeated",
+    ran: "Ran",
     /** "Only between 00:00 and 08:00": the window's check box and the word between its two times. */
     onlyBetween: "Only between",
     and: "and",

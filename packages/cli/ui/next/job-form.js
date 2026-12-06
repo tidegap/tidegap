@@ -17,15 +17,18 @@
 //   elsewhere, and the Discard question for leaving.
 // - A refused Save puts the focus on the first wrong field. A read-only
 //   answer draws rows in place of the fields, with the server's reason.
-// - Leaving a changed form (Cancel, the way back, Escape, a link of the
-//   frame) asks the server's Discard question; an unchanged one leaves.
+// - Leaving a changed form asks the server's Discard question; an unchanged
+//   one leaves. Every way out (Cancel, the way back, Escape, a link, a view
+//   key, browser Back) goes through the app's router, which asks the
+//   handle's mayLeave(to); unsaved() tells the app to keep the browser's own
+//   prompt for closing or reloading the tab.
 // - Job names, prompts, commands, folders, secret names and error texts are
 //   untrusted: text nodes and input values only.
 
 import { ApiError, SessionExpired, zone } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
-import { jobHash } from "./jobs.js";
-import { banner, button, callout, checkbox, confirmDialog, copyChip, field, form, formSection, h, icon, input, keyValues, loadingBlock, pair, segmented, select, spinner, statusDot, textarea } from "./kit.js";
+import { jobAct, jobHash } from "./jobs.js";
+import { banner, button, callout, checkbox, confirmDialog, copyChip, field, form, formSection, h, icon, input, keyValues, loadingBlock, pair, segmented, select, spinner, statusDot, tag, textarea } from "./kit.js";
 import { bandChip } from "./row.js";
 import { routeHash } from "./shell.js";
 
@@ -67,6 +70,8 @@ const CONTROL_TAGS = new Set(["input", "textarea", "select", "button"]);
 const TOUCHES = { every: "cadence.every", days: "cadence.days", "window-on": "window", "window-start": "window.start", "window-end": "window.end", "until-kind": "until", "secret-new": "secrets", summarize: "prompt" };
 /** Controls whose leaving names no field. */
 const UNTOUCHED = new Set(["save", "cancel", "secret-add", "secret-remove", "reload", "remove", "close"]);
+/** The id of the line beside Save that says why it is off: Save is described by it. */
+const REASON_ID = "jfo-reason";
 /** The dot of a secret's state. */
 const SECRET_TONES = { set: "ok", not_set: "failed", unknown: "off" };
 
@@ -89,6 +94,8 @@ export function render(root, words, ctx) {
   let untilKind = "none";
   /** The cadence of each kind as last set, so switching back keeps its days or hours. */
   const cadences = {};
+  /** The window's times before it was turned off: turning it on again brings them back. */
+  let lastWindow = {};
   /** The check's last answer (before the first: the GET answer's lines). */
   let check = null;
   let checking = false;
@@ -103,6 +110,8 @@ export function render(root, words, ctx) {
   let saving = false;
   let saveWaiting = false;
   let leaving = false;
+  /** The job was saved or removed: leaving asks nothing. */
+  let done = false;
   /** A save answered 409: the GET answer's conflict, until Reload. */
   let conflict = null;
   let newSecret = "";
@@ -110,7 +119,7 @@ export function render(root, words, ctx) {
   const errSlots = new Map();
 
   const heading = doc.getElementById?.("view-title") ?? null;
-  const back = { label: w.back, onClick: () => void requestLeave() };
+  const back = { label: w.back, onClick: () => requestLeave() };
   ctx.setHeader?.({ title: jobId ? undefined : w.newJob, back });
 
   const body = h("div", { class: "jfo" });
@@ -137,7 +146,9 @@ export function render(root, words, ctx) {
     missing = null;
     adopt(next);
     check = { guarantee: jobId ? (next.guarantee ?? null) : null, zone: next.zone ?? null, secrets: next.secrets ?? [], secrets_note: next.secrets_note ?? null };
-    ctx.setHeader?.({ title: next.title, back });
+    const ro = next.read_only;
+    // A read-only job is named by its title, with its group's tag beside (design "job-read-only").
+    ctx.setHeader?.({ title: ro?.title ?? next.title, back, end: ro?.tag ? [tag(ro.tag.text, ro.tag.tone ?? undefined)] : undefined });
     draw(true);
     if (!next.read_only) askCheck(0);
   }
@@ -370,19 +381,27 @@ export function render(root, words, ctx) {
     if (!list.length) return null;
     const id = (o) => `${o.provider}|${o.model ?? ""}`;
     const current = list.find((o) => o.provider === values.provider && (o.model ?? null) === (values.model ?? null)) ?? list.find((o) => o.provider === values.provider && !o.model);
-    const el = h("select", { class: "inp", "data-k": "provider" }, list.map((o) => h("option", { value: id(o), disabled: o.disabled }, o.label)));
+    // An unavailable place's reason is in its own option's text; the job's own unavailable choice stays chosen, with a warning under the field.
+    const el = h("select", { class: "inp", "data-k": "provider" }, list.map((o) => h("option", { value: id(o), disabled: o.disabled }, o.option ?? o.label)));
     if (current) el.value = id(current);
+    const warn = h("span", { class: ["hint", "jfo-warn"], id: "jfo-runs-on-warn" });
+    const drawWarn = (o) => {
+      warn.replaceChildren(...(o?.warning ? [o.warning] : []));
+      warn.hidden = !o?.warning;
+    };
     el.addEventListener("change", () => {
       const o = list.find((x) => id(x) === el.value);
       if (!o) return;
       values.provider = o.provider;
       values.model = o.model ?? null;
+      drawWarn(o);
       changed();
     });
     const f = field({ label: w.runsOn, control: el });
-    reg("provider", el);
-    const reasons = [...new Set(list.filter((o) => o.disabled && o.reason).map((o) => o.reason))];
-    if (reasons.length) f.append(h("span", { class: "why" }, reasons.map((r) => h("span", { class: "jfo-why" }, r))));
+    f.append(warn);
+    drawWarn(current);
+    el.setAttribute("aria-describedby", warn.getAttribute("id"));
+    reg("provider", el, warn);
     return f;
   }
 
@@ -496,7 +515,7 @@ export function render(root, words, ctx) {
     const on = new Set(cadence.days ?? []);
     const group = h(
       "div",
-      { class: "jfo-days", role: "group", "aria-label": w.someDays, "data-k": "days" },
+      { class: "jfo-days", role: "group", "aria-label": w.days ?? w.someDays, "data-k": "days" },
       days.map((d) => {
         const b = h("button", { type: "button", class: ["btn", "jfo-day"], "aria-pressed": on.has(d.value) ? "true" : "false" }, d.label);
         b.addEventListener("click", () => {
@@ -524,22 +543,30 @@ export function render(root, words, ctx) {
     return box;
   }
 
-  /** "Only between [start] and [end]"; off for "every few hours", with the answer's reason. */
+  /**
+   * "Only between [start] and [end]": two selects of the answer's times. Off,
+   * the selects stay, grey, with the last times or the answer's default; for
+   * "every few hours" the box is off with the answer's reason and no times.
+   */
   function windowPart(cadence, hints) {
     const hours = cadence.kind === "hours";
     const win = values.window;
-    const box = checkbox({ label: w.onlyBetween, checked: Boolean(win) && !hours, disabled: hours, reason: hours ? hints.window : undefined, onChange: (on) => set("window", on ? { start: "", end: "" } : null, true) });
+    const on = Boolean(win) && !hours;
+    const fallback = answer.window_default ?? { start: "", end: "" };
+    const box = checkbox({ label: w.onlyBetween, checked: on, disabled: hours, reason: hours ? hints.window : undefined, onChange: (yes) => set("window", yes ? { ...fallback, ...lastWindow } : ((lastWindow = values.window ?? lastWindow), null), true) });
     box.querySelector("input")?.setAttribute("data-k", "window-on");
     const out = h("div", { class: "fld" }, box);
-    if (!win || hours) return out;
+    const times = answer.choices?.window_times ?? [];
+    if (hours || !times.length) return out;
+    const shown = on ? win : { ...fallback, ...lastWindow };
     const time = (k, name, label) => {
-      const el = input({ value: win[name] ?? "", attrs: { "data-k": k, inputmode: "numeric", "aria-label": label, class: ["inp", "jfo-time"] } });
-      el.addEventListener("input", () => set("window", { ...values.window, [name]: el.value }));
+      const el = select({ options: times, value: shown[name] ?? "", attrs: { "data-k": k, "aria-label": label, disabled: !on } });
+      el.addEventListener("change", () => set("window", { ...values.window, [name]: el.value }));
       return el;
     };
     const start = time("window-start", "start", w.onlyBetween);
     const end = time("window-end", "end", w.and);
-    const line = h("div", { class: "jfo-inline" }, start, h("span", {}, w.and), end);
+    const line = h("div", { class: ["jfo-inline", "jfo-win", !on && "off"] }, start, h("span", { class: "hint" }, w.and), end);
     out.append(line);
     reg("window.end", end, line);
     reg("window.start", start, line);
@@ -597,7 +624,7 @@ export function render(root, words, ctx) {
   /** A read-only job: the server's reason and rows in place of the fields. */
   function readOnlyEl() {
     const ro = answer.read_only;
-    return h("div", { class: "jfo-ro" }, banner({ tone: "plain", icon: "info", title: ro.line }), ro.rows?.length ? keyValues(ro.rows) : null);
+    return h("div", { class: "jfo-ro" }, banner({ tone: "plain", icon: ro.icon ?? "info", title: ro.line }), ro.rows?.length ? keyValues(ro.rows) : null);
   }
 
   /** What the check gives beside the fields: the conflict or gone banner, the errors, the schedule's sentence, the folder hint, the secrets. */
@@ -637,13 +664,14 @@ export function render(root, words, ctx) {
     if (key) focusIn(errSlots.get(key).control);
   }
 
-  /** `save.reason` with each name of `save_fields` a link to its field (when the reason holds them as listed). */
-  function reasonLine(save, fieldsNamed) {
-    const joined = fieldsNamed.map((f) => f.label).join(", ");
-    const at = joined ? save.reason.indexOf(joined) : -1;
-    if (at < 0) return h("div", { class: "prev" }, save.reason);
-    const links = fieldsNamed.flatMap((f, i) => [i ? ", " : null, h("button", { type: "button", class: "jfo-lk", onclick: () => focusIn(errSlots.get(f.key)?.control) }, f.label)]);
-    return h("div", { class: "prev" }, save.reason.slice(0, at), links, save.reason.slice(at + joined.length));
+  /** Why Save is off, from the server's parts: text as text, each field's name a link that focuses that field. */
+  function reasonLine(save) {
+    const parts = save.reason_parts ?? [{ text: save.reason }];
+    return h(
+      "div",
+      { class: "prev", id: REASON_ID },
+      parts.map((p) => ("field" in p ? h("button", { type: "button", class: "jfo-lk", onclick: () => focusIn(errSlots.get(p.field)?.control) }, p.label) : p.text)),
+    );
   }
 
   function firstRunLine(first) {
@@ -658,7 +686,7 @@ export function render(root, words, ctx) {
       const ro = answer.read_only;
       slots.footer.replaceChildren(
         h("div", { class: "prev" }),
-        ro.remove && jobId ? button({ label: w.removeJob, kind: "danger", size: "lg", onClick: () => ctx.go(jobHash(jobId)), attrs: { "data-k": "remove" } }) : null,
+        ro.remove && ro.remove_state && jobId ? button({ label: w.removeJob, kind: "danger", size: "lg", onClick: () => void removeJob(ro.remove_state), attrs: { "data-k": "remove" } }) : null,
         button({ label: w.close, size: "lg", onClick: () => ctx.go(leaveHash()), attrs: { "data-k": "close" } }),
       );
       return;
@@ -671,15 +699,17 @@ export function render(root, words, ctx) {
     if (checkFailed) line = h("div", { class: ["prev", "bad"] }, h("b", {}, w.checkFailed), " ", h("small", {}, w.checkFailedNote), " ", h("button", { type: "button", class: "jfo-lk", onclick: () => void runCheck() }, w.tryAgain));
     else if (showChecking) line = h("div", { class: "prev", "aria-busy": "true" }, spinner(), " ", h("b", {}, w.checking), " ", h("small", {}, w.checkingNote));
     else if (conflict && !check?.changed_elsewhere) line = h("div", { class: "prev" }, conflict.save_off);
-    else if (save && !save.allowed && save.reason) line = reasonLine(save, check.save_fields ?? []);
+    else if (save && !save.allowed && (save.reason_parts || save.reason)) line = reasonLine(save);
     else if (check?.first_run) line = firstRunLine(check.first_run);
     else if (checking) line = h("div", { class: "prev", "aria-busy": "true" }, spinner());
     else line = h("div", { class: "prev" });
     const blocked = saving || showChecking || checkFailed || off || (save && !save.allowed);
-    const saveButton = button({ label: saving ? w.saving : answer.save, kind: "primary", size: "lg", onClick: () => void onSave(), attrs: { "aria-disabled": blocked ? "true" : undefined, "data-k": "save" } });
+    // Off, Save stays focusable (aria-disabled) and is described by the line beside it; a click or Enter puts the focus on the first wrong field.
+    const described = line.getAttribute("id") === REASON_ID;
+    const saveButton = button({ label: saving ? w.saving : answer.save, kind: "primary", size: "lg", onClick: () => void onSave(), attrs: { "aria-disabled": blocked ? "true" : undefined, "aria-describedby": blocked && described ? REASON_ID : undefined, "data-k": "save" } });
     slots.footer.replaceChildren(
       line,
-      button({ label: w.cancel, size: "lg", onClick: () => void requestLeave(), attrs: { "data-k": "cancel" } }),
+      button({ label: w.cancel, size: "lg", onClick: () => requestLeave(), attrs: { "data-k": "cancel" } }),
       checkFailed ? h("span", { class: "jfo-save" }, saveButton, h("small", {}, w.needsCheck)) : saveButton,
     );
   }
@@ -689,38 +719,44 @@ export function render(root, words, ctx) {
     return jobId ? jobHash(jobId) : routeHash({ view: "jobs" });
   }
 
-  /** Leaves for `to`; a changed form first asks the check's Discard question. */
-  async function requestLeave(to = leaveHash()) {
-    if (leaving || left) return;
-    if (!answer || answer.read_only) return ctx.go(to);
+  /** Leaves for the Jobs list or the job's pane; the app's router asks mayLeave first. */
+  function requestLeave() {
+    ctx.go(leaveHash());
+  }
+
+  /** The form differs from what the answer gave. */
+  function unsaved() {
+    return Boolean(answer && !answer.read_only && !done && !left && given && changedKeys().length > 0);
+  }
+
+  /**
+   * The router's "may I leave?": true for an unchanged, read-only, saved or
+   * left form; else the check's Discard question, answered by the person.
+   */
+  async function mayLeave() {
+    if (leaving) return false;
+    if (!unsaved()) return true;
     let question = check?.discard ?? null;
     if (edits !== checkedEdits) {
       leaving = true;
       const next = await runCheck();
       leaving = false;
-      if (left) return;
+      if (left) return true;
       if (next) question = next.discard ?? null;
     }
-    if (question) {
-      leaving = true;
-      const { go } = await confirmDialog({ title: question.title, body: question.body, keep: question.keep, go: question.discard }, { danger: true, root: doc.body });
-      leaving = false;
-      if (!go || left) return;
-    }
-    ctx.go(to);
+    if (!question) return true;
+    leaving = true;
+    const { go } = await confirmDialog({ title: question.title, body: question.body, keep: question.keep, go: question.discard }, { danger: true, root: doc.body });
+    leaving = false;
+    return go || left;
   }
 
-  /** A link of the frame (a view, Settings) leaves through the Discard question too. */
-  function onFrameClick(e) {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    let a = e.target;
-    while (a && a.tagName?.toLowerCase() !== "a") a = a.parentNode;
-    const href = a?.getAttribute?.("href");
-    if (!href?.startsWith("#") || body.contains(a)) return;
-    e.preventDefault();
-    void requestLeave(href);
+  /** Remove job… of a read-only job: the job pane's question in place, then the Jobs list. */
+  async function removeJob(state) {
+    if (!(await jobAct(ctx, { job_id: jobId }, "remove", state))) return;
+    done = true;
+    ctx.go(routeHash({ view: "jobs" }));
   }
-  doc.addEventListener?.("click", onFrameClick, true);
 
   // ── saving ─────────────────────────────────────────────────────────────
   async function onSave() {
@@ -738,6 +774,7 @@ export function render(root, words, ctx) {
       const res = jobId ? await ctx.api.post(`/api/jobs/${encodeURIComponent(jobId)}/update`, payload()) : await ctx.api.post("/api/jobs", payload());
       if (left) return;
       ctx.toasts?.show({ text: next.first_run?.toast ?? w.saved });
+      done = true;
       ctx.go(jobHash(jobId ?? res?.job_id ?? res?.id));
     } catch (err) {
       if (left) return;
@@ -782,11 +819,12 @@ export function render(root, words, ctx) {
 
   return {
     reload: () => {},
-    actions: { close: () => void requestLeave() },
+    actions: { close: () => requestLeave() },
+    mayLeave,
+    unsaved,
     leave() {
       left = true;
       clearTimeout(timer);
-      doc.removeEventListener?.("click", onFrameClick, true);
     },
   };
 }
