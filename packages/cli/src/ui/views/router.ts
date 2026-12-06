@@ -11,6 +11,7 @@
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { agendaView } from "./agenda.js";
+import { bulkAct } from "./bulk.js";
 import { needsYouView } from "./needs-you.js";
 import { statusView } from "./status.js";
 import { usageView } from "./usage.js";
@@ -30,6 +31,7 @@ const VIEWS: Readonly<Record<string, View>> = {
   status: { answer: statusView },
   usage: { answer: usageView },
   agenda: { answer: agendaView },
+  bulk: { method: "POST", answer: (ctx, _params, body) => bulkAct(ctx, body) },
 };
 
 /** The names of the registered views that answer a GET (`bulk` is the one write). */
