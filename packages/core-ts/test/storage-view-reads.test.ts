@@ -215,6 +215,91 @@ describe("the Agenda's reads", () => {
 });
 
 /**
+ * The job pane's reads: a job's finished runs, paged newest first, their
+ * count and their grams in all, against the full read of the job's rows and
+ * the grams `runView` reads from each receipt (camelCase, snake_case, both,
+ * null, a string, none).
+ */
+describe("the job pane's reads", () => {
+  let dir: string;
+  let store: TaskStore;
+  const RECEIPTS: (Record<string, unknown> | undefined)[] = [
+    undefined,
+    { estimatedCarbonGCo2: 1.25 },
+    { estimatedCarbonGCo2: 2, actualCarbonGCo2: 0.5 },
+    { estimated_carbon_g_co2: 3.5 },
+    { estimated_carbon_g_co2: 1, actual_carbon_g_co2: 4 },
+    { estimatedCarbonGCo2: 2, actualCarbonGCo2: null, actual_carbon_g_co2: 7 },
+    { estimatedCarbonGCo2: 2, actualCarbonGCo2: "9" },
+    { estimatedCarbonGCo2: "x" },
+    { actualCarbonGCo2: 1.5, actual_carbon_g_co2: 99 },
+    {},
+  ];
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-view-reads-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    for (let i = 0; i < 90; i++) {
+      store.upsert({
+        taskId: `job-a~${String(i).padStart(3, "0")}`,
+        status: STATUSES[i % STATUSES.length]!,
+        // Every third row ties with the one before.
+        enqueuedAt: new Date(Date.UTC(2026, 11, 1) + Math.floor(i / 3) * 60_000).toISOString(),
+        region: "FR",
+        jobId: i % 10 === 9 ? "job-b" : "job-a",
+        receipt: RECEIPTS[i % RECEIPTS.length] as never,
+      });
+    }
+  });
+  afterEach(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const finished = (jobId: string) =>
+    store
+      .list({ jobId, status: ["completed", "failed", "cancelled"] })
+      .sort((a, b) => (a.enqueuedAt === b.enqueuedAt ? (a.taskId < b.taskId ? 1 : -1) : a.enqueuedAt < b.enqueuedAt ? 1 : -1));
+  const gramsOf = (r: TaskRecord<unknown>) => {
+    const g = r.receipt?.actualCarbonGCo2 ?? r.receipt?.estimatedCarbonGCo2;
+    return typeof g === "number" && Number.isFinite(g) ? g : 0;
+  };
+
+  it("pages a job's finished runs newest first by cursor, ties included, without a gap or a repeat", () => {
+    const all = finished("job-a");
+    expect(all.length).toBeGreaterThan(30);
+    for (const limit of [1, 4, 20]) {
+      const seen: string[] = [];
+      let before: { at: string; id: string } | undefined;
+      for (;;) {
+        const page = store.listJobRuns("job-a", { before, limit });
+        seen.push(...page.map((r) => r.taskId));
+        if (page.length < limit) break;
+        const last = page[page.length - 1]!;
+        before = { at: last.enqueuedAt, id: last.taskId };
+      }
+      expect(seen).toEqual(all.map((r) => r.taskId));
+    }
+    expect(store.listJobRuns("job-a", { limit: 3 })).toEqual(all.slice(0, 3));
+  });
+
+  it("counts the runs and sums their grams as the full read does, after a cursor too", () => {
+    for (const jobId of ["job-a", "job-b", "job-none"]) {
+      const all = finished(jobId);
+      const totals = store.jobRunTotals(jobId);
+      expect(totals.count).toBe(all.length);
+      expect(totals.grams).toBeCloseTo(all.reduce((n, r) => n + gramsOf(r), 0), 9);
+      if (all.length < 5) continue;
+      const at = all[4]!;
+      const rest = all.slice(5);
+      const after = store.jobRunTotals(jobId, { before: { at: at.enqueuedAt, id: at.taskId } });
+      expect(after.count).toBe(rest.length);
+      expect(after.grams).toBeCloseTo(rest.reduce((n, r) => n + gramsOf(r), 0), 9);
+    }
+  });
+});
+
+/**
  * The Agenda's waiting reads on every stored time form (the tick's corpus):
  * the due read and the two waiting reads hold every waiting row once, in
  * every zone `Date.parse` may read a time without an offset in; the paged

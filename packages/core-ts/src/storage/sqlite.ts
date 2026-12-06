@@ -1569,6 +1569,31 @@ export class TaskStore {
       .map((r) => r.task_id as string);
   }
 
+  /**
+   * A job's finished runs (completed, failed, cancelled), the newest enqueue
+   * first (then the task id, descending), at most `limit`; `before` starts
+   * after one row of that order (`at` is its enqueue time).
+   */
+  listJobRuns(jobId: string, opts: { before?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
+    const { page, params } = jobRunsPage(jobId, opts.before);
+    params.push(Math.max(0, Math.floor(opts.limit)));
+    return this.db
+      .prepare(`SELECT * FROM tasks WHERE ${JOB_RUNS_WHERE}${page} ORDER BY enqueued_at DESC, task_id DESC LIMIT ?`)
+      .all(...params)
+      .map(rowToRecord);
+  }
+
+  /**
+   * How many finished runs {@link listJobRuns} holds (after `before` when
+   * given), and their grams of CO₂e in all: per run its receipt's actual
+   * grams, else its estimate, when that is a number; one statement.
+   */
+  jobRunTotals(jobId: string, opts: { before?: { at: string; id: string } } = {}): { count: number; grams: number } {
+    const { page, params } = jobRunsPage(jobId, opts.before);
+    const row = this.db.prepare(`SELECT COUNT(*) AS n, TOTAL(${RECEIPT_GRAMS_SQL}) AS g FROM tasks WHERE ${JOB_RUNS_WHERE}${page}`).get(...params);
+    return { count: Number(row?.n ?? 0), grams: Number(row?.g ?? 0) };
+  }
+
   /** The tasks of `ids` that exist, in one statement, in the order of `ids`. */
   getMany(ids: readonly string[]): TaskRecord<unknown>[] {
     const unique = [...new Set(ids)];
@@ -2056,6 +2081,30 @@ const CANONICAL_ISO_SQL = `(scheduled_for GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-
 
 const isoBeyondSql = (column: string, sign: 1 | -1): string =>
   `(${column} GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]*' AND substr(${column}, 12, 2) < '24' AND (substr(${column}, 17, 1) <> ':' OR substr(${column}, 18, 2) GLOB '[0-5][0-9]') AND ${column} NOT GLOB '*[^0-9TZ:.+-]*' AND COALESCE(${sign} * (julianday(${column}) - julianday(?)) > CASE WHEN ${column} GLOB '*Z' OR ${column} GLOB '*[+-][0-9][0-9]:[0-9][0-9]' THEN 1.0 / 1440 ELSE 1 END, 0))`;
+
+/** A job's finished runs: what the job pane lists and counts. */
+const JOB_RUNS_WHERE = "job_id = ? AND status IN ('completed', 'failed', 'cancelled')";
+
+/** The page condition after one run of {@link JOB_RUNS_WHERE}'s order (enqueue time, then task id, both descending). */
+function jobRunsPage(jobId: string, before: { at: string; id: string } | undefined): { page: string; params: unknown[] } {
+  if (!before) return { page: "", params: [jobId] };
+  return { page: " AND (enqueued_at < ? OR (enqueued_at = ? AND task_id < ?))", params: [jobId, before.at, before.at, before.id] };
+}
+
+/**
+ * The grams a run's receipt reports, as a Node reader reads them: the actual
+ * grams when the receipt has them (camelCase first, then the Python core's
+ * snake_case), else the estimate; NULL when that value is not a number or
+ * the receipt is not valid JSON (`readerReceipt`, `runView`).
+ */
+const RECEIPT_GRAMS_SQL = (() => {
+  const has = (key: string) => `COALESCE(json_type(receipt_json, '$.${key}') NOT IN ('null'), 0)`;
+  const num = (key: string) => `CASE WHEN json_type(receipt_json, '$.${key}') IN ('integer', 'real') THEN json_extract(receipt_json, '$.${key}') END`;
+  const field = (camel: string, snake: string) => `CASE WHEN ${has(camel)} THEN ${num(camel)} ELSE ${num(snake)} END`;
+  const actual = field("actualCarbonGCo2", "actual_carbon_g_co2");
+  const estimate = field("estimatedCarbonGCo2", "estimated_carbon_g_co2");
+  return `CASE WHEN COALESCE(json_valid(receipt_json), 0) = 0 THEN NULL WHEN ${has("actualCarbonGCo2")} OR ${has("actual_carbon_g_co2")} THEN ${actual} ELSE ${estimate} END`;
+})();
 
 /** The WHERE clause (with its leading space) and parameters of a {@link TaskListFilter}. */
 function listWhere(filter: TaskListFilter | undefined): { clause: string; params: unknown[] } {
