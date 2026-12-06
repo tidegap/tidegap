@@ -7,16 +7,20 @@
 
 import { appChannel } from "./api.js";
 import { start } from "./app.js";
-import { expiredPage } from "./shell.js";
+import { expiredPage, parseRoute, routeHash } from "./shell.js";
 
 const root = document.getElementById("app");
 const params = new URLSearchParams(location.hash.slice(1));
-const token = params.get("token");
+const raw = params.get("token");
+// The server's tokens are URL-safe base64; anything else is no token (the link is broken, as an expired one).
+const token = raw && /^[A-Za-z0-9_-]+$/.test(raw) ? raw : null;
 
 if (token) {
-  history.replaceState(null, "", `#/${params.get("view") ?? "agenda"}`);
+  history.replaceState(null, "", routeHash(parseRoute(`#/${params.get("view") ?? "agenda"}`)));
   void start(root, token);
 } else {
+  // A refused token leaves the address bar too.
+  if (raw) history.replaceState(null, "", "#/agenda");
   const channel = appChannel(window);
   channel.expired();
   expiredPage(root, { inApp: channel.inApp });

@@ -13,15 +13,22 @@
 // - A hidden page refetches nothing: it notes what it missed and catches up
 //   once when shown (the old page's rule since #342). The status and usage
 //   views are refetched every 60 s while shown, every view at local midnight.
-// - A dropped stream reconnects with backoff (1 s doubling to 30 s);
-//   `retryNow()` cuts the wait short.
+// - A dropped stream reconnects with backoff (1 s doubling to 30 s, each
+//   wait drawn from its upper half so open pages do not retry in step); the
+//   wait starts over only after a stream stayed up a while. A stream that
+//   sends nothing for 45 s (the server's keep-alive is every 15 s) counts as
+//   dropped. `retryNow()` cuts the wait short, as does the page being shown.
 // - An older answer never replaces a newer one (`version`).
 
-import { SessionExpired } from "./api.js";
+import { SessionExpired, setToken } from "./api.js";
 
 export const STATUS_POLL_MS = 60_000;
 export const RETRY_FIRST_MS = 1_000;
 export const RETRY_MAX_MS = 30_000;
+/** A stream that stayed up this long was healthy: the next drop waits RETRY_FIRST_MS again. */
+export const STREAM_HEALTHY_MS = 30_000;
+/** No byte for this long (three of the server's 15 s keep-alives): the stream is dropped. */
+export const STREAM_SILENT_MS = 45_000;
 /** The views the shell itself draws: the sidebar counts, the status, the Claude limit. */
 export const SHELL_VIEWS = ["needs-you", "status", "usage"];
 /** What a ledger change can move in the shell (usage is not on the ledger). */
@@ -56,7 +63,7 @@ export function untilMidnight(ms) {
  * document (`hidden`, `visibilitychange`); `timers`: setTimeout and friends;
  * `onTheme(theme)`: an appearance event.
  */
-export function createState({ api, doc = globalThis.document, timers = globalThis, now = () => Date.now(), onTheme = () => {} }) {
+export function createState({ api, doc = globalThis.document, timers = globalThis, now = () => Date.now(), random = Math.random, onTheme = () => {} }) {
   const s = {
     words: null,
     answers: Object.fromEntries(SHELL_VIEWS.map((n) => [n, null])),
@@ -84,6 +91,8 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
   let pollTimer = null;
   let midnightTimer = null;
   let stopped = false;
+  /** The open stream's abort: stop() and a silent stream end it. */
+  let abortStream = null;
 
   const notify = () => {
     for (const fn of listeners) fn(s);
@@ -92,7 +101,10 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
 
   function expire() {
     if (s.phase === "expired") return;
+    // A refused token is never sent again: every later request stops before the network.
+    setToken(null);
     s.phase = "expired";
+    stop();
     notify();
   }
 
@@ -218,6 +230,15 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
     else if (name === "appearance" && typeof data?.theme === "string") onTheme(data.theme);
   }
 
+  /** One event, apart from the stream: a failing handler is not a dropped stream. */
+  function handleSafely(text, reconnect) {
+    try {
+      handle(text, reconnect);
+    } catch (err) {
+      globalThis.reportError?.(err);
+    }
+  }
+
   /** Waits `ms`, or less when retryNow() is called. */
   function pause(ms) {
     return new Promise((ok) => {
@@ -233,40 +254,68 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
     });
   }
 
+  /** One stream: opens it, reads it until it ends, is aborted, or stays silent too long. Resolves how long it was up (ms, 0 when it never opened). */
+  async function readStream(reconnect) {
+    const ctrl = new AbortController();
+    abortStream = () => ctrl.abort();
+    let silence = null;
+    const arm = () => {
+      timers.clearTimeout(silence);
+      silence = timers.setTimeout(() => ctrl.abort(), STREAM_SILENT_MS);
+    };
+    let opened = null;
+    let reader = null;
+    try {
+      arm();
+      const res = await api.request("/api/events", { signal: ctrl.signal });
+      if (!res.ok || !res.body) return 0;
+      opened = now();
+      s.connection = "live";
+      s.retryAt = null;
+      notify();
+      reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        arm();
+        const { value, done } = await reader.read();
+        if (done || stopped) break;
+        buf += decoder.decode(value, { stream: true });
+        let at;
+        while ((at = buf.indexOf("\n\n")) >= 0) {
+          handleSafely(buf.slice(0, at), reconnect);
+          buf = buf.slice(at + 2);
+        }
+      }
+    } finally {
+      timers.clearTimeout(silence);
+      abortStream = null;
+      reader?.cancel().catch(() => {});
+      ctrl.abort();
+    }
+    return opened === null ? 0 : now() - opened;
+  }
+
   /** Reads the event stream until the page stops or the token expires; reconnects with backoff. */
   async function connect() {
     let delay = RETRY_FIRST_MS;
     let reconnect = false;
     while (!stopped && s.phase !== "expired") {
+      let up = 0;
       try {
-        const res = await api.request("/api/events");
-        if (!res.ok || !res.body) throw new Error("stream");
-        s.connection = "live";
-        s.retryAt = null;
-        notify();
-        delay = RETRY_FIRST_MS;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buf = "";
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done || stopped) break;
-          buf += decoder.decode(value, { stream: true });
-          let at;
-          while ((at = buf.indexOf("\n\n")) >= 0) {
-            handle(buf.slice(0, at), reconnect);
-            buf = buf.slice(at + 2);
-          }
-        }
+        up = await readStream(reconnect);
       } catch (err) {
         if (err instanceof SessionExpired) return expire();
       }
-      if (stopped) return;
+      if (stopped || s.phase === "expired") return;
+      if (up >= STREAM_HEALTHY_MS) delay = RETRY_FIRST_MS;
       reconnect = true;
+      // The upper half of the step, so pages that lost the server together come back apart.
+      const wait = Math.round(delay / 2 + (random() * delay) / 2);
       s.connection = "down";
-      s.retryAt = now() + delay;
+      s.retryAt = now() + wait;
       notify();
-      await pause(delay);
+      await pause(wait);
       delay = Math.min(delay * 2, RETRY_MAX_MS);
     }
   }
@@ -280,7 +329,9 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
   }
 
   function onVisible() {
-    if (hidden() || (!missed.names.size && !missed.view)) return;
+    if (hidden()) return;
+    retryNow();
+    if (!missed.names.size && !missed.view) return;
     const names = [...missed.names];
     const reload = missed.view;
     missed.names.clear();
@@ -306,7 +357,9 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
 
   /** Starts the stream and the timers. */
   function start() {
+    stopped = false;
     doc?.addEventListener?.("visibilitychange", onVisible);
+    doc?.defaultView?.addEventListener?.("online", retryNow);
     pollTimer = timers.setInterval(poll, STATUS_POLL_MS);
     armMidnight();
     void connect();
@@ -315,8 +368,12 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
   function stop() {
     stopped = true;
     doc?.removeEventListener?.("visibilitychange", onVisible);
+    doc?.defaultView?.removeEventListener?.("online", retryNow);
     if (pollTimer) timers.clearInterval(pollTimer);
     if (midnightTimer) timers.clearTimeout(midnightTimer);
+    pollTimer = null;
+    midnightTimer = null;
+    abortStream?.();
     wake?.();
   }
 
