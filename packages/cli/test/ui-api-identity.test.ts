@@ -18,7 +18,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { DEFAULT_JOB_CAPS, mockGridFeed, TaskStore, type JobRecord, type TaskListFilter, type TaskRecord, type TaskStatus } from "@tidegap/core";
+import { assessReadiness, DEFAULT_JOB_CAPS, mockGridFeed, TaskStore, type JobRecord, type TaskListFilter, type TaskRecord, type TaskStatus } from "@tidegap/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
@@ -397,6 +397,94 @@ describe.each(LEDGERS)("the 0.32.0 answers on a %i-task ledger", (n) => {
     }
     const golden = JSON.parse(readFileSync(file, "utf8")) as typeof got;
     for (const request of GOLDEN_REQUESTS) expect([request, got[request]]).toEqual([request, golden[request]]);
+  }, 300_000);
+});
+
+/**
+ * The same, on the paths the first set leaves out: a server with readiness
+ * (ready, and not ready with every problem) and a Claude limit reading, jobs
+ * in every state, and the detail of a task in every status. Recorded on the
+ * 0.32.0 code like the first set.
+ */
+describe("the 0.32.0 answers with readiness, a Claude limit and every job state", () => {
+  let dir: string;
+  let store: TaskStore;
+  let base: ApiContext;
+  const zone = process.env.TZ;
+  const details: string[] = [];
+
+  /** Ready: the service checked a minute ago. Not ready: no service, a long run, a runner missing. */
+  const READINESS = {
+    ready: () => assessReadiness({ daemon: "loaded", lastTickAt: new Date(NOW - MIN).toISOString(), runners: null, pendingByProvider: {}, now: new Date(NOW) }),
+    notReady: () =>
+      assessReadiness({
+        daemon: "not_installed",
+        lastTickAt: null,
+        runners: { source: "snapshot", providers: ["claude-code"], unknown: [] },
+        pendingByProvider: { anthropic: 4, openai: 1 },
+        oldestRun: { taskId: "t-00002", startedAt: new Date(NOW - 95 * MIN).toISOString() },
+        now: new Date(NOW),
+      }),
+  } as const;
+  const usage = async () =>
+    ({
+      claude: { status: "ok", source: "statusline", stale: false, scoped: [], five_hour: { pct: 72.4, resets_at: new Date(NOW + 200 * MIN).toISOString() }, seven_day: { pct: 31, resets_at: new Date(NOW + 3 * 86_400_000).toISOString() } },
+    }) as unknown as Awaited<ReturnType<NonNullable<ApiContext["usage"]>>>;
+
+  beforeAll(() => {
+    process.env.TZ = "UTC";
+    dir = mkdtempSync(join(tmpdir(), "tidegap-api-golden-full-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    seed(store, 1_000);
+    store.insertJob({ ...job("job-paused", "Paused job"), status: "paused", pauseReason: "3 failures", consecutiveFailures: 3, lastTaskId: "t-00005" });
+    store.insertJob({ ...job("job-ended", "Ended job"), status: "ended", endedAt: new Date(NOW - 86_400_000).toISOString(), endReason: "count", runsLeft: 0 });
+    store.insertJob({ ...job("job-removed", "Removed job"), status: "removed" });
+    store.insertJob({ ...job("job-corrupt", "Corrupt job"), status: "paused", pauseReason: "corrupt template" });
+    // The first task of each status, so every status has a pinned detail.
+    const seen = new Set<string>();
+    for (const r of store.list()) {
+      if (seen.has(r.status)) continue;
+      seen.add(r.status);
+      details.push(`/api/tasks/${encodeURIComponent(r.taskId)}`);
+    }
+    base = { ...context(store, ":memory:"), feed: mockGridFeed(() => new Date(NOW)), jobSecretNames: () => [], usage };
+  }, 120_000);
+  afterAll(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("every old route answers as 0.32.0 did, ready and not ready", async () => {
+    const file = join(GOLDEN_DIR, "ledger-1000-full.json");
+    const requests = [
+      "/api/summary",
+      `/api/summary?since=${encodeURIComponent(new Date(NOW - 3_600_000).toISOString())}`,
+      "/api/status",
+      "/api/jobs?status=active,paused,removed,ended",
+      "/api/jobs/job-paused",
+      "/api/jobs/job-ended",
+      "/api/jobs/job-corrupt",
+      "/api/jobs/job-removed",
+      "/api/jobs/job-0/history",
+      ...details,
+    ];
+    expect(details.length).toBe(7);
+    const got: Record<string, { status: number; bytes: number; sha256: string }> = {};
+    for (const [name, readiness] of Object.entries(READINESS)) {
+      const ctx: ApiContext = { ...base, readiness: async () => readiness() };
+      for (const request of requests) {
+        const url = new URL(request, "http://x");
+        const res = await handleApi(ctx, "GET", url.pathname, url.searchParams);
+        const text = releasedPart(url.pathname, res.body);
+        got[`${name} ${request}`] = { status: res.status, bytes: Buffer.byteLength(text), sha256: digestOf(text) };
+      }
+    }
+    if (process.env.TIDEGAP_RECORD_GOLDEN === "1") writeFileSync(file, `${JSON.stringify(got, null, 2)}\n`);
+    const golden = JSON.parse(readFileSync(file, "utf8")) as typeof got;
+    expect(Object.keys(got)).toEqual(Object.keys(golden));
+    for (const key of Object.keys(got)) expect([key, got[key]]).toEqual([key, golden[key]]);
   }, 300_000);
 });
 

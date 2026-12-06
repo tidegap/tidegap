@@ -1,0 +1,162 @@
+{
+  "ready /api/summary": {
+    "status": 200,
+    "bytes": 896,
+    "sha256": "b186e1890991abc60061f3d480d0853205018917c32a294490ccc86fa3337787"
+  },
+  "ready /api/summary?since=2026-12-07T10%3A07%3A30.000Z": {
+    "status": 200,
+    "bytes": 1355,
+    "sha256": "78331a3129d2b538315b880914a2a384663529169951a7e5c7fcdfed5621b560"
+  },
+  "ready /api/status": {
+    "status": 200,
+    "bytes": 389,
+    "sha256": "4cae5bb3cef70ed08f13192870ec5309f7c502250d78aa1c8f6f47886d574867"
+  },
+  "ready /api/jobs?status=active,paused,removed,ended": {
+    "status": 200,
+    "bytes": 8517,
+    "sha256": "81a269ee5f8671e7de162eafa87ce78b28b767daf1840512f58100ba40e3470f"
+  },
+  "ready /api/jobs/job-paused": {
+    "status": 200,
+    "bytes": 1148,
+    "sha256": "9cd4d149db39ba21d92feff72449fabdd48eb09ca55e369036595e5dda0e0f2c"
+  },
+  "ready /api/jobs/job-ended": {
+    "status": 200,
+    "bytes": 1059,
+    "sha256": "129b17e3a86c99cb967a3a5c20a14864290b22bd9dc5fe6af36e01e6907f494c"
+  },
+  "ready /api/jobs/job-corrupt": {
+    "status": 200,
+    "bytes": 1027,
+    "sha256": "a1f6205d89a22e88936ae4e035b940d97a3c2bc2bd2e99ac2aedcd3a845ad17e"
+  },
+  "ready /api/jobs/job-removed": {
+    "status": 200,
+    "bytes": 1017,
+    "sha256": "70e8491bc04d780489443306b72bf7c9f981a481fcb94c0793b76ba43caae22d"
+  },
+  "ready /api/jobs/job-0/history": {
+    "status": 200,
+    "bytes": 4342,
+    "sha256": "91a6d4fd4860773a322b00ddddd0370e7d4ba125022a63c2a5bfa459680d4493"
+  },
+  "ready /api/tasks/t-00005": {
+    "status": 200,
+    "bytes": 2653,
+    "sha256": "35635d82c0b6e75cde0829e0d664a89772f727a16888a6cf566c9203fbf626b6"
+  },
+  "ready /api/tasks/w~11": {
+    "status": 200,
+    "bytes": 2116,
+    "sha256": "803e06a31ccb237514266b67b8678d2c77c5a21b00806994e0070b9235eea801"
+  },
+  "ready /api/tasks/t-00023": {
+    "status": 200,
+    "bytes": 1792,
+    "sha256": "440a21c7aeaa9f4977fc649271a977251725ca7394f0a8dddc0b43b9ec7e39ef"
+  },
+  "ready /api/tasks/t-00029": {
+    "status": 200,
+    "bytes": 2023,
+    "sha256": "6e5cf3147a4f419758b59f096f3cb5b07290dfe2ef24243368bd116dba537298"
+  },
+  "ready /api/tasks/w~0": {
+    "status": 200,
+    "bytes": 1894,
+    "sha256": "7b0d5db07758b740223647fc18e03464e58b8c32382c57824cfb0ca9daaeecb4"
+  },
+  "ready /api/tasks/t-00006": {
+    "status": 200,
+    "bytes": 1999,
+    "sha256": "32872a37e736f64974825c68a560d904ae270296a46b6f50f7640e35aa31d37b"
+  },
+  "ready /api/tasks/t-00008": {
+    "status": 200,
+    "bytes": 2053,
+    "sha256": "39f2b9d4270b593824f6e4cc54c947947d1acdfc82f7e575836afe51eb762971"
+  },
+  "notReady /api/summary": {
+    "status": 200,
+    "bytes": 1563,
+    "sha256": "9da391015313b75726913e1eecc6e70ff0663719b4a03bb159aa198f501c80d9"
+  },
+  "notReady /api/summary?since=2026-12-07T10%3A07%3A30.000Z": {
+    "status": 200,
+    "bytes": 2022,
+    "sha256": "9f5f82c4da688293ad3455019f178826878e057504c0690999878b2c2636d4c6"
+  },
+  "notReady /api/status": {
+    "status": 200,
+    "bytes": 1056,
+    "sha256": "ee7779df0b5bda4a4487edb473a7fae9d663e49956e386b89b0c928651e6e4d7"
+  },
+  "notReady /api/jobs?status=active,paused,removed,ended": {
+    "status": 200,
+    "bytes": 8517,
+    "sha256": "81a269ee5f8671e7de162eafa87ce78b28b767daf1840512f58100ba40e3470f"
+  },
+  "notReady /api/jobs/job-paused": {
+    "status": 200,
+    "bytes": 1148,
+    "sha256": "9cd4d149db39ba21d92feff72449fabdd48eb09ca55e369036595e5dda0e0f2c"
+  },
+  "notReady /api/jobs/job-ended": {
+    "status": 200,
+    "bytes": 1059,
+    "sha256": "129b17e3a86c99cb967a3a5c20a14864290b22bd9dc5fe6af36e01e6907f494c"
+  },
+  "notReady /api/jobs/job-corrupt": {
+    "status": 200,
+    "bytes": 1027,
+    "sha256": "a1f6205d89a22e88936ae4e035b940d97a3c2bc2bd2e99ac2aedcd3a845ad17e"
+  },
+  "notReady /api/jobs/job-removed": {
+    "status": 200,
+    "bytes": 1017,
+    "sha256": "70e8491bc04d780489443306b72bf7c9f981a481fcb94c0793b76ba43caae22d"
+  },
+  "notReady /api/jobs/job-0/history": {
+    "status": 200,
+    "bytes": 4342,
+    "sha256": "91a6d4fd4860773a322b00ddddd0370e7d4ba125022a63c2a5bfa459680d4493"
+  },
+  "notReady /api/tasks/t-00005": {
+    "status": 200,
+    "bytes": 2653,
+    "sha256": "35635d82c0b6e75cde0829e0d664a89772f727a16888a6cf566c9203fbf626b6"
+  },
+  "notReady /api/tasks/w~11": {
+    "status": 200,
+    "bytes": 2116,
+    "sha256": "803e06a31ccb237514266b67b8678d2c77c5a21b00806994e0070b9235eea801"
+  },
+  "notReady /api/tasks/t-00023": {
+    "status": 200,
+    "bytes": 1792,
+    "sha256": "440a21c7aeaa9f4977fc649271a977251725ca7394f0a8dddc0b43b9ec7e39ef"
+  },
+  "notReady /api/tasks/t-00029": {
+    "status": 200,
+    "bytes": 2023,
+    "sha256": "6e5cf3147a4f419758b59f096f3cb5b07290dfe2ef24243368bd116dba537298"
+  },
+  "notReady /api/tasks/w~0": {
+    "status": 200,
+    "bytes": 1894,
+    "sha256": "7b0d5db07758b740223647fc18e03464e58b8c32382c57824cfb0ca9daaeecb4"
+  },
+  "notReady /api/tasks/t-00006": {
+    "status": 200,
+    "bytes": 1999,
+    "sha256": "32872a37e736f64974825c68a560d904ae270296a46b6f50f7640e35aa31d37b"
+  },
+  "notReady /api/tasks/t-00008": {
+    "status": 200,
+    "bytes": 2053,
+    "sha256": "39f2b9d4270b593824f6e4cc54c947947d1acdfc82f7e575836afe51eb762971"
+  }
+}
