@@ -26,7 +26,7 @@ import {
 } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
-import { capsFromJson, firstRun, jobView } from "../jobs-api.js";
+import { capsFromJson, firstRun, jobInputRefusal, jobView } from "../jobs-api.js";
 import { guaranteeSentence } from "./job-rules.js";
 import { bandOf, countText, durationText, formatterFor, machine, serverZone, WORDS, type Formatter } from "./words.js";
 
@@ -97,9 +97,13 @@ const DEFAULT_PROVIDER: ProviderName = "claude-code";
 /** The label of each field an error names, in the form's order: "Fix 3 fields to save: Title, Days, Window end". */
 const FIELD_LABELS: readonly (readonly [string, string])[] = [
   ["title", WORDS.form.title],
+  ["runner", WORDS.form.runs],
   ["provider", WORDS.form.runsOn],
+  ["model", "Model"],
+  ["tools", WORDS.form.tools],
   ["prompt", WORDS.form.prompt],
   ["command", WORDS.form.command],
+  ["secrets", WORDS.form.secrets],
   ["cwd", WORDS.form.folder],
   ["cadence", WORDS.jobs.repeats],
   ["cadence.days", "Days"],
@@ -109,8 +113,53 @@ const FIELD_LABELS: readonly (readonly [string, string])[] = [
   ["time_zone", WORDS.form.timeZone],
   ["until", "End date"],
   ["count", "Number of runs"],
+  ["notify", WORDS.form.tellMe],
   ["caps", "Limits"],
 ];
+
+const TIME = "Use a time from 00:00 to 23:59.";
+const COUNT = `Use a whole number of runs from 1 to ${countText(JOB_MAX_COUNT)}.`;
+
+/**
+ * The field and the sentence for a refusal of the save's own rule
+ * (`jobInputRefusal`), for what the checks before it do not name: the
+ * field is the key the refusal starts with.
+ */
+function saveRefusalField(message: string): [string, string] {
+  const m = message;
+  if (m.startsWith("secrets are for command jobs")) return ["secrets", "Only a command job has secrets."];
+  if (m.startsWith("secret name") || m.startsWith("secrets ")) return ["secrets", "Use names of capital letters, digits and _, such as MAIL_PASSWORD."];
+  if (m.startsWith("a prompt job has no command")) return ["command", "A prompt job has no command."];
+  if (m.startsWith("a command job has no tools")) return ["tools", "A command job has no tools."];
+  if (m.startsWith("summarize ")) return ["prompt", "Enter the prompt."];
+  if (/^until .* comes before the first run/.test(m)) return ["until", "The job would end before its first run: pick a later day."];
+  if (/^until .* has passed/.test(m)) return ["until", "Pick a day from today on."];
+  if (m.startsWith("unknown cap") || m.startsWith("caps")) {
+    const text = m.replace(/^caps\.[a-z_]+:\s*/, "");
+    return ["caps", `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`];
+  }
+  const key = /^(?:unknown field )?([a-z_]+(?:\.[a-z_]+)?)/.exec(m)?.[1] ?? "form";
+  const top = key.split(".")[0]!;
+  const sentence: Readonly<Record<string, string>> = {
+    title: "Give the job a title.",
+    runner: "Pick a prompt or a command.",
+    prompt: "Enter the prompt.",
+    command: "Enter the command to run.",
+    provider: "Pick where it runs.",
+    model: "Pick a model, or none.",
+    tools: "Pick None, Read files only or Web.",
+    cwd: "Use ~ or a full path.",
+    cadence: "Pick how often it repeats.",
+    window: TIME,
+    time_zone: "Unknown time zone.",
+    notify: "Pick when to tell you.",
+    until: "Use a date such as 2026-12-14.",
+    count: COUNT,
+  };
+  if (m.startsWith("unknown field")) return [key, "This field is not part of a job."];
+  if (top === "window") return [key === "window" ? "window.start" : key, TIME];
+  return [key, sentence[top] ?? "This value cannot be saved."];
+}
 
 /** "Paris (CET) · this Mac": a zone the way the form names it. */
 export function zoneLabel(zone: string, nowMs: number): string {
@@ -152,7 +201,7 @@ function scheduleOf(fields: Record<string, unknown>, zone: string): { schedule?:
       else cadence = { kind: "weekly", days: raw.days as Weekday[] };
       break;
     case "hours": {
-      const n = typeof raw.every === "string" && raw.every.trim() !== "" ? Number(raw.every) : raw.every;
+      const n = raw.every;
       if (typeof n !== "number" || !Number.isInteger(n) || n < 2 || n > 168) errors["cadence.every"] = "Every N hours needs a whole N from 2 to 168.";
       else cadence = { kind: "hours", every: n };
       break;
@@ -165,8 +214,8 @@ function scheduleOf(fields: Record<string, unknown>, zone: string): { schedule?:
   if (w && typeof w === "object") {
     if (raw.kind === "hours") errors["window.start"] = HINTS.window;
     else {
-      if (typeof w.start !== "string" || !HHMM.test(w.start)) errors["window.start"] = "Use a time from 00:00 to 23:59.";
-      if (typeof w.end !== "string" || !HHMM.test(w.end)) errors["window.end"] = "Use a time from 00:00 to 23:59.";
+      if (typeof w.start !== "string" || !HHMM.test(w.start)) errors["window.start"] = TIME;
+      if (typeof w.end !== "string" || !HHMM.test(w.end)) errors["window.end"] = TIME;
       else if (w.start === w.end) errors["window.end"] = "The window needs two different times.";
       if (!errors["window.start"] && !errors["window.end"]) window = { start: w.start as string, end: w.end as string };
     }
@@ -181,31 +230,37 @@ function scheduleOf(fields: Record<string, unknown>, zone: string): { schedule?:
   }
 }
 
-/** Every error of the fields, keyed by field (`cadence.days`, `window.end`, ...). */
-function fieldErrors(fields: Record<string, unknown>, zone: string, nowMs: number): { errors: Record<string, string>; schedule?: JobSchedule } {
+/**
+ * Every error of the fields, keyed by field (`cadence.days`, `window.end`,
+ * ...): first the form's own checks, in plain words per field; when they
+ * find none, the save's rule (`jobInputRefusal`), so a form with no error
+ * here is one `POST /api/jobs` takes.
+ */
+function fieldErrors(fields: Record<string, unknown>, zone: string, now: Date): { errors: Record<string, string>; schedule?: JobSchedule } {
   const errors: Record<string, string> = {};
   if (!filled(fields.title)) errors.title = "Give the job a title.";
   const runner = fields.runner ?? "prompt";
+  if (runner !== "prompt" && runner !== "command") errors.runner = "Pick a prompt or a command.";
   if (fields.provider !== undefined && fields.provider !== null && !PROVIDERS.has(String(fields.provider))) errors.provider = "Pick where it runs.";
   if (runner === "command") {
     if (!filled(fields.command)) errors.command = "Enter the command to run.";
   } else if (!filled(fields.prompt)) errors.prompt = "Enter the prompt.";
-  if (filled(fields.cwd)) {
+  if (typeof fields.cwd === "string") {
     const cwd = fields.cwd.trim();
     if (!(cwd === "~" || cwd.startsWith("~/") || cwd.startsWith("/"))) errors.cwd = "Use ~ or a full path.";
   }
   const sched = scheduleOf(fields, zone);
   Object.assign(errors, sched.errors);
-  if (filled(fields.until)) {
+  if (typeof fields.until === "string") {
     try {
-      if (untilBoundMs(fields.until.trim(), zone) <= nowMs) errors.until = "Pick a day from today on.";
+      if (untilBoundMs(fields.until.trim(), zone) <= now.getTime()) errors.until = "Pick a day from today on.";
     } catch {
       errors.until = "Use a date such as 2026-12-14.";
     }
   }
-  if (fields.count !== undefined && fields.count !== null && fields.count !== "") {
-    const n = typeof fields.count === "string" ? Number(fields.count) : fields.count;
-    if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > JOB_MAX_COUNT) errors.count = `Use a whole number of runs from 1 to ${countText(JOB_MAX_COUNT)}.`;
+  if (fields.count !== undefined && fields.count !== null) {
+    const n = fields.count;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > JOB_MAX_COUNT) errors.count = COUNT;
   }
   if (fields.caps !== undefined && fields.caps !== null) {
     try {
@@ -213,6 +268,13 @@ function fieldErrors(fields: Record<string, unknown>, zone: string, nowMs: numbe
     } catch (err) {
       const message = (err as Error).message.replace(/^caps\.[a-z_]+:\s*/, "");
       errors.caps = `${message.charAt(0).toUpperCase()}${message.slice(1)}${/[.!?]$/.test(message) ? "" : "."}`;
+    }
+  }
+  if (Object.keys(errors).length === 0) {
+    const refused = jobInputRefusal(fields, now);
+    if (refused !== null) {
+      const [field, sentence] = saveRefusalField(refused);
+      errors[field] = sentence;
     }
   }
   return { errors, schedule: sched.schedule };
@@ -224,8 +286,10 @@ function isTouched(key: string, touched: ReadonlySet<string>): boolean {
   return dot > 0 && touched.has(key.slice(0, dot));
 }
 
+/** The labels of `keys` in the form's order; a key the form has no field for is named as it is. */
 function labelsOf(keys: readonly string[]): string[] {
-  return FIELD_LABELS.filter(([k]) => keys.includes(k)).map(([, label]) => label);
+  const known = FIELD_LABELS.filter(([k]) => keys.includes(k)).map(([, label]) => label);
+  return [...known, ...keys.filter((k) => !FIELD_LABELS.some(([f]) => f === k))];
 }
 
 /** The folder hint for a folder macOS guards, or null (other systems have no such guard). */
@@ -267,7 +331,9 @@ export async function jobFormCheck(ctx: ApiContext, params: URLSearchParams, bod
   const fmt = formatterFor(params, now);
   const f = fields as Record<string, unknown>;
   const zone = validZone(f.time_zone) ? f.time_zone : fmt.zone;
-  const { errors, schedule } = fieldErrors(f, zone, now.getTime());
+  // An edit form may carry the job's revision; the save route takes it beside the fields.
+  const { revision: _revision, ...input } = f;
+  const { errors, schedule } = fieldErrors(input, zone, now);
   const touched = new Set(touchedRaw as string[]);
   const shown = Object.fromEntries(Object.entries(errors).filter(([k]) => isTouched(k, touched)));
   const shownLabels = labelsOf(Object.keys(shown));
@@ -310,9 +376,9 @@ function limitsLine(limits: ResolvedRunLimits, runner: "prompt" | "command"): st
   return `Limits: ${own ? "set for this job" : "from Settings"} · ${parts.join(", ")}`;
 }
 
-/** The values of a job the form edits (the `Job` answer's fields a form holds). */
+/** The values of a job the form edits: only keys `POST /api/jobs` takes, so the form saves what it was given. */
 function valuesOf(view: Record<string, unknown>, job: JobRecord): Record<string, unknown> {
-  const keys = ["title", "runner", "prompt", "command", "provider", "model", "tools", "cwd", "secrets", "cadence", "window", "time_zone", "notify", "caps", "caps_set"];
+  const keys = ["title", "runner", "prompt", "command", "provider", "model", "tools", "cwd", "secrets", "cadence", "window", "time_zone", "notify", "caps"];
   return { ...Object.fromEntries(keys.map((k) => [k, view[k] ?? null])), until: job.until ?? null, count: job.runsLeft ?? null };
 }
 
@@ -367,6 +433,8 @@ export async function jobFormView(ctx: ApiContext, params: URLSearchParams): Pro
       // A command line is the user's text and may hold a secret: only for a caller that may edit jobs.
       values: author ? valuesOf(view, job) : { ...valuesOf(view, job), command: null },
       read_only: line ? { line, remove: author && job.status === "ended" ? WORDS.acts.remove : null } : null,
+      // Which limits the job sets itself (the others come from Settings): beside `values`, never saved.
+      caps_set: view.caps_set,
       zone: { value: job.timeZone, label: zoneLabel(job.timeZone, nowMs) },
       guarantee: guaranteeSentence({ cadence: job.cadence, window: job.window, timeZone: job.timeZone }, fmt, nowMs),
       limits_line: limitsLine(jobRunLimits(job, ctx.scheduler), job.template.runner),

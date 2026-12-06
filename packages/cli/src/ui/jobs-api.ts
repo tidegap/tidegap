@@ -44,6 +44,7 @@ import {
   runPreview,
   timeLimitError,
   updateJob,
+  validateJobInput,
   validateJobSchedule,
   versionedCaps,
   type JobCadence,
@@ -347,6 +348,22 @@ export function jobInputFromJson(body: Body, origin: { host: string }): JobInput
   if (body.until !== undefined) input.until = body.until as string | null;
   if (body.count !== undefined) input.count = body.count as number | null;
   return input;
+}
+
+/**
+ * Why `POST /api/jobs` would refuse `body` as a new job at `now`, or null
+ * when it would take it: the route's own parse and the core's create rule
+ * (`validateJobInput`, which `createJob` runs), before any ledger write. The
+ * job form's check runs this, so a form it accepts is one the save accepts.
+ */
+export function jobInputRefusal(body: Body, now: Date): string | null {
+  try {
+    validateJobInput(jobInputFromJson(body, { host: "page" }), now);
+    return null;
+  } catch (err) {
+    if (err instanceof JobInputError || err instanceof JobActionError || err instanceof JobScheduleError) return oneLine(err);
+    throw err;
+  }
 }
 
 /** A partial `JobInput` to the core's patch, against the job's current template. Throws {@link JobInputError}. */

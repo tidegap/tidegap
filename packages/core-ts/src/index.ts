@@ -514,6 +514,7 @@ export type { NoticeLanguage, NoticeLanguageSetting } from "./notice-language.js
 // Floating recurring jobs: actions and the job sweep (KTD2, KTD9).
 export {
   createJob,
+  validateJobInput,
   getJob,
   JOB_AUTO_PAUSE_FAILURES,
   JOB_AUTO_PAUSE_PREFIX,

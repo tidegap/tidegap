@@ -54,6 +54,70 @@ describe("the job form's view and check", () => {
     (await handleApi(c, "POST", "/api/view/job-form/check", new URLSearchParams("tz=Europe/Paris"), { fields, touched })).body as Record<string, any>;
   const prompt = { title: "Summarize inbox", runner: "prompt", prompt: "Summarize my inbox.", provider: "claude-code", cadence: { kind: "weekdays" }, window: { start: "00:00", end: "08:00" }, time_zone: "Europe/Paris" };
 
+  it("a form the check accepts is a form the save accepts, over generated forms", async () => {
+    // `createJob` reads the wall clock; the end dates here are decades away from it on either side.
+    const command = { title: "Nightly report", runner: "command", command: "./report.sh", secrets: ["RIVER_API_KEY"], cadence: { kind: "daily" }, window: { start: "00:00", end: "06:00" }, time_zone: "Europe/Paris" };
+    const values: Record<string, unknown[]> = {
+      title: ["", " ", 5, null, "Report"],
+      runner: ["bogus", "prompt", "command", null],
+      prompt: ["", null, 5, "Summarize."],
+      command: ["ls -la", "", null],
+      provider: ["bogus", null, "anthropic", "claude-code"],
+      model: ["", null, "claude-sonnet-4-5"],
+      tools: ["bogus", "web", "files", "none", null],
+      cwd: ["", "rel/dir", "~/x", "/tmp/x", "~bob/x", null],
+      secrets: [["A"], ["a b"], "A", [], null],
+      cadence: [{ kind: "daily" }, { kind: "daily", x: 1 }, { kind: "weekly", days: ["mon"] }, { kind: "weekly", days: [] }, { kind: "weekly", days: ["xyz"] }, { kind: "hours", every: 6 }, { kind: "hours", every: "6" }, { kind: "hours", every: 1 }, { kind: "bogus" }, null],
+      window: [null, { start: "00:00", end: "08:00" }, { start: "22:00", end: "02:00" }, { start: "9:00", end: "17:00" }, { start: "08:00", end: "08:00" }, { start: "00:00", end: "08:00", x: 1 }],
+      time_zone: ["Europe/Paris", "America/New_York", "Mars/Olympus", "", 5],
+      notify: ["every_run", "failures", "bogus", null],
+      until: ["2099-01-01", "2020-01-01", "", 5, "someday", null],
+      count: [3, "3", 0, 1001, null, ""],
+      caps: [null, {}, { retries: 2 }, { retries: 11 }, { constructor: null }, { bogus: 1 }, { command_timeout_s: "none" }],
+      bogus: [1],
+      caps_set: [[]],
+      revision: [3],
+    };
+    let seed = 11;
+    const rand = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % n;
+    };
+    const forms: Record<string, unknown>[] = [];
+    for (const base of [prompt, command]) {
+      forms.push({ ...base });
+      for (const [key, list] of Object.entries(values)) for (const v of list) forms.push({ ...base, [key]: v });
+    }
+    const keys = Object.keys(values);
+    for (let i = 0; i < 150; i++) {
+      const form: Record<string, unknown> = { ...(rand(2) === 0 ? prompt : command) };
+      for (let k = 0; k < 2 + rand(2); k++) {
+        const key = keys[rand(keys.length)]!;
+        form[key] = values[key]![rand(values[key]!.length)];
+      }
+      forms.push(form);
+    }
+    let accepted = 0;
+    for (const form of forms) {
+      const body = await check(form, ["*"]);
+      const { revision: _r, ...input } = form;
+      const saved = await handleApi(ctx, "POST", "/api/jobs", new URLSearchParams(), input);
+      const label = JSON.stringify(form);
+      if (body.save.allowed) {
+        accepted++;
+        expect([label, saved.status, (saved.body as { error?: string }).error]).toEqual([label, 201, undefined]);
+      } else {
+        // Every refusal names a field and a sentence; none echoes what was typed.
+        expect(Object.keys(body.errors).length, label).toBeGreaterThan(0);
+        for (const sentence of Object.values(body.errors) as string[]) expect(sentence, label).toMatch(/^[A-Z].*[.:]$/);
+      }
+    }
+    expect(accepted).toBeGreaterThan(40);
+    expect(forms.length - accepted).toBeGreaterThan(80);
+  });
+
   it("an untouched form answers no error; Save says what to fill in", async () => {
     const body = await check({ runner: "prompt", cadence: { kind: "daily" } });
     expect(body.errors).toEqual({});
@@ -153,5 +217,20 @@ describe("the job form's view and check", () => {
     expect(reader.values.command).toBeNull();
     expect(reader.read_only.line).toMatch(/^You can look at this job but not change it/);
     expect((await handleApi(ctx, "GET", "/api/view/job-form", new URLSearchParams("job=none"))).status).toBe(404);
+  });
+
+  it("the values the read side gives are values the check and the save take back as they are", async () => {
+    const form = async (q: string) => (await handleApi(ctx, "GET", "/api/view/job-form", new URLSearchParams(`tz=Europe/Paris${q}`))).body as Record<string, any>;
+    const tpl = await form("&template=inbox-summary");
+    expect((await check(tpl.values, ["*"])).save).toEqual({ allowed: true });
+    const made = await handleApi(ctx, "POST", "/api/jobs", new URLSearchParams(), tpl.values);
+    expect(made.status).toBe(201);
+    const id = (made.body as { job_id: string }).job_id;
+    const edit = await form(`&job=${id}`);
+    expect(Object.keys(edit.values)).not.toContain("caps_set");
+    expect(Array.isArray(edit.caps_set)).toBe(true);
+    expect((await check({ ...edit.values, revision: edit.revision }, ["*"])).save).toEqual({ allowed: true });
+    const saved = await handleApi(ctx, "POST", `/api/jobs/${id}/update`, new URLSearchParams(), { ...edit.values, revision: edit.revision });
+    expect(saved.status).toBe(200);
   });
 });
