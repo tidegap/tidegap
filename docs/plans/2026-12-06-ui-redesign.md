@@ -631,7 +631,7 @@ Waits on: PR3, PR4 (both needed to start). Separate PR: KD3 (first screen PR).
 - **Requirements:** R1, R4, R26, R30.
 - **Files:** `packages/cli/ui/next/index.html`, `boot.js`, `boot-words.js`, `app.js`, `api.js`, `state.js`, `shell.js`, `shell.css`, `packages/cli/test/ui-next-shell.test.ts`, `ui-next-literals.test.ts` (new), `scripts/ui-states/states/shell.mjs`, `scripts/qa/ui-next/shell.mjs`.
 - **Approach:**
-  1. Routes `#/<view>[/<task|job>/<id>]`; the token leaves the address bar as today.
+  1. Routes `#/<view>[/<task|job>/<id>]`, plus `#/jobs/new` and `#/jobs/edit/<id>` (the job form) and `#/settings/<section>`; the token leaves the address bar as today.
   2. State keeps the last view answer and its `version`; events mark the view stale and raise the "N new events · Show" pill; nothing reorders under the pointer (R9).
   3. Widths: ≥ 1,100 sidebar 208 + list + pane 440-520; 720-1,100 rail 64; < 720 one column, bottom bar, full-width pane with Back, Previous, Next.
   4. Settings link only when the status view says the caller may open Settings (R30).
@@ -642,6 +642,8 @@ Waits on: PR3, PR4 (both needed to start). Separate PR: KD3 (first screen PR).
 - **Test scenarios:** route parsing and history; pill count after 3 events, Show refetches once; a hidden page refreshes once on becoming visible (batch 46 rule); expired link page with no token; offline banner after the event stream drops and recovery; Settings link absent for a caller without Settings.
 - **Verification:** CLI tests; `pnpm ui:shot not-ready,loading-error,link-expired,narrow --theme both`; `qa ui` after merge.
 - **Rollback:** revert.
+
+- **Handed to the server** (one small server PR after #364; the page side lands with PR8). The page draws none of these until the server sends them: the Jobs count in the sidebar; the Timeline hint "clean now"; the short narrow pill "Claude 72%"; a tone per readiness problem; the words of the "N new events · Show" pill; the times in "as of 14:31" and "lost its link at 14:31"; a "may open Settings" flag (R30); key caps inside the shortcut sentences (`Esc`, `f`, `⇧C`, `⌘↵`); a sentence per view for "Could not load …" ("Could not load finished tasks."); a `confirm` on the task's `cancel` action state ("Cancel this task?" / Yes, cancel / Keep, design.md "Questions kept"), which "Cancel it…" asks before it cancels once present.
 
 ### U13. Keyboard, focus and shortcuts
 

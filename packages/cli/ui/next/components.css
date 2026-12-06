@@ -31,6 +31,11 @@ textarea {
   outline-offset: var(--ring);
 }
 
+/* The hidden attribute wins over a part's own display. */
+[hidden] {
+  display: none !important;
+}
+
 .sr {
   position: absolute;
   width: 1px;
@@ -1032,11 +1037,16 @@ select.inp {
 .ban > .i { color: var(--warn); }
 .ban.d { background: var(--danger-soft); }
 .ban.d > .i { color: var(--danger); }
-.ban.n { background: var(--surface-2); }
-.ban.n > .i { color: var(--fg-2); }
+.ban.q { background: var(--surface-2); }
+.ban.q > .i { color: var(--fg-2); }
 
 .ban .tx {
   flex: 1;
+}
+
+.ban .tx b {
+  display: block;
+  font-weight: 600;
 }
 
 .ban .tx small {
@@ -1129,6 +1139,242 @@ select.inp {
   height: var(--sk-h);
   border-radius: var(--r-tag);
   background: var(--surface-3);
+}
+
+/* A bar of a percent: the Claude limit. Amber from 85 %, red from 95 %, never green (green is the grid's). */
+.meter {
+  display: block;
+  height: var(--meter-h);
+  border-radius: var(--r-meter);
+  background: var(--surface-3);
+  overflow: hidden;
+  margin-top: var(--gap-label);
+}
+
+.meter > i {
+  display: block;
+  height: 100%;
+  background: var(--fg-2);
+  border-radius: var(--r-meter);
+}
+
+.meter.h > i { background: var(--warn); }
+.meter.x > i { background: var(--danger); }
+.meter.o { opacity: var(--old); }
+
+/* A state block of the sidebar foot: lead, state, the line with its act ("… · Start it"), a bar. */
+.stat {
+  position: relative;
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-start;
+  padding: var(--tag-pad) var(--sp-2);
+  border-radius: var(--r-ctl);
+  font-size: var(--fs-meta);
+  line-height: 1.35;
+  color: var(--fg-2);
+}
+
+.stat.w { background: var(--warn-soft); }
+.stat.d { background: var(--danger-soft); }
+
+.stat > .i { margin-top: 1px; color: var(--fg-2); flex: none; }
+.stat.w > .i { color: var(--warn); }
+.stat.d > .i { color: var(--danger); }
+
+.stat > .sx {
+  flex: 1;
+  min-width: 0;
+}
+
+.stb {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+}
+
+/* The state's button covers the whole block; the act sits above it. */
+button.stb {
+  cursor: pointer;
+}
+
+button.stb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+button.stb:focus-visible {
+  outline: none;
+}
+
+button.stb:focus-visible::after {
+  box-shadow: inset 0 0 0 var(--ring) var(--accent);
+  border-radius: var(--r-ctl);
+}
+
+.stl {
+  display: block;
+}
+
+.sta {
+  position: relative;
+  z-index: 1;
+}
+
+.stl > span + .sta::before {
+  content: " · " / "";
+}
+
+.sta > a,
+.sta > button {
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.okd {
+  width: var(--dot);
+  height: var(--dot);
+  border-radius: 50%;
+  background: var(--ok);
+  margin: var(--sp-1) var(--sp-1) 0;
+  flex: none;
+}
+
+/* The search field of the sidebar. */
+.srch {
+  height: var(--srch-h);
+  border-radius: var(--r-ctl);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-15);
+  padding: 0 var(--sp-2);
+  color: var(--fg-3);
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-label);
+}
+
+.srch > .si {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-label);
+  padding: 0;
+  outline: none;
+}
+
+.srch > .si::placeholder {
+  color: var(--fg-3);
+}
+
+.srch:focus-within {
+  outline: var(--ring) solid var(--accent);
+  outline-offset: var(--ring);
+}
+
+/* A part that folds. */
+.disc > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-15);
+  color: var(--fg-2);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+  padding: var(--sp-1) 0;
+}
+
+.disc > summary::-webkit-details-marker {
+  display: none;
+}
+
+.disc > summary > .i {
+  color: var(--fg-3);
+  transition: transform var(--dur-1);
+}
+
+.disc[open] > summary > .i {
+  transform: rotate(90deg);
+}
+
+.disc > .dc {
+  padding-top: var(--sp-1);
+}
+
+/* Labels and values. */
+.kv {
+  display: grid;
+  grid-template-columns: var(--kv-label) minmax(0, 1fr);
+  gap: var(--sp-1) var(--sp-25);
+  margin: 0;
+  font-size: var(--fs-meta);
+}
+
+.kv dt {
+  color: var(--fg-3);
+}
+
+.kv dd {
+  margin: 0;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+/* A small table of figures. */
+.dt {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.dt th,
+.dt td {
+  padding: var(--sp-05) var(--sp-1);
+  text-align: right;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.dt thead th {
+  color: var(--fg-3);
+}
+
+.dt .tl {
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: var(--dt-label);
+}
+
+.dt .tg th {
+  text-align: left;
+  color: var(--fg-3);
+  font-weight: 600;
+  padding-top: var(--sp-2);
+}
+
+/* A dialog that is not a confirmation: two columns with .wd. */
+.dlg.wd {
+  width: var(--dlg-wide);
+}
+
+.dlg:focus {
+  outline: none;
 }
 
 /* Frames: sidebar, rail, list, pane, bottom bar. The shell lays them out. */
@@ -1350,11 +1596,23 @@ select.inp {
   color: var(--accent);
 }
 
-/* Narrow windows: every control is a 44 px touch target. */
+/* Narrow windows: every control is a 44 px touch target. A button keeps
+   its drawn size and reaches 44 px with an invisible hit area. */
 @media (max-width: 719.98px) {
-  .btn,
-  .btn.sm,
-  .btn.lg,
+  .btn {
+    position: relative;
+  }
+
+  .btn::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: var(--touch);
+    transform: translateY(-50%);
+  }
+
   .inp,
   .seg > button,
   .mi,

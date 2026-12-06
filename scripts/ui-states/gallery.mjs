@@ -12,9 +12,16 @@ import {
   callout,
   checkbox,
   chip,
+  dataTable,
+  disclosure,
+  keyValues,
+  meter,
+  navLink,
+  searchField,
+  statusBlock,
   copyChip,
   emptyBlock,
-  errorBlock,
+  errorCard,
   kbd,
   loadingBlock,
   menu,
@@ -199,6 +206,28 @@ const FIXTURE = {
     loading: "Loading…",
     error: { title: "The page could not load the Agenda.", body: "The server could not answer. Nothing changed.", retry: "Retry" },
     form: { reply: "Reply", placeholder: "Reply to continue…", option: { label: "Also delete the bot token", hint: "You will need a token from @BotFather to connect again." } },
+    sidebar: {
+      title: "Sidebar parts",
+      search: "Search tasks",
+      navs: [
+        { href: "#agenda", icon: "agenda", label: "Agenda", count: "4", countTone: "accent", current: true },
+        { href: "#timeline", icon: "wave", label: "Timeline", hint: "clean now" },
+      ],
+      states: [
+        { lead: { dot: true }, title: "Tasks run", line: "Checked 2 min ago" },
+        { lead: { icon: "alert" }, tone: "attention", title: "Tasks may not run", line: "Last check 42 min ago" },
+        { lead: { icon: "alert" }, tone: "warn", title: "Tasks will not run", line: "Background service is off", act: "Start it" },
+        { lead: { icon: "gauge" }, title: "Claude 5h · 91%", line: "Resets 16:30", meter: { pct: 91, tone: "amber" } },
+      ],
+    },
+    details: {
+      title: "Details",
+      rows: [
+        { label: "Last check", value: "3 h ago (11:28)" },
+        { label: "Log file", value: "~/.tidegap/tick.log", mono: true },
+      ],
+      table: { header: [{ text: "in", title: "Input tokens" }, { text: "cost", title: "API list-price estimate" }], groups: [{ title: null, rows: [{ label: "Total", cells: [{ text: "1.2M" }, { text: "$4.10" }] }] }] },
+    },
   },
   toasts: {
     brand: "Tidegap",
@@ -418,8 +447,20 @@ function more(root) {
       block(m.callouts[0].title, m.callouts.map((c) => callout(c))),
       block(m.empty.title, emptyBlock(m.empty)),
       block(m.loading, loadingBlock({ label: m.loading })),
-      block(m.error.title, errorBlock({ title: m.error.title, body: m.error.body, actions: [button({ label: m.error.retry })] })),
+      block(m.error.title, errorCard({ title: m.error.title, body: m.error.body, actions: [button({ label: m.error.retry, icon: "retry" })] })),
       block(m.form.reply, form(field({ label: m.form.reply, control: textarea({ attrs: { placeholder: m.form.placeholder } }) }), checkbox(m.form.option))),
+      block(
+        m.sidebar.title,
+        h(
+          "div",
+          { class: "sb demo" },
+          searchField({ label: m.sidebar.search, key: "/" }),
+          m.sidebar.navs.map((n) => navLink(n)),
+          m.sidebar.states.map((x) => statusBlock({ ...x, action: x.act ? h("button", { type: "button" }, x.act) : null })),
+          meter(72, "ok"),
+        ),
+      ),
+      block(m.details.title, disclosure({ label: m.details.title, open: true, content: keyValues(m.details.rows) }), dataTable(m.details.table)),
     ),
   );
   for (const pop of root.querySelectorAll(".pop")) pop.style.position = "static";

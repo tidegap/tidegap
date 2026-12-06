@@ -1,24 +1,30 @@
 // Entry of the new page. Reads the token from the link's fragment
 // (`#token=<t>[&view=<route>]`), keeps it in memory only, and replaces the
-// fragment with the route, so the token never stays in the address bar.
+// fragment with the route, so the token never stays in the address bar or
+// the history. Without a token the link has expired: a browser says so with
+// the command for a new link; the Mac window is told (`expired`) and fetches
+// one itself. A new `#token=` link pasted into the page reloads it.
 
+import { appChannel } from "./api.js";
 import { start } from "./app.js";
-import { BOOT_WORDS } from "./boot-words.js";
+import { expiredPage, parseRoute, routeHash } from "./shell.js";
 
 const root = document.getElementById("app");
 const params = new URLSearchParams(location.hash.slice(1));
-const token = params.get("token");
+const raw = params.get("token");
+// The server's tokens are URL-safe base64; anything else is no token (the link is broken, as an expired one).
+const token = raw && /^[A-Za-z0-9_-]+$/.test(raw) ? raw : null;
 
 if (token) {
-  history.replaceState(null, "", `#/${params.get("view") ?? "agenda"}`);
-  start(root, token);
+  history.replaceState(null, "", routeHash(parseRoute(`#/${params.get("view") ?? "agenda"}`)));
+  void start(root, token);
 } else {
-  const title = document.createElement("h1");
-  title.textContent = BOOT_WORDS.link_expired;
-  const body = document.createElement("p");
-  body.textContent = BOOT_WORDS.link_expired_body;
-  const command = document.createElement("code");
-  command.textContent = BOOT_WORDS.link_expired_command;
-  root.dataset.state = "link-expired";
-  root.replaceChildren(title, body, command);
+  // A refused token leaves the address bar too.
+  if (raw) history.replaceState(null, "", "#/agenda");
+  const channel = appChannel(window);
+  channel.expired();
+  expiredPage(root, { inApp: channel.inApp });
+  addEventListener("hashchange", () => {
+    if (/^#token=/.test(location.hash)) location.reload();
+  });
 }

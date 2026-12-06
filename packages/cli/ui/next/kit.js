@@ -11,6 +11,8 @@ const DOT_TONES = { ok: "o", failed: "f", warn: "w", off: "off" };
 const CALLOUT_TONES = { failed: "f", warn: "w", accent: "a" };
 const LEAD_TONES = { failed: "f", warn: "w", plain: "r", off: "d" };
 const BUTTON_KINDS = { primary: "pri", secondary: "", quiet: "qt", danger: "dng", "confirm-danger": "dngf" };
+const METER_TONES = { amber: "h", red: "x", old: "o" };
+const STAT_TONES = { attention: "w", warn: "d" };
 const FOCUSABLE = new Set(["a", "button", "input", "select", "textarea"]);
 
 let seq = 0;
@@ -275,9 +277,19 @@ export function row({ lead, time, title, after = [], preview, previewTone, end, 
   );
 }
 
-/** A banner across the top of a view. tone: warn (default), failed, plain. */
-export function banner({ tone = "warn", icon: iconName = "alert", title, detail, actions = [] }) {
-  return h("div", { class: ["ban", tone === "failed" && "d", tone === "plain" && "n"] }, icon(iconName), h("div", { class: "tx" }, title, detail ? h("small", {}, detail) : null), actions);
+/**
+ * A banner across the top of a view. tone: warn (default), failed, plain.
+ * With a `detail` line the title is bold above it; alone it is one quiet
+ * line. `lead` (a node, a spinner) replaces the icon.
+ */
+export function banner({ tone = "warn", icon: iconName = "alert", lead, title, detail, actions = [] }) {
+  return h(
+    "div",
+    { class: ["ban", tone === "failed" && "d", tone === "plain" && "q"] },
+    lead ?? icon(iconName),
+    h("div", { class: "tx" }, detail ? [h("b", {}, title), h("small", {}, detail)] : title),
+    actions,
+  );
 }
 
 /** A callout block. tone: failed, warn, accent, or plain. */
@@ -307,9 +319,80 @@ export function loadingBlock({ label, lines = [70, 45, 60] }) {
   return h("div", { class: "skel", role: "status", "aria-busy": "true" }, h("span", { class: "sr" }, label), bars);
 }
 
-/** An error block: what failed, in the server's or the boot words, and one way on. */
-export function errorBlock({ title, body, actions = [] }) {
-  return h("div", { class: "empty", role: "alert" }, h("h2", {}, title), body ? h("p", {}, body) : null, actions.length ? h("div", { class: "acts" }, actions) : null);
+/** The card of a load that failed: what failed in bold, what that means, and one way on (Retry). */
+export function errorCard({ title, body, actions = [] }) {
+  return h("div", { class: ["call", "f", "ec"], role: "alert" }, h("b", {}, title), body, actions.length ? h("div", { class: "acts" }, actions) : null);
+}
+
+/** A bar of `pct` percent (0 to 100). tone: ok, amber, red, old (the reading is old), none. */
+export function meter(pct, tone) {
+  const fill = h("i");
+  fill.style.width = `${Math.max(0, Math.min(100, Number(pct) || 0))}%`;
+  return h("span", { class: ["meter", METER_TONES[tone]], "aria-hidden": "true" }, fill);
+}
+
+/**
+ * A state block of the sidebar foot: a lead (a dot, or an icon), the state in
+ * bold, its line with an optional act at its end ("Background service is off
+ * · Start it"), and an optional bar. tone: ok, attention, warn, plain. `meter`
+ * ({ pct, tone }) adds the bar under the line. Given `onClick`, the state is
+ * a button whose hit area covers the block (the act stays its own button);
+ * the line is its description.
+ */
+export function statusBlock({ lead, tone = "plain", title, line, action, meter: bar, onClick, attrs = {} }) {
+  const leadEl = lead?.dot ? h("span", { class: ["okd", STAT_TONES[tone]], "aria-hidden": "true" }) : lead?.icon ? icon(lead.icon, "s") : null;
+  const lineId = line && onClick ? uid("stl") : undefined;
+  const main = onClick ? h("button", { type: "button", class: "stb", onclick: onClick, "aria-describedby": lineId }, title) : h("b", { class: "stb" }, title);
+  const lineEl = line || action ? h("span", { class: "stl" }, line ? h("span", { id: lineId }, line) : null, action ? h("span", { class: "sta" }, action) : null) : null;
+  return h("div", { class: ["stat", STAT_TONES[tone]], ...attrs }, leadEl, h("span", { class: "sx" }, main, lineEl, bar ? meter(bar.pct, bar.tone) : null));
+}
+
+/** A link of the sidebar: icon, label, then a count or a quiet hint at its end. `current` marks the open view. */
+export function navLink({ href, icon: iconName, label, count: n, countTone, hint, current, attrs = {} }) {
+  return h(
+    "a",
+    { class: "nav", href, "aria-current": current ? "page" : undefined, ...attrs },
+    icon(iconName),
+    h("span", { class: "nl" }, label),
+    n !== undefined && n !== null ? count(n, countTone) : null,
+    hint ? h("small", {}, hint) : null,
+  );
+}
+
+/** The search field of the sidebar: a native search input with its key. `onSubmit(text)` on Enter. */
+export function searchField({ label, key, onSubmit }) {
+  const field = h("input", { type: "search", class: "si", placeholder: label, "aria-label": label, "aria-keyshortcuts": key });
+  field.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") onSubmit?.(field.value);
+  });
+  return h("label", { class: "srch" }, icon("search", "s"), field, key ? kbd(key) : null);
+}
+
+/** A part that folds: native details with its label; `open` starts it open. */
+export function disclosure({ label, open, content }) {
+  return h("details", { class: "disc", open }, h("summary", {}, icon("right", "s"), label), h("div", { class: "dc" }, content));
+}
+
+/** Labels and their values, two columns; a `mono` value is a path or a command. */
+export function keyValues(rows) {
+  return h(
+    "dl",
+    { class: "kv" },
+    rows.map((r) => [h("dt", {}, r.label), h("dd", { class: r.mono && "mono" }, r.value)]),
+  );
+}
+
+/**
+ * A small table of figures: `header` ({ text, title }) over the value columns,
+ * then groups ({ title, rows: [{ label, cells: [{ text, title }] }] }).
+ */
+export function dataTable({ header, groups }) {
+  const head = h("tr", {}, h("th", {}), header.map((c) => h("th", { title: c.title }, c.text)));
+  const body = groups.flatMap((g) => [
+    g.title ? h("tr", { class: "tg" }, h("th", { colspan: String(header.length + 1) }, g.title)) : null,
+    ...g.rows.map((r) => h("tr", {}, h("th", { class: "tl" }, r.label), r.cells.map((c) => h("td", { title: c.title }, c.text)))),
+  ]);
+  return h("table", { class: "dt" }, h("thead", {}, head), h("tbody", {}, body));
 }
 
 /** The keyboard-reachable elements under `root`, in order. */
@@ -477,6 +560,11 @@ export function openMenu(anchor, { label, items, onClose }) {
   return handle;
 }
 
+/** What a dialog makes inert under it: not what is inert already, and not a live region (toasts, announcements), which must still be read. */
+function quietable(el) {
+  return !el.hasAttribute("inert") && !el.hasAttribute("aria-live");
+}
+
 /**
  * The box of a confirmation, from the server's `confirm` payload: { title,
  * body, keep, go, command, folder, option: { label, hint } }. `danger`
@@ -518,7 +606,7 @@ export function confirmDialog(confirm, { danger = true, root = document.body } =
         finish(false);
       } else if (e.key === "Tab") trapTab(box, e);
     };
-    const quieted = [...root.children].filter((el) => !el.hasAttribute("inert"));
+    const quieted = [...root.children].filter(quietable);
     const finish = (go, option = false) => {
       document.removeEventListener("keydown", onKey, true);
       for (const el of quieted) el.removeAttribute("inert");
@@ -536,6 +624,49 @@ export function confirmDialog(confirm, { danger = true, root = document.body } =
     root.append(scrim);
     focusables(box).find((el) => el.classList.contains("btn"))?.focus();
   });
+}
+
+/**
+ * A dialog over a dimmed page (readiness, shortcuts): `content` in a box
+ * named by its heading (`labelledBy`, an id inside it). Focus moves to the
+ * box and stays in it, the page under it inert; Escape and a press on the dimmed
+ * page close it, and focus goes back to where it was. `wide` for a two-column
+ * box. Returns { element, close() }.
+ */
+export function openDialog(content, { labelledBy, wide, onClose, root = document.body } = {}) {
+  const returnTo = document.activeElement;
+  const box = h("div", { class: ["dlg", wide && "wd"], role: "dialog", "aria-modal": "true", "aria-labelledby": labelledBy, tabindex: "-1" }, content);
+  const scrim = h("div", { class: "scrim" }, box);
+  const quieted = [...root.children].filter(quietable);
+  let open = true;
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      handle.close();
+    } else if (e.key === "Tab") trapTab(box, e);
+  };
+  const handle = {
+    element: box,
+    close() {
+      if (!open) return;
+      open = false;
+      document.removeEventListener("keydown", onKey, true);
+      for (const el of quieted) el.removeAttribute("inert");
+      scrim.remove();
+      returnTo?.focus?.();
+      onClose?.();
+    },
+  };
+  scrim.addEventListener("click", (e) => {
+    if (e.target === scrim) handle.close();
+  });
+  for (const el of quieted) el.setAttribute("inert", "");
+  document.addEventListener("keydown", onKey, true);
+  root.append(scrim);
+  // The box itself takes focus, so Enter presses nothing by accident; Tab goes to its first control.
+  box.focus();
+  return handle;
 }
 
 /**

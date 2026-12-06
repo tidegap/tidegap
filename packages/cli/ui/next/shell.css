@@ -1,1 +1,495 @@
-/* Stub: filled by its screen. */
+/* The window of the new page (design.md "Structure"): the sidebar, the main
+   column, the pane, the rail and the bottom bar, laid out by width. 1,100 px
+   and up: sidebar + list + pane. 720 to 1,100 px with a pane open: the
+   sidebar folds to a 64 px rail. Under 720 px: one column, a top bar with the
+   status and the Claude limit, and the bottom bar with five tabs. The parts
+   themselves are the kit's (components.css). */
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  overflow: hidden;
+}
+
+/* The skip link shows (with its shadow) only while it has focus. */
+.skip {
+  position: absolute;
+  left: var(--sp-2);
+  top: var(--sp-2);
+  z-index: 40;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-ctl);
+  background: var(--pop);
+}
+
+.skip:not(:focus) {
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  padding: 0;
+}
+
+.skip:focus {
+  box-shadow: var(--shadow-pop);
+}
+
+/* The brand mark of index.html in one colour. */
+.brand-mark {
+  width: var(--ic-brand);
+  height: auto;
+  color: var(--accent);
+  flex: none;
+}
+
+.brand-mark path {
+  stroke: currentColor;
+}
+
+/* Before the word list: the view's title, then grey rows or the failure card with Retry. */
+.boot > .skel {
+  padding: var(--sp-25) var(--sp-5);
+}
+
+.bootc {
+  padding: var(--sp-6) var(--sp-5);
+}
+
+/* The boot frame is the main column alone at every width: the design's padding. */
+.boot > .vh {
+  padding: var(--sp-35) var(--sp-5) var(--sp-2);
+}
+
+.ec > .acts {
+  margin-top: var(--sp-3);
+}
+
+/* The link expired; the Mac window reconnects. */
+#app[data-state=link-expired],
+#app[data-state=loading],
+#app[data-state=failed] {
+  background: var(--surface);
+}
+
+.gone {
+  max-width: var(--gone-w);
+  margin: 0 auto;
+  padding: var(--gone-top) var(--sp-5) var(--sp-5);
+}
+
+.gone h1 {
+  font-size: var(--fs-empty);
+  font-weight: 650;
+  margin: var(--sp-3) 0 var(--sp-2);
+}
+
+.gone p {
+  color: var(--fg-2);
+  line-height: 1.55;
+  margin: 0 0 var(--sp-3);
+}
+
+.gone p.hint {
+  color: var(--fg-3);
+  margin-top: var(--sp-4);
+}
+
+.gone .gm .brand-mark {
+  width: var(--gone-mark);
+}
+
+.gone.app {
+  max-width: none;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: var(--bg);
+  padding: var(--sp-5);
+}
+
+.gone.app h1 {
+  font-size: var(--fs-dlg);
+  margin: var(--sp-3) 0 var(--sp-1);
+}
+
+.gone.app p {
+  color: var(--fg-3);
+}
+
+/* The frame. */
+.app {
+  position: relative;
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.app[data-pane] {
+  grid-template-columns: var(--sidebar) minmax(0, 1fr) minmax(var(--pane-min), var(--pane-max));
+}
+
+.app > .pn:empty,
+.app:not([data-pane]) > .pn {
+  display: none;
+}
+
+.app > .rail,
+.app > .tabbar,
+.main > .ntop,
+.main > .nsrch {
+  display: none;
+}
+
+.sb {
+  overflow-y: auto;
+}
+
+.brand .brand-mark {
+  width: var(--ic-brand);
+}
+
+.nav .nl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.nav {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+button.nav > kbd {
+  margin-left: auto;
+}
+
+.sbf > .slot:empty {
+  display: none;
+}
+
+.sbf > .slot > .stat {
+  margin-bottom: var(--sp-05);
+}
+
+.main > .notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-5);
+  flex: none;
+}
+
+.main > .notices:not(:empty) {
+  margin-bottom: var(--sp-2);
+}
+
+.pillw:empty {
+  display: none;
+}
+
+.livep {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 auto var(--sp-2);
+  padding: var(--sp-05) var(--sp-05) var(--sp-05) var(--sp-3);
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--fg);
+  font-size: var(--fs-meta);
+  width: max-content;
+}
+
+.main > .content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--sp-5) var(--sp-5);
+}
+
+/* A window too short for the header and the banners scrolls the column; nothing spills over the bottom bar. */
+.app > .main {
+  overflow-y: auto;
+}
+
+.content:focus,
+.vh h1:focus,
+.gone h1:focus,
+.pn:focus {
+  outline: none;
+}
+
+.vh .ve:empty,
+.vh .sub:empty {
+  display: none;
+}
+
+body > .toasts {
+  position: fixed;
+  left: var(--sp-2);
+  bottom: var(--sp-2);
+}
+
+/* The status and the Claude limit open their own panels. */
+.upn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-15);
+}
+
+.pop:has(> .upn) {
+  width: var(--usage-w);
+}
+
+.upn > .hint {
+  margin: 0;
+}
+
+.upn > .msep {
+  margin: var(--sp-1) 0;
+}
+
+.uh {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.uw {
+  display: grid;
+  grid-template-columns: var(--usage-label) minmax(0, 1fr) var(--usage-pct) var(--usage-resets);
+  gap: var(--sp-2) var(--sp-25);
+  align-items: center;
+  font-size: var(--fs-label);
+}
+
+.uw .meter {
+  margin: 0;
+}
+
+.ua {
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+.ua > .why {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A pane whose screen is not built yet. */
+.pn > .not-built {
+  padding: var(--sp-4) var(--sp-5);
+}
+
+.probs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-25);
+  margin: var(--sp-15) 0 var(--sp-3);
+}
+
+.probs .acts {
+  margin-top: var(--sp-2);
+}
+
+.probs .why .cpy,
+.dlg .call .why .cpy {
+  margin-left: var(--sp-1);
+}
+
+.dlg .call + .disc,
+.dlg .disc {
+  margin-top: var(--sp-3);
+  border-top: 1px solid var(--line);
+  padding-top: var(--sp-2);
+}
+
+.dlg.rd {
+  width: var(--dlg-readiness);
+}
+
+.dlg.wd,
+.dlg.rd {
+  max-height: calc(100vh - 2 * var(--sp-5));
+  overflow-y: auto;
+}
+
+/* The shortcuts dialog: two columns of keys. */
+.kcols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-5);
+  margin: var(--sp-3) 0;
+}
+
+.kcols h4 {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--fg-3);
+  font-weight: 600;
+}
+
+.keys {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-15);
+}
+
+.keys kbd + kbd {
+  margin-left: var(--sp-05);
+}
+
+.dlg > .hint {
+  margin: 0;
+}
+
+/* The narrow top's pills. */
+.pl {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.tpill .sdot {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-btn);
+  padding: var(--sp-05) var(--sp-15);
+  color: var(--fg);
+}
+
+/* The dot keeps its tone; the word stays in the text colour. */
+.tpill .sdot.o::before { background: var(--ok); }
+.tpill .sdot.w::before { background: var(--warn); }
+.tpill .sdot.f::before { background: var(--danger); }
+
+/* 720 to 1,100 px with a pane open: the rail, the list, the pane. */
+@media (max-width: 1099.98px) {
+  .app[data-pane] {
+    grid-template-columns: var(--rail) var(--rail-list) minmax(0, 1fr);
+  }
+
+  .app[data-pane] > .sb {
+    display: none;
+  }
+
+  .app[data-pane] > .rail {
+    display: flex;
+  }
+
+  .app[data-pane] > .main .vh {
+    padding: var(--sp-3) var(--sp-35) var(--sp-15);
+  }
+}
+
+/* Under 720 px: one column and the bottom bar. */
+@media (max-width: 719.98px) {
+  .app,
+  .app[data-pane] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) var(--bottombar);
+  }
+
+  .app > .sb,
+  .app[data-pane] > .rail {
+    display: none;
+  }
+
+  /* The top bar shows the view's name; the heading stays for a screen reader. */
+  .main .vh h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .app > .tabbar {
+    display: grid;
+    grid-row: 2;
+  }
+
+  .main > .ntop {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-25) var(--sp-3);
+    border-bottom: 1px solid var(--line);
+    flex: none;
+  }
+
+  .ntop .gm {
+    display: flex;
+  }
+
+  .main > .nsrch {
+    display: block;
+    padding: var(--sp-2) var(--sp-3) 0;
+  }
+
+  .ntop .tt {
+    font-weight: 650;
+    font-size: var(--fs-brand);
+  }
+
+  .main > .notices,
+  .main > .content {
+    padding-left: var(--sp-3);
+    padding-right: var(--sp-3);
+  }
+
+  .vh {
+    padding: var(--sp-2) var(--sp-3) var(--sp-1);
+  }
+
+  .app[data-pane] > .main {
+    display: none;
+  }
+
+  .app[data-pane] > .pn {
+    grid-row: 1;
+    border-left: 0;
+  }
+
+  .tabbar .n {
+    position: absolute;
+    top: var(--sp-1);
+    left: calc(50% + var(--sp-15));
+    min-width: 0;
+    height: auto;
+    margin: 0;
+    font-size: var(--fs-tiny);
+    font-weight: 700;
+    padding: 0 var(--gap-label);
+    line-height: var(--lh-rail-n);
+  }
+
+  body > .toasts {
+    bottom: calc(var(--bottombar) + var(--sp-2));
+  }
+
+  .kcols {
+    grid-template-columns: 1fr;
+  }
+}
