@@ -193,7 +193,7 @@
       "workload": "ui-view-agenda",
       "ledger": "1k",
       "metric": "agendaBytes",
-      "max": 11900
+      "max": 11884
     },
     {
       "workload": "ui-view-agenda",
@@ -217,7 +217,7 @@
       "workload": "ui-view-agenda",
       "ledger": "20k",
       "metric": "agendaBytes",
-      "max": 17182
+      "max": 16964
     },
     {
       "workload": "ui-view-usage",
