@@ -11,6 +11,7 @@
 import type { ApiContext, ApiResponse } from "../api.js";
 import { needsYouView } from "./needs-you.js";
 import { statusView } from "./status.js";
+import { usageView } from "./usage.js";
 import { WORDS, WORDS_VERSION } from "./words.js";
 
 interface View {
@@ -23,6 +24,7 @@ const VIEWS: Readonly<Record<string, View>> = {
   words: { extension: true, answer: () => ({ status: 200, body: { version: WORDS_VERSION, words: WORDS } }) },
   "needs-you": { answer: needsYouView },
   status: { answer: statusView },
+  usage: { answer: usageView },
 };
 
 /** The names of the registered views. */
