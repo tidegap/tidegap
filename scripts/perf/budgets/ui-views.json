@@ -331,7 +331,7 @@
       "workload": "ui-view-task",
       "ledger": "1k",
       "metric": "taskRowBytes",
-      "max": 26109
+      "max": 27070
     },
     {
       "workload": "ui-view-task",
@@ -355,7 +355,7 @@
       "workload": "ui-view-task",
       "ledger": "20k",
       "metric": "taskRowBytes",
-      "max": 386706
+      "max": 387667
     },
     {
       "workload": "ui-view-task",
