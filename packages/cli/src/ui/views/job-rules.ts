@@ -3,8 +3,8 @@
  * jobs surface shares: the Jobs list and the job pane (`jobs.ts`, `job.ts`),
  * the job form (`job-form.ts`), the sidebar count (`needs-you.ts`), the
  * Agenda's jobs line (`agenda.ts`) and `status_line` on `/api/jobs?states=1`.
- * It imports no other view module but `words.ts`, so none of them imports
- * another in a circle through it.
+ * It imports no other view module but `actions.ts` and `words.ts`, which
+ * import none, so no view module imports another in a circle through it.
  */
 
 import {
@@ -21,6 +21,7 @@ import {
 import { guardedJobSecretNames, type ApiContext } from "../api.js";
 import { deferredUntil } from "../jobs-api.js";
 import { GuardedFolderError } from "../../providers/macos-privacy.js";
+import { jobActionStates, type ActionState, type ActionStates } from "./actions.js";
 import type { Formatter } from "./words.js";
 
 /** A planned run this late, and not running, waits for the computer (it was off or asleep). */
@@ -217,6 +218,33 @@ export function jobsHealth(ctx: Pick<ApiContext, "store" | "jobSecretNames" | "g
   }
   const active = open.filter((j) => j.status === "active").length;
   return { total: open.length, active, paused: open.length - active, needYou, pausedItself, next };
+}
+
+/**
+ * A store that answers `get` for the rows already read: the action states
+ * read each job's live runs again, which the facts hold.
+ */
+function cachedStore(store: TaskStore, rows: readonly TaskRecord<unknown>[]): TaskStore {
+  const byId = new Map(rows.map((r) => [r.taskId, r]));
+  const out = Object.create(store) as TaskStore;
+  out.get = (id: string) => (byId.has(id) ? byId.get(id) : store.get(id));
+  return out;
+}
+
+/** A job's action states from the rule's facts (its missing secrets, its Claude-limit wait), for a caller that may or may not author jobs. */
+export function jobStatesOfFacts(f: JobFacts, store: TaskStore, canAuthor: boolean, now: Date, fmt: Formatter): ActionStates {
+  return jobActionStates(f.job, { store: cachedStore(store, f.live), canAuthor, missingSecrets: f.missing, deferredUntil: f.deferredUntil, now, fmt });
+}
+
+/**
+ * "Run the job now" of a failed job run, in the task pane and the row menu:
+ * the Jobs list's and the job pane's own `run_now` state for the job, from
+ * the same facts; undefined when the job has no Run now (it ended, or its
+ * template does not parse).
+ */
+export function jobRunNowState(ctx: Pick<ApiContext, "store" | "jobSecretNames" | "guard" | "canAuthorJobs">, job: JobRecord, now: Date, fmt: Formatter): ActionState | undefined {
+  const [f] = jobFacts(ctx.store, [job], secretNamesOf(ctx, [job]), now);
+  return jobStatesOfFacts(f!, ctx.store, ctx.canAuthorJobs !== false, now, fmt).run_now;
 }
 
 // Schedule words ─────────────────────────────────────────────────────────

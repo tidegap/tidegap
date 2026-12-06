@@ -350,6 +350,17 @@ describe("GET /api/view/jobs", () => {
     expect(row(body, "pa").about).toBe("Every day, 00:00–08:00");
   });
 
+  it("the task pane's Run the job now is the Jobs list's run_now, one rule", async () => {
+    seedDay();
+    // A failed run of each job that has one: the failing job (a secret missing), the one that paused itself, the retried one.
+    const list = await view();
+    for (const [jobId, runId] of [["cal", "cal~1"], ["ip", "ip~1"], ["tag", "tag~3"]] as const) {
+      const pane = (await handleApi(ctx, "GET", `/api/view/task/${encodeURIComponent(runId)}`, new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+      const act = (pane.acts as any[]).find((a) => a.key === "run_job_now");
+      expect([jobId, act?.state]).toEqual([jobId, row(list, jobId).action_states.run_now]);
+    }
+  });
+
   it("an end date is the same day for a caller in any zone", async () => {
     store.upsert(run("launch~2", "launch", { scheduledFor: iso(paris("2026-12-06T05:00:00")) }));
     store.insertJob(jobRecord("launch", "Launch watch", { window: undefined, until: "2026-12-14", pendingTaskId: "launch~2" }));
@@ -377,7 +388,8 @@ describe("the view modules", () => {
       const deps = [...text.matchAll(/^(?:import|export)[^;]*?from "\.\/([a-z-]+)\.js";/gms)].map((m) => `${m[1]}.ts`);
       graph.set(file, deps);
     }
-    expect(graph.get("job-rules.ts")).toEqual(["words.ts"]);
+    expect(graph.get("job-rules.ts")).toEqual(["actions.ts", "words.ts"]);
+    expect(graph.get("actions.ts")).toEqual(["words.ts"]);
     const circles: string[] = [];
     const walk = (file: string, path: string[]) => {
       for (const dep of graph.get(file) ?? []) {

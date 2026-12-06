@@ -22,7 +22,7 @@ import {
 } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import { jobViewFor, type JobsContext, type JobView } from "../jobs-api.js";
+import type { JobsContext, JobView } from "../jobs-api.js";
 import { countText, formatterFor, machine, type Formatter } from "./words.js";
 
 /** The words of a question asked before the action; `keep` is the way back. */
@@ -371,13 +371,4 @@ function jobStatesOf(ctx: JobsContext, job: JobRecord, view: JobView, now: Date,
     now,
     fmt,
   });
-}
-
-/**
- * "Run the job now" of a failed job run, in the task pane and the row menu:
- * the Jobs view's own state for the job (one rule), or undefined when the
- * job has no Run now (it ended, or its template does not parse).
- */
-export function jobRunNowState(ctx: JobsContext, job: JobRecord, now: Date, fmt: Formatter): ActionState | undefined {
-  return jobStatesOf(ctx, job, jobViewFor(ctx, job), now, fmt).run_now;
 }

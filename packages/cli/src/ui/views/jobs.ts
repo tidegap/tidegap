@@ -28,7 +28,7 @@ import {
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams, type JobsContext, type JobView } from "../jobs-api.js";
-import { jobActionStates, jobStatesFor, type ActionStates } from "./actions.js";
+import { jobStatesFor, type ActionStates } from "./actions.js";
 import { agendaForecast } from "./agenda.js";
 import { JOB_TEMPLATES, JOB_TEMPLATES_ASK } from "./job-form.js";
 import {
@@ -37,6 +37,7 @@ import {
   GROUP_ORDER,
   jobFacts,
   jobState,
+  jobStatesOfFacts,
   nextRunKey,
   scheduleText,
   secretNamesOf,
@@ -371,27 +372,9 @@ export function runNowToast(f: JobFacts, states: ActionStates, w: WordsInput): s
   return `“${f.job.title}” runs once more within 5 minutes.${Number.isFinite(at) ? ` Its planned run ${shortWhen(w.fmt, at)} stays.` : ""}`;
 }
 
-/**
- * A store that answers `get` for the rows already read: the action states
- * read each job's live runs again, which the facts hold.
- */
-export function cachedStore(store: TaskStore, rows: readonly TaskRecord<unknown>[]): TaskStore {
-  const byId = new Map(rows.map((r) => [r.taskId, r]));
-  const out = Object.create(store) as TaskStore;
-  out.get = (id: string) => (byId.has(id) ? byId.get(id) : store.get(id));
-  return out;
-}
-
-/** The job action states for this caller; `withRemove` false leaves Remove (and its count) out. */
+/** The job action states for this caller by the rule's facts; `withRemove` false leaves Remove (and its count) out. */
 export function actionStatesOf(f: JobFacts, store: TaskStore, canAuthor: boolean, w: WordsInput, withRemove = true): ActionStates {
-  const states = jobActionStates(f.job, {
-    store: cachedStore(store, f.live),
-    canAuthor: canAuthor && withRemove,
-    missingSecrets: f.missing,
-    deferredUntil: f.deferredUntil,
-    now: new Date(w.nowMs),
-    fmt: w.fmt,
-  });
+  const states = jobStatesOfFacts(f, store, canAuthor && withRemove, new Date(w.nowMs), w.fmt);
   if (canAuthor && !withRemove && (f.job.status === "active" || f.job.status === "paused") && f.job.pauseReason !== CORRUPT_TEMPLATE) {
     return { edit: { allowed: true }, ...states };
   }

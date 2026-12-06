@@ -47,8 +47,9 @@ import {
 
 import { taskSummary, taskProviderModel } from "../../commands/queue.js";
 import { ATTACH_KEEP_DAYS, attachmentExists, attachmentsRoot } from "../../jobs/attachments.js";
-import { cachedForecast, jobsContext, type ApiContext, type ApiResponse } from "../api.js";
-import { attachmentSaveState, commandOf, jobRunNowState, NOTES, REASONS, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
+import { cachedForecast, type ApiContext, type ApiResponse } from "../api.js";
+import { attachmentSaveState, commandOf, NOTES, REASONS, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
+import { jobRunNowState } from "./job-rules.js";
 import { listPlace } from "./agenda.js";
 import { attemptsOf, classifyFailure, plainText } from "./failures.js";
 import { dueAt, readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
@@ -763,7 +764,7 @@ async function statesOf(ctx: ApiContext, r: TaskRecord<unknown>, job: JobRecord 
   const off = serviceOff(await readinessOrNone(ctx));
   const nextRun = job && r.status === "failed" ? jobNextRun(ctx, job) : undefined;
   const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: off, fmt, ...(job ? { job } : {}), ...(nextRun ? { nextRun } : {}) });
-  const jobRunNow = job && r.status === "failed" ? jobRunNowState(jobsContext(ctx), job, now, fmt) : undefined;
+  const jobRunNow = job && r.status === "failed" ? jobRunNowState(ctx, job, now, fmt) : undefined;
   let paneNote = note;
   const retry = states.retry;
   if (r.jobId && r.status === "failed" && retry && !retry.allowed) {
