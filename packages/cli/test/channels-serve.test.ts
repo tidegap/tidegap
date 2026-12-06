@@ -32,6 +32,13 @@ import { runChannelsServe } from "../src/commands/channels.js";
 import { startFakeTelegram, type FakeTelegram } from "../../core-ts/test/fixtures/fake-telegram.js";
 import { heldFirstMail, heldFirstSend, HTTP_KINDS } from "./channel-kinds-helpers.js";
 import { startFakeSink } from "./fixtures/fake-sink.js";
+import { rotateOwnLog } from "../src/logs/rotate.js";
+
+// The listener rotates its log before each Bot API call; counted here, the real rotation runs.
+vi.mock("../src/logs/rotate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/logs/rotate.js")>();
+  return { ...actual, rotateOwnLog: vi.fn(actual.rotateOwnLog) };
+});
 
 const TOKEN = "666:serve-token";
 const FAKE_COMMAND = fileURLToPath(new URL("./fixtures/fake-command/notify", import.meta.url));
@@ -676,6 +683,26 @@ describe("ChannelListener", () => {
     await l.run();
     expect(sleeps).toEqual([5_000, 10_000]);
     expect(logs[0]).toContain("another program polls this bot");
+  });
+
+  it("channels serve rotates channels.log, and only it, before each Bot API call of a poll cycle", async () => {
+    const saved = [process.env.TIDEGAP_TELEGRAM_BOT_TOKEN, process.env.TIDEGAP_TELEGRAM_API_BASE];
+    process.env.TIDEGAP_TELEGRAM_BOT_TOKEN = TOKEN;
+    process.env.TIDEGAP_TELEGRAM_API_BASE = tg.baseUrl;
+    try {
+      tg.message(PAIRED, "/help");
+      vi.mocked(rotateOwnLog).mockClear();
+      const opts = { db: join(dir, "q.db"), envFile: join(dir, "no-env"), log: (l: string) => logs.push(l), pollTimeoutS: 1, readiness: () => READY };
+      expect(await runChannelsServe({ once: true }, opts)).toBe(0);
+      const calls = tg.calls().length;
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(vi.mocked(rotateOwnLog).mock.calls).toEqual(Array.from({ length: calls }, () => [["channels.log"]]));
+    } finally {
+      if (saved[0] === undefined) delete process.env.TIDEGAP_TELEGRAM_BOT_TOKEN;
+      else process.env.TIDEGAP_TELEGRAM_BOT_TOKEN = saved[0];
+      if (saved[1] === undefined) delete process.env.TIDEGAP_TELEGRAM_API_BASE;
+      else process.env.TIDEGAP_TELEGRAM_API_BASE = saved[1];
+    }
   });
 
   it("channels serve --once answers the paired chat and exits 0; no token exits 1", async () => {

@@ -94,6 +94,7 @@ import { tryFileLock, type FileLock } from "../atomic-file.js";
 import { installLogStamps, removeLogStamps } from "../log-stamp.js";
 import { noticeSweep, wakeSweep } from "../handoff/notices.js";
 import { resultFileSweep } from "../handoff/results.js";
+import { rotateOwnLog } from "../logs/rotate.js";
 
 export interface TickCommandOptions {
   db?: string;
@@ -740,7 +741,6 @@ let tickInFlight: (() => number) | undefined;
  * lock is the env and secrets files' lock (`tryFileLock`): a stale one,
  * left by a crashed tick, is taken over.
  */
-/** Runs the tick; the log it writes to is rotated before each tick ({@link rotateOwnLog}). */
 export async function runTickOnce(
   opts: TickCommandOptions = {},
 ): Promise<TickRunResult> {
@@ -980,6 +980,8 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
   }
 }
 
+const TICK_LOGS = ["tick.log", "ui-tick.log"] as const;
+
 export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
   if (opts.daemon) {
     const interval = Math.max(1, opts.interval ?? 60);
@@ -1021,6 +1023,7 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
     process.on("SIGTERM", onSignal);
     try {
       while (!stop.signal.aborted) {
+        rotateOwnLog(TICK_LOGS);
         const result = await runTickOnce({ ...opts, signal: stop.signal });
         // eslint-disable-next-line no-console
         console.log(result.message);
@@ -1035,6 +1038,7 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
   }
   // Kept until the process exits, so an error the CLI prints after a throw is stamped too.
   if (stampsOnceLog(process.env, process.stdout.isTTY)) installLogStamps();
+  rotateOwnLog(TICK_LOGS);
   const result = await runTickOnce(opts);
   // eslint-disable-next-line no-console
   console.log(result.message);

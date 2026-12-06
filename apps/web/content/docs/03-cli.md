@@ -87,6 +87,8 @@ The ledger keeps every task, so the full list grows without end. The `tidegap qu
 
 A command such as `queue add` or `jobs add` prints no warning when a US region uses mock data because `TIDEGAP_EIA_API_KEY` is not set (see [Environment](#env)); its receipt still says `mock`. Set `TIDEGAP_VERBOSE=1` to see the line. The tick prints it in its log once per UTC day and region: on its first tick of the day, and again after a region change. The page server and the MCP server print it once per process in their logs.
 
+The tick and the Telegram listener keep their logs in `~/.tidegap/logs` (`tick.log`, `ui-tick.log`, `channels.log`) under 5 MiB: when one passes it, the process that writes it copies it to the same name with `.1` added (`tick.log.1`, replacing an older `.1`) and empties the log. Only these default files rotate: output you send to a terminal, a pipe or a file of your own never does. A line that another process writes to the same log in the instant between the copy and the emptying can be lost.
+
 ### MCP tools in the CLI {#cli-mcp-map}
 
 Each tool of the [MCP server](#tools) has a CLI command that does the same job. Text is the default output; `--json` is for scripts. Inside a Claude Code session the CLI finds the session by itself, so no command takes a session id.
