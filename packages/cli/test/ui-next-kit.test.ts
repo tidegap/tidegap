@@ -653,3 +653,95 @@ describe("toasts", () => {
     expect(host.children).not.toContain(plain);
   });
 });
+
+describe("the shell's parts", () => {
+  it("meter: a bar of the percent, in the tone's colour, clamped to 0-100", () => {
+    const m = el(kit.meter(72, "amber"));
+    expect(m.classList.contains("meter")).toBe(true);
+    expect(m.classList.contains("h")).toBe(true);
+    expect(m.children[0]!.style.width).toBe("72%");
+    expect(el(kit.meter(140, "red")).children[0]!.style.width).toBe("100%");
+    expect(el(kit.meter(-3, "old")).classList.contains("o")).toBe(true);
+    expect(el(kit.meter(10, "ok")).classList.contains("h")).toBe(false);
+  });
+
+  it("statusBlock: lead, state, line, act and bar; a button when it opens something", () => {
+    const onClick = vi.fn();
+    const act = kit.h("button", {}, "Start it");
+    const b = el(kit.statusBlock({ lead: { icon: "alert" }, tone: "warn", title: "Tasks will not run", line: "Background service is off", action: act, onClick }));
+    expect(b.classList.contains("d")).toBe(true);
+    expect(texts(b)).toEqual(["Tasks will not run", "Background service is off", "Start it"]);
+    const main = byClass(b, "stb")[0]!;
+    expect(main.tagName).toBe("button");
+    main.click();
+    expect(onClick).toHaveBeenCalledOnce();
+    const plain = el(kit.statusBlock({ lead: { dot: true }, title: "Tasks run", line: "Checked 2 min ago", meter: { pct: 40, tone: "ok" } }));
+    expect(byClass(plain, "stb")[0]!.tagName).toBe("span");
+    expect(byClass(plain, "okd")).toHaveLength(1);
+    expect(byClass(plain, "meter")).toHaveLength(1);
+    expect(kit.statusBlock({ tone: "attention", title: "x" }).classList.contains("w")).toBe(true);
+  });
+
+  it("navLink: icon, label and a count or a hint; the open view is aria-current", () => {
+    const a = el(kit.navLink({ href: "#/agenda", icon: "agenda", label: "Agenda", count: "4", countTone: "accent", current: true }));
+    expect(a.getAttribute("href")).toBe("#/agenda");
+    expect(a.getAttribute("aria-current")).toBe("page");
+    expect(texts(a)).toEqual(["Agenda", "4"]);
+    expect(byClass(a, "n")[0]!.classList.contains("a")).toBe(true);
+    const b = el(kit.navLink({ href: "#/timeline", icon: "wave", label: "Timeline", hint: "clean now" }));
+    expect(b.hasAttribute("aria-current")).toBe(false);
+    expect(texts(b)).toEqual(["Timeline", "clean now"]);
+  });
+
+  it("searchField: a labelled search input with its key; Enter hands over the text", () => {
+    const onSubmit = vi.fn();
+    const f = el(kit.searchField({ label: "Search tasks", key: "/", onSubmit }));
+    const input = all(f).find((e) => e.tagName === "input")!;
+    expect(input.getAttribute("aria-label")).toBe("Search tasks");
+    expect(input.getAttribute("placeholder")).toBe("Search tasks");
+    input.value = "inbox";
+    input.fire("keydown", { key: "Enter" });
+    input.fire("keydown", { key: "a" });
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("inbox");
+  });
+
+  it("disclosure, keyValues and dataTable draw only what they are given", () => {
+    const d = el(kit.disclosure({ label: "Details", content: kit.keyValues([{ label: "Checks", value: "every 5 minutes" }, { label: "Data file", value: "~/.tidegap/tidegap.db", mono: true }]) }));
+    expect(d.tagName).toBe("details");
+    expect(d.hasAttribute("open")).toBe(false);
+    expect(texts(d)).toEqual(["Details", "Checks", "every 5 minutes", "Data file", "~/.tidegap/tidegap.db"]);
+    expect(all(d).filter((e) => e.tagName === "dd")[1]!.classList.contains("mono")).toBe(true);
+    expect(el(kit.disclosure({ label: "x", open: true, content: "y" })).hasAttribute("open")).toBe(true);
+    const t = el(kit.dataTable({ header: [{ text: "in", title: "Input tokens" }], groups: [{ title: null, rows: [{ label: "Total", cells: [{ text: "1.2M", title: "1,200,000" }] }] }, { title: "By model", rows: [] }] }));
+    expect(texts(t)).toEqual(["in", "Total", "1.2M", "By model"]);
+  });
+
+  it("openDialog: a named modal box over an inert page; Escape and the dimmed page close it and focus goes back", () => {
+    const page = new FakeEl("main");
+    const opener = new FakeEl("button");
+    page.append(opener);
+    doc.body.append(page);
+    opener.focus();
+    const onClose = vi.fn();
+    const heading = kit.h("h3", { id: "t" }, "Keyboard shortcuts");
+    const d = kit.openDialog([heading, kit.button({ label: "Close" })], { labelledBy: "t", wide: true, onClose });
+    const box = el(d.element);
+    expect(box.getAttribute("role")).toBe("dialog");
+    expect(box.getAttribute("aria-modal")).toBe("true");
+    expect(box.getAttribute("aria-labelledby")).toBe("t");
+    expect(box.classList.contains("wd")).toBe(true);
+    expect(page.hasAttribute("inert")).toBe(true);
+    expect(doc.activeElement).toBe(box);
+    opener.fire("keydown", { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(page.hasAttribute("inert")).toBe(false);
+    expect(doc.activeElement).toBe(opener);
+    expect(byClass(doc.body, "scrim")).toEqual([]);
+    const again = kit.openDialog(["x"], { onClose });
+    const scrim = byClass(doc.body, "scrim")[0]!;
+    scrim.click();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    again.close();
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});

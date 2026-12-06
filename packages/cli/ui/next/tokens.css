@@ -253,12 +253,28 @@
   --dlg-w: 400px;
   --empty-w: 520px;
   --toast-w: 192px;
+  --meter-h: 4px;
+  --r-meter: 2px;
+  --srch-h: 30px;
+  --kv-label: 150px;
+  --dt-label: 150px;
+  --dlg-wide: 640px;
+  --dlg-readiness: 520px;
+  --gone-w: 460px;
+  --gone-top: 96px;
+  --gone-mark: 28px;
+  --rail-list: 380px;
+  --usage-w: 380px;
+  --usage-label: 90px;
+  --usage-pct: 40px;
+  --usage-resets: 96px;
   /* States: disabled button 42 %, dim row 55 % (design.md "States"). */
   --disabled: .42;
   --dim: .55;
   --seg-off: .45;
   --cb-off: .5;
   --quiet: .7;
+  --old: .5;
 }
 
 /* Nothing moves for a person who asked for less motion. */
