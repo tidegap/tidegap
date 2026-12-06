@@ -49,8 +49,6 @@ export const TIMELINE = {
   /** Tasks of one hour from which the list shows {@link TIMELINE.hourShown} and "Show N more at …". */
   foldFrom: 3,
   hourShown: 2,
-  /** Hours the chart asks of the forecast (the Agenda's ribbon: one cached read). */
-  hours: AGENDA.ribbonHours,
 } as const;
 
 /** The feeds' names as the source sentence says them. */
@@ -331,7 +329,7 @@ export async function timelineView(ctx: ApiContext, params: URLSearchParams): Pr
       tz: fmt.zone,
       generated_at: now.toISOString(),
       title: WORDS.nav.timeline,
-      sub: `${regionName(forecast.region)} · grams of CO₂e per kWh · next ${forecastHours > 0 && forecastHours < TIMELINE.hours ? `${countText(forecastHours)} hours` : "72 hours"}`,
+      sub: `${regionName(forecast.region)} · grams of CO₂e per kWh · next ${forecastHours > 0 && forecastHours < AGENDA.ribbonHours ? `${countText(forecastHours)} hours` : "72 hours"}`,
       source: f && !sample ? `Source: ${SOURCE_NAMES[f.source] ?? f.source}, live · updated ${fmt.time(f.generated_at)}` : null,
       sample: f && sample ? SAMPLE : null,
       chart,
