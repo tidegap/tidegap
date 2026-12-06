@@ -31,6 +31,11 @@ textarea {
   outline-offset: var(--ring);
 }
 
+/* The hidden attribute wins over a part's own display. */
+[hidden] {
+  display: none !important;
+}
+
 .sr {
   position: absolute;
   width: 1px;
@@ -1037,12 +1042,15 @@ select.inp {
 
 .ban .tx {
   flex: 1;
+}
+
+.ban .tx b {
+  display: block;
   font-weight: 600;
 }
 
 .ban .tx small {
   display: block;
-  font-weight: 400;
   color: var(--fg-2);
   font-size: var(--fs-meta);
 }
@@ -1154,12 +1162,12 @@ select.inp {
 .meter.x > i { background: var(--danger); }
 .meter.o { opacity: var(--old); }
 
-/* A state block of the sidebar foot: lead, state, line, an act after the line. */
+/* A state block of the sidebar foot: lead, state, the line with its act ("… · Start it"), a bar. */
 .stat {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: var(--sp-1);
+  gap: var(--sp-2);
+  align-items: flex-start;
   padding: var(--tag-pad) var(--sp-2);
   border-radius: var(--r-ctl);
   font-size: var(--fs-meta);
@@ -1170,43 +1178,58 @@ select.inp {
 .stat.w { background: var(--warn-soft); }
 .stat.d { background: var(--danger-soft); }
 
-.stb {
-  display: flex;
-  gap: var(--sp-2);
-  align-items: flex-start;
+.stat > .i { margin-top: 1px; color: var(--fg-2); flex: none; }
+.stat.w > .i { color: var(--warn); }
+.stat.d > .i { color: var(--danger); }
+
+.stat > .sx {
   flex: 1;
   min-width: 0;
+}
+
+.stb {
+  display: block;
   padding: 0;
   border: 0;
   background: transparent;
-  color: inherit;
+  color: var(--fg);
   font: inherit;
+  font-weight: 600;
   text-align: left;
 }
 
+/* The state's button covers the whole block; the act sits above it. */
 button.stb {
   cursor: pointer;
 }
 
-.stb > .i { margin-top: 1px; color: var(--fg-2); }
-.stat.w .stb > .i { color: var(--warn); }
-.stat.d .stb > .i { color: var(--danger); }
-
-.stb > .sx {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
+button.stb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
 }
 
-.stb b {
-  color: var(--fg);
-  font-weight: 600;
+button.stb:focus-visible {
+  outline: none;
+}
+
+button.stb:focus-visible::after {
+  box-shadow: inset 0 0 0 var(--ring) var(--accent);
+  border-radius: var(--r-ctl);
+}
+
+.stl {
+  display: block;
 }
 
 .sta {
-  margin-left: calc(var(--ic-s) + var(--sp-2));
-  flex-basis: 100%;
+  position: relative;
+  z-index: 1;
+}
+
+.stl > span + .sta::before {
+  content: " · " / "";
 }
 
 .sta > a,
@@ -1573,11 +1596,23 @@ button.stb {
   color: var(--accent);
 }
 
-/* Narrow windows: every control is a 44 px touch target. */
+/* Narrow windows: every control is a 44 px touch target. A button keeps
+   its drawn size and reaches 44 px with an invisible hit area. */
 @media (max-width: 719.98px) {
-  .btn,
-  .btn.sm,
-  .btn.lg,
+  .btn {
+    position: relative;
+  }
+
+  .btn::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: var(--touch);
+    transform: translateY(-50%);
+  }
+
   .inp,
   .seg > button,
   .mi,

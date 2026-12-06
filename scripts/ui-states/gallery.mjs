@@ -21,7 +21,7 @@ import {
   statusBlock,
   copyChip,
   emptyBlock,
-  errorBlock,
+  errorCard,
   kbd,
   loadingBlock,
   menu,
@@ -447,7 +447,7 @@ function more(root) {
       block(m.callouts[0].title, m.callouts.map((c) => callout(c))),
       block(m.empty.title, emptyBlock(m.empty)),
       block(m.loading, loadingBlock({ label: m.loading })),
-      block(m.error.title, errorBlock({ title: m.error.title, body: m.error.body, actions: [button({ label: m.error.retry })] })),
+      block(m.error.title, errorCard({ title: m.error.title, body: m.error.body, actions: [button({ label: m.error.retry, icon: "retry" })] })),
       block(m.form.reply, form(field({ label: m.form.reply, control: textarea({ attrs: { placeholder: m.form.placeholder } }) }), checkbox(m.form.option))),
       block(
         m.sidebar.title,

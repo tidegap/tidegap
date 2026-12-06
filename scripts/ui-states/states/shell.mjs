@@ -55,7 +55,8 @@ export default [
     id: "loading-error",
     surface: "page",
     scenario: "day",
-    route: "#/agenda",
+    // The mockup's view: its title shows in every state, the word list loaded or not.
+    route: "#/journal",
     viewport: "window",
     variants: [
       { name: "loading", window: 0, stubs: [{ path: "/api/", kind: "hold" }] },
@@ -67,7 +68,7 @@ export default [
     note: "loading (held), load failed (500), refresh failed (500 after load, after a result is marked unread and read)",
     steps: async ({ page, base, token, ids, variant }) => {
       if (variant === "loading") return void (await page.waitForSelector("#app[data-state=loading] .skel"));
-      if (variant === "failed") return void (await page.waitForSelector("#app[data-state=failed] .empty"));
+      if (variant === "failed") return void (await page.waitForSelector("#app[data-state=failed] .ec"));
       await framed(page);
       // The event stream opens right after the first load; the change comes after it.
       await page.waitForTimeout(1500);

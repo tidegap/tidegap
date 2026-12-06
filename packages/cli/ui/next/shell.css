@@ -15,6 +15,7 @@ body {
   overflow: hidden;
 }
 
+/* The skip link shows (with its shadow) only while it has focus. */
 .skip {
   position: absolute;
   left: var(--sp-2);
@@ -23,12 +24,19 @@ body {
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-ctl);
   background: var(--pop);
-  box-shadow: var(--shadow-pop);
-  transform: translateY(-200%);
+}
+
+.skip:not(:focus) {
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  padding: 0;
 }
 
 .skip:focus {
-  transform: none;
+  box-shadow: var(--shadow-pop);
 }
 
 /* The brand mark of index.html in one colour. */
@@ -43,15 +51,17 @@ body {
   stroke: currentColor;
 }
 
-/* Before the word list: a skeleton, or the failure with Retry. */
-.boot {
-  max-width: var(--empty-w);
-  margin: 0 auto;
+/* Before the word list: the view's title, then grey rows or the failure card with Retry. */
+.boot > .skel {
+  padding: var(--sp-25) var(--sp-5);
+}
+
+.bootc {
   padding: var(--sp-6) var(--sp-5);
 }
 
-.boot > .skel {
-  padding: 0;
+.ec > .acts {
+  margin-top: var(--sp-3);
 }
 
 /* The link expired; the Mac window reconnects. */
@@ -215,7 +225,8 @@ button.nav > kbd {
   display: none;
 }
 
-.app > .toasts {
+body > .toasts {
+  position: fixed;
   left: var(--sp-2);
   bottom: var(--sp-2);
 }
@@ -389,9 +400,18 @@ button.nav > kbd {
   }
 
   .app > .sb,
-  .app[data-pane] > .rail,
-  .main .vh h1 {
+  .app[data-pane] > .rail {
     display: none;
+  }
+
+  /* The top bar shows the view's name; the heading stays for a screen reader. */
+  .main .vh h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .app > .tabbar {
@@ -454,7 +474,7 @@ button.nav > kbd {
     line-height: var(--lh-rail-n);
   }
 
-  .app > .toasts {
+  body > .toasts {
     bottom: calc(var(--bottombar) + var(--sp-2));
   }
 

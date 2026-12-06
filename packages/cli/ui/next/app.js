@@ -13,7 +13,7 @@ import * as jobPane from "./job-pane.js";
 import * as jobs from "./jobs.js";
 import * as journal from "./journal.js";
 import { bindKeys, shortcutsContent } from "./keys.js";
-import { applyTheme, button, h, openDialog, openPopover, toastHost, uid } from "./kit.js";
+import { applyTheme, button, confirmDialog, focusables, h, openDialog, openPopover, toastHost, uid } from "./kit.js";
 import * as settings from "./settings.js";
 import { bootFrame, buildShell, expiredPage, mainKey, parseRoute, routeHash, VIEWS } from "./shell.js";
 import { createState } from "./state.js";
@@ -41,8 +41,44 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
   let usageAnswer = null;
   let usagePop = null;
   let countdown = null;
+  /** What each part of the frame was last drawn from: a part redraws only when it changed. */
+  const drawn = new Map();
+  /** The control that opened the pane: focus goes back to it when the pane closes. */
+  let paneOpener = null;
 
   const offline = () => s.connection === "down";
+  /** A dialog, a popover or a confirmation is open: the page's keys wait. */
+  const modal = () => Boolean(dialog || usagePop || doc.querySelector?.(".scrim, .pop"));
+
+  /**
+   * Replaces `slot`'s children with `nodes` when `key` (what they are drawn
+   * from) changed since the last time; the focus stays on the same control
+   * (by its text, else its place) and open folds stay open.
+   */
+  function swap(slot, nodes, key) {
+    if (key !== undefined) {
+      if (drawn.get(slot) === key) return;
+      drawn.set(slot, key);
+    }
+    const active = doc.activeElement;
+    const inside = Boolean(active) && active !== slot && slot.contains(active);
+    const at = inside ? focusables(slot).indexOf(active) : -1;
+    const text = inside ? active.textContent : null;
+    const folds = [...slot.querySelectorAll("details")].map((d) => d.open);
+    slot.replaceChildren(...nodes.flat().filter(Boolean));
+    [...slot.querySelectorAll("details")].forEach((d, i) => {
+      if (folds[i]) d.open = true;
+    });
+    if (!inside) return;
+    const list = focusables(slot);
+    (list.find((el) => el.textContent === text) ?? list[at] ?? list[0])?.focus({ preventScroll: true });
+  }
+
+  /** After a dialog or panel closed: when its opener was redrawn meanwhile (focus fell to the page), focus `el`, or the first button in it. */
+  function refocus(el) {
+    if (!el || (doc.activeElement && doc.activeElement !== doc.body)) return;
+    (el.tagName?.toLowerCase() === "button" ? el : el.querySelector("button"))?.focus({ preventScroll: true });
+  }
   const go = (hash) => {
     if (win.location.hash === hash) return;
     win.location.hash = hash;
@@ -75,11 +111,11 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
 
   // ── fixes from the status ──────────────────────────────────────────────
   async function runFix(fix) {
-    if (fix.kind === "open_task" || fix.kind === "cancel_task") {
-      // Cancel lives in the task's pane, with its undo.
+    if (fix.kind === "open_task") {
       dialog?.close();
       return go(routeHash({ view: "agenda", pane: { kind: "task", id: fix.task_id } }));
     }
+    if (fix.kind === "cancel_task") return cancelTask(fix);
     const path = FIX_POSTS[fix.kind];
     if (!path) return;
     try {
@@ -90,30 +126,68 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     await store.refetch(["status"]);
   }
 
+  /**
+   * "Cancel it…": the task's cancel as the server states it now (the task
+   * with its action states): not allowed, its reason; with a question, the
+   * kit's confirmation in the server's words first; then the cancel.
+   */
+  async function cancelTask(fix) {
+    dialog?.close();
+    const id = encodeURIComponent(fix.task_id);
+    try {
+      const task = await get(`/api/tasks/${id}?states=1`);
+      const state = task?.action_states?.cancel;
+      if (!state) return;
+      if (!state.allowed) return toasts?.show({ text: fill(BOOT_WORDS.refused, { action: fix.label, reason: state.reason }), tone: "error" });
+      if (state.confirm && !(await confirmDialog(state.confirm)).go) return;
+      await post(`/api/tasks/${id}/cancel`, {});
+    } catch (err) {
+      refused(fix.label, err);
+    }
+    await store.refetch(["status", "needs-you"]);
+  }
+
   function openReadiness() {
     if (!s.answers.status) return;
     const titleId = uid("dlg");
     const draw = () =>
       readinessContent(s.answers.status, { words, offline: offline(), onFix: runFix, onClose: () => dialog?.close(), titleId });
     dialog?.close();
-    dialog = openDialog(draw(), { labelledBy: titleId, onClose: () => (dialog = null) });
+    const key = () => JSON.stringify([s.answers.status?.dialog, s.answers.status?.install, offline()]);
+    dialog = openDialog(draw(), {
+      labelledBy: titleId,
+      onClose: () => {
+        dialog = null;
+        refocus(shell?.statusSlot);
+      },
+    });
     dialog.element.classList.add("rd");
-    dialog.redraw = () => dialog.element.replaceChildren(...draw().flat().filter(Boolean));
+    drawn.set(dialog.element, key());
+    const box = dialog.element;
+    dialog.redraw = () => swap(box, draw(), key());
   }
 
   function openShortcuts() {
     if (dialog?.shortcuts) return dialog.close();
     dialog?.close();
     const titleId = uid("dlg");
-    dialog = openDialog(shortcutsContent(words, { titleId, onClose: () => dialog?.close() }), { labelledBy: titleId, wide: true, onClose: () => (dialog = null) });
+    dialog = openDialog(shortcutsContent(words, { titleId, onClose: () => dialog?.close() }), {
+      labelledBy: titleId,
+      wide: true,
+      onClose: () => {
+        dialog = null;
+        refocus(shell?.shortcutsButton);
+      },
+    });
     dialog.shortcuts = true;
   }
 
   // ── the usage panel ────────────────────────────────────────────────────
   function drawUsagePanel() {
     if (!usagePop) return;
-    usagePop.element.replaceChildren(
-      ...usagePanel(usageAnswer, {
+    swap(
+      usagePop.element,
+      usagePanel(usageAnswer, {
         words,
         ui: usageUi,
         onSpend: async () => {
@@ -151,7 +225,13 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     if (!held?.control) return;
     usageAnswer = held;
     usageUi = { spending: false, connect: null };
-    usagePop = openPopover(anchor, h("div"), { label: held.control.title, onClose: () => (usagePop = null) });
+    usagePop = openPopover(anchor, h("div"), {
+      label: held.control.title,
+      onClose: () => {
+        usagePop = null;
+        refocus(shell?.usageSlot);
+      },
+    });
     drawUsagePanel();
     // Claude Code's settings are read only when the reading is missing or old.
     if (held.control.state === "setup" || held.control.state === "old") {
@@ -167,40 +247,73 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
   // ── views and the pane ─────────────────────────────────────────────────
   const viewWords = () => ({ ...words, not_built: BOOT_WORDS.not_built });
 
+  /**
+   * A mounted module's context: reads carry an abort signal that fires when
+   * the module leaves, so an answer for a view no longer shown is never drawn.
+   */
+  function mountCtx(extra = {}) {
+    const ctrl = new AbortController();
+    const signal = ctrl.signal;
+    return {
+      abort: () => ctrl.abort(),
+      ctx: { ...ctx, ...extra, signal, api: { view: (name, params, init) => fetchView(name, params, { ...init, signal }), get: (path, init) => get(path, { ...init, signal }), post } },
+    };
+  }
+
+  function leave(m) {
+    m.abort?.();
+    m.handle?.leave?.();
+  }
+
   function mountMain() {
     const key = mainKey(route);
     if (mounted.key === key) return;
-    mounted.handle?.leave?.();
+    leave(mounted);
     const mod = route.form ? jobForm : MODULES[route.view];
     shell.content.replaceChildren();
     shell.setRoute(route);
     shell.setHeader();
     root.dataset.state = "view";
     root.dataset.view = route.view;
-    const handle = mod.render(shell.content, viewWords(), ctx) ?? null;
-    mounted = { key, handle };
+    const { abort, ctx: viewCtx } = mountCtx();
+    mounted = { key, handle: null, abort };
+    store.setView(null);
+    const handle = mod.render(shell.content, viewWords(), viewCtx) ?? null;
+    mounted.handle = handle;
     store.setView(handle);
   }
 
   function mountPane() {
     const key = route.pane ? `${route.pane.kind}/${route.pane.id}` : null;
     if (paneMounted.key === key) return;
-    paneMounted.handle?.leave?.();
+    leave(paneMounted);
     shell.setRoute(route);
     shell.pane.replaceChildren();
     paneMounted = { key, handle: null };
     if (!route.pane) return;
-    paneMounted.handle = PANES[route.pane.kind].render(shell.pane, viewWords(), { ...ctx, id: route.pane.id }) ?? null;
+    const { abort, ctx: paneCtx } = mountCtx({ id: route.pane.id });
+    paneMounted.abort = abort;
+    paneMounted.handle = PANES[route.pane.kind].render(shell.pane, viewWords(), paneCtx) ?? null;
   }
 
   function follow() {
     if (/^#token=/.test(win.location.hash)) return win.location.reload();
     const before = route;
+    const active = doc.activeElement;
     route = parseRoute(win.location.hash);
     if (!shell) return;
     mountMain();
     mountPane();
-    if (before.view !== route.view) shell.app.querySelector("#view-title")?.focus({ preventScroll: true });
+    if (before.view !== route.view) return void shell.app.querySelector("#view-title")?.focus({ preventScroll: true });
+    // The pane opened: focus moves into it. It closed: back to what opened it, else the list.
+    if (route.pane && !before.pane) {
+      paneOpener = active && active !== doc.body ? active : null;
+      shell.pane.focus({ preventScroll: true });
+    } else if (!route.pane && before.pane) {
+      const back = paneOpener?.isConnected ? paneOpener : shell.content;
+      paneOpener = null;
+      back.focus({ preventScroll: true });
+    }
   }
 
   // ── keys ───────────────────────────────────────────────────────────────
@@ -210,7 +323,9 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
       return true;
     }
     if (action === "search") {
-      const input = shell.searchInputs.find((i) => i.offsetParent !== null) ?? shell.searchInputs[0];
+      // The search shown at this width; none (the rail beside a pane) leaves the key alone.
+      const input = shell.searchInputs.find((i) => i.offsetParent !== null);
+      if (!input) return false;
       input.focus();
       return true;
     }
@@ -220,7 +335,6 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     }
     if (action === "close" && !dialog && route.pane && !paneMounted.handle?.actions?.close) {
       go(routeHash({ ...route, pane: null }));
-      shell.content.focus({ preventScroll: true });
       return true;
     }
     return false;
@@ -234,15 +348,17 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
   }
 
   // ── drawing ────────────────────────────────────────────────────────────
+  // The page's one clock: the seconds to the next reconnect try, for "Retrying in {n} s".
   function retryIn() {
     return s.retryAt ? Math.max(0, Math.ceil((s.retryAt - Date.now()) / 1000)) : 0;
   }
 
   function drawStatus() {
+    if (!shell || doc.hidden) return;
     const status = s.answers.status;
-    shell.statusSlot.replaceChildren(
-      ...[statusSidebar(status, { connection: s.connection, retryIn: retryIn(), words, onOpen: openReadiness, onFix: runFix })].filter(Boolean),
-    );
+    const n = s.connection === "down" ? retryIn() : null;
+    const key = JSON.stringify([s.connection, n, status?.title, status?.line, status?.tone, status?.banner?.fixes]);
+    swap(shell.statusSlot, [statusSidebar(status, { connection: s.connection, retryIn: n, words, onOpen: openReadiness, onFix: runFix })], key);
   }
 
   function drawShell() {
@@ -251,17 +367,20 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     shell.setCounts(s.answers["needs-you"]);
     shell.setSettings(Boolean(status));
     drawStatus();
-    shell.usageSlot.replaceChildren(...[usageSidebar(usage, { onOpen: openUsage })].filter(Boolean));
-    shell.topStatus.replaceChildren(...[statusPill(status, { onOpen: openReadiness })].filter(Boolean));
-    shell.topUsage.replaceChildren(...[usagePill(usage, { onOpen: openUsage })].filter(Boolean));
-    const notices = [];
-    if (offline()) notices.push(offlineBanner(words, { onRetry: () => store.retryNow() }));
-    else if (s.refreshFailed) notices.push(refreshBanner({ onRetry: () => store.reloadAll() }));
-    const b = statusBanner(status, { offline: offline(), onFix: runFix, onWhy: openReadiness });
-    if (b) notices.push(b);
-    shell.notices.replaceChildren(...notices);
+    const usageKey = JSON.stringify(usage?.control ?? null);
+    swap(shell.usageSlot, [usageSidebar(usage, { onOpen: openUsage })], usageKey);
+    swap(shell.topStatus, [statusPill(status, { onOpen: openReadiness })], JSON.stringify([status?.title, status?.tone]));
+    swap(shell.topUsage, [usagePill(usage, { onOpen: openUsage })], usageKey);
+    swap(
+      shell.notices,
+      [
+        offline() ? offlineBanner(words, { onRetry: () => store.retryNow() }) : s.refreshFailed ? refreshBanner({ onRetry: () => store.reloadAll() }) : null,
+        statusBanner(status, { offline: offline(), onFix: runFix, onWhy: openReadiness }),
+      ],
+      JSON.stringify([offline(), s.refreshFailed, status?.tone, status?.banner]),
+    );
     const pill = s.pending > 0 ? mounted.handle?.pill?.(s.pending) : null;
-    shell.pill.replaceChildren(...(pill ? [h("div", { class: "livep", role: "status" }, pill.text, button({ label: pill.show, kind: "quiet", size: "sm", onClick: () => store.showPending() }))] : []));
+    swap(shell.pill, pill ? [h("div", { class: "livep" }, pill.text, button({ label: pill.show, kind: "quiet", size: "sm", onClick: () => store.showPending() }))] : [], JSON.stringify(pill ? [pill.text, pill.show] : null));
     if (dialog?.redraw) dialog.redraw();
     if (offline() && !countdown) countdown = setInterval(drawStatus, 1000);
     if (!offline() && countdown) {
@@ -274,13 +393,20 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     if (s.phase === "expired") {
       store.stop();
       if (countdown) clearInterval(countdown);
+      countdown = null;
       dialog?.close();
+      usagePop?.close(false);
+      leave(mounted);
+      leave(paneMounted);
+      mounted = { key: null, handle: null };
+      paneMounted = { key: null, handle: null };
+      shell?.toasts.remove();
       channel.expired();
       shell = null;
       return expiredPage(root, { inApp: channel.inApp });
     }
     if (!shell) {
-      if (s.phase !== "ready") return bootFrame(root, { phase: s.phase, failure: s.failure, onRetry: () => void boot() });
+      if (s.phase !== "ready") return bootFrame(root, { phase: s.phase, failure: s.failure, view: route.view, onRetry: () => void boot() });
       words = s.words;
       shell = buildShell(root, words, { onSearch: (text) => go(`#/journal?q=${encodeURIComponent(text)}`), onShortcuts: openShortcuts });
       toasts = toastHost(shell.toasts);
@@ -299,7 +425,12 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
 
   store.subscribe(draw);
   win.addEventListener("hashchange", follow);
-  bindKeys(doc, { shell: (a) => Boolean(shell) && shellKey(a), view: (a) => Boolean(shell) && viewKey(a) });
+  bindKeys(doc, {
+    // While a dialog or a panel is open only "?" (to close the shortcuts dialog) reaches the page.
+    shell: (a) => Boolean(shell) && (!modal() || (a === "shortcuts" && dialog?.shortcuts)) && shellKey(a),
+    view: (a) => Boolean(shell) && !modal() && viewKey(a),
+  });
+  doc.addEventListener?.("visibilitychange", () => drawStatus());
   draw();
   await boot();
   return { store, ctx };

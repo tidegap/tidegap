@@ -5,7 +5,7 @@
 // page"); the boot words cover a lost connection.
 
 import { BOOT_WORDS, fill } from "./boot-words.js";
-import { actionButton, banner, button, callout, copyChip, dataTable, disclosure, h, keyValues, meter, statusBlock, statusDot, tag, uid } from "./kit.js";
+import { actionButton, banner, button, callout, copyChip, dataTable, disclosure, h, keyValues, meter, spinner, statusBlock, statusDot, tag, uid } from "./kit.js";
 
 /** The status view's tone as the kit draws it. */
 const BLOCK_TONES = { ok: "plain", attention: "attention", warn: "warn" };
@@ -81,12 +81,24 @@ export function statusBanner(status, { offline, onFix, onWhy }) {
 
 /** The lost connection, across the main column: what still works, and Retry now. */
 export function offlineBanner(words, { onRetry }) {
-  return banner({ tone: "plain", icon: "off", title: BOOT_WORDS.disconnected, detail: BOOT_WORDS.disconnected_body, actions: [button({ label: words.status.retryNow, size: "sm", onClick: onRetry })] });
+  return banner({ tone: "plain", lead: spinner(), title: BOOT_WORDS.disconnected, detail: BOOT_WORDS.disconnected_body, actions: [button({ label: words.status.retryNow, onClick: onRetry })] });
 }
 
 /** A refresh failed: the last answers stay, with Retry. */
 export function refreshBanner({ onRetry }) {
   return banner({ tone: "plain", icon: "info", title: BOOT_WORDS.refresh_failed, actions: [button({ label: BOOT_WORDS.retry, size: "sm", onClick: onRetry })] });
+}
+
+/**
+ * A problem's copy chips. A chip listed after "Start it with the Mac" is the
+ * terminal way to do the same thing: one way to do one thing, so it shows
+ * only while the server does not offer the button (design.md, open question
+ * 2). When the page's install is refused, the outcome line under the
+ * problems carries the command instead.
+ */
+function copyFixes(fixes) {
+  const install = fixes.findIndex((f) => f.kind === "install");
+  return fixes.filter((f, i) => f.kind === "copy" && (install < 0 || i < install));
 }
 
 /** The readiness dialog's content: the answer, each problem with its fixes, the last "Start it with the Mac", Details, Close. */
@@ -95,7 +107,7 @@ export function readinessContent(status, { words, offline, onFix, onClose, title
   const tone = CALLOUT_TONES[status.tone] ?? "plain";
   const problems = d.problems.map((p) => {
     const buttons = fixButtons(p.fixes, { offline, onFix, size: "sm", primary: true });
-    const copies = p.fixes.filter((f) => f.kind === "copy").map((f) => copyLine(f));
+    const copies = copyFixes(p.fixes).map((f) => copyLine(f));
     return callout({ tone, title: p.text, body: [p.hint, buttons.length ? h("div", { class: "acts" }, buttons) : null], why: copies.length ? copies : null });
   });
   const install = status.install;

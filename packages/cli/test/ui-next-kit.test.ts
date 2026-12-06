@@ -237,7 +237,7 @@ describe("actionButton", () => {
 
 describe("controls draw only the texts they are given", () => {
   it("no control adds a word of its own", () => {
-    const given = new Set(["Run now", "A run is running now", "Day", "Use a time from 00:00 to 23:59.", "Runs at this time.", "optional", "Exact", "Cleanest", "Repeats", "Completed", "very clean", "4", "Connected", "Copy", "tidegap install", "Nothing waiting", "Agents add tasks.", "Loading…", "Load failed.", "Retry", "Tasks will not run", "Background service is off", "Also delete", "07:30", "15:00", "Title", "by 08:00", "Tomorrow", "Sun 6 Dec · 7"]);
+    const given = new Set(["Run now", "A run is running now", "Day", "Use a time from 00:00 to 23:59.", "Runs at this time.", "optional", "Exact", "Cleanest", "Repeats", "Completed", "very clean", "4", "Connected", "Copy", "tidegap install", "Nothing waiting", "Agents add tasks.", "Loading…", "Load failed.", "Nothing changed.", "Retry", "Tasks will not run", "Background service is off", "Also delete", "07:30", "15:00", "Title", "by 08:00", "Tomorrow", "Sun 6 Dec · 7"]);
     const parts = [
       kit.actionButton({ allowed: true }, { label: "Run now" }),
       kit.actionButton({ allowed: false, reason: "A run is running now" }, { label: "Run now" }),
@@ -250,7 +250,7 @@ describe("controls draw only the texts they are given", () => {
       kit.copyChip({ value: "tidegap install", label: "Copy", copied: "Copied." }),
       kit.emptyBlock({ title: "Nothing waiting", body: "Agents add tasks." }),
       kit.loadingBlock({ label: "Loading…" }),
-      kit.errorBlock({ title: "Load failed.", actions: [kit.button({ label: "Retry" })] }),
+      kit.errorCard({ title: "Load failed.", body: "Nothing changed.", actions: [kit.button({ label: "Retry" })] }),
       kit.banner({ title: "Tasks will not run", detail: "Background service is off" }),
       kit.checkbox({ label: "Also delete" }),
       kit.select({ options: [{ value: "07:30", label: "07:30" }] }),
@@ -260,6 +260,30 @@ describe("controls draw only the texts they are given", () => {
     const box = new FakeEl("div");
     box.append(...parts.map(el));
     for (const t of texts(box)) expect(given.has(t), t).toBe(true);
+  });
+});
+
+describe("banner and error card", () => {
+  it("a banner's title is bold above its detail; alone it is one quiet line; a lead node replaces the icon", () => {
+    const two = el(kit.banner({ title: "Tasks will not run", detail: "Background service is off" }));
+    const tx = byClass(two, "tx")[0]!;
+    expect(tx.children.map((c) => c.tagName)).toEqual(["b", "small"]);
+    expect(texts(tx)).toEqual(["Tasks will not run", "Background service is off"]);
+    const one = el(kit.banner({ tone: "plain", icon: "info", title: "Could not refresh." }));
+    expect(one.classList.contains("q")).toBe(true);
+    expect(byClass(one, "tx")[0]!.children).toHaveLength(0);
+    expect(texts(byClass(one, "tx")[0]!)).toEqual(["Could not refresh."]);
+    const spun = el(kit.banner({ tone: "plain", lead: kit.spinner(), title: "Disconnected" }));
+    expect(spun.children[0]!.classList.contains("spin")).toBe(true);
+  });
+
+  it("the error card: a danger callout with the failure in bold, its line, and Retry; announced", () => {
+    const card = el(kit.errorCard({ title: "Could not load this view.", body: "Nothing changed.", actions: [kit.button({ label: "Retry", icon: "retry" })] }));
+    expect(["call", "f", "ec"].every((c) => card.classList.contains(c))).toBe(true);
+    expect(card.getAttribute("role")).toBe("alert");
+    expect(card.children[0]!.tagName).toBe("b");
+    expect(texts(card)).toEqual(["Could not load this view.", "Nothing changed.", "Retry"]);
+    expect(byClass(byClass(card, "acts")[0]!, "btn")[0]!.classList.contains("sm")).toBe(false);
   });
 });
 
@@ -673,10 +697,16 @@ describe("the shell's parts", () => {
     expect(texts(b)).toEqual(["Tasks will not run", "Background service is off", "Start it"]);
     const main = byClass(b, "stb")[0]!;
     expect(main.tagName).toBe("button");
+    // The state names the button; its line describes it; the act flows at the line's end, outside the button.
+    expect(texts(main)).toEqual(["Tasks will not run"]);
+    const line = byClass(b, "stl")[0]!;
+    expect(texts(line)).toEqual(["Background service is off", "Start it"]);
+    expect(main.getAttribute("aria-describedby")).toBe(line.children[0]!.getAttribute("id"));
+    expect(byClass(line, "sta")[0]!.children[0]).toBe(act);
     main.click();
     expect(onClick).toHaveBeenCalledOnce();
     const plain = el(kit.statusBlock({ lead: { dot: true }, title: "Tasks run", line: "Checked 2 min ago", meter: { pct: 40, tone: "ok" } }));
-    expect(byClass(plain, "stb")[0]!.tagName).toBe("span");
+    expect(byClass(plain, "stb")[0]!.tagName).toBe("b");
     expect(byClass(plain, "okd")).toHaveLength(1);
     expect(byClass(plain, "meter")).toHaveLength(1);
     expect(kit.statusBlock({ tone: "attention", title: "x" }).classList.contains("w")).toBe(true);

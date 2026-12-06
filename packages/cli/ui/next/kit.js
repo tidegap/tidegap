@@ -277,9 +277,19 @@ export function row({ lead, time, title, after = [], preview, previewTone, end, 
   );
 }
 
-/** A banner across the top of a view. tone: warn (default), failed, plain. */
-export function banner({ tone = "warn", icon: iconName = "alert", title, detail, actions = [] }) {
-  return h("div", { class: ["ban", tone === "failed" && "d", tone === "plain" && "q"] }, icon(iconName), h("div", { class: "tx" }, title, detail ? h("small", {}, detail) : null), actions);
+/**
+ * A banner across the top of a view. tone: warn (default), failed, plain.
+ * With a `detail` line the title is bold above it; alone it is one quiet
+ * line. `lead` (a node, a spinner) replaces the icon.
+ */
+export function banner({ tone = "warn", icon: iconName = "alert", lead, title, detail, actions = [] }) {
+  return h(
+    "div",
+    { class: ["ban", tone === "failed" && "d", tone === "plain" && "q"] },
+    lead ?? icon(iconName),
+    h("div", { class: "tx" }, detail ? [h("b", {}, title), h("small", {}, detail)] : title),
+    actions,
+  );
 }
 
 /** A callout block. tone: failed, warn, accent, or plain. */
@@ -309,9 +319,9 @@ export function loadingBlock({ label, lines = [70, 45, 60] }) {
   return h("div", { class: "skel", role: "status", "aria-busy": "true" }, h("span", { class: "sr" }, label), bars);
 }
 
-/** An error block: what failed, in the server's or the boot words, and one way on. */
-export function errorBlock({ title, body, actions = [] }) {
-  return h("div", { class: "empty", role: "alert" }, h("h2", {}, title), body ? h("p", {}, body) : null, actions.length ? h("div", { class: "acts" }, actions) : null);
+/** The card of a load that failed: what failed in bold, what that means, and one way on (Retry). */
+export function errorCard({ title, body, actions = [] }) {
+  return h("div", { class: ["call", "f", "ec"], role: "alert" }, h("b", {}, title), body, actions.length ? h("div", { class: "acts" }, actions) : null);
 }
 
 /** A bar of `pct` percent (0 to 100). tone: ok, amber, red, old (the reading is old), none. */
@@ -323,15 +333,18 @@ export function meter(pct, tone) {
 
 /**
  * A state block of the sidebar foot: a lead (a dot, or an icon), the state in
- * bold, its line, and an optional act after the line. tone: ok, attention,
- * warn, plain. `meter` ({ pct, tone }) adds a bar under the line. Given
- * `onClick`, the block is a button that names its state.
+ * bold, its line with an optional act at its end ("Background service is off
+ * · Start it"), and an optional bar. tone: ok, attention, warn, plain. `meter`
+ * ({ pct, tone }) adds the bar under the line. Given `onClick`, the state is
+ * a button whose hit area covers the block (the act stays its own button);
+ * the line is its description.
  */
 export function statusBlock({ lead, tone = "plain", title, line, action, meter: bar, onClick, attrs = {} }) {
   const leadEl = lead?.dot ? h("span", { class: ["okd", STAT_TONES[tone]], "aria-hidden": "true" }) : lead?.icon ? icon(lead.icon, "s") : null;
-  const text = h("span", { class: "sx" }, h("b", {}, title), line ? h("span", {}, line) : null, bar ? meter(bar.pct, bar.tone) : null);
-  const main = onClick ? h("button", { type: "button", class: "stb", onclick: onClick }, leadEl, text) : h("span", { class: "stb" }, leadEl, text);
-  return h("div", { class: ["stat", STAT_TONES[tone]], ...attrs }, main, action ? h("span", { class: "sta" }, action) : null);
+  const lineId = line && onClick ? uid("stl") : undefined;
+  const main = onClick ? h("button", { type: "button", class: "stb", onclick: onClick, "aria-describedby": lineId }, title) : h("b", { class: "stb" }, title);
+  const lineEl = line || action ? h("span", { class: "stl" }, line ? h("span", { id: lineId }, line) : null, action ? h("span", { class: "sta" }, action) : null) : null;
+  return h("div", { class: ["stat", STAT_TONES[tone]], ...attrs }, leadEl, h("span", { class: "sx" }, main, lineEl, bar ? meter(bar.pct, bar.tone) : null));
 }
 
 /** A link of the sidebar: icon, label, then a count or a quiet hint at its end. `current` marks the open view. */
@@ -547,6 +560,11 @@ export function openMenu(anchor, { label, items, onClose }) {
   return handle;
 }
 
+/** What a dialog makes inert under it: not what is inert already, and not a live region (toasts, announcements), which must still be read. */
+function quietable(el) {
+  return !el.hasAttribute("inert") && !el.hasAttribute("aria-live");
+}
+
 /**
  * The box of a confirmation, from the server's `confirm` payload: { title,
  * body, keep, go, command, folder, option: { label, hint } }. `danger`
@@ -588,7 +606,7 @@ export function confirmDialog(confirm, { danger = true, root = document.body } =
         finish(false);
       } else if (e.key === "Tab") trapTab(box, e);
     };
-    const quieted = [...root.children].filter((el) => !el.hasAttribute("inert"));
+    const quieted = [...root.children].filter(quietable);
     const finish = (go, option = false) => {
       document.removeEventListener("keydown", onKey, true);
       for (const el of quieted) el.removeAttribute("inert");
@@ -619,7 +637,7 @@ export function openDialog(content, { labelledBy, wide, onClose, root = document
   const returnTo = document.activeElement;
   const box = h("div", { class: ["dlg", wide && "wd"], role: "dialog", "aria-modal": "true", "aria-labelledby": labelledBy, tabindex: "-1" }, content);
   const scrim = h("div", { class: "scrim" }, box);
-  const quieted = [...root.children].filter((el) => !el.hasAttribute("inert"));
+  const quieted = [...root.children].filter(quietable);
   let open = true;
   const onKey = (e) => {
     if (e.key === "Escape") {

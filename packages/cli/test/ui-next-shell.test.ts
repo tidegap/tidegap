@@ -286,7 +286,8 @@ describe("state: the stream and the timers", () => {
   it("reconnects with backoff, says when it retries, and a reconnect's hello reloads everything", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     const f = fakeApi(views());
-    const st = state.createState({ api: f, doc });
+    // The top of each step's jitter range, so the waits read as the steps themselves.
+    const st = state.createState({ api: f, doc, random: () => 1 });
     await st.load();
     const reload = vi.fn();
     st.setView({ reload });
@@ -304,17 +305,96 @@ describe("state: the stream and the timers", () => {
     expect(st.state.connection).toBe("live");
     expect(new Set(f.calls)).toEqual(new Set(["needs-you", "status", "usage"]));
     expect(reload).toHaveBeenCalledOnce();
-    // Two drops in a row wait twice as long; Retry now cuts the wait.
+    // A stream that drops soon after it opened was not healthy: the wait keeps doubling; Retry now cuts it.
     f.request.mockImplementation(async () => Promise.reject(new TypeError("fetch failed")));
     f.streams[1]!.close();
     await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(state.RETRY_FIRST_MS);
     expect(st.state.retryAt - Date.now()).toBe(2 * state.RETRY_FIRST_MS);
+    await vi.advanceTimersByTimeAsync(2 * state.RETRY_FIRST_MS);
+    expect(st.state.retryAt - Date.now()).toBe(4 * state.RETRY_FIRST_MS);
     const before = f.request.mock.calls.length;
     st.retryNow();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.request.mock.calls.length).toBe(before + 1);
     st.stop();
+  });
+
+  it("each wait is drawn from the upper half of its step; a stream that stayed up starts the steps over", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const f = fakeApi(views());
+    const st = state.createState({ api: f, doc, random: () => 0 });
+    await st.load();
+    st.start();
+    await vi.advanceTimersByTimeAsync(0);
+    f.streams[0]!.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(st.state.retryAt - Date.now()).toBe(state.RETRY_FIRST_MS / 2);
+    await vi.advanceTimersByTimeAsync(state.RETRY_FIRST_MS / 2);
+    expect(st.state.connection).toBe("live");
+    f.streams[1]!.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(st.state.retryAt - Date.now()).toBe(state.RETRY_FIRST_MS);
+    await vi.advanceTimersByTimeAsync(state.RETRY_FIRST_MS);
+    // Up for longer than STREAM_HEALTHY_MS (keep-alives keep it from going silent): the next drop waits the first step again.
+    for (let t = 0; t < state.STREAM_HEALTHY_MS; t += 10_000) {
+      f.send(": keep-alive\n\n");
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    f.streams[2]!.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(st.state.retryAt - Date.now()).toBe(state.RETRY_FIRST_MS / 2);
+    st.stop();
+  });
+
+  it("a stream silent for longer than three keep-alives is dropped, and stop() closes the open one", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const f = fakeApi(views());
+    const aborted: number[] = [];
+    // The fake stream errors when its request is aborted, as fetch's body does.
+    f.request.mockImplementation((async (_path: string, init?: { signal?: AbortSignal }) => {
+      let ctl!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({ start: (c) => void (ctl = c) });
+      const i = f.streams.push(ctl) - 1;
+      init?.signal?.addEventListener("abort", () => {
+        aborted.push(i);
+        ctl.error(new DOMException("aborted", "AbortError"));
+      });
+      ctl.enqueue(enc.encode("event: hello\ndata: {}\n\n"));
+      return new Response(body, { status: 200 });
+    }) as () => Promise<Response>);
+    const st = state.createState({ api: f, doc, random: () => 1 });
+    await st.load();
+    st.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(state.STREAM_SILENT_MS - 1);
+    expect(st.state.connection).toBe("live");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(aborted).toEqual([0]);
+    expect(st.state.connection).toBe("down");
+    await vi.advanceTimersByTimeAsync(state.RETRY_FIRST_MS);
+    expect(st.state.connection).toBe("live");
+    st.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(aborted).toEqual([0, 1]);
+    expect(f.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("a handler that throws is not a dropped stream", async () => {
+    const f = fakeApi(views());
+    const st = state.createState({ api: f, doc, onTheme: () => { throw new Error("draw failed"); } });
+    // The browser's reportError (absent in Node): the error still reaches the console.
+    const reported = vi.fn();
+    (globalThis as { reportError?: (e: unknown) => void }).reportError = reported;
+    await st.load();
+    st.start();
+    await new Promise((r) => setTimeout(r, 0));
+    f.send('event: appearance\ndata: {"theme":"dark"}\n\n');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(reported).toHaveBeenCalledOnce();
+    expect(st.state.connection).toBe("live");
+    expect(f.request).toHaveBeenCalledOnce();
+    st.stop();
+    delete (globalThis as { reportError?: unknown }).reportError;
   });
 
   it("the status and usage views are refetched every 60 s while shown, not faster, and not while hidden", async () => {
@@ -358,6 +438,10 @@ describe("state: the stream and the timers", () => {
 });
 
 describe("boot words and the API client", () => {
+  it("the frame's view names are the word list's", () => {
+    expect(BOOT_WORDS.views).toEqual({ agenda: WORDS.nav.agenda, journal: WORDS.nav.journal, jobs: WORDS.nav.jobs, timeline: WORDS.nav.timeline, settings: WORDS.nav.settings });
+  });
+
   it("fills a template and leaves unknown keys", () => {
     expect(fill(BOOT_WORDS.retrying_in, { n: 4 })).toBe("Retrying in 4 s");
     expect(fill("{a} {b}", { a: 1 })).toBe("1 {b}");
@@ -403,11 +487,13 @@ describe("the window", () => {
     s.setSettings(true);
     expect(settings.hidden).toBe(false);
     s.setCounts(NEEDS);
-    expect(nav.querySelector("a[href=#/agenda] .n")!.textContent).toBe("4");
+    // Each count is named for a screen reader by the word list: "4 Needs you", "2 New results".
+    expect(texts(nav.querySelector("a[href=#/agenda] .n")!)).toEqual(["4", WORDS.agenda.needsYou]);
+    expect(nav.querySelector("a[href=#/agenda] .n .sr")).not.toBeNull();
     expect(nav.querySelector("a[href=#/agenda] .n")!.classList.contains("a")).toBe(true);
-    expect(nav.querySelector("a[href=#/journal] .n")!.textContent).toBe("2");
+    expect(texts(nav.querySelector("a[href=#/journal] .n")!)).toEqual(["2", WORDS.agenda.newResults]);
     expect(nav.querySelector("a[href=#/jobs] .n")).toBeNull();
-    expect(root.querySelector(".tabbar a[href=#/agenda] .n")!.textContent).toBe("4");
+    expect(texts(root.querySelector(".tabbar a[href=#/agenda] .n")!)).toEqual(["4", WORDS.agenda.needsYou]);
     // A count of nothing draws nothing.
     s.setCounts({ ...NEEDS, count: 0 });
     expect(nav.querySelector("a[href=#/agenda] .n")).toBeNull();
@@ -435,18 +521,25 @@ describe("the window", () => {
 
   it("draws the boot frame and the expired page from the boot words only", () => {
     const root = new FakeEl("div");
-    shell.bootFrame(root, { phase: "loading" });
+    // The view's title is a name of the frame: it shows before the word list, loading or failed.
+    shell.bootFrame(root, { phase: "loading", view: "journal" });
     expect(root.dataset.state).toBe("loading");
-    expect(texts(root)).toEqual([BOOT_WORDS.loading]);
+    expect(texts(root)).toEqual([BOOT_WORDS.views.journal, BOOT_WORDS.loading, BOOT_WORDS.loading]);
+    expect(root.querySelector(".vh h1")!.textContent).toBe(BOOT_WORDS.views.journal);
     const retry = vi.fn();
-    shell.bootFrame(root, { phase: "failed", failure: "error", onRetry: retry });
-    expect(texts(root)).toEqual([BOOT_WORDS.load_failed, BOOT_WORDS.load_failed_body, BOOT_WORDS.retry]);
+    shell.bootFrame(root, { phase: "failed", failure: "error", view: "journal", onRetry: retry });
+    expect(texts(root)).toEqual([BOOT_WORDS.views.journal, BOOT_WORDS.load_failed, BOOT_WORDS.load_failed_body, BOOT_WORDS.retry]);
+    // The failure is the error card: a danger callout, announced.
+    const card = root.querySelector(".call.f.ec")!;
+    expect(card.getAttribute("role")).toBe("alert");
+    expect(card.querySelector("b")!.textContent).toBe(BOOT_WORDS.load_failed);
     root.querySelector("button")!.click();
     expect(retry).toHaveBeenCalledOnce();
     shell.bootFrame(root, { phase: "failed", failure: "unreachable" });
     expect(texts(root)).toContain(BOOT_WORDS.load_unreachable_body);
     shell.expiredPage(root, { inApp: false });
     expect(root.dataset.state).toBe("link-expired");
+    expect(root.querySelector("main h1")).not.toBeNull();
     expect(texts(root)).toEqual([BOOT_WORDS.link_expired, BOOT_WORDS.link_expired_body, BOOT_WORDS.link_expired_command, BOOT_WORDS.copy, BOOT_WORDS.link_expired_mac]);
     const reload = vi.fn();
     shell.expiredPage(root, { inApp: true, reload });
@@ -496,12 +589,29 @@ describe("status and the Claude limit", () => {
     box.append(...status.readinessContent(STATUS_OFF, { words, offline: false, onFix, onClose, titleId: "t" }).flat().filter(Boolean));
     const t = texts(box);
     expect(t.slice(0, 2)).toEqual(["Will tasks run? No.", "1 problem stops 23 waiting tasks."]);
-    expect(t).toEqual(expect.arrayContaining(["Start it", "Start it with the Mac", "tidegap install", "Details", "Data file", "~/.tidegap/tidegap.db", "Close"]));
+    expect(t).toEqual(expect.arrayContaining(["Start it", "Start it with the Mac", "Details", "Data file", "~/.tidegap/tidegap.db", "Close"]));
+    // One way to do one thing: with the "Start it with the Mac" button, its terminal line is not drawn.
+    expect(t).not.toContain("tidegap install");
+    expect(box.querySelectorAll(".probs .cpy")).toHaveLength(0);
     expect(box.querySelector("details")!.hasAttribute("open")).toBe(false);
     box.querySelectorAll(".probs button")[1]!.click();
     expect(onFix).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "install" }), expect.anything());
     box.querySelector(".dft button")!.click();
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("the readiness dialog: the terminal line shows when the server does not offer the button, or refused it", () => {
+    const problem = STATUS_OFF.dialog.problems[0]!;
+    const noButton = { ...STATUS_OFF, dialog: { ...STATUS_OFF.dialog, problems: [{ ...problem, fixes: problem.fixes.filter((f) => f.kind !== "install") }] } };
+    const box = new FakeEl("div");
+    box.append(...status.readinessContent(noButton, { words, offline: false, onFix, onClose: vi.fn(), titleId: "t" }).flat().filter(Boolean));
+    expect(texts(box)).toEqual(expect.arrayContaining(["Start it", "To start it with the Mac, run this once in a terminal:", "tidegap install"]));
+    expect(texts(box)).not.toContain("Start it with the Mac");
+    const refused = { ...STATUS_OFF, install: { state: "failed", line: "Start it with the Mac failed: launchctl refused. Nothing changed.", command: "tidegap install" } };
+    const box2 = new FakeEl("div");
+    box2.append(...status.readinessContent(refused, { words, offline: false, onFix, onClose: vi.fn(), titleId: "t" }).flat().filter(Boolean));
+    expect(box2.querySelectorAll(".probs .cpy")).toHaveLength(0);
+    expect(texts(box2)).toEqual(expect.arrayContaining([refused.install.line, "tidegap install"]));
   });
 
   it("the Claude limit: its block and bar, and nothing when limit reads are off", () => {
@@ -532,7 +642,7 @@ describe("status and the Claude limit", () => {
 });
 
 /** A fake page server for the app: view answers, POST answers by path, and one event stream at a time. */
-function fakeServer(answers = views(), posts: Record<string, () => Response> = {}) {
+function fakeServer(answers = views(), posts: Record<string, () => Response> = {}, gets: Record<string, () => Response> = {}) {
   const calls: string[] = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   const fetch = vi.fn(async (path: string, init: { method?: string } = {}) => {
@@ -545,6 +655,7 @@ function fakeServer(answers = views(), posts: Record<string, () => Response> = {
       return new Response(body, { status: 200 });
     }
     if (init.method === "POST") return posts[path]?.() ?? new Response("{}", { status: 200 });
+    if (gets[path]) return gets[path]();
     const name = /^\/api\/view\/([\w-]+)/.exec(path)?.[1] ?? "";
     const a = (answers as Record<string, unknown>)[name];
     return a === undefined ? new Response('{"error":"not found"}', { status: 404 }) : new Response(JSON.stringify(a), { status: 200 });
@@ -707,6 +818,93 @@ describe("the app", () => {
     root.querySelector("button")!.click();
     await flush(10);
     expect(root.dataset.state).toBe("view");
+  });
+
+  it("Cancel it… asks the server's question first, then cancels; Keep sends nothing; a refusal shows the server's reason", async () => {
+    const LONG = {
+      ...STATUS_OFF,
+      state: "may_not_run",
+      tone: "attention",
+      title: "Tasks may not run",
+      banner: { ...STATUS_OFF.banner, fixes: [] },
+      dialog: {
+        ...STATUS_OFF.dialog,
+        problems: [
+          {
+            code: "long_run",
+            text: "“Build” has run for 95 minutes; due tasks wait until it ends.",
+            hint: null,
+            fixes: [
+              { kind: "open_task", label: "Open task", task_id: "t 1" },
+              { kind: "cancel_task", label: "Cancel it…", task_id: "t 1" },
+            ],
+          },
+        ],
+      },
+    };
+    const confirm = { title: "Cancel this task?", body: "It stops now.", keep: "Keep", go: "Yes, cancel" };
+    let cancel: Record<string, unknown> = { allowed: true, confirm };
+    const srv = fakeServer({ ...views(), status: LONG }, {}, { "/api/tasks/t%201?states=1": () => new Response(JSON.stringify({ id: "t 1", action_states: { cancel } }), { status: 200 }) });
+    const root = await startApp();
+    const press = async () => {
+      root.querySelector(".sbf .stb")!.click();
+      const button = doc.body.querySelectorAll(".dlg .probs button").find((b: FakeEl) => texts(b)[0] === "Cancel it…")!;
+      srv.calls.length = 0;
+      button.click();
+      await flush();
+    };
+    await press();
+    // The readiness dialog gives way to the server's question.
+    let ask = doc.body.querySelector("[role=alertdialog]")!;
+    expect(texts(ask)).toEqual([confirm.title, confirm.body, confirm.keep, confirm.go]);
+    ask.querySelectorAll("button")[1]!.click();
+    await flush();
+    expect(srv.calls).toEqual(["GET /api/tasks/t%201", "POST /api/tasks/t%201/cancel", "GET /api/view/status", "GET /api/view/needs-you"]);
+    await press();
+    ask = doc.body.querySelector("[role=alertdialog]")!;
+    ask.querySelectorAll("button")[0]!.click();
+    await flush();
+    expect(srv.calls.filter((c) => c.startsWith("POST"))).toEqual([]);
+    cancel = { allowed: false, reason: "It finished meanwhile." };
+    await press();
+    expect(doc.body.querySelector("[role=alertdialog]")).toBeNull();
+    expect(srv.calls.filter((c) => c.startsWith("POST"))).toEqual([]);
+    expect(root.querySelector(".toast")!.textContent).toBe("Cancel it… failed: It finished meanwhile. Nothing changed.");
+  });
+
+  it("while a dialog is open the page's keys wait; ? still closes the shortcuts dialog", async () => {
+    fakeServer({ ...views(), status: STATUS_OFF });
+    const root = await startApp();
+    root.querySelector(".sbf .stb")!.click();
+    expect(doc.body.querySelector(".dlg")).not.toBeNull();
+    doc.key("2");
+    doc.key("/");
+    expect(root.dataset.view).toBe("agenda");
+    doc.key("Escape");
+    expect(doc.body.querySelector(".dlg")).toBeNull();
+    doc.key("?");
+    doc.key("3");
+    expect(root.dataset.view).toBe("agenda");
+    doc.key("?");
+    expect(doc.body.querySelector(".dlg")).toBeNull();
+    doc.key("3");
+    expect(root.dataset.view).toBe("jobs");
+  });
+
+  it("an expired link closes the open panel and sends no request after", async () => {
+    const srv = fakeServer({ ...views(), usage: USAGE_SETUP });
+    const root = await startApp();
+    root.querySelectorAll(".sbf .stb")[1]!.click();
+    await flush();
+    expect(doc.body.querySelector(".pop")).not.toBeNull();
+    running.store.expire();
+    await flush();
+    expect(root.dataset.state).toBe("link-expired");
+    expect(doc.body.querySelector(".pop")).toBeNull();
+    srv.calls.length = 0;
+    await running.store.refetch(["status"]);
+    await expect(api.get("/api/view/status")).rejects.toBeInstanceOf(api.SessionExpired);
+    expect(srv.calls).toEqual([]);
   });
 
   it("a new #token= link in the address reloads the page", async () => {

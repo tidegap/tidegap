@@ -4,7 +4,8 @@
 // server's word list or a view answer. `not_built` marks a view whose screen
 // is not built yet; it goes when the last view is built. `{n}` is a number
 // the page fills in (a countdown); `{action}` and `{reason}` are the button's
-// label and the server's sentence of a refusal.
+// label and the server's sentence of a refusal. `views` are the names of the
+// frame's routes: the view's title shows before the word list has loaded.
 
 export const BOOT_WORDS = Object.freeze({
   link_expired: "This link has expired.",
@@ -31,6 +32,7 @@ export const BOOT_WORDS = Object.freeze({
   refused: "{action} failed: {reason} Nothing changed.",
   network_error: "Network error; nothing changed.",
   not_built: "Not built yet.",
+  views: Object.freeze({ agenda: "Agenda", journal: "Journal", jobs: "Jobs", timeline: "Timeline", settings: "Settings" }),
 });
 
 /** `template` with each `{key}` replaced by its value. */
