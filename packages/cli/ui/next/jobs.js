@@ -203,8 +203,8 @@ export function render(root, words, ctx) {
 
   /** A group's page read again from its start, page by page, until it holds as many rows as were drawn. */
   async function rereadPage(id, was) {
-    const own = answer?.groups.find((g) => g.id === id);
-    const want = (was?.fromStart || !own?.open ? 0 : own.rows.length) + (was?.rows.length ?? 0);
+    const shown = answer?.groups.find((g) => g.id === id);
+    const want = (was?.fromStart || !shown?.open ? 0 : shown.rows.length) + (was?.rows.length ?? 0);
     const page = await ctx.api.view("jobs", params({ group: id }));
     const out = { rows: [...page.rows], more: page.more, fromStart: true };
     while (out.rows.length < want && out.more?.cursor) {
