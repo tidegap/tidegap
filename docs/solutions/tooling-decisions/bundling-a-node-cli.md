@@ -1,6 +1,7 @@
 ---
 title: "Start-up of a Node CLI: a thin entry, lazy imports, a bundle with V8's compile cache, and separate bundles for the resident processes; the packing, cache-folder, licence and routing traps"
 date: 2026-12-05
+last_updated: 2026-12-06
 category: tooling-decisions
 module: packages/cli (src/index.ts, src/program.ts, src/entries/, scripts/bundle.mjs, package.json files), packages/core-ts/src/providers/http.ts
 problem_type: tooling_decision
@@ -12,7 +13,9 @@ applies_when:
   - "Moving an import from start-up to first use"
   - "Enabling a Node cache that writes to disk"
   - "Adding or changing an option of `tidegap ui` or `tidegap channels serve`, or a global option"
-tags: [cli, start-up, esbuild, bundle, compile-cache, lazy-import, undici, pnpm-pack, npm-pack, files-field, third-party-notices, esm-hoisting, resident-entry, argv-routing, build-stamp, getBuiltinModule]
+  - "A size budget (moduleBytes, tarball bytes) fails by a few percent after an import change"
+  - "Adding a devDependency that a production dependency names as an optional peer"
+tags: [cli, start-up, esbuild, bundle, compile-cache, lazy-import, undici, pnpm-pack, npm-pack, files-field, third-party-notices, esm-hoisting, resident-entry, argv-routing, build-stamp, getBuiltinModule, bundle-placement, lazy-import-from-program, latin-1, two-byte-strings, devOptional, omit-dev]
 ---
 
 # Bundling a Node CLI
@@ -54,6 +57,20 @@ The two processes that stay up all day, the Telegram listener (`channels serve`)
 - **One stamp on the three bundles.** `bundle.mjs` writes nothing until all three are built and puts one hash of every file they read on each first line (`// @tidegap/cli build <16 hex>`). The same sources give the same bundles, clean or incremental. `package-files.test.ts` checks that the built and the packed bundles carry one stamp, so a bundle left from another build (an `rsync` of part of `dist`, `tsc --watch` replacing one, an old `dist/entries` in a pack) fails it. The version is not a build-time constant: every bundle reads `package.json` at run time.
 - **Separate bundles beat code splitting here.** One esbuild build with shared chunks loaded more code in every process (channels 465 → 710 KB, `status` 4 → 7 files) and a higher listener RSS at 60 s. Separate bundles cost size on disk instead: tarball 486 → 760 KB, unpacked 1.63 → 2.57 MB, the runtime folder 4.65 → 5.59 MB; a cold start (empty compile cache) is still faster (`status` 72 → 59 ms). The two entries share 450 KB of code (the listener has only 5 KB of its own), so a shared chunk or one bundle for both would save about 450 KB unpacked, but each gives back an enforced gain: a chunk is one more file for the listener (modules 3 → 4), one bundle loads the page server's 130 KB into the listener (466 → 597 KB).
 - **Network built-ins load on first use.** `node:http`, `node:https`, `node:dns` and `node:tls` come from `process.getBuiltinModule` (Node 20.16+, the engines floor is 20.18.1) at the first send, not at start: `node:http` alone cost about 8 ms per CLI start. It is synchronous, so two first sends at once need no guard, and it bypasses ESM loader mocks, which no test uses for these modules.
+
+## What belongs in which bundle: one import moves code, and a test must say where it lives
+
+- **One import pulls a whole module tree into a bundle, and the size gate shows it only as a small rise.** The redesign's server words and action states (`packages/cli/src/ui/views/`) belong to the page server. In #358 `packages/cli/src/commands/jobs.ts` imported the views directly, so the CLI program (`status` and every other command) carried the view code too. The only signal was `ui-commit@20k moduleBytes` +1.9 % over budget, and the first proposal was to raise the budget. Review traced it to that import: after the fix `program.js` was 5 KB smaller. Before you raise a size budget, find which bundle grew and through which import (esbuild's metafile names the importer).
+- **Pin the placement with a content test, not with a size budget.** Since #362 `package-files.test.ts` checks one fixed sentence from each view module: present in `dist/entries/ui-server.js`, absent from `dist/program.js` and `dist/entries/channels-serve.js`. A budget moves for many reasons; a missing or present sentence names the leak.
+- **Code that belongs to the program and is used rarely by a resident process: import it lazily from the program's bundle.** The page's "Start it with the Mac" button runs the CLI's install code. A static import would copy it into the page server's bundle (about 11 KB, and two copies of one action). `service-install.ts` does `await import("../program.js")` on the first click, and `bundle.mjs` keeps that path external; the test above checks the install text is in the program only and the page server holds the dynamic import.
+
+## Latin-1-only bundles (#361)
+
+One character above U+00FF anywhere in a bundle makes V8 keep the whole source string two-byte: about 0.9 MB more heap per process. esbuild escapes strings and templates (`charset: "ascii"`), but not regex literals or `String.raw` sources, and 35 such characters sat in the notice text normalizer. They are now written as `\u` escapes in the source, and `bundle.mjs` refuses to write a bundle that holds a code unit above U+00FF, naming the character and its context. Measured: `status` peak RSS -1.6 MB, channels heap 11.7 → 11.0 MB.
+
+## A devDependency that is also an optional peer survives `--omit=dev` (#337)
+
+0.30.0 added the two provider SDKs to the CLI's `devDependencies`. `@tidegap/core`, a production dependency, names both as optional peers. npm marks a package reached by a dev edge from the root and by a `peerOptional` edge from a production package as `devOptional` (not `dev`), and `--omit=dev` keeps a `devOptional` package unless optional packages are omitted too. A runtime folder built by `npm install --omit=dev` inside the unpacked CLI grew from 6 MB / 601 files to 68 MB / 8,617 files, and API tasks started making real SDK calls where 0.29.1 failed "not installed". Global and `npx` installs were not affected, so only the install the product's own runtime uses showed it. The SDK devDependencies are gone (pnpm still resolves the optional peers in the workspace). Guard: the `pnpm perf` workload `install-unpacked-cli` packs, unpacks and installs the CLI and requires the exact set of installed package names (`@tidegap/core`, `undici`).
 
 ## Proof that nothing changed for users
 
