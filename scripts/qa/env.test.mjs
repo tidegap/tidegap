@@ -242,8 +242,11 @@ test("afternoonZone: the local time is 14:xx at every hour of the day", () => {
   const day = Date.parse("2026-12-05T00:00:00Z");
   for (let m = 0; m < 24 * 60; m += 15) {
     const now = day + m * 60_000;
-    const hour = new Intl.DateTimeFormat("en-GB", { timeZone: afternoonZone(now), hour: "2-digit", hourCycle: "h23" }).format(now);
-    assert.equal(hour, "14", new Date(now).toISOString());
+    const zone = afternoonZone(now);
+    const format = new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", hourCycle: "h23" });
+    assert.equal(format.format(now), "14", new Date(now).toISOString());
+    // The canonical name: the page sends what Intl resolves, and S15.2 expects this exact name back.
+    assert.equal(format.resolvedOptions().timeZone, zone, new Date(now).toISOString());
   }
 });
 

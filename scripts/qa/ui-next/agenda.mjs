@@ -167,7 +167,10 @@ export default async function agenda({ step, newPage, link, base, token, pageErr
       // By selector, not an element handle: a handle keeps its node alive and would read as a leak.
       const shown = await waitFor(() => p.evaluate(() => Boolean(document.querySelector(".pillw .livep button"))), 5_000, 25);
       if (!shown) return false;
-      await p.click(".pillw .livep button");
+      // An unnamed change reloads the view by itself and takes the pill away unclicked: that reload is this
+      // refetch. The server sends one about 2 s after this page opens, as earlier steps wrote within 30 s.
+      const clicked = await p.click(".pillw .livep button", { timeout: 5_000 }).then(() => true, () => false);
+      if (!clicked && (await p.evaluate(() => Boolean(document.querySelector(".pillw .livep"))))) throw new Error("the pill stayed but its Show could not be clicked");
       await p.waitForSelector(".pillw .livep", { state: "detached" });
       await p.waitForTimeout(50);
       return true;

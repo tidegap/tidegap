@@ -245,8 +245,9 @@ export function stepSelected(only, id) {
  */
 export function afternoonZone(now = Date.now()) {
   const offset = ((14 - new Date(now).getUTCHours() + 36) % 24) - 12;
-  // Etc/GMT names carry the inverted sign: Etc/GMT-7 is UTC+7.
-  return offset === 0 ? "Etc/UTC" : `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}`;
+  // Etc/GMT names carry the inverted sign: Etc/GMT-7 is UTC+7. Offset 0 is "UTC", the name a
+  // browser reports for Etc/UTC: S15.2 compares it with the zone the page sends.
+  return offset === 0 ? "UTC" : `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}`;
 }
 
 /**
