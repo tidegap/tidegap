@@ -2,7 +2,13 @@
 
 OpenAI Codex CLI supports MCP servers via its `mcp_servers` configuration.
 Wiring `tidegap` in lets Codex defer long-running coding tasks to clean
-grid windows the same way Claude Code does.
+grid windows.
+
+We recommend the CLI in Codex, because its agent can run shell
+commands: `npm install -g @tidegap/cli`, `tidegap install`, then add the
+block from `tidegap jobs snippet --host codex --cli` to the agent's
+rules file ([Which path to use](https://www.tidegap.com/docs#which-path-to-use)).
+This page is the MCP alternative.
 
 ## Install
 
@@ -47,5 +53,5 @@ let the scheduler do its job.
 
 ## Limitations
 
-This is a v0.1 integration. Same caveats apply as in the Claude Code
-example — see `../claude-code/README.md`.
+This is a v0.1 integration. The current server and its twelve tools
+are in the [`@tidegap/mcp` README](../../packages/mcp-server/README.md).

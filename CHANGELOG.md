@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Docs: Claude Code uses the plugin and the CLI; the MCP server is for hosts that cannot run shell commands.** `examples/claude-code` now installs the plugin and the CLI (its `mcp.json` is removed), the README's `@tidegap/mcp` row names the hosts the server is for, the FAQ leads with the plugin before the MCP opt-in, and the Codex, Cursor and OpenClaw examples name the recommended path.
+
 ## [0.32.0] — 2026-12-06
 
 ### Added

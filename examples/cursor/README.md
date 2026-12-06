@@ -3,6 +3,12 @@
 [Cursor](https://cursor.com) speaks the Model Context Protocol natively
 since v0.45. Wiring Tidegap in is a one-file change.
 
+We recommend the CLI in Cursor, because its agent can run shell
+commands: `npm install -g @tidegap/cli`, `tidegap install`, then add the
+block from `tidegap jobs snippet --host cursor --cli` to the agent's
+rules file ([Which path to use](https://www.tidegap.com/docs#which-path-to-use)).
+This page is the MCP alternative.
+
 ## 1. Build the MCP server
 
 ```bash
@@ -54,10 +60,11 @@ get back a `task_id`, and surface it to you.
   Cursor quits, the server quits. Long-deferred tasks (overnight) do
   not survive Cursor restart in v0.2. The `tidegap tick` always-on
   daemon planned for v0.3 closes this gap.
-- The same `@tidegap/mcp` binary works for Claude Desktop, Claude Code,
-  OpenClaw, and OpenAI Codex CLI. The only differences are the
+- The same `@tidegap/mcp` binary works in other MCP hosts, such as
+  Claude Desktop and OpenAI Codex CLI. The only differences are the
   config-file path and whether your host launches MCP servers from
-  TOML or JSON.
+  TOML or JSON. Claude Code uses the plugin and the CLI, and OpenClaw
+  uses its own plugin.
 
 See also: [examples/claude-code](../claude-code/) ·
 [examples/openclaw-skill](../openclaw-skill/) ·

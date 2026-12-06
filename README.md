@@ -248,7 +248,7 @@ right now."
 | Package | Purpose |
 |---|---|
 | `@tidegap/core` | TypeScript core library. `defer()` API, `AnthropicAdapter`, `OpenAIAdapter`, `GeminiAdapter`, `OllamaAdapter`, opt-in SQLite-backed durable queue, per-model energy coefficients (`estimateEnergyKwh`, `MODEL_ENERGY_COEFFICIENTS`). |
-| `@tidegap/mcp` | Model Context Protocol server. Drop-in for Claude Desktop, Claude Code, OpenClaw, Cursor. `schedule_task` with `repeat` creates a recurring job that runs at the cleanest hour of each period. |
+| `@tidegap/mcp` | Model Context Protocol server, for hosts that cannot run shell commands, such as Claude Desktop, and the recommended path in Windsurf, Cline, Goose, Continue and Zed. Claude Code uses the plugin and the CLI; OpenClaw uses its own plugin. `schedule_task` with `repeat` creates a recurring job that runs at the cleanest hour of each period. |
 | `tidegap` (Python) | Python 3.11+ port. `asyncio` scheduler, `aiosqlite` persistence, Anthropic + OpenAI + Gemini + Ollama adapters, mirrored `tidegap.energy` module. |
 | `apps/web` | Next.js 15 website at https://www.tidegap.com — install picker (12 hosts), live carbon-intensity map, best-window planner, docs. |
 | `packages/claude-code-plugin` | Claude Code plugin tree (11 `/tidegap:*` slash commands + auto-invocation skill + hooks), in CLI mode: the commands run the `tidegap` CLI. |
@@ -261,8 +261,9 @@ right now."
 
 ![Tidegap architecture diagram](./docs/release/v0.7.1/diagrams/architecture.png)
 
-The MCP server is a thin stdio process the agent host (Claude Code,
-Claude Desktop, Cursor, Cline, Zed, OpenClaw) spawns. It enqueues
+An agent with a shell queues work through the `tidegap` CLI (in Claude
+Code, through the plugin). A host with no shell, such as Claude
+Desktop, spawns the MCP server, a thin stdio process. Both enqueue
 work to a SQLite-backed queue at `~/.tidegap/queue.db`; an off-process
 `tidegap tick` daemon (launchd / systemd / cron) reads scheduled rows
 and dispatches them to the LLM provider at the chosen window. The
