@@ -40,7 +40,7 @@ export interface Failure {
 }
 
 /** The longest sentence or quoted line, in characters. */
-export const FAILURE_LINE_MAX = 200;
+const FAILURE_LINE_MAX = 200;
 /** Every runner prints a key name; the error of a missing one says "no API key". */
 const NO_KEY = /\bno API key\b/i;
 const LOGGED_OUT = /not logged in|\/login\b/i;
@@ -55,7 +55,7 @@ const STOPPED_RUN = "task was cancelled while running; its run was stopped";
 const COUNTED = /\s*\(after \d+ attempts\)|\s*\(no time left before the deadline for a retry\)/g;
 
 /** A runner's name as a sentence says it: `OpenAI`, `Claude Code`; `The provider` without one. */
-export function providerName(provider: string | undefined): string {
+function providerName(provider: string | undefined): string {
   if (!provider || provider === "command") return "The provider";
   return RUNNER_NAMES[provider] ?? provider;
 }

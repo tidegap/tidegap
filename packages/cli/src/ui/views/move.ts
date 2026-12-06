@@ -36,11 +36,11 @@ import {
 } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import { cachedForecast, type ApiContext, type ApiResponse } from "../api.js";
+import type { ApiContext, ApiResponse } from "../api.js";
 import { taskActionStates, type ActionState } from "./actions.js";
 import { dueAt, readinessOrNone, serviceOff } from "./needs-you.js";
 import { clipEnd } from "./rows.js";
-import { UNDO_SECONDS, type Send, type Undo } from "./task.js";
+import { forecastPoints, undoOf, type Send } from "./task.js";
 import { bandOf, formatterFor, WORDS, type Formatter } from "./words.js";
 
 const MIN = 60_000;
@@ -48,8 +48,6 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 /** A start the scheduler gives at least two hours of window (core `startFields`). */
 const NOT_BEFORE_SPAN = 2 * HOUR;
-/** The forecast hours the write's picker reads at most. */
-const HORIZON_HOURS = 72;
 
 /** Preset words in the design's order. */
 const PRESET_LABELS: Readonly<Record<PostponePreset, string>> = {
@@ -60,7 +58,7 @@ const PRESET_LABELS: Readonly<Record<PostponePreset, string>> = {
 };
 
 /** Reasons of a preset that is off, and of a refused picked time. */
-export const MOVE_WORDS = {
+const MOVE_WORDS = {
   resetUnknown: "Tidegap does not know when your limit resets: Claude Code does not share its limits yet.",
   connect: "Connect it",
   tonightOver: "Less than an hour of tonight is left.",
@@ -143,10 +141,6 @@ function startWindow(r: TaskRecord<unknown>, startMs: number): Window {
   return { from: startMs, to: Math.max(Number.isFinite(current) ? current : 0, startMs + NOT_BEFORE_SPAN) };
 }
 
-function undoOf(title: string, toast: string, send: Send): Undo {
-  return { seconds: UNDO_SECONDS, toast, kept: `Kept “${title}”.`, label: WORDS.acts.undo, send };
-}
-
 /** The reason a preset is off, in plain words. */
 function presetReason(o: PostponeOption, r: TaskRecord<unknown>, fmt: Formatter, nowMs: number): string {
   if (o.preset === "after_limit_reset" && o.reason === "needs the reset time") return MOVE_WORDS.resetUnknown;
@@ -164,15 +158,6 @@ interface Ready {
   fmt: Formatter;
   nowMs: number;
   points: { t: string; g: number }[];
-  version: number;
-}
-
-async function pointsFor(ctx: ApiContext, region: string): Promise<{ t: string; g: number }[]> {
-  try {
-    return (await cachedForecast(ctx, region, HORIZON_HOURS)).points;
-  } catch {
-    return [];
-  }
 }
 
 /** The presets, each with its start, the hour it would run, its band and what it sends. */
@@ -225,7 +210,7 @@ function inputsOf(fmt: Formatter, ms: number): { day: string; time: string } {
 /** Pick a time: its three ways, their hints, the fields and their first values. */
 function pickOf(m: Ready): Record<string, unknown> {
   const { fmt, nowMs, r } = m;
-  const due = dueAt(m.r);
+  const due = dueAt(r);
   const base = Number.isFinite(due) && due > nowMs ? due + HOUR : nowMs + HOUR;
   const first = inputsOf(fmt, Math.ceil(base / (5 * MIN)) * 5 * MIN);
   const deadline = Date.parse(r.deadline ?? "");
@@ -320,8 +305,9 @@ export async function moveView(ctx: ApiContext, params: URLSearchParams, id: str
   const state = states.later;
   if (!state) return { status: 409, body: { error: "this task cannot move", reason: note ?? MOVE_WORDS.notMovable } };
   if (!state.allowed) return { status: 200, body: { ...head, state, presets: [], pick: null, note: null } };
-  const m: Ready = { r, title, fmt, nowMs: now.getTime(), points: await pointsFor(ctx, r.region), version: head.version };
   const mode = params.get("mode");
+  // An exact time reads no forecast.
+  const m: Ready = { r, title, fmt, nowMs: now.getTime(), points: mode === "exact" ? [] : await forecastPoints(ctx, r.region) };
   if (mode !== null) {
     if (mode !== "exact" && mode !== "day" && mode !== "before") return { status: 400, body: { error: "mode must be exact, day or before" } };
     const p = previewOf(m, mode, params.get("day") ?? "", params.get("time") ?? "");

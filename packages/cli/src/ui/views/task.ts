@@ -19,6 +19,7 @@
 
 import {
   forkCommand,
+  formatBytes,
   isRepeating,
   loadRunLimitSettings,
   REGION_CATALOG,
@@ -51,7 +52,7 @@ import { clipEnd, runnerName, type Band } from "./rows.js";
 import { bandOf, countText, durationText, formatterFor, gramsText, WORDS, type Formatter } from "./words.js";
 
 /** How much of a long text the pane shows before "Show all N lines". */
-export const TEXT = {
+const TEXT = {
   /** Lines shown before the rest is folded. */
   lines: 40,
   /** Characters shown before the rest is folded. */
@@ -85,6 +86,20 @@ export interface Undo {
   kept: string;
   label: string;
   send: Send;
+}
+
+/** The undo words of an act that waits `UNDO_SECONDS` before the page sends it. */
+export function undoOf(title: string, toast: string, send: Send): Undo {
+  return { seconds: UNDO_SECONDS, toast, kept: `Kept “${title}”.`, label: WORDS.acts.undo, send };
+}
+
+/** The forecast points of a region's next 72 hours, or none when the feed fails. */
+export async function forecastPoints(ctx: ApiContext, region: string): Promise<{ t: string; g: number }[]> {
+  try {
+    return (await cachedForecast(ctx, region, 72)).points;
+  } catch {
+    return [];
+  }
 }
 
 /** One button of the pane. */
@@ -157,13 +172,6 @@ export interface Attachment {
 
 const ALLOWED: ActionState = { allowed: true };
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-
-/** `512 B`, `48 KB`, `1.5 MB` (the CLI's rule). */
-export function sizeText(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (Math.round(bytes / 1024) < 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB`;
-}
 
 /** Untrusted text as text: control characters out (newlines and tabs kept). */
 function clean(text: string): string {
@@ -343,7 +351,7 @@ function intensityAt(points: readonly { t: string; g: number }[], ms: number): n
 }
 
 /** "Why 15:00: …" of a waiting task with a planned time ahead, or null. */
-async function whyLine(ctx: ApiContext, r: TaskRecord<unknown>, fmt: Formatter, nowMs: number): Promise<{ text: string; band: Band | null } | null> {
+async function whyLine(points: Promise<{ t: string; g: number }[]>, r: TaskRecord<unknown>, fmt: Formatter, nowMs: number): Promise<{ text: string; band: Band | null } | null> {
   if (r.status !== "queued" && r.status !== "scheduled") return null;
   const due = dueAt(r);
   if (!r.scheduledFor || !Number.isFinite(due) || due <= nowMs) return null;
@@ -353,15 +361,10 @@ async function whyLine(ctx: ApiContext, r: TaskRecord<unknown>, fmt: Formatter, 
   const by = r.deadlineKind === "quota_reset" ? "before the Claude limit resets" : "before the deadline";
   const from = r.notBefore && Date.parse(r.notBefore) > nowMs ? `from ${fmt.when(r.notBefore)}` : "from now";
   const est = typeof r.estimatedCarbonGCo2 === "number" ? ` Estimated ${gramsText(r.estimatedCarbonGCo2)} CO₂e.` : "";
-  let points: { t: string; g: number }[] = [];
-  try {
-    points = (await cachedForecast(ctx, r.region, 72)).points;
-  } catch {
-    points = [];
-  }
-  const g = intensityAt(points, due);
+  const curve = await points;
+  const g = intensityAt(curve, due);
   if (g === undefined) return { text: `${head} the cleanest hour Tidegap found ${from} ${by}.${est}`, band: null };
-  const g0 = intensityAt(points, nowMs);
+  const g0 = intensityAt(curve, nowMs);
   const less = g0 !== undefined && g0 > g ? `, ${Math.round(((g0 - g) / g0) * 100)}% less than now` : "";
   return { text: `${head} it is the cleanest hour ${from} ${by}, ${Math.round(g)} g/kWh${less}.${est}`, band: bandOf(g) };
 }
@@ -386,13 +389,7 @@ function actsOf(r: TaskRecord<unknown>, runner: Runner, states: ActionStates, ti
       key: "cancel",
       label: WORDS.acts.cancelTask,
       state: states.cancel,
-      undo: {
-        seconds: UNDO_SECONDS,
-        toast: `Cancelled “${title}”.`,
-        kept: `Kept “${title}”.`,
-        label: WORDS.acts.undo,
-        send: { method: "POST", path: `/api/tasks/${encodeURIComponent(r.taskId)}/cancel`, body: {} },
-      },
+      undo: undoOf(title, `Cancelled “${title}”.`, { method: "POST", path: `/api/tasks/${encodeURIComponent(r.taskId)}/cancel`, body: {} }),
     });
   }
   add("stopSeries", WORDS.acts.stopSeries);
@@ -504,6 +501,15 @@ function detailsRows(ctx: ApiContext, r: TaskRecord<unknown>, events: readonly T
   return rows;
 }
 
+const POSITION_WORDS: Readonly<Record<string, string>> = {
+  needs_you: " in Needs you",
+  failed: " failed",
+  results: " new results",
+  late: " late",
+  running: " running",
+  later: " later",
+};
+
 /** "2 of 14 today": where the pane sits in the list it was opened from; null when the request does not say. */
 function positionText(params: URLSearchParams, fmt: Formatter): string | null {
   const pos = Number(params.get("pos"));
@@ -517,15 +523,7 @@ function positionText(params: URLSearchParams, fmt: Formatter): string | null {
     const word = fmt.day(noon);
     where = word === "today" || word === "tomorrow" ? ` ${word}` : ` on ${fmt.date(noon)}`;
   } else {
-    const words: Readonly<Record<string, string>> = {
-      needs_you: " in Needs you",
-      failed: " failed",
-      results: " new results",
-      late: " late",
-      running: " running",
-      later: " later",
-    };
-    where = words[group] ?? (group.startsWith("failed:") ? " with this cause" : group.startsWith("late:") ? " late" : "");
+    where = POSITION_WORDS[group] ?? (group.startsWith("failed:") ? " with this cause" : group.startsWith("late:") ? " late" : "");
   }
   return `${countText(pos)} of ${countText(of)}${where}`;
 }
@@ -593,7 +591,7 @@ function attachmentsSection(ctx: ApiContext, r: TaskRecord<unknown>): Section | 
         : [];
       return {
         name: stripControlChars(a.name),
-        size: sizeText(a.bytes),
+        size: formatBytes(a.bytes),
         image: IMAGE_TYPES.has(a.type),
         path,
         line: a.expired ? "Expired: files are kept 7 days" : null,
@@ -617,6 +615,16 @@ function fullTexts(r: TaskRecord<unknown>): Record<string, string | undefined> {
   };
 }
 
+const STATE_WORD: Readonly<Record<TaskRecord<unknown>["status"], string>> = {
+  queued: WORDS.states.waiting,
+  scheduled: WORDS.states.waiting,
+  running: WORDS.states.running,
+  submitted: WORDS.states.batch,
+  completed: WORDS.states.completed,
+  failed: WORDS.states.failed,
+  cancelled: WORDS.states.cancelled,
+};
+
 const NOT_HERE = {
   error: "not found",
   title: "This task is not here.",
@@ -637,12 +645,12 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
 
   const full = params.get("full");
   if (full !== null) {
-    const text = Object.hasOwn(fullTexts(found), full) ? fullTexts(found)[full] : undefined;
+    const texts = fullTexts(found);
+    const text = Object.hasOwn(texts, full) ? texts[full] : undefined;
     if (text === undefined) return { status: 404, body: { error: "no such section" } };
     return { status: 200, body: { version: ctx.store.ledgerChangeCount(), tz: fmt.zone, task_id: id, section: full, ...bounded(text, full, true) } };
   }
 
-  // Opening an unread result or failure reads it, once.
   let marked = false;
   if (params.get("open") === "1" && (found.status === "completed" || found.status === "failed") && !found.readAt) marked = ctx.store.markRead(id, now);
   const r = marked ? (ctx.store.get(id) ?? found) : found;
@@ -650,6 +658,8 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   const events = ctx.store.listTaskEvents(id);
   const runner = runnerOf(r);
   const job = r.jobId ? ctx.store.getJob(r.jobId) : undefined;
+  const waiting = r.status === "queued" || r.status === "scheduled";
+  const points = waiting ? forecastPoints(ctx, r.region) : Promise.resolve([]);
   const off = serviceOff(await readinessOrNone(ctx));
   const nextRun = job && r.status === "failed" ? jobNextRun(ctx, job) : undefined;
   const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: off, fmt, ...(job ? { job } : {}), ...(nextRun ? { nextRun } : {}) });
@@ -661,7 +671,6 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
 
   const sections: Section[] = [];
   const copies = new Set<string>(["title"]);
-  // The result or the failure first.
   if (r.status === "failed") {
     const f = classifyFailure(r.error, provider, !!states.retry);
     sections.push({ id: "failure", title: null, sentence: f.sentence, help: f.help, copy: f.copy, tried: attempts.tried });
@@ -686,7 +695,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
       resultShown = !command;
     }
   }
-  const why = await whyLine(ctx, r, fmt, nowMs);
+  const why = await whyLine(points, r, fmt, nowMs);
   if (why) sections.push({ id: "why", title: null, text: why.text });
   if (r.status === "submitted") {
     const name = provider ? (RUNNER_NAMES[provider] ?? provider) : "The provider";
@@ -702,7 +711,6 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
     sections.push({ id: "command", title: WORDS.pane.command, command: stripControlChars(command.run, { multiline: true }), folder: command.cwd ? stripControlChars(command.cwd) : "~" });
     copies.add("command");
   }
-  // Schedule while it waits, runs or sits in a batch.
   if (r.status === "queued" || r.status === "scheduled" || r.status === "running" || r.status === "submitted") {
     const due = dueAt(r);
     const by = deadlineWords(r, fmt);
@@ -715,7 +723,6 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
     ];
     sections.push({ id: "schedule", title: WORDS.pane.schedule, rows });
   }
-  // A waiting or cancelled model task shows its prompt; a finished one shows the conversation.
   if (!command && r.status !== "running") {
     if (r.status === "completed") {
       const conv = conversationSection(r, states, resultShown);
@@ -771,15 +778,6 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   };
 }
 
-const STATE_WORD: Readonly<Record<TaskRecord<unknown>["status"], string>> = {
-  queued: WORDS.states.waiting,
-  scheduled: WORDS.states.waiting,
-  running: WORDS.states.running,
-  submitted: WORDS.states.batch,
-  completed: WORDS.states.completed,
-  failed: WORDS.states.failed,
-  cancelled: WORDS.states.cancelled,
-};
 
 /** The next run of a job that waits, for a failed run's "Next try": its planned time and deadline. */
 function jobNextRun(ctx: ApiContext, job: JobRecord): { at: string; by?: string } | undefined {

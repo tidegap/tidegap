@@ -47,7 +47,7 @@ const paris = (local: string) => Date.parse(`${local}+01:00`);
 const SESSION = "11111111-2222-4333-8444-555555555555";
 
 function readiness(now: number, off = false): Readiness {
-  return assessReadiness({ daemon: off ? "not-loaded" : "loaded", lastTickAt: off ? undefined : iso(now - MIN), runners: null, pendingByProvider: {}, now: new Date(now) });
+  return assessReadiness({ daemon: off ? "not_installed" : "loaded", lastTickAt: off ? undefined : iso(now - MIN), runners: null, pendingByProvider: {}, now: new Date(now) });
 }
 
 const body = (provider: string, extra: Record<string, unknown> = {}) =>
