@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -812,7 +812,9 @@ describe("tidegap ui assets", () => {
   });
 
   it("the static map and the ui directory list the same files", () => {
-    const onDisk = readdirSync(dir).sort();
+    // `next/` is the new page's folder, served from its own map behind the start switch (ui-next-static.test.ts).
+    expect(statSync(join(dir, "next")).isDirectory()).toBe(true);
+    const onDisk = readdirSync(dir).filter((f) => f !== "next").sort();
     const mapped = Object.values(STATIC_FILES).map((f) => f.file).sort();
     expect(mapped).toEqual(onDisk);
   });

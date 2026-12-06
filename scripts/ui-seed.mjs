@@ -18,6 +18,9 @@
 // temp dir and provider and grid secrets removed from the environment, so
 // the forecast is the synthetic mock and "Start dispatcher" can never send
 // a seeded prompt to a real provider.
+//
+// Imported, it runs nothing: `uiSeedTasks(now)` returns the rows and
+// `seedUiLedger(dbPath, { empty, now })` writes them (scripts/ui-states).
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -28,55 +31,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const coreEntry = join(root, "packages/core-ts/dist/index.js");
 const cliEntry = join(root, "packages/cli/dist/index.js");
-if (!existsSync(coreEntry) || !existsSync(cliEntry)) {
-  console.error("ui-seed: build first (pnpm build).");
-  process.exit(1);
-}
-const { TaskStore, LAST_TICK_META_KEY } = await import(pathToFileURL(coreEntry).href);
-
-const args = process.argv.slice(2);
-const flag = (name) => args.includes(name);
-const option = (name) => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-};
-
-// Seed rows are throwaway prompts: they must never land in a real ledger,
-// where a running dispatcher would send them to a provider.
-if (option("--db")) {
-  const target = resolve(option("--db"));
-  // ~/.tidegap, and the 0.17 ~/.ebb-ai, which can still hold a real ledger.
-  const homes = [resolve(homedir(), ".tidegap"), resolve(homedir(), ".ebb-ai")];
-  const inside = homes.some((h) => {
-    const rel = relative(h, target);
-    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-  });
-  if (existsSync(target) || inside) {
-    console.error(`ui-seed: refusing ${target}: --db must name a new file outside ${homes.join(" and ")}.`);
-    process.exit(1);
-  }
-}
-// The temp dir holds the ledger (no --db) and the --serve HOME. Without
-// --serve it stays: the printed path is for the user to open.
-const dir = !option("--db") || flag("--serve") ? mkdtempSync(join(tmpdir(), "tidegap-ui-seed-")) : undefined;
-// A served seed is throwaway: the temp dir goes when the process exits, also
-// when seeding or the server start fails before the server runs.
-if (flag("--serve")) process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
-const dbPath = option("--db") ? resolve(option("--db")) : join(dir, "queue.db");
-mkdirSync(dirname(dbPath), { recursive: true });
 
 const HOUR = 3_600_000;
-const now = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
-/** Local `hour`:00 on the day `days` from today. */
-const at = (days, hour, minute = 0) => {
-  const d = new Date(now);
-  d.setDate(d.getDate() + days);
-  d.setHours(hour, minute, 0, 0);
-  return d.getTime();
-};
-/** `hoursAhead` from now (today unless the evening is late). */
-const laterToday = (hoursAhead) => now + hoursAhead * HOUR;
 
 const body = (provider, model, prompt, extra = {}) =>
   JSON.stringify({ type: "provider_call", provider, model, prompt, maxTokens: 1024, ...extra });
@@ -102,7 +59,17 @@ function receipt(id, { ranAt, intensity, grams, provider, model, signed = true, 
   };
 }
 
-function tasks() {
+/** The seeded rows, relative to `now` (ms). */
+export function uiSeedTasks(now = Date.now()) {
+  /** Local `hour`:00 on the day `days` from today. */
+  const at = (days, hour, minute = 0) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + days);
+    d.setHours(hour, minute, 0, 0);
+    return d.getTime();
+  };
+  /** `hoursAhead` from now (today unless the evening is late). */
+  const laterToday = (hoursAhead) => now + hoursAhead * HOUR;
   const weekly = "seed-weekly-limits";
   const quota = "seed-quota-refactor";
   const rows = [];
@@ -285,38 +252,86 @@ function tasks() {
   return rows;
 }
 
-const store = new TaskStore({ dbPath });
-let count = 0;
-if (!flag("--empty")) {
-  for (const r of tasks()) {
-    const { readAt, ...row } = r;
-    store.upsert(row);
-    if (readAt) store.markRead(row.taskId, readAt);
-    count++;
+/**
+ * Writes the seed into the ledger at `dbPath` (created when missing); with
+ * `empty`, no rows. Returns the number of tasks written. Needs `pnpm build`.
+ */
+export async function seedUiLedger(dbPath, { empty = false, now = Date.now() } = {}) {
+  const { TaskStore, LAST_TICK_META_KEY } = await import(pathToFileURL(coreEntry).href);
+  const store = new TaskStore({ dbPath });
+  let count = 0;
+  if (!empty) {
+    for (const r of uiSeedTasks(now)) {
+      const { readAt, ...row } = r;
+      store.upsert(row);
+      if (readAt) store.markRead(row.taskId, readAt);
+      count++;
+    }
+    // The last tick ran three hours ago: the page shows the stale-dispatcher banner.
+    store.setMeta(LAST_TICK_META_KEY, iso(now - 3 * HOUR));
   }
-  // The last tick ran three hours ago: the page shows the stale-dispatcher banner.
-  store.setMeta(LAST_TICK_META_KEY, iso(now - 3 * HOUR));
-}
-store.close();
-
-console.log(`ui-seed: ${count} tasks in ${dbPath}`);
-if (!flag("--serve")) {
-  console.log(`Try it:  node scripts/ui-seed.mjs --serve   (mock forecast, provider secrets stripped)`);
-  console.log(`   or:   tidegap ui --db ${dbPath}   (your real environment: Start dispatcher would use your provider keys)`);
-  process.exit(0);
+  store.close();
+  return count;
 }
 
-// Serve with a scrubbed environment: no provider or grid secrets, HOME in
-// the temp dir (no ~/.tidegap/.env, no installed daemon, logs stay here).
-const env = Object.fromEntries(
-  Object.entries(process.env).filter(([k]) => !/API_KEY|TOKEN|SECRET|PASSWORD|WATTTIME|ELECTRICITY|EIA_|OLLAMA|EBB_|TIDEGAP_/i.test(k)),
-);
-env.HOME = join(dir, "home");
-mkdirSync(env.HOME, { recursive: true });
-const argv = [cliEntry, "ui", "--no-open", "--db", dbPath, "--region", "FR"];
-if (option("--port")) argv.push("--port", option("--port"));
-const child = spawn(process.execPath, argv, { env, stdio: ["ignore", "inherit", "inherit"] });
-const stop = () => child.kill("SIGINT");
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
-child.on("exit", (code) => process.exit(code ?? 0));
+async function main() {
+  if (!existsSync(coreEntry) || !existsSync(cliEntry)) {
+    console.error("ui-seed: build first (pnpm build).");
+    process.exit(1);
+  }
+  const args = process.argv.slice(2);
+  const flag = (name) => args.includes(name);
+  const option = (name) => {
+    const i = args.indexOf(name);
+    return i >= 0 ? args[i + 1] : undefined;
+  };
+
+  // Seed rows are throwaway prompts: they must never land in a real ledger,
+  // where a running dispatcher would send them to a provider.
+  if (option("--db")) {
+    const target = resolve(option("--db"));
+    // ~/.tidegap, and the 0.17 ~/.ebb-ai, which can still hold a real ledger.
+    const homes = [resolve(homedir(), ".tidegap"), resolve(homedir(), ".ebb-ai")];
+    const inside = homes.some((h) => {
+      const rel = relative(h, target);
+      return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+    });
+    if (existsSync(target) || inside) {
+      console.error(`ui-seed: refusing ${target}: --db must name a new file outside ${homes.join(" and ")}.`);
+      process.exit(1);
+    }
+  }
+  // The temp dir holds the ledger (no --db) and the --serve HOME. Without
+  // --serve it stays: the printed path is for the user to open.
+  const dir = !option("--db") || flag("--serve") ? mkdtempSync(join(tmpdir(), "tidegap-ui-seed-")) : undefined;
+  // A served seed is throwaway: the temp dir goes when the process exits, also
+  // when seeding or the server start fails before the server runs.
+  if (flag("--serve")) process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = option("--db") ? resolve(option("--db")) : join(dir, "queue.db");
+  mkdirSync(dirname(dbPath), { recursive: true });
+
+  const count = await seedUiLedger(dbPath, { empty: flag("--empty") });
+  console.log(`ui-seed: ${count} tasks in ${dbPath}`);
+  if (!flag("--serve")) {
+    console.log(`Try it:  node scripts/ui-seed.mjs --serve   (mock forecast, provider secrets stripped)`);
+    console.log(`   or:   tidegap ui --db ${dbPath}   (your real environment: Start dispatcher would use your provider keys)`);
+    process.exit(0);
+  }
+
+  // Serve with a scrubbed environment: no provider or grid secrets, HOME in
+  // the temp dir (no ~/.tidegap/.env, no installed daemon, logs stay here).
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !/API_KEY|TOKEN|SECRET|PASSWORD|WATTTIME|ELECTRICITY|EIA_|OLLAMA|EBB_|TIDEGAP_/i.test(k)),
+  );
+  env.HOME = join(dir, "home");
+  mkdirSync(env.HOME, { recursive: true });
+  const argv = [cliEntry, "ui", "--no-open", "--db", dbPath, "--region", "FR"];
+  if (option("--port")) argv.push("--port", option("--port"));
+  const child = spawn(process.execPath, argv, { env, stdio: ["ignore", "inherit", "inherit"] });
+  const stop = () => child.kill("SIGINT");
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  child.on("exit", (code) => process.exit(code ?? 0));
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
