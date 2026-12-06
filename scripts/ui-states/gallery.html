@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- The component gallery of the new page: the kit (packages/cli/ui/next/kit.js,
+     tokens.css, components.css) drawn from a fixture of server words and action
+     states, one state per hash: #design-system, #confirmations, #toasts. The shot
+     harness serves it (scripts/ui-states/states/system.mjs); the theme follows
+     the system unless ?theme=light|dark says otherwise. -->
+<html lang="en" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tidegap components</title>
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/components.css">
+<style>
+  :root { --doc: #e6e6e1; }
+  [data-theme=dark] { --doc: #09090b; }
+  @media (prefers-color-scheme: dark) { [data-theme=system] { --doc: #09090b; } }
+  html, body, #gallery { height: 100%; }
+  body { background: var(--doc); }
+  body[data-state=toasts] { background: var(--surface); }
+  /* The blocks sit 32 px from each side, as in design.html: at its 1440 px width, both are 1376 px wide. */
+  .gal { margin: 24px 32px; }
+  .ds { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; }
+  .dsb { background: var(--surface); border-radius: 12px; padding: 16px; box-shadow: 0 0 0 1px var(--line); min-width: 0; }
+  .dsb h4 { margin: 0 0 10px; font-size: 13px; }
+  .dsb .acts + .acts { margin-top: 12px; }
+  .dsb .hint { margin: 12px 0 0; }
+  .sw { display: grid; grid-template-columns: 28px 1fr auto; gap: 8px; align-items: center; font-size: 12px; margin-bottom: 5px; }
+  .sw.band { grid-template-columns: 84px 1fr; }
+  .sw > i { width: 28px; height: 20px; border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .1); }
+  .sw code { color: var(--fg-3); font-size: 11px; }
+  .scale { display: flex; gap: 10px; align-items: flex-end; margin-bottom: 12px; }
+  .scale > span:not(.hint) { background: var(--accent); }
+  .radii { display: flex; gap: 10px; align-items: center; }
+  .radii > span:not(.hint) { width: 40px; height: 28px; box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .nav.demo { width: 150px; background: var(--surface-2); }
+  .dsb .toasts.inline { position: static; flex-direction: row; flex-wrap: wrap; gap: 10px; }
+  .dlg.flat { width: 100%; margin-top: 12px; box-shadow: 0 0 0 1px var(--line); }
+  .stage { background: var(--scrim); margin: 24px 32px; padding: 24px; display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-start; border-radius: 12px; }
+  .stage .dlg { box-shadow: var(--shadow-pop); }
+  .frame { height: 100vh; }
+</style>
+<script type="module" src="/gallery.mjs"></script>
+</head>
+<body>
+<main id="gallery"></main>
+</body>
+</html>

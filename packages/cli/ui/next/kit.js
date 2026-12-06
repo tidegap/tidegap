@@ -1,8 +1,639 @@
-// Stub: drawn by its screen once that screen is built.
+// Components of the new page (components.css draws them). Every component
+// takes ready values and ready texts: words come from the server's word list
+// or a view answer, action states from `action_states`. Nothing here sorts,
+// counts, decides a state or writes a sentence. Task strings are untrusted:
+// they only reach the page as text nodes or attribute values, never as markup.
 
-export function render(root, words) {
-  const p = document.createElement("p");
-  p.className = "not-built";
-  p.textContent = words.not_built;
-  root.replaceChildren(p);
+const THEMES = ["system", "light", "dark"];
+const TAG_TONES = { failed: "f", warn: "w", accent: "a", ok: "o", line: "ln" };
+const COUNT_TONES = { accent: "a", danger: "r" };
+const DOT_TONES = { ok: "o", failed: "f", warn: "w", off: "off" };
+const CALLOUT_TONES = { failed: "f", warn: "w", accent: "a" };
+const LEAD_TONES = { failed: "f", warn: "w", plain: "r", off: "d" };
+const BUTTON_KINDS = { primary: "pri", secondary: "", quiet: "qt", danger: "dng", "confirm-danger": "dngf" };
+const FOCUSABLE = new Set(["a", "button", "input", "select", "textarea"]);
+
+let seq = 0;
+/** A page-unique id for ARIA links. */
+export function uid(prefix = "k") {
+  seq += 1;
+  return `${prefix}-${seq}`;
+}
+
+/** Sets the theme on <html>: "light", "dark" or "system" (anything else is "system"). Returns the value set. */
+export function applyTheme(choice, root = document.documentElement) {
+  const theme = THEMES.includes(choice) ? choice : "system";
+  root.setAttribute("data-theme", theme);
+  return theme;
+}
+
+/** Element builder: h("p", { class: "x", onclick: fn }, "text", child). */
+export function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.setAttribute("class", Array.isArray(v) ? v.filter(Boolean).join(" ") : v);
+    else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === undefined || c === null || c === false) continue;
+    el.append(typeof c === "string" || typeof c === "number" ? document.createTextNode(String(c)) : c);
+  }
+  return el;
+}
+
+/** One of the design's line icons, by name ("agenda", "retry"…); size "s" (14) or "l" (20), else 16. */
+export function icon(name, size) {
+  return h("span", { class: ["i", `i-${name}`, size], "aria-hidden": "true" });
+}
+
+/** A button. kind: primary, secondary, quiet, danger, confirm-danger; size: sm or lg. */
+export function button({ label, kind = "secondary", size, icon: iconName, onClick, attrs = {} }) {
+  return h(
+    "button",
+    { type: "button", class: ["btn", BUTTON_KINDS[kind], size], onclick: onClick, ...attrs },
+    iconName ? icon(iconName, size === "sm" ? "s" : undefined) : null,
+    label,
+  );
+}
+
+/**
+ * The button of one action state: allowed, a button; not allowed, the grey
+ * button with its reason as visible text under it (or beside it,
+ * `reasonAt: "beside"`); no state, nothing (an action the caller can never
+ * have is not drawn). The grey button stays focusable, names its reason as
+ * its description, and does nothing when pressed.
+ */
+export function actionButton(state, { label, kind, size, icon: iconName, onClick, reasonAt = "under" }) {
+  if (!state) return null;
+  if (state.allowed) return button({ label, kind, size, icon: iconName, onClick: (e) => onClick?.(state, e) });
+  const id = uid("why");
+  const btn = button({ label, kind, size, icon: iconName, attrs: { "aria-disabled": "true", "aria-describedby": id } });
+  return h("span", { class: ["dw", reasonAt === "beside" && "bs"] }, btn, h("span", { class: "why", id }, state.reason));
+}
+
+let liveRegion = null;
+/**
+ * Says `text` to a screen reader through one polite live region. The words
+ * go in a moment after the region is emptied, so a region made just now
+ * reads them and the same words twice are read twice.
+ */
+export function announce(text) {
+  if (!liveRegion || !liveRegion.parentNode) {
+    liveRegion = h("div", { class: "sr", role: "status", "aria-live": "polite" });
+    document.body.append(liveRegion);
+  }
+  const region = liveRegion;
+  region.replaceChildren();
+  setTimeout(() => region.replaceChildren(document.createTextNode(text)), 50);
+}
+
+/** A value with its copy button; announces `copied` once the value is on the clipboard. */
+export function copyChip({ value, label, copied, clipboard = globalThis.navigator?.clipboard }) {
+  const copy = async () => {
+    await clipboard.writeText(value);
+    announce(copied);
+  };
+  return h("span", { class: "cpy" }, h("span", {}, value), h("button", { type: "button", onclick: copy }, icon("copy", "s"), label));
+}
+
+export function kbd(text) {
+  return h("kbd", {}, text);
+}
+
+/** A grid band chip: band 1 (very clean) to 5 (very dirty), with its word. Grid only. */
+export function chip(band, text) {
+  return h("span", { class: ["chip", `b${band}`] }, text);
+}
+
+/** The bands of a run of hours, one cell each (1 to 5). */
+export function ribbon(bands) {
+  return h("div", { class: "ribbon", "aria-hidden": "true" }, bands.map((b) => h("i", { class: `r${b}` })));
+}
+
+/** A state in words. tone: failed, warn, accent, ok, line, or none. */
+export function tag(text, tone) {
+  return h("span", { class: ["tag", TAG_TONES[tone]] }, text);
+}
+
+/** A count beside a view name. tone: accent, danger, or none. */
+export function count(text, tone) {
+  return h("span", { class: ["n", COUNT_TONES[tone]] }, text);
+}
+
+/** A state dot with its word. tone: ok, failed, warn, off. */
+export function statusDot(text, tone) {
+  return h("span", { class: ["sdot", DOT_TONES[tone]] }, text);
+}
+
+export function unreadDot() {
+  return h("span", { class: "ud", "aria-hidden": "true" });
+}
+
+export function spinner() {
+  return h("span", { class: "spin", "aria-hidden": "true" });
+}
+
+/**
+ * A field: label above, then the control, its hint and its error. Links the
+ * label, the hint and the error to the control and marks it invalid when
+ * there is an error.
+ */
+export function field({ label, note, hint, error, control }) {
+  const id = control.getAttribute("id") || uid("f");
+  control.setAttribute("id", id);
+  const described = [];
+  const hintEl = hint ? h("span", { class: "hint", id: uid("hint") }, hint) : null;
+  const errEl = error ? h("span", { class: "err", id: uid("err") }, icon("alert", "s"), error) : null;
+  if (errEl) {
+    described.push(errEl.getAttribute("id"));
+    control.setAttribute("aria-invalid", "true");
+  } else control.removeAttribute("aria-invalid");
+  if (hintEl) described.push(hintEl.getAttribute("id"));
+  if (described.length) control.setAttribute("aria-describedby", described.join(" "));
+  return h("div", { class: "fld" }, h("label", { for: id }, label, note ? [" ", h("small", {}, note)] : null), control, errEl, hintEl);
+}
+
+function textControl(tag, { value, mono, readOnly, attrs = {} } = {}) {
+  const el = h(tag, { class: ["inp", mono && "mn"], readonly: readOnly, ...attrs });
+  if (value !== undefined) el.value = value;
+  return el;
+}
+
+/** A text field (native input); `mono` for commands and paths. */
+export function input(opts) {
+  return textControl("input", opts);
+}
+
+export function textarea(opts) {
+  return textControl("textarea", opts);
+}
+
+/** A native select of `options` ({ value, label }); read-only, the chosen label in a read-only field. */
+export function select({ options, value, readOnly, attrs = {} }) {
+  if (readOnly) return input({ value: options.find((o) => o.value === value)?.label ?? "", readOnly: true, attrs });
+  const el = h("select", { class: "inp", ...attrs }, options.map((o) => h("option", { value: o.value }, o.label)));
+  if (value !== undefined) el.value = value;
+  return el;
+}
+
+/** The form column: 480 px, every field one width and one right edge. */
+export function form(...children) {
+  return h("div", { class: "form" }, children);
+}
+
+/** A titled section of a form. */
+export function formSection(title, ...children) {
+  return h("div", { class: "fs" }, h("h4", {}, title), children);
+}
+
+/** Two fields that split the column evenly. */
+export function pair(left, right) {
+  return h("div", { class: "pair" }, left, right);
+}
+
+/**
+ * A segmented control: one choice of a few. options: { value, label,
+ * disabled, reason }. Arrow keys move the choice; a disabled option is
+ * skipped, and its reason shows as text under the group.
+ */
+export function segmented({ label, options, value, onChange }) {
+  const group = h("div", { class: "seg", role: "radiogroup", "aria-label": label });
+  const reasons = [];
+  const buttons = options.map((o) => {
+    const why = o.disabled && o.reason ? h("span", { class: "why", id: uid("why") }, o.reason) : null;
+    if (why) reasons.push(why);
+    return h(
+      "button",
+      { type: "button", role: "radio", "aria-checked": String(o.value === value), "aria-disabled": o.disabled ? "true" : undefined, "aria-describedby": why?.getAttribute("id"), tabindex: o.value === value ? "0" : "-1", "data-value": o.value },
+      o.label,
+    );
+  });
+  const choose = (i) => {
+    if (options[i].disabled) return;
+    buttons.forEach((b, j) => {
+      b.setAttribute("aria-checked", String(i === j));
+      b.setAttribute("tabindex", i === j ? "0" : "-1");
+    });
+    buttons[i].focus();
+    onChange?.(options[i].value);
+  };
+  buttons.forEach((b, i) => {
+    b.addEventListener("click", () => choose(i));
+    b.addEventListener("keydown", (e) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      for (let k = 1; k < options.length; k++) {
+        const j = (i + step * k + options.length) % options.length;
+        if (!options[j].disabled) return choose(j);
+      }
+    });
+  });
+  group.append(...buttons);
+  return reasons.length ? h("div", { class: "segw" }, group, reasons) : group;
+}
+
+/**
+ * A checkbox (native input) with its label and an optional hint under it.
+ * Disabled, it stays reachable, does not change, and shows `reason` under it.
+ */
+export function checkbox({ label, hint, checked, disabled, reason, onChange }) {
+  const name = h("span", { id: uid("cb") }, label);
+  const hintEl = hint ? h("span", { class: "hint", id: uid("hint") }, hint) : null;
+  const why = disabled && reason ? h("span", { class: "why", id: uid("why") }, reason) : null;
+  const described = [why, hintEl].filter(Boolean).map((e) => e.getAttribute("id")).join(" ");
+  const box = h("input", { type: "checkbox", checked, "aria-disabled": disabled ? "true" : undefined, "aria-labelledby": name.getAttribute("id"), "aria-describedby": described || undefined });
+  box.addEventListener("click", (e) => {
+    if (disabled) e.preventDefault();
+  });
+  box.addEventListener("change", (e) => onChange?.(e.target.checked));
+  return h("label", { class: ["cb", disabled && "dis"] }, box, h("span", {}, name, hintEl, why));
+}
+
+/** A group header: title, its count, and what sits at its right edge. */
+export function groupHeader({ title, count: n, end }) {
+  return h("div", { class: "gh" }, title, n !== undefined ? h("span", { class: "c" }, n) : null, end ? h("span", { class: "m" }, end) : null);
+}
+
+/**
+ * A row: lead ({ icon, tone: failed, warn, plain, off } or { node }: an unread dot, a spinner), time, title with what follows
+ * it (tags, chips), an optional preview line, and its end (meta or actions).
+ * States: unread, selected, dim (disabled or cancelled), projected, struck.
+ */
+export function row({ lead, time, title, after = [], preview, previewTone, end, unread, selected, dim, projected, struck, attrs = {} }) {
+  const head = h("div", { class: "tt" }, h("span", { class: ["x", struck && "del"] }, title), after);
+  const middle = preview ? h("div", { class: "mid" }, head, h("div", { class: ["pv", previewTone === "failed" && "er"] }, preview)) : head;
+  return h(
+    "div",
+    { class: ["row", preview && "two", unread && "unr", selected && "sel", dim && "dim", projected && "prj"], ...attrs },
+    h("span", { class: ["si", LEAD_TONES[lead?.tone]] }, lead?.node ?? (lead?.icon ? icon(lead.icon, "s") : null)),
+    h("span", { class: "tm" }, time ?? ""),
+    middle,
+    end ?? h("span", {}),
+  );
+}
+
+/** A banner across the top of a view. tone: warn (default), failed, plain. */
+export function banner({ tone = "warn", icon: iconName = "alert", title, detail, actions = [] }) {
+  return h("div", { class: ["ban", tone === "failed" && "d", tone === "plain" && "n"] }, icon(iconName), h("div", { class: "tx" }, title, detail ? h("small", {}, detail) : null), actions);
+}
+
+/** A callout block. tone: failed, warn, accent, or plain. */
+export function callout({ tone, title, body, why }) {
+  return h("div", { class: ["call", CALLOUT_TONES[tone]] }, title ? h("b", {}, title) : null, body, why ? h("div", { class: "why" }, why) : null);
+}
+
+/** An empty block: what is missing, what to do, and optional numbered steps ({ title, body }). */
+export function emptyBlock({ title, body, actions = [], steps = [] }) {
+  return h(
+    "div",
+    { class: "empty" },
+    h("h2", {}, title),
+    body ? h("p", {}, body) : null,
+    actions.length ? h("div", { class: "acts" }, actions) : null,
+    steps.length ? h("div", { class: "steps" }, steps.map((s, i) => h("div", { class: "step" }, h("span", { class: "no", "aria-hidden": "true" }, i + 1), h("div", {}, h("b", {}, s.title), s.body)))) : null,
+  );
+}
+
+/** A loading block: grey lines in the shape of rows, with `label` for screen readers. */
+export function loadingBlock({ label, lines = [70, 45, 60] }) {
+  const bars = lines.map((w) => {
+    const bar = h("div", { class: "sk" });
+    bar.style.width = `${w}%`;
+    return bar;
+  });
+  return h("div", { class: "skel", role: "status", "aria-busy": "true" }, h("span", { class: "sr" }, label), bars);
+}
+
+/** An error block: what failed, in the server's or the boot words, and one way on. */
+export function errorBlock({ title, body, actions = [] }) {
+  return h("div", { class: "empty", role: "alert" }, h("h2", {}, title), body ? h("p", {}, body) : null, actions.length ? h("div", { class: "acts" }, actions) : null);
+}
+
+/** The keyboard-reachable elements under `root`, in order. */
+export function focusables(root, out = []) {
+  for (const el of root.children ?? []) {
+    const tag = el.tagName.toLowerCase();
+    const tabindex = el.getAttribute("tabindex");
+    const reachable = tabindex !== null ? Number(tabindex) >= 0 : FOCUSABLE.has(tag) && !el.hasAttribute("disabled") && (tag !== "a" || el.hasAttribute("href"));
+    if (reachable && el.getAttribute("type") !== "hidden") out.push(el);
+    focusables(el, out);
+  }
+  return out;
+}
+
+/** Keeps Tab and Shift-Tab inside `root`. */
+function trapTab(root, e) {
+  const list = focusables(root);
+  if (!list.length) return;
+  const first = list[0];
+  const last = list[list.length - 1];
+  const active = document.activeElement;
+  if (e.shiftKey && (active === first || !list.includes(active))) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (active === last || !list.includes(active))) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+/**
+ * Where a popover of `size` goes next to `anchor` (both rects) inside
+ * `viewport`: under the anchor, left edges aligned; above it when it does not
+ * fit under; right edges aligned when it does not fit to the right.
+ */
+export function placePopover(anchor, size, viewport, gap = 4, margin = 8) {
+  let left = anchor.left;
+  if (left + size.width > viewport.width - margin) left = anchor.right - size.width;
+  left = Math.max(margin, Math.min(left, viewport.width - margin - size.width));
+  let top = anchor.bottom + gap;
+  let side = "below";
+  if (top + size.height > viewport.height - margin && anchor.top - gap - size.height >= margin) {
+    top = anchor.top - gap - size.height;
+    side = "above";
+  }
+  return { top: Math.max(margin, top), left, side };
+}
+
+let openPop = null;
+
+/**
+ * Opens `content` in a popover anchored at `anchor`. One popover at a time:
+ * opening one closes the one before, so a menu never covers another. Focus
+ * moves into it and stays there; Escape closes it and gives focus back to
+ * the anchor, as does `close(true)`; a press outside closes it.
+ */
+export function openPopover(anchor, content, { label, role = "dialog", onClose } = {}) {
+  openPop?.close(false);
+  const pop = h("div", { class: "pop", role, "aria-label": role === "dialog" ? label : undefined, tabindex: "-1" }, content);
+  const doc = document;
+  const onOutside = (e) => {
+    if (!pop.contains(e.target) && !anchor.contains(e.target)) handle.close(false);
+  };
+  const handle = {
+    element: pop,
+    close(returnFocus = true) {
+      if (openPop !== handle) return;
+      openPop = null;
+      pop.remove();
+      doc.removeEventListener("pointerdown", onOutside, true);
+      anchor.setAttribute("aria-expanded", "false");
+      if (returnFocus) anchor.focus();
+      onClose?.();
+    },
+  };
+  pop.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      handle.close(true);
+    } else if (e.key === "Tab") trapTab(pop, e);
+  });
+  doc.body.append(pop);
+  const view = doc.defaultView ?? globalThis;
+  const at = placePopover(anchor.getBoundingClientRect(), { width: pop.offsetWidth, height: pop.offsetHeight }, { width: view.innerWidth, height: view.innerHeight });
+  pop.style.top = `${at.top}px`;
+  pop.style.left = `${at.left}px`;
+  pop.setAttribute("data-side", at.side);
+  anchor.setAttribute("aria-haspopup", role === "dialog" ? "dialog" : "menu");
+  anchor.setAttribute("aria-expanded", "true");
+  doc.addEventListener("pointerdown", onOutside, true);
+  openPop = handle;
+  (focusables(pop)[0] ?? pop).focus();
+  return handle;
+}
+
+/**
+ * A menu: items { icon, label, end (time or key), state, danger, onSelect },
+ * { separator: true } or { heading }. `state` is the item's action state, as
+ * for actionButton: allowed, an item; not allowed, a grey item that stays
+ * reachable with its reason under its label; absent (the key given, the
+ * value not), no item. An item that is no action may give `disabled` and
+ * `reason` instead. Arrow keys, Home and End move between items. Choosing an
+ * item runs `done` (which closes the menu and gives focus back) and then its
+ * `onSelect`, so a confirmation it opens starts from the anchor.
+ */
+export function menu({ label, items, done }) {
+  const list = h("div", { role: "menu", "aria-label": label });
+  const entries = [];
+  for (const item of items) {
+    if (item.separator) {
+      list.append(h("div", { class: "msep", role: "separator" }));
+      continue;
+    }
+    if (item.heading) {
+      list.append(h("div", { class: "mh", role: "presentation" }, item.heading));
+      continue;
+    }
+    if ("state" in item && !item.state) continue;
+    const disabled = item.state ? !item.state.allowed : Boolean(item.disabled);
+    const reason = item.state ? item.state.reason : item.reason;
+    const name = h("span", { id: uid("mi") }, item.label);
+    const end = item.end ? h("span", { class: "k", id: uid("mi") }, item.end) : h("span", {});
+    const why = disabled && reason ? h("span", { class: "r", id: uid("why") }, reason) : null;
+    const el = h(
+      "button",
+      {
+        type: "button",
+        class: ["mi", item.danger && "dg"],
+        role: "menuitem",
+        tabindex: "-1",
+        "aria-disabled": disabled ? "true" : undefined,
+        "aria-labelledby": [name, item.end ? end : null].filter(Boolean).map((e) => e.getAttribute("id")).join(" "),
+        "aria-describedby": why?.getAttribute("id"),
+      },
+      item.icon ? icon(item.icon) : h("span", {}),
+      name,
+      end,
+      why,
+    );
+    el.addEventListener("click", () => {
+      if (disabled) return;
+      done?.();
+      item.onSelect?.();
+    });
+    entries.push(el);
+    list.append(el);
+  }
+  if (entries[0]) entries[0].setAttribute("tabindex", "0");
+  list.addEventListener("keydown", (e) => {
+    const i = entries.indexOf(document.activeElement);
+    const next = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: entries.length - 1 }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    const to = entries[(next + entries.length) % entries.length];
+    for (const x of entries) x.setAttribute("tabindex", x === to ? "0" : "-1");
+    to.focus();
+  });
+  return list;
+}
+
+/** Opens a menu in a popover at `anchor`; choosing an item closes it and gives focus back. */
+export function openMenu(anchor, { label, items, onClose }) {
+  const handle = openPopover(anchor, menu({ label, items, done: () => handle.close(true) }), { role: "presentation", onClose });
+  return handle;
+}
+
+/**
+ * The box of a confirmation, from the server's `confirm` payload: { title,
+ * body, keep, go, command, folder, option: { label, hint } }. `danger`
+ * draws the act red (Stop series, Remove job); otherwise it is the primary
+ * button (Run again). `size`: the buttons' size, "lg" (a dialog) or null.
+ */
+export function confirmBox(confirm, { danger = true, size = "lg", onKeep, onGo } = {}) {
+  const titleId = uid("dlg");
+  const bodyId = uid("dlg");
+  const codeId = confirm.command ? uid("dlg") : undefined;
+  const option = confirm.option ? checkbox({ label: confirm.option.label, hint: confirm.option.hint }) : null;
+  const keep = button({ label: confirm.keep, size, onClick: () => onKeep?.() });
+  const go = button({ label: confirm.go, kind: danger ? "confirm-danger" : "primary", size, onClick: () => onGo?.(option ? option.firstElementChild.checked : false) });
+  return h(
+    "div",
+    { class: "dlg", role: "alertdialog", "aria-modal": "true", "aria-labelledby": titleId, "aria-describedby": [bodyId, codeId].filter(Boolean).join(" ") },
+    h("h3", { id: titleId }, confirm.title),
+    h("p", { id: bodyId }, confirm.body),
+    codeId ? h("div", { class: "code", id: codeId }, confirm.command, confirm.folder ? [h("br"), h("span", { class: "d" }, confirm.folder)] : null) : null,
+    option,
+    h("div", { class: "dft" }, keep, go),
+  );
+}
+
+/**
+ * Asks the confirmation over a dimmed page. Focus starts on Keep and stays in
+ * the dialog, the page under it inert; Escape and a press on the dimmed page
+ * are Keep; focus goes back to where it was. Resolves { go, option }
+ * (option: the box's checkbox, if it has one).
+ */
+export function confirmDialog(confirm, { danger = true, root = document.body } = {}) {
+  const returnTo = document.activeElement;
+  return new Promise((resolve) => {
+    let box;
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(false);
+      } else if (e.key === "Tab") trapTab(box, e);
+    };
+    const quieted = [...root.children].filter((el) => !el.hasAttribute("inert"));
+    const finish = (go, option = false) => {
+      document.removeEventListener("keydown", onKey, true);
+      for (const el of quieted) el.removeAttribute("inert");
+      scrim.remove();
+      returnTo?.focus?.();
+      resolve({ go, option });
+    };
+    box = confirmBox(confirm, { danger, onKeep: () => finish(false), onGo: (option) => finish(true, option) });
+    const scrim = h("div", { class: "scrim" }, box);
+    scrim.addEventListener("click", (e) => {
+      if (e.target === scrim) finish(false);
+    });
+    for (const el of quieted) el.setAttribute("inert", "");
+    document.addEventListener("keydown", onKey, true);
+    root.append(scrim);
+    focusables(box).find((el) => el.classList.contains("btn"))?.focus();
+  });
+}
+
+/**
+ * The toasts at the sidebar's foot, in `host`, which reads each new toast
+ * politely. `show` takes { text, tone ("error": a refusal, red edge, read out
+ * at once), action: { label, onClick }, undo: { label, left (optional,
+ * "{n} s"), deadline (ms), total (ms), onUndo, onExpire }, ms (time shown,
+ * paused while the pointer or focus is on the toast; a refusal stays) }. A
+ * toast that stays is in the tab order, and Escape or a press on it
+ * dismisses it. The newest toast is on top; at most `max` show, Undo toasts
+ * always.
+ */
+export function toastHost(host, { max = 3, now = () => Date.now() } = {}) {
+  host.classList.add("toasts");
+  host.setAttribute("aria-live", "polite");
+  const live = [];
+  const show = ({ text, tone, action, undo, ms = tone === "error" ? undefined : 6000 }) => {
+    let ticker;
+    let timer;
+    const stays = !undo && ms === undefined;
+    const el = h("div", { class: ["toast", tone === "error" && "er"], role: tone === "error" ? "alert" : undefined, tabindex: stays ? "0" : undefined }, text);
+    const handle = {
+      element: el,
+      undo: Boolean(undo),
+      dismiss() {
+        clearInterval(ticker);
+        clearTimeout(timer);
+        el.remove();
+        if (live.includes(handle)) live.splice(live.indexOf(handle), 1);
+      },
+    };
+    const acts = h("div", { class: "ta" });
+    if (undo) {
+      const total = undo.total ?? 5000;
+      const deadline = undo.deadline ?? now() + total;
+      // The count and the line are for the eye; the toast's words say it once.
+      const left = h("span", { class: "left", "aria-hidden": "true" });
+      const bar = h("i", { class: "bar", "aria-hidden": "true" });
+      const tick = () => {
+        const rest = Math.max(0, deadline - now());
+        const words = undo.left?.replace("{n}", String(Math.ceil(rest / 1000)));
+        if (words !== undefined && words !== left.textContent) left.replaceChildren(document.createTextNode(words));
+        bar.style.width = `${(rest / total) * 100}%`;
+        if (rest === 0) {
+          handle.dismiss();
+          undo.onExpire?.();
+        }
+      };
+      acts.append(h("button", { type: "button", onclick: () => (handle.dismiss(), undo.onUndo?.()) }, undo.label));
+      if (undo.left) acts.append(left);
+      el.append(acts, bar);
+      tick();
+      ticker = setInterval(tick, 200);
+    } else if (action) {
+      acts.append(h("button", { type: "button", onclick: () => (handle.dismiss(), action.onClick?.()) }, action.label));
+      el.append(acts);
+    }
+    if (!undo && ms !== undefined) {
+      // Hover and focus hold the time left; leaving both starts it again.
+      let rest = ms;
+      let since = now();
+      const holds = new Set();
+      const run = () => {
+        since = now();
+        timer = setTimeout(() => handle.dismiss(), rest);
+      };
+      const hold = (why) => {
+        if (!holds.size) {
+          clearTimeout(timer);
+          rest = Math.max(0, rest - (now() - since));
+        }
+        holds.add(why);
+      };
+      const free = (why) => {
+        if (holds.delete(why) && !holds.size) run();
+      };
+      el.addEventListener("pointerenter", () => hold("pointer"));
+      el.addEventListener("pointerleave", () => free("pointer"));
+      el.addEventListener("focusin", () => hold("focus"));
+      el.addEventListener("focusout", () => free("focus"));
+      run();
+    }
+    if (stays) {
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && e.target === el) {
+          e.preventDefault();
+          handle.dismiss();
+        }
+      });
+      el.addEventListener("click", (e) => {
+        if (e.target === el) handle.dismiss();
+      });
+    }
+    host.prepend(el);
+    live.unshift(handle);
+    // Past `max`, the oldest toast without Undo goes; an Undo toast stays until it runs out.
+    for (let i = live.length - 1; live.length > max && i >= 0; i--) if (!live[i].undo) live[i].dismiss();
+    return handle;
+  };
+  return { show };
 }

@@ -216,6 +216,21 @@ describe("tokens.css", () => {
     for (const name of used) expect(scales.has(name), `--${name}`).toBe(true);
   });
 
+  it("is the only source of colours and lengths: components.css and kit.js name tokens, never values", () => {
+    // Icons are masks (their stroke colour is never drawn); a media query cannot read a token.
+    const css = componentsCss.slice(0, componentsCss.indexOf("/* Icons (the design")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^@media[^{]*\{/gm, "");
+    const kitJs = readFileSync(join(next, "kit.js"), "utf8").replace(/^\s*(\/\/|\*).*$/gm, "");
+    for (const [name, text] of [["components.css", css], ["kit.js", kitJs]] as const) {
+      expect([name, text.match(/#[0-9a-f]{3,8}\b|\b(rgba?|hsla?)\(/gi) ?? []]).toEqual([name, []]);
+      // Lengths: only 0 and the 1 px hairline.
+      expect([name, (text.match(/(?<![\w-])-?\d*\.?\d+(px|em|rem)\b/g) ?? []).filter((v) => !/^-?1px$/.test(v))]).toEqual([name, []]);
+    }
+    // Opacity of a state comes from the tokens too.
+    expect(css.match(/opacity:\s*(?![01];)[.\d]+/g) ?? []).toEqual([]);
+    // Theme-specific rules live in tokens.css only.
+    expect(componentsCss).not.toMatch(/data-theme|prefers-color-scheme/);
+  });
+
   it("turns every move off under reduced motion", () => {
     const reduce = block(tokensCss, /@media \(prefers-reduced-motion: reduce\) \{\s*:root\s*\{/);
     expect(reduce).toEqual({ "dur-1": "0ms", "dur-2": "0ms" });

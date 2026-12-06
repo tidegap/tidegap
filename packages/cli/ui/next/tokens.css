@@ -43,6 +43,8 @@
   --scrim: rgba(24, 24, 30, .26);
   --shadow-pop: 0 10px 30px rgba(20, 20, 40, .14), 0 1px 3px rgba(20, 20, 40, .08);
   --shadow-on: 0 1px 2px rgba(0, 0, 0, .14);
+  --seg-on: #ffffff;
+  --ribbon-fade: 1;
   --toast: #26262b;
   --toast-fg: #f4f4f6;
   --toast-acc: #bdb8ff;
@@ -88,6 +90,8 @@
   --scrim: rgba(0, 0, 0, .5);
   --shadow-pop: 0 12px 34px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .05);
   --shadow-on: 0 1px 2px rgba(0, 0, 0, .14);
+  --seg-on: #2b2b30;
+  --ribbon-fade: .85;
   --toast: #ececf0;
   --toast-fg: #1b1b1e;
   --toast-acc: #4b42d6;
@@ -134,6 +138,8 @@
     --scrim: rgba(0, 0, 0, .5);
     --shadow-pop: 0 12px 34px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .05);
     --shadow-on: 0 1px 2px rgba(0, 0, 0, .14);
+    --seg-on: #2b2b30;
+    --ribbon-fade: .85;
     --toast: #ececf0;
     --toast-fg: #1b1b1e;
     --toast-acc: #4b42d6;
@@ -181,6 +187,78 @@
   --bottombar: 58px;
   --dur-1: 120ms;
   --dur-2: 200ms;
+
+  /* What design.html draws beyond the named scales. components.css holds no
+     length of its own but 0 and the 1 px hairline (a test keeps it so). */
+  --fs-body: 13px;
+  --fs-mono: 12px;
+  --fs-tiny: 11px;
+  --fs-dlg: 15px;
+  --fs-empty: 18px;
+  --fs-brand: 14px;
+  --fs-tab: 10.5px;
+  --fs-rail: 10px;
+  --fs-rail-n: 9.5px;
+  --lh-kbd: 16px;
+  --lh-rail-n: 14px;
+  --ls-view: -.01em;
+  --ls-pane: -.005em;
+  /* Half steps of the spacing scale, for insets inside a component. */
+  --sp-05: 2px;
+  --sp-15: 6px;
+  --sp-25: 10px;
+  --sp-35: 14px;
+  --sp-45: 18px;
+  --gap-reason: 3px;
+  --gap-label: 5px;
+  --tag-pad: 7px;
+  --nav-gap: 9px;
+  --empty-top: 48px;
+  /* Strokes: focus ring (2 px, as the row states say), field halo, checkbox edge. */
+  --ring: 2px;
+  --halo: 3px;
+  --cb-edge: 1.5px;
+  /* Radii the scale does not name: buttons and menu items are drawn at 6. */
+  --r-btn: 6px;
+  --r-sm: 4px;
+  --r-seg: 8px;
+  --r-call: 9px;
+  --r-mark: 3px;
+  /* Sizes of parts. */
+  --ic: 16px;
+  --ic-s: 14px;
+  --ic-l: 20px;
+  --ic-brand: 22px;
+  --ic-drop: -3px;
+  --tag-h: 20px;
+  --count-h: 18px;
+  --count-w: 20px;
+  --dot: 8px;
+  --dot-s: 7px;
+  --ribbon-h: 8px;
+  --more: 26px;
+  --nav-h: 30px;
+  --mi-icon: 18px;
+  --cb: 15px;
+  --tick-w: 7px;
+  --tick-h: 4px;
+  --select-end: 28px;
+  --chevron-w: 12px;
+  --chevron-h: 8px;
+  --textarea-h: 74px;
+  --step-no: 24px;
+  --sk-h: 10px;
+  --rail-item: 54px;
+  --pop-w: 300px;
+  --dlg-w: 400px;
+  --empty-w: 520px;
+  --toast-w: 192px;
+  /* States: disabled button 42 %, dim row 55 % (design.md "States"). */
+  --disabled: .42;
+  --dim: .55;
+  --seg-off: .45;
+  --cb-off: .5;
+  --quiet: .7;
 }
 
 /* Nothing moves for a person who asked for less motion. */
@@ -199,7 +277,7 @@ body {
 body {
   background: var(--bg);
   color: var(--fg);
-  font: 13px/1.45 var(--font);
+  font: var(--fs-body)/1.45 var(--font);
   -webkit-font-smoothing: antialiased;
 }
 
