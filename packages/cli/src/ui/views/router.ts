@@ -1,6 +1,7 @@
 /**
  * `GET /api/view/<name>` (redesign KTD2): page-only answers that carry what
- * a surface draws, ready to draw. One module per view registers here.
+ * a surface draws, ready to draw. One module per view registers here; a
+ * view of one task takes its id: `GET /api/view/task/<id>`.
  * `POST /api/view/bulk` is the one write: a group act of the Agenda (U17).
  *
  * Scope: every view answers the page token and a `macos` client token; a
@@ -17,6 +18,7 @@ import { agendaView } from "./agenda.js";
 import { bulkAct } from "./bulk.js";
 import { needsYouView } from "./needs-you.js";
 import { statusView } from "./status.js";
+import { taskView } from "./task.js";
 import { usageView } from "./usage.js";
 import { asOfLabel, formatterFor, WORDS, WORDS_VERSION } from "./words.js";
 
@@ -25,7 +27,9 @@ interface View {
   extension?: true;
   /** The one method the view takes (default GET). */
   method?: "GET" | "POST";
-  answer: (ctx: ApiContext, params: URLSearchParams, body: Record<string, unknown>) => ApiResponse | Promise<ApiResponse>;
+  /** The view is of one task: its path ends with the task's id. */
+  byId?: true;
+  answer: (ctx: ApiContext, params: URLSearchParams, body: Record<string, unknown>, id: string) => ApiResponse | Promise<ApiResponse>;
 }
 
 const VIEWS: Readonly<Record<string, View>> = {
@@ -35,18 +39,27 @@ const VIEWS: Readonly<Record<string, View>> = {
   usage: { answer: usageView },
   agenda: { answer: agendaView },
   bulk: { method: "POST", answer: (ctx, _params, body) => bulkAct(ctx, body) },
+  task: { byId: true, answer: (ctx, params, _body, id) => taskView(ctx, params, id) },
 };
 
-/** The names of the registered views that answer a GET (`bulk` is the one write). */
-export const VIEW_NAMES: readonly string[] = Object.keys(VIEWS).filter((name) => (VIEWS[name]!.method ?? "GET") === "GET");
+/** The names of the registered views that answer a GET without an id (`bulk` is the one write). */
+export const VIEW_NAMES: readonly string[] = Object.keys(VIEWS).filter((name) => (VIEWS[name]!.method ?? "GET") === "GET" && !VIEWS[name]!.byId);
 
 /** Route one `/api/view/<name>` request; `route` is the path after `/api/view`. */
 export async function handleView(ctx: ApiContext, method: string, route: readonly string[], params: URLSearchParams, body: Record<string, unknown> = {}): Promise<ApiResponse> {
-  const view = route.length === 1 && Object.hasOwn(VIEWS, route[0]!) ? VIEWS[route[0]!] : undefined;
-  if (!view) return { status: 404, body: { error: "not found" } };
+  const view = Object.hasOwn(VIEWS, route[0] ?? "") ? VIEWS[route[0]!] : undefined;
+  if (!view || route.length !== (view.byId ? 2 : 1)) return { status: 404, body: { error: "not found" } };
   if (ctx.caller === "extension" && !view.extension) return { status: 403, body: { error: "forbidden" } };
   if (method !== (view.method ?? "GET")) return { status: 405, body: { error: "method not allowed" } };
-  const out = await view.answer(ctx, params, body);
+  let id = "";
+  if (view.byId) {
+    try {
+      id = decodeURIComponent(route[1]!);
+    } catch {
+      return { status: 400, body: { error: "bad task id" } };
+    }
+  }
+  const out = await view.answer(ctx, params, body, id);
   if (out.status !== 200 || !out.body || typeof out.body !== "object") return out;
   const now = ctx.now?.() ?? new Date();
   return { ...out, body: { ...out.body, as_of: asOfLabel(formatterFor(params, now), now) } };

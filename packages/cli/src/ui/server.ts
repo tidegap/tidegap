@@ -710,6 +710,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
             canReply: pageOrMac,
             canAuthorJobs: pageOrMac,
             caller: who === "page" ? "page" : pageOrMac ? "macos" : "extension",
+            userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].slice(0, 300) : undefined,
           },
           method,
           url.pathname,
