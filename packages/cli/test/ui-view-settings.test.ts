@@ -64,7 +64,13 @@ describe("the settings view", () => {
     for (const re of BANNED) expect(text).not.toMatch(re);
     return out.body as Record<string, any>;
   };
-  const save = async (body: Record<string, unknown>) => handleApi(ctx, "POST", "/api/view/limits", new URLSearchParams("tz=Europe/Paris"), body);
+  const save = async (body: Record<string, unknown>) => {
+    const out = await handleApi(ctx, "POST", "/api/view/limits", new URLSearchParams("tz=Europe/Paris"), body);
+    // Every answer, refusals included, is scanned for the seeded keys.
+    const text = JSON.stringify(out.body);
+    for (const secret of [ENTSOE_SECRET, EM_SECRET]) expect(text).not.toContain(secret);
+    return out;
+  };
 
   it("answers the page and the Mac window, never an extension token", async () => {
     expect((await get()).status).toBe(200);
@@ -192,7 +198,7 @@ describe("the settings view", () => {
       expect(l.rows.map((r: { label: string }) => r.label)).toEqual(["All runners", "Commands", "Claude Code", "Anthropic, OpenAI, Gemini, Ollama"]);
       const body = await view();
       expect(cell(body, "all", "command_timeout")).toMatchObject({ value: "30 min", source: "default" });
-      expect(cell(body, "all", "llm_timeout")).toMatchObject({ value: "Per runner", source: "default" });
+      expect(cell(body, "all", "llm_timeout")).toMatchObject({ value: "Claude Code 30 min · Anthropic, OpenAI, Gemini, Ollama 10 min", source: "default" });
       expect(cell(body, "claude-code", "llm_timeout")).toMatchObject({ value: "30 min", source: "default", label: "Claude Code · model time limit" });
       expect(l.rows[1].cells[1]).toEqual({ applies: false, value: "—", source: "does not apply" });
       expect(l.ignored).toEqual([]);

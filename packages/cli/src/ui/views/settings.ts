@@ -28,12 +28,12 @@ import {
   type RunLimitName,
 } from "@tidegap/core";
 
-import { limitRunners, limitsJson, resetLimit, setLimit, type LimitJsonValue, type LimitRunnerJson, type LimitSettingJson } from "../../limits.js";
+import { limitDefaultGroups, limitRunners, limitsJson, setLimitForRunners, type LimitJsonValue, type LimitRunnerJson, type LimitSettingJson } from "../../limits.js";
 import { guardedFolderResponse, guardedLinkError } from "../../providers/macos-privacy.js";
 import { regionCatalog, regionView, type RegionCatalogItem, type RegionView, type RegionViewInputs } from "../../region.js";
 import type { ApiContext, ApiResponse } from "../api.js";
-import { rateLimited, SlidingWindowLimiter } from "../rate-limit.js";
-import { envGuardedReason } from "../settings.js";
+import { rateLimited } from "../rate-limit.js";
+import { envGuardedReason, limited } from "../settings.js";
 import type { ActionState } from "./actions.js";
 import { channelsNav } from "./channels.js";
 import { generalSection, tokensNav } from "./tokens.js";
@@ -179,7 +179,7 @@ export function regionSection(inputs: RegionViewInputs, query: string): Record<s
     const stored = catalog.find((z) => z.zone === v.stored);
     notes.push({ text: `${zoneLabel(v.stored, stored?.name)}, chosen here, applies once the start option is gone.`, tone: "info", link: null });
   }
-  if (v.ignored) notes.push({ text: `The stored region ${v.ignored} is not a grid zone Tidegap knows, so it is ignored.`, tone: "warn", link: null });
+  if (v.ignored) notes.push({ text: `The stored region ${clip(v.ignored)} is not a grid zone Tidegap knows, so it is ignored.`, tone: "warn", link: null });
   if (v.approximate) {
     notes.push({ text: `Approximate: ${v.approximate.note} Pick yours if it differs.`, tone: "warn", link: v.requestUrl ? { label: "Not listed? Request your region", href: v.requestUrl } : null });
   } else if (state === "fallback") {
@@ -339,6 +339,16 @@ function cellOf(f: CellFacts, rowLabel: string): Record<string, unknown> {
   };
 }
 
+/** "Claude Code 30 min · Anthropic, OpenAI, Gemini, Ollama 10 min": the defaults grouped by value. */
+export function perRunnerDefaults(def: Readonly<RunLimitDefinition>): string {
+  return limitDefaultGroups(def)
+    .map(({ value, runners }) => {
+      const text = limitText(def.kind === "count" ? { value } : { value_s: Math.round(value / 1000) });
+      return `${runners.map((r) => ROW_LABEL[r] ?? r).join(", ")} ${text}`;
+    })
+    .join(" · ");
+}
+
 const NOT_APPLY = { applies: false, value: "—", source: "does not apply" } as const;
 
 /** The value every runner of a setting falls back to, when they share one. */
@@ -355,9 +365,9 @@ export function limitsSection(configPath: string = carbonBudgetConfigPath()): Re
     const shared = sharedDefault(s);
     if (s.all) return cellOf({ setting: s, runners: [], value: s.all, source: "setting:all", stored: s.all, fallback: shared }, "All runners");
     if (shared) return cellOf({ setting: s, runners: [], value: shared, source: "default", stored: null, fallback: shared }, "All runners");
-    // Defaults differ per runner (the model time limit): the row says so instead of a value.
+    // Defaults differ per runner (the model time limit): the row names each, as the CLI's help groups them.
     const cell = cellOf({ setting: s, runners: [], value: s.runners[0]!.default, source: "default", stored: null, fallback: null }, "All runners");
-    return { ...cell, value: "Per runner", source: "default" };
+    return { ...cell, value: perRunnerDefaults(jsonDef(s)), source: "default" };
   });
   const runners: string[] = [];
   for (const s of settings) for (const r of s.runners) if (!runners.includes(r.runner)) runners.push(r.runner);
@@ -395,9 +405,14 @@ export function limitsSection(configPath: string = carbonBudgetConfigPath()): Re
     intro: "What a run gets now. A task's or a job's own value wins over these. Click a value to change it.",
     columns: settings.map((s) => ({ setting: s.setting, label: COLUMN_LABEL[s.setting] })),
     rows: [allRow, ...rows],
-    ignored: json.ignored.map((l) => `Ignored line in the settings file: “${l.key}=${l.value}”: ${l.reason}`),
+    ignored: json.ignored.map((l) => `Ignored line in the settings file: “${l.key}=${clip(l.value)}”: ${l.reason}`),
     set_here: setHere,
   };
+}
+
+/** A value typed by hand in the settings file, cut to what identifies it. */
+function clip(value: string): string {
+  return value.length > 32 ? `${value.slice(0, 31)}…` : value;
 }
 
 /** The editor's refusal for a typed value, in the page's words (the CLI's own sentences name `none`). */
@@ -408,10 +423,6 @@ function refusal(def: Readonly<RunLimitDefinition>, text: string, message: strin
   if (message === DURATION_FORM_ERROR) return "Use a duration from 1s to 7d, such as 90s, 30m, 1.5h or 2d.";
   return "A time limit must be from 1s to 7d. For none, use No limit.";
 }
-
-/** Most editor saves per minute, per server. */
-export const LIMIT_SAVES_PER_MINUTE = 30;
-const saves = new WeakMap<object, SlidingWindowLimiter>();
 
 function invalid(error: string, field = "value"): ApiResponse {
   return { status: 400, body: { error, code: "invalid", field } };
@@ -445,16 +456,12 @@ export function saveLimit(ctx: ApiContext, body: Record<string, unknown>): ApiRe
       throw err;
     }
   }
-  let limiter = saves.get(inputs);
-  if (!limiter) saves.set(inputs, (limiter = new SlidingWindowLimiter(LIMIT_SAVES_PER_MINUTE, 60_000)));
-  const wait = limiter.check("limits", ctx.now?.().getTime());
+  // One count per server with `POST /api/settings/limits`: 30 saves a minute in all.
+  const wait = limited(inputs, "limits", (ctx.now?.() ?? new Date()).getTime());
   if (wait !== undefined) return rateLimited(wait);
-  const targets: (string | undefined)[] = runners.length === 0 ? [undefined] : (runners as string[]);
   try {
-    for (const runner of targets) {
-      if (value === null) resetLimit(def.cliName, runner, configPath);
-      else setLimit(def.cliName, value, runner, configPath);
-    }
+    // One write for the whole row: every runner's key lands, or none does.
+    setLimitForRunners(def.cliName, value, runners as string[], configPath);
   } catch {
     // A file error can name a path; the page needs only the fact.
     return { status: 500, body: { error: "Tidegap could not save the change. Nothing changed.", code: "internal" } };

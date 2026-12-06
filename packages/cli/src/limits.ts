@@ -27,7 +27,7 @@ import {
   type RunLimitSource,
 } from "@tidegap/core";
 
-import { setEnvFileKey } from "./commands/env-file.js";
+import { setEnvFileKey, setEnvFileKeys } from "./commands/env-file.js";
 
 /** The sentence a user reads before switching a time limit off. */
 export const NO_TIME_LIMIT_WARNING =
@@ -130,6 +130,26 @@ export function setLimit(
   return { key, value: parsed, def };
 }
 
+/**
+ * Store `value` (or remove the setting, `null`) for each of `runners` (`[]`
+ * for all runners) in one write: every key lands or none does. The value is
+ * parsed as {@link setLimit} parses it.
+ */
+export function setLimitForRunners(name: string, value: string | null, runners: readonly string[], configPath: string = carbonBudgetConfigPath()): void {
+  const def = limitByName(name);
+  let text: string | undefined;
+  if (value !== null) {
+    try {
+      text = formatRunLimitValue(def, parseRunLimitValue(def, value));
+    } catch (err) {
+      if (err instanceof DurationError) throw new LimitSettingError(err.message);
+      throw err;
+    }
+  }
+  const keys = runners.length === 0 ? [limitKey(def)] : runners.map((r) => limitKey(def, r));
+  setEnvFileKeys(configPath, keys.map((k) => [k, text] as const));
+}
+
 /** Remove a setting, so the next layer applies. Returns the key. */
 export function resetLimit(name: string, runner: string | undefined, configPath: string = carbonBudgetConfigPath()): string {
   const key = limitKey(limitByName(name), runner);
@@ -144,14 +164,24 @@ export function resetLimit(name: string, runner: string | undefined, configPath:
  */
 export function limitDefaultsText(name: string): string {
   const def = limitByName(name);
-  const groups = new Map<number, string[]>();
+  const groups = limitDefaultGroups(def);
+  if (groups.length === 1) return formatRunLimitValue(def, groups[0]!.value);
+  const list = (names: readonly string[]) => (names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+  return groups.map(({ value, runners }) => `${formatRunLimitValue(def, value)} for ${list(runners)}`).join(", ");
+}
+
+/**
+ * A setting's built-in defaults grouped by value, in the registry's runner
+ * order: one group when every runner shares one. The CLI's help text and the
+ * page's Run limits read them from here.
+ */
+export function limitDefaultGroups(def: Readonly<RunLimitDefinition>): { value: number; runners: ProviderName[] }[] {
+  const groups = new Map<number, ProviderName[]>();
   for (const runner of limitRunners(def)) {
     const value = def.defaults[runner]!;
     groups.set(value, [...(groups.get(value) ?? []), runner]);
   }
-  if (groups.size === 1) return formatRunLimitValue(def, [...groups.keys()][0]!);
-  const list = (names: string[]) => (names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
-  return [...groups].map(([value, runners]) => `${formatRunLimitValue(def, value)} for ${list(runners)}`).join(", ");
+  return [...groups].map(([value, runners]) => ({ value, runners }));
 }
 
 // ── the settings API (`GET|POST /api/settings/limits`) ─────────────────
