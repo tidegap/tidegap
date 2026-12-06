@@ -378,6 +378,8 @@ Same values as `#design-system` in the HTML. Contrast is WCAG ratio against `sur
 | now mark | accent | accent | the "Now" line on the Timeline and the Agenda ribbon |
 | Mac menu highlight | system blue #0a64d8 | same | native menus only |
 
+Dark `warn-soft` is #312719 in `packages/cli/ui/next/tokens.css`, not #33291a: changed in implementation for AA (`fg-3` on it is 4.57:1; #33291a gave 4.45:1). The `line-strong` edges stay as drawn (1.5:1 light, 1.6:1 dark on `surface`), an accepted exception recorded in `ui-next-contrast.test.ts`.
+
 | Scale | Values |
 |---|---|
 | Font | system UI (`-apple-system`, `system-ui`), mono `ui-monospace, SF Mono, Menlo` |

@@ -461,7 +461,7 @@ Waits on: nothing.
   3. `qr.js` starts as a copy of today's `ui/qr.js` (the encoder is pure and stays page-side).
 - **Mockups:** none.
 - **Acceptance:** without the variable, every old static path answers byte-identically to 0.32.0 and every `ui/next` path answers 404; with it, every listed file answers and no other path does; `npm pack` of `@tidegap/cli` lists no `ui/next` file.
-- **Test scenarios:** static map with and without the switch; a path outside the map (`/next/../ui/app.js`, encoded dots) answers 404 in both modes; the token still never appears in any served file; pack file list.
+- **Test scenarios:** static map with and without the switch; a path outside the map (`/next/../ui/app.js`, encoded dots) answers 404 in both modes; the token still never appears in any served file; pack file list. Every module of `ui/next` other than PR1's own (`boot.js`, `boot-words.js`, `app.js`, `qr.js`) is either the stub or built; a built module must be loaded by a `packages/cli/test/ui-next-*.test.ts` of its own (the test imports `ui/next/<file>`). A screen PR replaces its stubs and adds that test; it never edits `ui-next-static.test.ts` (rule added in PR3).
 - **Verification:** CLI tests; gate; `pnpm perf --check` (`ui-static`, `pack-cli` unchanged).
 - **Rollback:** revert.
 

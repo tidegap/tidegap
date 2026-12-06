@@ -1,29 +1,287 @@
-/* Stub: the design tokens of the new page; light and dark follow the system
-   until the theme setting exists. */
-:root {
-  color-scheme: light dark;
-  --bg: #ffffff;
-  --text: #1d1d1f;
-  --muted: #6e6e73;
+/* Design tokens of the new page (docs/design/2026-12-05-redesign, "Design system").
+   The theme is the `data-theme` attribute of <html>: light, dark, or system
+   (follows the Mac). The dark values appear twice, for [data-theme=dark] and
+   for [data-theme=system] under a dark system; a test keeps the two equal.
+   --chevron is the select's arrow in --fg-3. The five band pairs (--b1 … --b5bg) are for the grid only. */
+
+:root,
+[data-theme=light] {
+  color-scheme: light;
+  --bg: #f6f6f3;
+  --surface: #ffffff;
+  --surface-2: #f2f2ee;
+  --surface-3: #e9e9e4;
+  --line: #e6e5df;
+  --line-strong: #d3d2cb;
+  --fg: #1c1c1e;
+  --fg-2: #4f4f56;
+  --fg-3: #6a6a71;
+  --accent: #4c42d9;
+  --accent-bg: #4c42d9;
+  --accent-fg: #ffffff;
+  --accent-soft: #eeedfc;
+  --accent-line: #c9c5f6;
+  --danger: #b8322a;
+  --danger-bg: #c0352b;
+  --danger-fg: #ffffff;
+  --danger-soft: #fcecea;
+  --warn: #8a5a00;
+  --warn-soft: #fbf1dc;
+  --ok: #2a6b46;
+  --ok-soft: #e5f2ea;
+  --b1: #0e5a39;
+  --b1bg: #d9f1e3;
+  --b2: #3b6912;
+  --b2bg: #e8f2d4;
+  --b3: #755600;
+  --b3bg: #f5ecc9;
+  --b4: #954612;
+  --b4bg: #f8e0cd;
+  --b5: #981c1c;
+  --b5bg: #f6d7d7;
+  --pop: #ffffff;
+  --scrim: rgba(24, 24, 30, .26);
+  --shadow-pop: 0 10px 30px rgba(20, 20, 40, .14), 0 1px 3px rgba(20, 20, 40, .08);
+  --shadow-on: 0 1px 2px rgba(0, 0, 0, .14);
+  --seg-on: #ffffff;
+  --ribbon-fade: 1;
+  --toast: #26262b;
+  --toast-fg: #f4f4f6;
+  --toast-acc: #bdb8ff;
+  --toast-edge: #e5534b;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1.5 1.5l4.5 4.5 4.5-4.5' fill='none' stroke='%236a6a71' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+[data-theme=dark] {
+  color-scheme: dark;
+  --bg: #141416;
+  --surface: #1a1a1d;
+  --surface-2: #222226;
+  --surface-3: #2b2b30;
+  --line: #2a2a30;
+  --line-strong: #3b3b43;
+  --fg: #ededf0;
+  --fg-2: #b6b6be;
+  --fg-3: #8f8f99;
+  --accent: #aaa4ff;
+  --accent-bg: #5a50e0;
+  --accent-fg: #ffffff;
+  --accent-soft: #262449;
+  --accent-line: #3f3a86;
+  --danger: #ff8f86;
+  --danger-bg: #c9473c;
+  --danger-fg: #ffffff;
+  --danger-soft: #3a1e1d;
+  --warn: #f0c46a;
+  --warn-soft: #312719;
+  --ok: #82d3a4;
+  --ok-soft: #173023;
+  --b1: #86e0b0;
+  --b1bg: #12362a;
+  --b2: #bfe08f;
+  --b2bg: #26341a;
+  --b3: #ecca69;
+  --b3bg: #3a3116;
+  --b4: #f6ab72;
+  --b4bg: #41291a;
+  --b5: #ff9e9e;
+  --b5bg: #46201f;
+  --pop: #232327;
+  --scrim: rgba(0, 0, 0, .5);
+  --shadow-pop: 0 12px 34px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .05);
+  --shadow-on: 0 1px 2px rgba(0, 0, 0, .14);
+  --seg-on: #2b2b30;
+  --ribbon-fade: .85;
+  --toast: #ececf0;
+  --toast-fg: #1b1b1e;
+  --toast-acc: #4b42d6;
+  --toast-edge: #e5534b;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1.5 1.5l4.5 4.5 4.5-4.5' fill='none' stroke='%238f8f99' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1c1c1e;
-    --text: #f5f5f7;
-    --muted: #a1a1a6;
+  [data-theme=system] {
+    color-scheme: dark;
+    --bg: #141416;
+    --surface: #1a1a1d;
+    --surface-2: #222226;
+    --surface-3: #2b2b30;
+    --line: #2a2a30;
+    --line-strong: #3b3b43;
+    --fg: #ededf0;
+    --fg-2: #b6b6be;
+    --fg-3: #8f8f99;
+    --accent: #aaa4ff;
+    --accent-bg: #5a50e0;
+    --accent-fg: #ffffff;
+    --accent-soft: #262449;
+    --accent-line: #3f3a86;
+    --danger: #ff8f86;
+    --danger-bg: #c9473c;
+    --danger-fg: #ffffff;
+    --danger-soft: #3a1e1d;
+    --warn: #f0c46a;
+    --warn-soft: #312719;
+    --ok: #82d3a4;
+    --ok-soft: #173023;
+    --b1: #86e0b0;
+    --b1bg: #12362a;
+    --b2: #bfe08f;
+    --b2bg: #26341a;
+    --b3: #ecca69;
+    --b3bg: #3a3116;
+    --b4: #f6ab72;
+    --b4bg: #41291a;
+    --b5: #ff9e9e;
+    --b5bg: #46201f;
+    --pop: #232327;
+    --scrim: rgba(0, 0, 0, .5);
+    --shadow-pop: 0 12px 34px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .05);
+    --shadow-on: 0 1px 2px rgba(0, 0, 0, .14);
+    --seg-on: #2b2b30;
+    --ribbon-fade: .85;
+    --toast: #ececf0;
+    --toast-fg: #1b1b1e;
+    --toast-acc: #4b42d6;
+    --toast-edge: #e5534b;
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1.5 1.5l4.5 4.5 4.5-4.5' fill='none' stroke='%238f8f99' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
 }
 
+/* Scales: the same in both themes. */
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --fs-view: 19px;
+  --fs-pane: 17px;
+  --fs-read: 13.5px;
+  --fs-row: 13px;
+  --fs-label: 12.5px;
+  --fs-meta: 12px;
+  --fs-small: 11.5px;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --r-tag: 5px;
+  --r-ctl: 7px;
+  --r-card: 10px;
+  --r-dlg: 12px;
+  --r-pill: 999px;
+  --row-h: 32px;
+  --row-h2: 46px;
+  --time-col: 66px;
+  --field-h: 32px;
+  --btn-h: 28px;
+  --btn-h-sm: 24px;
+  --btn-h-lg: 32px;
+  --touch: 44px;
+  --sidebar: 208px;
+  --rail: 64px;
+  --pane-min: 440px;
+  --pane-max: 520px;
+  --form: 480px;
+  --bottombar: 58px;
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+
+  /* What design.html draws beyond the named scales. components.css holds no
+     length of its own but 0 and the 1 px hairline (a test keeps it so). */
+  --fs-body: 13px;
+  --fs-mono: 12px;
+  --fs-tiny: 11px;
+  --fs-dlg: 15px;
+  --fs-empty: 18px;
+  --fs-brand: 14px;
+  --fs-tab: 10.5px;
+  --fs-rail: 10px;
+  --fs-rail-n: 9.5px;
+  --lh-kbd: 16px;
+  --lh-rail-n: 14px;
+  --ls-view: -.01em;
+  --ls-pane: -.005em;
+  /* Half steps of the spacing scale, for insets inside a component. */
+  --sp-05: 2px;
+  --sp-15: 6px;
+  --sp-25: 10px;
+  --sp-35: 14px;
+  --sp-45: 18px;
+  --gap-reason: 3px;
+  --gap-label: 5px;
+  --tag-pad: 7px;
+  --nav-gap: 9px;
+  --empty-top: 48px;
+  /* Strokes: focus ring (2 px, as the row states say), field halo, checkbox edge. */
+  --ring: 2px;
+  --halo: 3px;
+  --cb-edge: 1.5px;
+  /* Radii the scale does not name: buttons and menu items are drawn at 6. */
+  --r-btn: 6px;
+  --r-sm: 4px;
+  --r-seg: 8px;
+  --r-call: 9px;
+  --r-mark: 3px;
+  /* Sizes of parts. */
+  --ic: 16px;
+  --ic-s: 14px;
+  --ic-l: 20px;
+  --ic-brand: 22px;
+  --ic-drop: -3px;
+  --tag-h: 20px;
+  --count-h: 18px;
+  --count-w: 20px;
+  --dot: 8px;
+  --dot-s: 7px;
+  --ribbon-h: 8px;
+  --more: 26px;
+  --nav-h: 30px;
+  --mi-icon: 18px;
+  --cb: 15px;
+  --tick-w: 7px;
+  --tick-h: 4px;
+  --select-end: 28px;
+  --chevron-w: 12px;
+  --chevron-h: 8px;
+  --textarea-h: 74px;
+  --step-no: 24px;
+  --sk-h: 10px;
+  --rail-item: 54px;
+  --pop-w: 300px;
+  --dlg-w: 400px;
+  --empty-w: 520px;
+  --toast-w: 192px;
+  /* States: disabled button 42 %, dim row 55 % (design.md "States"). */
+  --disabled: .42;
+  --dim: .55;
+  --seg-off: .45;
+  --cb-off: .5;
+  --quiet: .7;
+}
+
+/* Nothing moves for a person who asked for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+  }
+}
+
+html,
 body {
   margin: 0;
-  padding: 32px;
+}
+
+body {
   background: var(--bg);
-  color: var(--text);
-  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--fg);
+  font: var(--fs-body)/1.45 var(--font);
+  -webkit-font-smoothing: antialiased;
 }
 
 [data-state] p,
 [data-state] .not-built {
-  color: var(--muted);
+  color: var(--fg-3);
 }

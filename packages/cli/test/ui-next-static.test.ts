@@ -75,13 +75,24 @@ describe("the new page's file set", () => {
     expect([...linked].sort()).toEqual(Object.keys(UI_NEXT_STATIC_FILES).filter((p) => p !== "/").map((p) => p.slice(1)).sort());
   });
 
-  it("every stub view draws from the word list it is given: no letter-bearing text of its own", () => {
-    const own = new Set(["index.html", "boot.js", "boot-words.js", "app.js", "qr.js"]);
+  it("every module is a stub that draws from the word list, or built and loaded by a test of its own", () => {
+    // PR1's own modules. Every other module starts as the stub; the screen PR that builds it replaces
+    // the stub and adds its test (packages/cli/test/ui-next-*.test.ts), which imports `ui/next/<file>`.
+    // Nothing here is edited per screen.
+    const own = new Set(["boot.js", "boot-words.js", "app.js", "qr.js"]);
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const tests = readdirSync(testDir)
+      .filter((x) => /^ui-next-.+\.test\.ts$/.test(x) && x !== "ui-next-static.test.ts")
+      .map((x) => readFileSync(join(testDir, x), "utf8"))
+      .join("\n");
     for (const f of readdirSync(nextDir).filter((x) => x.endsWith(".js") && !own.has(x))) {
       const src = readFileSync(join(nextDir, f), "utf8").replace(/^\/\/.*$/gm, "");
-      expect([f, /export function render\(root, words\)/.test(src)]).toEqual([f, true]);
-      // String literals: the class name and the tag only.
-      expect([f, [...src.matchAll(/"([^"]*)"/g)].map((m) => m[1]).sort()]).toEqual([f, ["not-built", "p"]]);
+      // A stub: render(root, words) and, as string literals, the class name and the tag only.
+      const literals = [...src.matchAll(/"([^"]*)"/g)].map((m) => m[1]).sort();
+      const stub = /export function render\(root, words\)/.test(src) && JSON.stringify(literals) === JSON.stringify(["not-built", "p"]);
+      if (stub) continue;
+      expect([f, "built, so loaded by a ui-next test", tests.includes(`ui/next/${f}`)]).toEqual([f, "built, so loaded by a ui-next test", true]);
+      expect([f, src.includes("not-built")]).toEqual([f, false]);
     }
   });
 

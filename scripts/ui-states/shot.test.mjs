@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { REAL_HOME, ROOT } from "../qa/env.mjs";
 import { SHOT_NOW, withClock } from "./clock.mjs";
 import { assertIdsExist, SCENARIOS, sql, USAGE_ENV } from "./scenarios.mjs";
-import { designIds, designWindows, GROUPS, loadRegistry, parseArgs, plan, resolveOut, shotEnv, shotHome, STUB_KINDS, SURFACES, TIME_ZONE, VIEWPORTS, WINDOW } from "./shot.mjs";
+import { BLOCK, DESIGN, DESIGN_WIDTH, designIds, designWindows, GROUPS, loadRegistry, parseArgs, plan, resolveOut, shotEnv, shotHome, STUB_KINDS, SURFACES, TIME_ZONE, VIEWPORTS, WINDOW } from "./shot.mjs";
 
 const SHOT = join(dirname(fileURLToPath(import.meta.url)), "shot.mjs");
 const shot = (...args) => spawnSync(process.execPath, [SHOT, ...args], { encoding: "utf8", timeout: 30_000 });
@@ -36,7 +36,7 @@ test("every entry names an existing scenario, surface, group, window size and st
     assert.ok(Object.hasOwn(SCENARIOS, e.scenario), `${e.id}: scenario ${e.scenario}`);
     assert.ok(SURFACES.includes(e.surface), `${e.id}: surface ${e.surface}`);
     assert.ok(GROUPS.includes(e.group), `${e.id}: group ${e.group}`);
-    for (const v of [e.viewport].flat()) assert.ok(Object.hasOwn(VIEWPORTS, v) || v === WINDOW, `${e.id}: viewport ${v}`);
+    for (const v of [e.viewport].flat()) assert.ok(Object.hasOwn(VIEWPORTS, v) || v === WINDOW || v === BLOCK, `${e.id}: viewport ${v}`);
     for (const s of [...(e.stubs ?? []), ...(e.variants ?? []).flatMap((v) => v.stubs ?? [])]) assert.ok(STUB_KINDS.includes(s.kind), `${e.id}: stub ${s.kind}`);
     if (e.surface === "page") assert.match(e.route ?? "", /^#\//, `${e.id}: a page entry has a route`);
     assert.equal(typeof e.ready, "boolean", `${e.id}: ready is true or false`);
@@ -87,6 +87,11 @@ test("each entry names the chrome its mockup window draws around the page, and e
     assert.equal(e.chrome, windows[e.window ?? 0]?.chrome, `${e.id}: chrome`);
     for (const v of e.variants ?? []) assert.ok(windows[v.window ?? e.window ?? 0], `${e.id} ${v.name}: window ${v.window}`);
     if ([e.viewport].flat().includes(WINDOW)) assert.ok(windows.length > 0, `${e.id}: viewport window without a window`);
+    // A section without a window pairs by its content block: the entry names the render's block.
+    if ([e.viewport].flat().includes(BLOCK)) {
+      assert.equal(windows.length, 0, `${e.id}: viewport block, but the mockup draws a window`);
+      assert.equal(typeof e.block, "string", `${e.id}: viewport block names no block`);
+    }
   }
 });
 
@@ -97,6 +102,21 @@ test("a render pairs with the mockup window of its size, at the window's content
   assert.deepEqual(plan("wide", win), { size: VIEWPORTS.wide, win: undefined });
   assert.deepEqual(plan("wide", undefined), { size: VIEWPORTS.wide, win: undefined });
   assert.throws(() => plan(WINDOW, undefined), /draws no window/);
+});
+
+test("a section without a window pairs by its content block, rendered at the design page's width", async () => {
+  const block = { width: 1376, height: 1106, block: true };
+  assert.deepEqual(plan(BLOCK, block), { size: { width: DESIGN_WIDTH, height: 1106 }, win: block });
+  assert.deepEqual(plan(BLOCK, { ...block, height: 400 }).size, { width: DESIGN_WIDTH, height: VIEWPORTS.wide.height });
+  assert.throws(() => plan(BLOCK, { width: 1280, height: 848, outer: { width: 1280, height: 900 } }), /draws a window/);
+  // A block is never taken for a window of another viewport's size.
+  assert.deepEqual(plan("wide", block), { size: VIEWPORTS.wide, win: undefined });
+  assert.equal(DESIGN_WIDTH, Number(/<meta name="viewport" content="width=(\d+)">/.exec(readFileSync(DESIGN, "utf8"))[1]));
+  const registry = await loadRegistry();
+  for (const id of ["design-system", "confirmations"]) {
+    assert.deepEqual(designWindows(id), [], id);
+    assert.equal(registry.find((e) => e.id === id).viewport, BLOCK, id);
+  }
 });
 
 test("every process of a scenario runs on the fixed clock and zone; the usage scenario never turns on the Keychain read", () => {
