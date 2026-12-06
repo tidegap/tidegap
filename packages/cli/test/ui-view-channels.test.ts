@@ -151,7 +151,7 @@ describe("the channels view", () => {
     expect(slack.acts.test).toMatchObject({ label: "Send test", method: "POST", path: "/api/integrations/channels/slack/test", done: "Test message sent." });
     expect(slack.acts.remove.state.confirm).toMatchObject({ title: "Remove Slack?", keep: "Keep", go: "Remove" });
     expect(slack.form.fields[0]).toMatchObject({ name: "url", secret: true, value: null });
-    expect(slack.form.fields[0].stored).toMatch(/^Stored · hooks\.slack\.com …rt9Q\. Leave empty to keep it\.$/);
+    expect(slack.form.fields[0].stored).toBe("Stored. Leave empty to keep it.");
     expect(slack.events.map((e: { label: string; on: boolean }) => [e.label, e.on])).toEqual([
       ["Task finished", true],
       ["Task failed", true],
@@ -248,6 +248,9 @@ describe("the channels view", () => {
   it("Telegram's events change without the chat id; no chat answers 409", async () => {
     const none = await handleApi(ctx, "POST", "/api/view/telegram-events", new URLSearchParams(), { events: ["task_done"] });
     expect(none.status).toBe(409);
+    scan(none.body);
+    // An older chat, no longer paired, listed first: the change goes to the paired chat only.
+    store.insertChannel({ id: "telegram-111", kind: "telegram", enabled: false, events: ["task_done"], config: { chat_id: 111, quiet: "off" }, createdAt: new Date(T0 - 120 * MIN).toISOString() });
     pairTelegram({ at: new Date(T0 - MIN).toISOString(), state: "ok" });
     const out = await handleApi(ctx, "POST", "/api/view/telegram-events", new URLSearchParams("tz=Europe/Paris"), { events: ["task_failed"], quiet: "off" });
     expect(out.status).toBe(200);
@@ -256,6 +259,7 @@ describe("the channels view", () => {
     expect(t.events.filter((e: { on: boolean }) => e.on).map((e: { kind: string }) => e.kind)).toEqual(["task_failed"]);
     expect(t.quiet.on).toBe(false);
     expect((out.body as { done: string }).done).toBe("Saved. The next message follows it.");
+    expect(store.listChannels().find((c) => c.id === "telegram-111")).toMatchObject({ events: ["task_done"], config: { quiet: "off" } });
     const bad = await handleApi(ctx, "POST", "/api/view/telegram-events", new URLSearchParams(), { events: ["nope"] });
     expect(bad.status).toBe(400);
     scan(bad.body);

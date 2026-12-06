@@ -74,7 +74,7 @@ import { ClientRegistry } from "./clients.js";
 import { DEFAULT_UI_PORT } from "./discovery.js";
 import { Appearance, type Theme } from "./appearance.js";
 import { DispatcherControl, type Spawner } from "./dispatcher.js";
-import { TaskEvents } from "./events.js";
+import { TaskEvents, type SettingsSection } from "./events.js";
 import { Integrations, type IntegrationsConfig } from "./integrations.js";
 import { rateLimited, SlidingWindowLimiter } from "./rate-limit.js";
 import { ServiceInstaller } from "./service-install.js";
@@ -354,6 +354,20 @@ function isSettingsRoute(pathname: string): boolean {
 }
 
 /**
+ * The Settings section a successful POST changes, or undefined: the region
+ * and run limits (`/api/settings/region|limits`, `/api/view/limits`) and
+ * the notification channels (`/api/integrations/*`,
+ * `/api/view/telegram-events`). The theme has its own `appearance` event.
+ */
+function settingsWriteSection(segments: readonly string[]): SettingsSection | undefined {
+  const [a, b] = segments;
+  if (a === "settings" && b === "region") return "region";
+  if ((a === "settings" || a === "view") && b === "limits") return "limits";
+  if (a === "integrations" || (a === "view" && b === "telegram-events")) return "notifications";
+  return undefined;
+}
+
+/**
  * `/api/usage/statusline`: Connect Claude Code writes its settings file, so
  * the page token or a `macos` client token, never an extension origin.
  */
@@ -628,6 +642,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       clearInterval(keepAlive);
       unsubscribe();
       unsubscribeTheme();
+      unsubscribeSettings();
       res.end();
     };
     const unsubscribe = events.subscribe((ids, jobs) => {
@@ -638,6 +653,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
     const unsubscribeTheme = events.subscribeAppearance((theme) => {
       if (!valid()) return end();
       res.write(`event: appearance\ndata: ${JSON.stringify({ theme })}\n\n`);
+    });
+    // A stored setting changed: open Settings pages read the section again; nothing in it is secret.
+    const unsubscribeSettings = events.subscribeSettings((section) => {
+      if (!valid()) return end();
+      res.write(`event: settings\ndata: ${JSON.stringify({ section })}\n\n`);
     });
     const keepAlive = setInterval(() => (valid() ? res.write(`: keep-alive\n\n`) : end()), 15_000);
     keepAlive.unref();
@@ -672,7 +692,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
           isUsageStatuslineRoute(url.pathname) ||
           isApiRoute(url.pathname, "service") ||
           jobAuthor ||
-          isAttachmentRoute(segments);
+          isAttachmentRoute(segments) ||
+          // The views' writes (a group act, a run limit, Telegram's events): refused before the body is read.
+          (method === "POST" && segments[0] === "view");
         if (pageOrMacOnly && !pageOrMac) {
           return send(res, 403, { error: "forbidden" });
         }
@@ -724,6 +746,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
         if (out.changedIds || out.jobsChanged) events.emit(out.changedIds ?? [], out.jobsChanged === true);
         // "Start it with the Mac" and Start it change readiness where the ledger does not show it (a refused install can leave its file).
         if (method === "POST" && (isApiRoute(url.pathname, "service") || isApiRoute(url.pathname, "dispatcher"))) readiness?.forget();
+        // A stored setting changed (a region, a run limit, a channel, quiet hours): what tasks can do may differ, and other open pages redraw.
+        const section = method === "POST" && out.status >= 200 && out.status < 300 ? settingsWriteSection(segments) : undefined;
+        if (section) {
+          readiness?.forget();
+          events.emitSettings(section);
+        }
         return send(res, out.status, out.body);
       }
       if (origin === "extension") return send(res, 403, { error: "forbidden origin" });

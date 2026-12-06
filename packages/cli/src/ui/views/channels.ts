@@ -17,7 +17,7 @@
 import { EVENT_KINDS, type EventKind, type KindDescriptorData } from "@tidegap/core";
 
 import type { ChannelStatus, DigestStatus } from "../../channels/channel-setup.js";
-import { SETUP_TEXT, type TelegramStatus } from "../../channels/telegram-setup.js";
+import { SETUP_TEXT, type StatusLookup, type TelegramStatus } from "../../channels/telegram-setup.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { ActionState, Confirm } from "./actions.js";
 import { formatterFor, machine, type Formatter } from "./words.js";
@@ -36,6 +36,9 @@ const QUIET_LABEL = "Quiet at night, 22:00–09:00";
 const QUIET_SHORT = "quiet 22:00–09:00";
 const TEST_SENT = "Test message sent.";
 const TELEGRAM_REFUSED = "Telegram refused this token.";
+const LOOKUP_FAILED = "Telegram did not answer just now, so the bot's name is missing. Open this section again to retry.";
+/** The longest wait for Telegram's answer about the bot while this section opens. */
+export const BOT_LOOKUP_TIMEOUT_MS = 5_000;
 
 /** The mark drawn before each channel's name. */
 const MARK: Readonly<Record<string, string>> = {
@@ -129,7 +132,8 @@ function formOf(d: KindDescriptorData, status: ChannelStatus | undefined): Recor
       max: f.max ?? null,
       max_length: f.maxLength ?? null,
       value: !f.secret && status && status.fields[f.name] !== undefined ? status.fields[f.name] : (f.default ?? null),
-      stored: f.secret && status?.secrets[f.name] ? `Stored · ${status.secrets[f.name]}. Leave empty to keep it.` : null,
+      // The design draws no part of a stored secret in the form: only that it is kept.
+      stored: f.secret && status?.secrets[f.name] ? "Stored. Leave empty to keep it." : null,
       show: f.input === "password" ? "Show" : null,
     })),
     advanced_label: "More settings",
@@ -253,7 +257,21 @@ function telegramEntry(t: TelegramStatus, row: ChannelStatus | undefined, fmt: F
     go: "Remove token",
   });
   const bot_line = t.token_hint ? `${bot} · token ends in ${t.token_hint}` : null;
-  const empty = { bot: bot_line, paired_with: null, commands: null, last: null, problems: [], pairing: null, events: null, quiet: null, settings: null, avatar: null, manual: null, profile_error: t.profile_error ?? null };
+  const empty = {
+    bot: bot_line,
+    paired_with: null,
+    commands: null,
+    last: null,
+    problems: [],
+    pairing: null,
+    events: null,
+    quiet: null,
+    settings: null,
+    avatar: null,
+    manual: null,
+    profile_error: t.profile_error ?? null,
+    lookup_error: t.bot_lookup_failed ? LOOKUP_FAILED : null,
+  };
 
   if (t.state === "not_configured") {
     return { ...base, ...empty, line: "Not set up", state: "not_set_up", state_label: STATE.not_set_up.label, tone: STATE.not_set_up.tone, acts: { set_up: act("Set up", undefined, { opens: "token" }) }, token: tokenForm() };
@@ -373,10 +391,14 @@ interface Overview {
   digest?: DigestStatus;
 }
 
-/** The integrations answer (it applies the guarded-folder rule), or the sentence why there is none. */
-async function overview(ctx: ApiContext): Promise<Overview | { blocked: string } | null> {
+/**
+ * The integrations answer (it applies the guarded-folder rule), or the
+ * sentence why there is none. `lookup` says whether and how long Telegram
+ * may be asked about the bot.
+ */
+async function overview(ctx: ApiContext, lookup: StatusLookup): Promise<Overview | { blocked: string } | null> {
   if (!ctx.integrations) return null;
-  const out = await ctx.integrations.handle("GET", [], {});
+  const out = await ctx.integrations.overview(lookup);
   if (out.status !== 200) return { blocked: (out.body as { error?: string }).error ?? "Tidegap cannot read the notification settings." };
   return out.body as Overview;
 }
@@ -388,7 +410,8 @@ function kindRank(kinds: readonly KindDescriptorData[], kind: string): number {
 
 /** The section from an overview. */
 function section(o: Overview, fmt: Formatter, nowMs: number): Record<string, unknown> {
-  const telegramRow = o.channels.find((c) => c.kind === "telegram");
+  const pairedId = o.telegram.chat?.channel_id;
+  const telegramRow = o.channels.find((c) => c.kind === "telegram" && (pairedId === undefined || c.id === pairedId));
   const entries: Record<string, unknown>[] = [];
   for (const d of o.kinds) {
     if (d.kind === "telegram") entries.push(telegramEntry(o.telegram, telegramRow, fmt, nowMs));
@@ -414,9 +437,13 @@ function section(o: Overview, fmt: Formatter, nowMs: number): Record<string, unk
   };
 }
 
-/** The Notifications item of Settings' navigation: failing channels first, else the connected count. */
+/**
+ * The Notifications item of Settings' navigation: failing channels first,
+ * else the connected count. From stored settings only: opening Settings
+ * never asks Telegram (a refusal already known still counts).
+ */
 export async function channelsNav(ctx: ApiContext): Promise<{ hint: string | null; tone: "danger" | null; aria: string }> {
-  const o = await overview(ctx);
+  const o = await overview(ctx, { lookup: false });
   if (!o) return { hint: null, tone: null, aria: "Not available" };
   if ("blocked" in o) return { hint: null, tone: null, aria: o.blocked };
   const states = o.channels.filter((c) => c.kind !== "telegram").map((c) => c.state);
@@ -430,7 +457,7 @@ export async function channelsNav(ctx: ApiContext): Promise<{ hint: string | nul
 
 /** `GET /api/view/channels`. */
 export async function channelsView(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
-  const o = await overview(ctx);
+  const o = await overview(ctx, { timeoutMs: BOT_LOOKUP_TIMEOUT_MS });
   // Every view answers; a server without the notification routes says so.
   if (!o) return { status: 200, body: { title: "Notifications", blocked: "Notifications are not set up on this page server." } };
   const now = ctx.now?.() ?? new Date();
@@ -446,15 +473,16 @@ export async function channelsView(ctx: ApiContext, params: URLSearchParams): Pr
  */
 export async function telegramEvents(ctx: ApiContext, params: URLSearchParams, body: Record<string, unknown>): Promise<ApiResponse> {
   if (!ctx.integrations) return { status: 404, body: { error: "not found" } };
-  const o = await overview(ctx);
+  const o = await overview(ctx, { lookup: false });
   if (!o) return { status: 404, body: { error: "not found" } };
   if ("blocked" in o) return { status: 409, body: { error: o.blocked, code: "guarded_folder" } };
-  const row = o.channels.find((c) => c.kind === "telegram");
-  if (!row) return { status: 409, body: { error: "Telegram is not paired with a chat. Nothing changed.", code: "not_paired" } };
-  const out = await ctx.integrations.handle("POST", ["channels", row.id, "settings"], body);
+  // The paired chat as Telegram's setup finds it, never another Telegram row (a disabled or older one).
+  const id = o.telegram.state === "paired" ? o.telegram.chat?.channel_id : undefined;
+  if (!id) return { status: 409, body: { error: "Telegram is not paired with a chat. Nothing changed.", code: "not_paired" } };
+  const out = await ctx.integrations.handle("POST", ["channels", id, "settings"], body);
   if (out.status !== 200) return out;
   const now = ctx.now?.() ?? new Date();
-  const fresh = await overview(ctx);
+  const fresh = await overview(ctx, { timeoutMs: BOT_LOOKUP_TIMEOUT_MS });
   return {
     status: 200,
     body: { ...(fresh && !("blocked" in fresh) ? section(fresh, formatterFor(params, now), now.getTime()) : {}), done: "Saved. The next message follows it." },
