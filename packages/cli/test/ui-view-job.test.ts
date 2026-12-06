@@ -105,17 +105,19 @@ describe("GET /api/view/job/<id>", () => {
     };
     const body = await view("wd", "", { ...ctx, store: counted });
     // 214 runs (a retry is an attempt of its run, not a run); 193 of them and the 21 retries with 0.2 g each.
-    expect(body.runs.title).toBe("Runs · 214 · 42.8 g CO₂e in all");
+    expect(body.runs).toMatchObject({ title: "Runs · 214", total: "42.8 g CO₂e in all" });
+    // The head's line (mockup `job-history`): the schedule, then what runs.
+    expect(body.summary).toBe("Every day, 00:00–08:00, at the cleanest hour · A prompt");
     expect(body.runs.items).toHaveLength(20);
     expect(listed()).toBe(20);
     expect(body.runs.live).toMatchObject({ label: "Planned", text: "Mon 03:00" });
     expect(body.runs.more).toMatchObject({ label: "Show 20 older", line: "194 older runs" });
-    expect(body.runs.items[0]).toMatchObject({ outcome: "ok", when: "today 03:00", grams: "0.2 g", receipt: true, said: "Run 214 said this.", note: null });
+    expect(body.runs.items[0]).toMatchObject({ outcome: "ok", when: "today 03:00", grams: "0.2 g", receipt: true, said: "“Run 214 said this.”", note: null });
     // The failed run and its retry: one row, the retry as its note, the retry's grams and answer.
     const failed = body.runs.items.find((r: any) => r.outcome === "failed");
-    expect(failed).toMatchObject({ task_id: "wd~210", when: "Tue 03:00", note: "retried 04:30 ✓", grams: "0.2 g", said: "Retry 210 said this." });
+    expect(failed).toMatchObject({ task_id: "wd~210", when: "Tue 03:00", note: "retried 04:30 ✓", grams: "0.2 g", said: "“Retry 210 said this.”" });
     expect(body.runs.items.some((r: any) => /r\d*$/.test(r.task_id))).toBe(false);
-    expect(body.run_now_toast).toBe("“Weekly digest” runs once more within 5 minutes. Its planned run Mon 03:00 stays.");
+    expect(body.run_now_toast).toEqual({ text: "“Weekly digest” runs once more within 5 minutes. Its planned run Mon 03:00 stays.", fix: null });
     expect(body.action_states).toMatchObject({ edit: { allowed: true }, pause: { allowed: true }, run_now: { allowed: true }, remove: { allowed: true } });
     expect(body.action_states.remove.confirm.body).toBe("Its waiting run is cancelled. Its 214 finished runs stay in the Journal. This cannot be undone.");
     // A question only where an act cannot be undone: Remove asks; Pause, Run now and Edit do not.
@@ -183,7 +185,7 @@ describe("GET /api/view/job/<id>", () => {
     const others = reads.filter((r) => r !== page && /\bFROM tasks\b/.test(r.sql));
     expect(others.every((r) => r.rows <= 7 && !/^SELECT \* FROM tasks WHERE job_id/.test(r.sql))).toBe(true);
     // 4,286 completed runs of 0.013 g: 55.718 g, rounded once.
-    expect(body.runs.title).toBe("Runs · 5,000 · 55.7 g CO₂e in all");
+    expect(body.runs).toMatchObject({ title: "Runs · 5,000", total: "55.7 g CO₂e in all" });
     expect([body.runs.items.length, listed()]).toEqual([20, 20]);
     expect(body.runs.more).toMatchObject({ label: "Show 20 older", line: "4,980 older runs" });
   }, 30_000);
@@ -206,7 +208,7 @@ describe("GET /api/view/job/<id>", () => {
       ["mx~1", "ok", "today 05:00", null],
       ["mx~2", "ok", "today 03:00", null],
     ]);
-    expect(body.runs.items[1].said).toBe("three, at last");
+    expect(body.runs.items[1].said).toBe("“three, at last”");
     // The row's line, the pane's line and Remove's question say the same count.
     expect(body.line.hint).toBe("An ended job can only be removed; its 4 runs stay in the Journal.");
     expect(body.action_states.remove.confirm.body).toBe("Nothing waits to run. Its 4 finished runs stay in the Journal. This cannot be undone.");
@@ -235,13 +237,25 @@ describe("GET /api/view/job/<id>", () => {
     store.insertJob(jobRecord("c", "Disk check", { template: { runner: "command", command: "df -h /", secrets: [] }, pendingTaskId: "c~1" }));
     const body = await view("c");
     expect(body.state).toBe("running");
-    expect(body.runs.live).toMatchObject({ label: "Running", text: "running now" });
+    expect(body.runs.live).toMatchObject({ label: "Running", text: "running", sub: "running now" });
     expect(body.action_states.run_now).toEqual({ allowed: false, reason: "A run is running now" });
     expect(body.run_now_toast).toBeNull();
     expect(body.command.text).toBe("df -h /");
+    expect(body.summary).toBe("Every day, 00:00–08:00, at the cleanest hour · A command");
+    expect([body.runs.title, body.runs.total]).toEqual(["Runs", null]);
     const reader = await view("c", "", { ...ctx, canAuthorJobs: false });
     expect(reader.command).toBeNull();
     expect(Object.keys(reader.action_states)).toEqual(["pause", "run_now"]);
+  });
+
+  it("a run whose retry failed too says why in plain words, with what the command printed last (mockup `job-history`)", async () => {
+    const err = "command exited with code 1; stderr: calsync: reading config\ncalsync: token expired";
+    const at = (h: string) => iso(paris(`2026-12-04T${h}:00`));
+    store.upsert(run("k~1", "k", { status: "failed", enqueuedAt: at("05:00"), completedAt: at("05:12"), error: err }));
+    store.upsert(run("k~1r", "k", { status: "failed", enqueuedAt: at("05:12"), completedAt: at("05:42"), error: "command exited with code 2; stderr: calsync: no network" }));
+    store.insertJob(jobRecord("k", "Calendar sync", { template: { runner: "command", command: "calsync --quiet", secrets: [] }, lastTaskId: "k~1r" }));
+    const body = await view("k");
+    expect(body.runs.items.map((r: any) => [r.outcome, r.said, r.note])).toEqual([["failed", "The command stopped with exit code 2: “calsync: no network”.", "retried 05:42, failed again"]]);
   });
 
   it("a job's title, prompt, command and folder come without bidirectional overrides or line separators", async () => {

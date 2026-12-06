@@ -64,6 +64,8 @@ export function jobsTotal(jobs: readonly JobRecord[]): number {
 export const CORRUPT_TEMPLATE = "corrupt template";
 /** A retry's id: `~<seq>r`, `~<seq>r2`, ..., or an extra run's `~<seq>xr`. */
 const RETRY_ID = /~\d+x?r\d*$/;
+/** An extra run's id (Run now): `~<seq>x`; its retries are retries. */
+const EXTRA_ID = /~\d+x$/;
 const LIVE: ReadonlySet<string> = new Set(["queued", "scheduled", "running", "submitted"]);
 const DAY_SHORT: Readonly<Record<Weekday, string>> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
 
@@ -79,7 +81,11 @@ export function dueAt(row: TaskRecord<unknown>): number {
 /** What the rule reads of one job. */
 export interface JobFacts {
   job: JobRecord;
-  /** The live run that runs first: a running one, else the one due first. */
+  /**
+   * The live run the job shows: a running one, else the one due first; an
+   * extra run (Run now) that waits leaves the planned run here, as Run now's
+   * toast says.
+   */
   next: TaskRecord<unknown> | undefined;
   /** Every live run of the job (planned and extra). */
   live: TaskRecord<unknown>[];
@@ -131,7 +137,8 @@ export function jobFacts(store: TaskStore, jobs: readonly JobRecord[], secrets: 
     const live = [job.pendingTaskId, job.extraTaskId]
       .map((id) => (id ? rows.get(id) : undefined))
       .filter((r): r is TaskRecord<unknown> => !!r && LIVE.has(r.status));
-    const next = live.reduce<TaskRecord<unknown> | undefined>((a, r) => (!a || startOf(r) < startOf(a) ? r : a), undefined);
+    const shown = live.filter((r) => !EXTRA_ID.test(r.taskId) || startOf(r) === Number.NEGATIVE_INFINITY || live.length === 1);
+    const next = shown.reduce<TaskRecord<unknown> | undefined>((a, r) => (!a || startOf(r) < startOf(a) ? r : a), undefined);
     return { job, live, next };
   });
   // Only these runs can wait for the limit; their deferral and dispatch events in one read.

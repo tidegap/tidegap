@@ -6,8 +6,9 @@
 // lost or is back), actions: { <key action>: fn }, leave() }; a list view
 // may add paneShown(pane) (the pane moved to another of its rows),
 // focusSelected() (the pane closed), wrote() (the pane changed a task) and
-// opened() (opening a task marked it read: one change of its own, no reread).
-// A pane module's handle may add changed(ids) (a task change from the
+// opened() (opening a task marked it read: one change of its own, no reread)
+// and changed(event) (it reads a feed event itself: no pill).
+// A pane module's handle may add changed(ids, event) (a task change from the
 // feed). The stubs draw "not built yet" and return nothing.
 
 import * as agenda from "./agenda.js";
@@ -114,6 +115,7 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     },
     setHeader: (parts) => shell?.setHeader(parts),
     refetch: (names) => store.refetch(names),
+    runFix: (fix) => runFix(fix),
   };
 
   // ── fixes from the status ──────────────────────────────────────────────

@@ -11,15 +11,15 @@
  * may edit jobs gets it, cut to {@link JOB_PANE.textMax} characters.
  */
 
-import { getMany, type JobRecord, jobRunTotals, listJobRuns, MAX_RETRIES, runOutcome, runPreview, type TaskRecord } from "@tidegap/core";
+import { getMany, type JobRecord, jobRunTotals, listJobRuns, MAX_RETRIES, runOutcome, runPreview, taskProvider, type TaskRecord } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams } from "../jobs-api.js";
-import { plainText } from "./failures.js";
+import { failureSentence, plainText } from "./failures.js";
 import { readinessOrNone, serviceOff } from "./needs-you.js";
 import { clipEnd, shortWhen } from "./rows.js";
 import { groupOf, guaranteeSentence, jobFacts, jobState, scheduleText, secretNamesOf } from "./job-rules.js";
-import { actionStatesOf, bandLookup, nextCell, pastWhen, problemLine, runNowToast, runsText, type WordsInput } from "./jobs.js";
+import { actionStatesOf, bandLookup, nextCell, pastWhen, problemLine, runNowToast, runsText, startFixOf, stderrTail, type WordsInput } from "./jobs.js";
 import { countText, formatterFor, gramsText, machine, WORDS, type Formatter } from "./words.js";
 
 export const JOB_PANE = {
@@ -30,6 +30,9 @@ export const JOB_PANE = {
   /** Longest "what it said" line, in characters. */
   saidMax: 160,
 } as const;
+
+/** What a job runs, in the form's words (design "Labels": Runs). */
+const KIND_WORDS = { prompt: "A prompt", command: "A command", summary: "A command, then a summary" } as const;
 
 const NOTIFY_WORDS: Readonly<Record<string, string>> = { every_run: WORDS.form.everyRun, failures: WORDS.form.onlyFailures, summary: WORDS.form.onlySummary };
 
@@ -91,15 +94,28 @@ function runNote(run: TaskRecord<unknown>, attempts: readonly TaskRecord<unknown
 }
 
 /**
+ * What a run that failed for good says: the failure's plain sentence, with
+ * what a command printed last (mockup `job-history`: `The command stopped
+ * with exit code 2: “report.csv: no such file”.`).
+ */
+function failedSaid(failed: TaskRecord<unknown>): string {
+  const sentence = failureSentence(failed.error, taskProvider(failed));
+  const last = stderrTail(failed.error);
+  return clipEnd(last ? `${sentence.replace(/\.$/, "")}: “${plainText(last)}”.` : sentence, JOB_PANE.saidMax);
+}
+
+/**
  * One run as the pane lists it: one occurrence of the job, its retries as
  * its note. Its time is its finish, in the day words of the Last run cell;
- * its grams are those of every attempt; what it said is its last answer.
+ * its grams are those of every attempt; what it said is its last answer,
+ * or, when no attempt answered, why the last one failed.
  */
 function runItem(run: TaskRecord<unknown>, attempts: readonly TaskRecord<unknown>[], fmt: Formatter): Record<string, unknown> {
   const outcome = runOutcome(run);
   const grams = [run, ...attempts].map(runGrams).filter((g): g is number => g !== null);
   const answered = [...attempts].reverse().find((a) => a.status === "completed") ?? run;
-  const said = runPreview(answered, 400)?.split("\n").find((l) => l.trim() !== "");
+  const lastFailed = answered === run && outcome === "failed" ? ([...attempts].reverse().find((a) => a.status === "failed") ?? run) : null;
+  const said = lastFailed ? null : runPreview(answered, 400)?.split("\n").find((l) => l.trim() !== "");
   return {
     task_id: run.taskId,
     outcome: outcome === "ok" ? (isLate(run) ? "ok, late" : "ok") : outcome === "failed" ? "failed" : "cancelled",
@@ -107,7 +123,8 @@ function runItem(run: TaskRecord<unknown>, attempts: readonly TaskRecord<unknown
     when: pastWhen(fmt, run.completedAt ?? run.enqueuedAt),
     grams: grams.length > 0 ? gramsText(grams.reduce((a, b) => a + b, 0)) : null,
     receipt: run.receipt !== undefined,
-    said: said ? clipEnd(plainText(said), JOB_PANE.saidMax) : null,
+    // In quotes, its own full stop kept (mockup `job-history`).
+    said: lastFailed ? failedSaid(lastFailed) : said ? `“${clipEnd(plainText(said), JOB_PANE.saidMax)}”` : null,
     note: runNote(run, attempts, fmt),
   };
 }
@@ -151,13 +168,16 @@ export async function jobPaneView(ctx: ApiContext, jobId: string, params: URLSea
   const state = jobState(f!, nowMs);
   const lastRow = job.lastTaskId ? ctx.store.get(job.lastTaskId) : undefined;
   const totals = jobRunTotals(ctx.store, job.jobId);
+  const readiness = await readinessOrNone(ctx);
+  const off = serviceOff(readiness);
   const w: WordsInput = {
     fmt,
     nowMs,
-    serviceOff: serviceOff(await readinessOrNone(ctx)),
+    serviceOff: off,
     last: lastRow && runOutcome(lastRow) ? lastRow : undefined,
     runs: totals.count,
     secretsGuarded: secrets.guarded,
+    startFix: off ? startFixOf(ctx, readiness) : null,
   };
   const author = ctx.canAuthorJobs !== false;
   const states = job.status === "removed" ? {} : actionStatesOf(f!, ctx.store, author, w);
@@ -189,6 +209,8 @@ export async function jobPaneView(ctx: ApiContext, jobId: string, params: URLSea
       group: groupOf(state),
       line: problemLine(f!, state, w),
       guarantee: guaranteeSentence({ cadence: job.cadence, window: job.window, timeZone: job.timeZone }, fmt, nowMs),
+      // The head's line under the title (mockup `job-history`): the schedule, then what runs.
+      summary: `${scheduleText(job, fmt, nowMs)}, at the cleanest hour · ${KIND_WORDS[t.runner === "prompt" ? "prompt" : t.summarize ? "summary" : "command"]}`,
       facts,
       prompt: prompt ? clipEnd(plainText(prompt, { multiline: true }), JOB_PANE.textMax) : null,
       // The user's command line may hold a secret: only for a caller that may edit jobs, as text, cut.
@@ -199,14 +221,17 @@ export async function jobPaneView(ctx: ApiContext, jobId: string, params: URLSea
       action_states: states,
       run_now_toast: runNowToast(f!, states, w),
       runs: {
-        title: totals.count === 0 ? WORDS.pane.runs : `${WORDS.pane.runs} · ${countText(totals.count)}${totals.grams > 0 ? ` · ${gramsText(totals.grams)} CO₂e in all` : ""}`,
+        title: totals.count === 0 ? WORDS.pane.runs : `${WORDS.pane.runs} · ${countText(totals.count)}`,
+        // The grams of every run, at the title's right (mockup `job-history`).
+        total: totals.grams > 0 ? `${gramsText(totals.grams)} CO₂e in all` : null,
         count: totals.count,
         live: live
           ? {
               task_id: live.taskId,
               label: live.status === "running" || live.status === "submitted" ? WORDS.states.running : WORDS.jobs.planned,
-              text: next.text,
-              sub: next.sub,
+              // The runs' time column holds the short words (mockup `job-history`: `Sun 02:00`); what they leave out moves to the line beside.
+              text: next.short,
+              sub: next.short === next.text ? next.sub : [next.text, next.sub].filter(Boolean).join(" · "),
               band: next.band,
             }
           : null,

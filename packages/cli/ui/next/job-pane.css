@@ -1,1 +1,128 @@
-/* Stub: filled by its screen. */
+/* The job pane (job-pane.js; mockup `job-history`). The frame, the head,
+   the acts and the folds are the task pane's (task-pane.css); this file
+   lays out the runs. Tokens only. */
+
+.pnb > .jln {
+  margin: calc(var(--sp-1) * -1) 0 var(--sp-3);
+}
+
+.pnb .jrn > h3 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+
+/* The grams of every run, at the title's right. */
+.jrt {
+  margin-left: auto;
+  color: var(--fg-3);
+  font-weight: 400;
+  font-size: var(--fs-label);
+}
+
+.jrl {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A run: its time, its outcome, what it said (and its note), its grams. The row is the button that opens it. */
+.jrr {
+  display: grid;
+  grid-template-columns: calc(var(--time-col) + var(--sp-25)) calc(var(--sp-7) * 2.25) minmax(0, 1fr) auto;
+  column-gap: var(--sp-25);
+  align-items: start;
+  width: 100%;
+  min-height: var(--row-h);
+  padding: var(--sp-15) var(--sp-2);
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-label);
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+
+.jrr:hover {
+  background: var(--surface-2);
+}
+
+.jrr:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 var(--ring) var(--accent);
+}
+
+.jrw {
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.jro > .tag {
+  min-width: 100%;
+}
+
+.jrs {
+  min-width: 0;
+  color: var(--fg-2);
+}
+
+.jrs > small {
+  display: block;
+  color: var(--fg-3);
+  font-size: var(--fs-small);
+}
+
+.jre {
+  color: var(--fg-3);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+  text-align: right;
+}
+
+.jrn > .jmo {
+  padding-left: 0;
+  margin-top: var(--sp-3);
+}
+
+.jrn > .jmo > .hint {
+  color: var(--fg-3);
+}
+
+.jdt + .jdt,
+.jdt + .kv {
+  margin-top: var(--sp-3);
+}
+
+.jdt > h4 {
+  margin: 0 0 var(--sp-1);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--fg-2);
+}
+
+.jdt > .hint {
+  margin-top: var(--sp-1);
+}
+
+/* Narrow: the time and the outcome over what it said. */
+@media (max-width: 719.98px) {
+  .jrr {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .jrr > .jrs {
+    grid-column: 1 / -1;
+  }
+
+  .jrr > .jro {
+    justify-self: start;
+  }
+
+  .jrr > .jre {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}

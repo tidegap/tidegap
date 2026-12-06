@@ -52,6 +52,68 @@ let navFocus = null;
 const REPLY_OPEN = new Set();
 /** The task whose next pane opens with its reply box focused (the row's Reply). */
 let replyOnOpen = null;
+/** Runs opened from a job's pane, by task id: `{ hash, label }`, where Back and Escape go and what Back says. */
+const BACK_TO = new Map();
+
+/** A run opened from the job pane: its task pane's Back (and Escape) returns to `hash`, named `label` (the job's title). */
+export function openRunFrom(taskId, back) {
+  BACK_TO.set(taskId, back);
+}
+
+/**
+ * The pane's frame, the same for a task and a job: the back bar (under
+ * 720 px), the place in its list with Previous and Next, "Open full width"
+ * and Close over the body; the pane is a region named by its heading
+ * (`pane-title`). `close()` and `step(dir)` are the pane's; `back` names
+ * where Back goes when that is not the view (a run's job). Returns
+ * { body, prev, next, position(pos), leave() }.
+ */
+export function paneFrame(root, words, ctx, { close, step, back: backName }) {
+  const backLabel = backName ?? words.nav[ctx.route?.view] ?? words.nav.agenda;
+  const back = marked(button({ label: backLabel, kind: "quiet", icon: "left", onClick: close }), "pbk");
+  if (words.pane.backTo) back.setAttribute("aria-label", fill(words.pane.backTo, { view: backLabel }));
+  const where = h("span", { class: "ppos" });
+  const prev = button({ label: words.pane.previous, kind: "quiet", size: "sm", icon: "up", onClick: () => step("previous") });
+  const next = button({ label: words.pane.next, kind: "quiet", size: "sm", icon: "down", onClick: () => step("next") });
+  const wide = marked(button({ label: words.pane.openFullWidth, kind: "quiet", size: "sm", onClick: () => setWide((fullWidth = !fullWidth)) }), "pfw");
+  const closeButton = marked(button({ label: words.acts.close, kind: "quiet", size: "sm", icon: "x", onClick: close }), "pcl");
+  const nav = h("span", { class: "pnv" }, where, prev, next);
+  nav.hidden = true;
+  const bar = h("div", { class: "pnh" }, back, nav, h("span", { class: "sp" }), wide, closeButton);
+  const body = h("div", { class: "pnb" });
+  root.replaceChildren(bar, body);
+  root.setAttribute("role", "region");
+  root.setAttribute("aria-labelledby", "pane-title");
+  function setWide(on) {
+    const app = root.parentNode;
+    if (on) app?.setAttribute?.("data-full", "");
+    else app?.removeAttribute?.("data-full");
+    wide.setAttribute("aria-pressed", String(on));
+  }
+  setWide(fullWidth);
+  return {
+    body,
+    prev,
+    next,
+    /** The pane's place in its list ({ text, previous, next }), or null: no Previous and Next. */
+    position(pos) {
+      nav.hidden = !pos;
+      where.replaceChildren(...(pos ? [pos.text] : []));
+      for (const [b, to] of [
+        [prev, pos?.previous],
+        [next, pos?.next],
+      ]) {
+        if (to) b.removeAttribute("aria-disabled");
+        else b.setAttribute("aria-disabled", "true");
+      }
+    },
+    leave() {
+      setWide(false);
+      root.removeAttribute("role");
+      root.removeAttribute("aria-labelledby");
+    },
+  };
+}
 
 /** The row's Reply: the pane of `id`, about to open, opens its reply box with the focus in it. */
 export function openReplyOn(id) {
@@ -117,22 +179,10 @@ export function render(root, words, ctx) {
   let popovers = 0;
   let drawLater = false;
 
-  const backLabel = words.nav[ctx.route?.view] ?? words.nav.agenda;
-  const back = marked(button({ label: backLabel, kind: "quiet", icon: "left", onClick: close }), "pbk");
-  if (words.pane.backTo) back.setAttribute("aria-label", fill(words.pane.backTo, { view: backLabel }));
-  const where = h("span", { class: "ppos" });
-  const prev = button({ label: words.pane.previous, kind: "quiet", size: "sm", icon: "up", onClick: () => step("previous") });
-  const next = button({ label: words.pane.next, kind: "quiet", size: "sm", icon: "down", onClick: () => step("next") });
-  const wide = marked(button({ label: words.pane.openFullWidth, kind: "quiet", size: "sm", onClick: toggleWide }), "pfw");
-  const closeButton = marked(button({ label: words.acts.close, kind: "quiet", size: "sm", icon: "x", onClick: close }), "pcl");
-  const nav = h("span", { class: "pnv" }, where, prev, next);
-  const bar = h("div", { class: "pnh" }, back, nav, h("span", { class: "sp" }), wide, closeButton);
-  const body = h("div", { class: "pnb" });
-  root.replaceChildren(bar, body);
-  // The pane is a region named by its task's heading.
-  root.setAttribute("role", "region");
-  root.setAttribute("aria-labelledby", "pane-title");
-  setWide(fullWidth);
+  /** Opened from a job's runs: Back and Escape go to that job's pane. */
+  const backTo = BACK_TO.get(id) ?? null;
+  const frame = paneFrame(root, words, ctx, { close, step, back: backTo?.label });
+  const { body, prev, next } = frame;
 
   const undo = pageUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body) });
 
@@ -252,16 +302,7 @@ export function render(root, words, ctx) {
   }
 
   function drawBar() {
-    const pos = answer?.head?.position ?? null;
-    nav.hidden = !pos;
-    where.replaceChildren(...(pos ? [pos.text] : []));
-    for (const [b, to] of [
-      [prev, pos?.previous],
-      [next, pos?.next],
-    ]) {
-      if (to) b.removeAttribute("aria-disabled");
-      else b.setAttribute("aria-disabled", "true");
-    }
+    frame.position(answer?.head?.position ?? null);
   }
 
   function missingEl(body404) {
@@ -663,19 +704,8 @@ export function render(root, words, ctx) {
   }
 
   function close() {
+    if (backTo) return ctx.go(backTo.hash);
     ctx.go(routeHash({ ...(ctx.route ?? { view: "agenda", query: "" }), pane: null }));
-  }
-
-  function setWide(on) {
-    const app = root.parentNode;
-    if (on) app?.setAttribute?.("data-full", "");
-    else app?.removeAttribute?.("data-full");
-    wide.setAttribute("aria-pressed", String(on));
-  }
-
-  function toggleWide() {
-    fullWidth = !fullWidth;
-    setWide(fullWidth);
   }
 
   draw();
@@ -701,6 +731,7 @@ export function render(root, words, ctx) {
       reply: () => (reply ? reply.focus() : keyAct("reply")),
       send: () => reply?.sendIfFocused(),
       undo: () => undo.undoLast(),
+      ...(backTo ? { close } : {}),
     },
     /** The link was lost or is back: the acts draw grey with the reason, or as they are. */
     offline() {
@@ -712,9 +743,8 @@ export function render(root, words, ctx) {
       if (replyOnOpen === id) replyOnOpen = null;
       watching();
       clearTimeout(heldTimer);
-      setWide(false);
-      root.removeAttribute("role");
-      root.removeAttribute("aria-labelledby");
+      BACK_TO.delete(id);
+      frame.leave();
     },
   };
 }
