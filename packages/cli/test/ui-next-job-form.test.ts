@@ -1,0 +1,402 @@
+/**
+ * The new page's job form (ui/next/job-form.js), its layout and controls:
+ * it draws the answer of `GET /api/view/job-form` for a new job, a template
+ * and an edit, keeps what was typed across Runs, Repeats and Until, asks
+ * `POST /api/view/job-form/check` for the schedule's sentence, the first run
+ * and the folder hint, and puts untrusted text in as text only
+ * (docs/spec/ui-client-api.md "Job form").
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { WORDS } from "../src/ui/views/words.js";
+import { doc, FakeEl, installNextDom, texts, win } from "./fixtures/next-dom.js";
+
+installNextDom();
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Any = any;
+const jobForm = (await import("../ui/next/job-form.js")) as Any;
+const { ApiError } = (await import("../ui/next/api.js")) as Any;
+
+const HINTS = {
+  prompt: "A prompt goes to a model or to Claude Code; its answer is the result.",
+  command: "It runs on this Mac as you, through the shell, while nobody watches. Add only a command you trust.",
+  secrets: "Secrets · passed to the command as environment variables",
+  secretValue: "Set its value in a terminal; values never show on this page.",
+  summary: "The summary step has no tools: it only reads the output.",
+  notify: "Through the channels set in Settings › Notifications.",
+  window: "A window works with every day, weekdays or some days.",
+};
+const ZONE = { value: "Europe/Paris", label: "Paris (CET)" };
+
+/** The answer for a new job, as the server sends it. */
+function newAnswer(values: Any = {}): Any {
+  return {
+    version: 12,
+    tz: "Europe/Paris",
+    hints: HINTS,
+    title: "New job",
+    job_id: null,
+    revision: null,
+    values: { runner: "prompt", provider: "claude-code", tools: "none", cadence: { kind: "daily" }, notify: "every_run", time_zone: "Europe/Paris", ...values },
+    read_only: null,
+    zone: ZONE,
+    limits_line: "Limits: from Settings · 30 min, 1 retry after 30 min",
+    templates: [],
+    save: "Save job",
+  };
+}
+
+/** The answer for an existing job. */
+function editAnswer(values: Any = {}): Any {
+  return {
+    ...newAnswer(),
+    title: "Edit “Nightly report”",
+    job_id: "job-night",
+    revision: 4,
+    values: {
+      title: "Nightly report",
+      runner: "command",
+      prompt: "In three lines: sign-ups, revenue, anything unusual.",
+      command: "./scripts/nightly-report.sh --since yesterday",
+      provider: "anthropic",
+      model: null,
+      tools: null,
+      cwd: "~/projects/reports",
+      secrets: ["RIVER_API_KEY"],
+      cadence: { kind: "weekly", days: ["mon", "wed", "fri"] },
+      window: { start: "22:00", end: "06:00" },
+      time_zone: "Europe/Paris",
+      notify: "failures",
+      caps: null,
+      until: null,
+      count: 12,
+      ...values,
+    },
+    caps_set: [],
+    guarantee: "Runs every Mon, Wed and Fri between 22:00 and 06:00 the next morning, at the cleanest hour.",
+    save: "Save changes",
+    conflict: { title: "This job changed while you edited it.", body: "Reload shows the new version; the fields you typed stay.", action: "Reload", save_off: "Save is off until you reload." },
+  };
+}
+
+const CHECKED = {
+  tz: "Europe/Paris",
+  errors: {},
+  save: { allowed: true },
+  guarantee: "Runs once every day at the cleanest hour of the day.",
+  first_run: { text: "First run Mon 7 Dec 03:00 · very clean · 31 g/kWh · picked from the forecast; later runs pick their own hour", tone: "ok" },
+  folder_hint: null,
+  zone: ZONE,
+};
+
+function mount(answer: Any, { route = { view: "jobs", form: { id: answer?.job_id ?? null }, query: "" }, check = (_b: Any): Any => CHECKED, save = (_p: string, _b: Any): Any => ({ job_id: "job-new" }) } = {}) {
+  const header = new FakeEl("div");
+  header.setAttribute("class", "vh");
+  const title = new FakeEl("h1");
+  title.setAttribute("id", "view-title");
+  title.textContent = "Jobs";
+  header.append(title);
+  const root = new FakeEl("div");
+  doc.body.append(header, root);
+  const views: Any[] = [];
+  const checks: Any[] = [];
+  const saves: Any[] = [];
+  const refused: Any[] = [];
+  const ctx: Any = {
+    words: WORDS,
+    route,
+    go: (hash: string) => (win.location.hash = hash),
+    refused: (label: string, err: Error) => refused.push([label, err.message]),
+    toasts: { show: () => ({ dismiss: () => {} }) },
+    setHeader: () => {},
+    api: {
+      view: async (name: string, params: Any = {}) => {
+        views.push({ name, ...params });
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+      post: async (path: string, body: Any) => {
+        if (path.startsWith("/api/view/job-form/check")) {
+          checks.push(body);
+          return check(body);
+        }
+        saves.push([path, body]);
+        return save(path, body);
+      },
+    },
+  };
+  const handle = jobForm.render(root, { ...WORDS }, ctx);
+  return { root, title, header, handle, ctx, views, checks, saves, refused };
+}
+
+const settle = async () => {
+  await vi.advanceTimersByTimeAsync(jobForm.CHECK_PAUSE_MS + 50);
+};
+const buttonNamed = (root: FakeEl, label: string) => root.querySelectorAll("button").find((b) => b.textContent === label)!;
+const radio = (root: FakeEl, label: string) => root.querySelectorAll("[role=radio]").find((b) => b.textContent === label)!;
+const control = (root: FakeEl, key: string) => root.querySelector(`[data-k=${key}]`)!;
+const type = (el: FakeEl, value: string) => {
+  el.value = value;
+  el.fire("input");
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("the job form draws the server's answer", () => {
+  it("a new job: the answer's title as the heading, which takes the focus, and the way back before it", async () => {
+    const { root, title, header, views } = mount(newAnswer());
+    expect(texts(root)).toContain(WORDS.loading.loading);
+    await settle();
+    expect(views).toEqual([{ name: "job-form" }]);
+    expect(title.textContent).toBe("New job");
+    expect(doc.activeElement).toBe(title);
+    expect(header.children[0]!.tagName).toBe("button");
+    expect(header.children[0]!.textContent).toBe(WORDS.form.back);
+  });
+
+  it("the sections in order, each label from the word list and each hint from the answer", async () => {
+    const { root } = mount(newAnswer());
+    await settle();
+    expect(root.querySelectorAll(".fs h4").map((x) => x.textContent)).toEqual([WORDS.form.whatItDoes, WORDS.form.when, WORDS.form.until, WORDS.form.tellMe]);
+    const words = texts(root);
+    for (const w of [WORDS.form.title, WORDS.form.runs, WORDS.form.aPrompt, WORDS.form.aCommand, WORDS.form.prompt, WORDS.form.tools, WORDS.form.folder, WORDS.jobs.repeats, WORDS.form.everyDay, WORDS.form.weekdays, WORDS.form.someDays, WORDS.form.everyFewHours, WORDS.form.timeZone, WORDS.form.noEnd, WORDS.form.aDate, WORDS.form.aNumberOfRuns, WORDS.form.everyRun, WORDS.form.onlyFailures, WORDS.form.onlySummary, HINTS.prompt, HINTS.notify, ZONE.label, "Limits: from Settings · 30 min, 1 retry after 30 min", WORDS.form.cancel, "Save job"]) {
+      expect([w, words.includes(w)]).toEqual([w, true]);
+    }
+    // Tools: a native select of the three values, the default chosen.
+    const tools = control(root, "tools");
+    expect(tools.tagName).toBe("select");
+    expect(tools.children.map((o) => [o.getAttribute("value"), o.textContent])).toEqual([
+      ["none", WORDS.form.toolsNone],
+      ["files", WORDS.form.toolsFiles],
+      ["web", WORDS.form.toolsWeb],
+    ]);
+    expect(tools.value).toBe("none");
+    expect(radio(root, WORDS.form.aPrompt).getAttribute("aria-checked")).toBe("true");
+    expect(radio(root, WORDS.form.everyDay).getAttribute("aria-checked")).toBe("true");
+    expect(radio(root, WORDS.form.noEnd).getAttribute("aria-checked")).toBe("true");
+    expect(radio(root, WORDS.form.everyRun).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("asks the check once the form is drawn, with no touched field, and draws its sentence and first run", async () => {
+    const { root, checks } = mount(newAnswer());
+    await settle();
+    expect(checks).toHaveLength(1);
+    expect(checks[0].touched).toEqual([]);
+    expect(checks[0].fields).toMatchObject({ runner: "prompt", cadence: { kind: "daily" }, time_zone: "Europe/Paris", notify: "every_run" });
+    expect(root.querySelector(".call.a")!.textContent).toBe(CHECKED.guarantee);
+    expect(root.querySelector(".ftr .prev")!.textContent).toBe(CHECKED.first_run.text);
+  });
+
+  it("a template's values fill the form; the route's template goes to the view", async () => {
+    const answer = newAnswer({ title: "Nightly report", runner: "command", command: "", prompt: "Summarize this output in three short lines.", window: { start: "00:00", end: "06:00" } });
+    const { root, views } = mount(answer, { route: { view: "jobs", form: { id: null }, query: "template=nightly-report" } });
+    await settle();
+    expect(views).toEqual([{ name: "job-form", template: "nightly-report" }]);
+    expect(control(root, "title").value).toBe("Nightly report");
+    expect(radio(root, WORDS.form.aCommand).getAttribute("aria-checked")).toBe("true");
+    expect(texts(root)).toContain(HINTS.command);
+    expect(control(root, "summarize").hasAttribute("checked")).toBe(true);
+    expect(control(root, "prompt").value).toBe("Summarize this output in three short lines.");
+    expect(texts(root)).toContain(HINTS.summary);
+  });
+
+  it("an edit: the job's values, the answer's sentence until the check answers, and the answer's Save", async () => {
+    const { root, title, views } = mount(editAnswer(), { check: () => new Promise(() => {}) });
+    await settle();
+    expect(views).toEqual([{ name: "job-form", job: "job-night" }]);
+    expect(title.textContent).toBe("Edit “Nightly report”");
+    expect(control(root, "command").value).toBe("./scripts/nightly-report.sh --since yesterday");
+    expect(root.querySelectorAll(".jfo-secret").map((x) => x.textContent)).toEqual(["RIVER_API_KEY"]);
+    expect(texts(root)).toContain(HINTS.secrets);
+    expect(texts(root)).toContain(HINTS.secretValue);
+    expect(radio(root, WORDS.form.someDays).getAttribute("aria-checked")).toBe("true");
+    expect(radio(root, WORDS.form.aNumberOfRuns).getAttribute("aria-checked")).toBe("true");
+    expect(control(root, "count").value).toBe("12");
+    expect(radio(root, WORDS.form.onlyFailures).getAttribute("aria-checked")).toBe("true");
+    expect(root.querySelector(".call.a")!.textContent).toBe(editAnswer().guarantee);
+    expect(buttonNamed(root, "Save changes")).toBeTruthy();
+    // While the check runs, the footer shows the spinner, no words of its own.
+    expect(root.querySelector(".ftr .prev")!.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("untrusted text goes in as input values and text nodes, never as markup", async () => {
+    const evil = "<img src=x onerror=alert(1)>";
+    const { root } = mount(editAnswer({ title: evil, command: evil, cwd: evil, secrets: [evil] }));
+    await settle();
+    expect(control(root, "title").value).toBe(evil);
+    expect(control(root, "command").value).toBe(evil);
+    expect(control(root, "cwd").value).toBe(evil);
+    expect(root.querySelectorAll("img")).toHaveLength(0);
+    expect(root.querySelector(".jfo-secret")!.textContent).toBe(evil);
+  });
+});
+
+describe("what was typed stays", () => {
+  it("Runs: the prompt typed stays when the command is chosen and back; the command part draws its trust note and secrets", async () => {
+    const { root, checks } = mount(newAnswer());
+    await settle();
+    type(control(root, "title"), "Inbox");
+    type(control(root, "prompt"), "Read my mail.");
+    radio(root, WORDS.form.aCommand).click();
+    expect(texts(root)).toContain(HINTS.command);
+    expect(root.querySelector(".call.w")!.textContent).toBe(HINTS.command);
+    expect(texts(root)).toContain(HINTS.secrets);
+    expect(control(root, "title").value).toBe("Inbox");
+    type(control(root, "command"), "./run.sh");
+    radio(root, WORDS.form.aPrompt).click();
+    expect(control(root, "prompt").value).toBe("Read my mail.");
+    radio(root, WORDS.form.aCommand).click();
+    expect(control(root, "command").value).toBe("./run.sh");
+    await settle();
+    // A command job without the summary sends no prompt and no tools.
+    const last = checks.at(-1).fields;
+    expect(last).toMatchObject({ runner: "command", command: "./run.sh", secrets: [] });
+    expect("prompt" in last).toBe(false);
+    expect("tools" in last).toBe(false);
+  });
+
+  it("secrets: a name is added with Add or Enter, once", async () => {
+    const { root } = mount(newAnswer({ runner: "command", command: "x" }));
+    await settle();
+    type(control(root, "secret-new"), "MAIL_PASSWORD");
+    buttonNamed(root, WORDS.form.add).click();
+    type(control(root, "secret-new"), "MAIL_PASSWORD");
+    control(root, "secret-new").fire("keydown", { key: "Enter" });
+    type(control(root, "secret-new"), "RIVER_KEY");
+    control(root, "secret-new").fire("keydown", { key: "Enter" });
+    expect(root.querySelectorAll(".jfo-secret").map((x) => x.textContent)).toEqual(["MAIL_PASSWORD", "RIVER_KEY"]);
+    expect(control(root, "secret-new").getAttribute("placeholder")).toBe(WORDS.form.addSecret);
+  });
+
+  it("Repeats: every few hours draws its number, named by its word; another kind and back keeps it; a schedule change asks the check again", async () => {
+    const { root, checks } = mount(newAnswer());
+    await settle();
+    expect(control(root, "every")).toBeNull();
+    radio(root, WORDS.form.everyFewHours).click();
+    const every = control(root, "every");
+    expect(every.getAttribute("type")).toBe("number");
+    expect(every.getAttribute("aria-label")).toBe(WORDS.form.everyFewHours);
+    type(control(root, "every"), "6");
+    radio(root, WORDS.form.weekdays).click();
+    expect(control(root, "every")).toBeNull();
+    radio(root, WORDS.form.everyFewHours).click();
+    expect(control(root, "every").value).toBe("6");
+    await settle();
+    expect(checks.at(-1).fields.cadence).toEqual({ kind: "hours", every: 6 });
+    // Typing stops before the check is asked: several changes, one check.
+    expect(checks).toHaveLength(2);
+  });
+
+  it("Until: a date or a number, each named by its word; only the chosen one is sent", async () => {
+    const { root, checks } = mount(newAnswer());
+    await settle();
+    radio(root, WORDS.form.aDate).click();
+    expect(control(root, "until").getAttribute("type")).toBe("date");
+    expect(control(root, "until").getAttribute("aria-label")).toBe(WORDS.form.aDate);
+    type(control(root, "until"), "2026-12-24");
+    radio(root, WORDS.form.aNumberOfRuns).click();
+    type(control(root, "count"), "5");
+    await settle();
+    expect(checks.at(-1).fields).toMatchObject({ until: null, count: 5 });
+    radio(root, WORDS.form.aDate).click();
+    expect(control(root, "until").value).toBe("2026-12-24");
+    await settle();
+    expect(checks.at(-1).fields).toMatchObject({ until: "2026-12-24", count: null });
+  });
+
+  it("the folder hint is the check's, under the folder", async () => {
+    const hint = "This folder is in Documents: macOS must let Tidegap's background service read it. System Settings › Privacy & Security › Files and Folders.";
+    const { root } = mount(newAnswer(), { check: (b: Any) => ({ ...CHECKED, folder_hint: b.fields.cwd?.startsWith("~/Documents") ? hint : null }) });
+    await settle();
+    expect(texts(root)).not.toContain(hint);
+    type(control(root, "cwd"), "~/Documents/reports");
+    await settle();
+    expect(root.querySelector(".jfo-warn")!.textContent).toBe(hint);
+  });
+});
+
+describe("leaving and saving", () => {
+  it("Cancel and the way back go to the Jobs list, or to the job's pane for an edit", async () => {
+    const a = mount(newAnswer());
+    await settle();
+    buttonNamed(a.root, WORDS.form.cancel).click();
+    expect(win.location.hash).toBe("#/jobs");
+    a.handle.leave();
+    win.location.hash = "";
+    doc.body.replaceChildren();
+    const b = mount(editAnswer());
+    await settle();
+    buttonNamed(b.header, WORDS.form.back).click();
+    expect(win.location.hash).toBe("#/jobs/job/job-night");
+  });
+
+  it("leaving gives the frame its title back and takes the way back away", async () => {
+    const { title, header, handle } = mount(newAnswer());
+    await settle();
+    handle.leave();
+    expect(title.textContent).toBe("Jobs");
+    expect(header.querySelectorAll("button")).toHaveLength(0);
+  });
+
+  it("Save on a new job sends the set fields and opens the new job's pane", async () => {
+    const { root, saves } = mount(newAnswer());
+    await settle();
+    type(control(root, "title"), "Inbox");
+    type(control(root, "prompt"), "Read my mail.");
+    buttonNamed(root, "Save job").click();
+    await settle();
+    expect(saves).toHaveLength(1);
+    expect(saves[0][0]).toBe("/api/jobs");
+    expect(saves[0][1]).toEqual({ title: "Inbox", runner: "prompt", prompt: "Read my mail.", tools: "none", notify: "every_run", cadence: { kind: "daily" }, time_zone: "Europe/Paris", provider: "claude-code" });
+    expect(win.location.hash).toBe("#/jobs/job/job-new");
+  });
+
+  it("Save on an edit sends only what changed and the revision", async () => {
+    const { root, saves } = mount(editAnswer(), { save: () => ({ job_id: "job-night" }) });
+    await settle();
+    type(control(root, "title"), "Nightly numbers");
+    buttonNamed(root, "Save changes").click();
+    await settle();
+    expect(saves).toEqual([["/api/jobs/job-night/update", { title: "Nightly numbers", revision: 4 }]]);
+  });
+
+  it("a refused save is the server's sentence, and the form stays as typed", async () => {
+    const { root, refused } = mount(newAnswer(), {
+      save: () => {
+        throw new ApiError(400, "title is required");
+      },
+    });
+    await settle();
+    buttonNamed(root, "Save job").click();
+    await settle();
+    expect(refused).toEqual([["Save job", "title is required"]]);
+    expect(buttonNamed(root, "Save job")).toBeTruthy();
+  });
+});
+
+describe("a form that could not load", () => {
+  it("a job that is not there: the server's sentence", async () => {
+    const { root } = mount(new ApiError(404, "job not found", { body: { error: "job not found", text: "This job does not exist any more." } }), { route: { view: "jobs", form: { id: "job-gone" }, query: "" } });
+    await settle();
+    expect(texts(root)).toEqual(["This job does not exist any more."]);
+  });
+
+  it("no answer: the job's failed heading and Retry, which reads again", async () => {
+    const { root, views, ctx } = mount(new Error("down"));
+    await settle();
+    expect(texts(root)).toContain(WORDS.loading.failed.job);
+    expect(texts(root)).toContain(WORDS.loading.noAnswer);
+    ctx.api.view = async () => newAnswer();
+    buttonNamed(root, WORDS.loading.retry).click();
+    await settle();
+    expect(views).toHaveLength(1);
+    expect(root.querySelectorAll(".fs")).toHaveLength(4);
+  });
+});

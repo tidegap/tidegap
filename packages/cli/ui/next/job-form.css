@@ -1,1 +1,118 @@
-/* Stub: filled by its screen. */
+/* The job form (job-form.js; mockups `job-new-prompt`, `job-new-command`,
+   `job-cadences`). The fields are the kit's (components.css: one 480 px
+   column, one right edge); this file places the column, the secrets list,
+   the limits line and the footer that stays at the bottom. Tokens only. */
+
+/* The way back sits before the title, as the mockup draws it. */
+.jfo-back {
+  padding-left: 0;
+  margin-right: var(--sp-1);
+}
+
+.jfo {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  padding: var(--sp-1) 0 0 var(--sp-3);
+}
+
+.jfo > .form {
+  flex: 1;
+  padding-bottom: var(--sp-5);
+}
+
+.jfo .call {
+  font-size: var(--fs-label);
+}
+
+.jfo .fld > .call {
+  margin-top: var(--sp-05);
+}
+
+/* A hint under a choice that has no label of its own. */
+.jfo .jfo-under {
+  margin-top: calc(var(--sp-35) * -1 + var(--gap-label));
+}
+
+.jfo .jfo-warn {
+  color: var(--warn);
+}
+
+.jfo-secrets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-15);
+}
+
+.jfo-secret {
+  justify-content: space-between;
+}
+
+/* The limits line: what applies now, under the questions. */
+.jfo-lim {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-15);
+  color: var(--fg-2);
+  font-weight: 500;
+  padding: var(--sp-1) 0;
+}
+
+.jfo-lim > .i {
+  color: var(--fg-3);
+}
+
+/* The footer: the first run, Cancel and Save, at the bottom of the column. */
+.jfo > .ftr {
+  position: sticky;
+  bottom: calc(var(--sp-5) * -1);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-25);
+  margin: 0 calc(var(--sp-5) * -1) calc(var(--sp-5) * -1) calc(var(--sp-3) * -1 - var(--sp-5));
+  padding: var(--sp-3) var(--sp-5);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.jfo > .ftr > .prev {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-label);
+  color: var(--fg-2);
+}
+
+.jfo > .ftr > .prev.warn {
+  color: var(--warn);
+}
+
+.jfo > .ftr > .prev > .spin {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.jfo-gone {
+  max-width: var(--form);
+  padding-top: var(--sp-3);
+}
+
+.jfo-gone > .acts {
+  margin-top: var(--sp-3);
+}
+
+@media (max-width: 720px) {
+  .jfo {
+    padding-left: 0;
+  }
+
+  .jfo > .ftr {
+    margin-left: calc(var(--sp-3) * -1);
+    margin-right: calc(var(--sp-3) * -1);
+    padding: var(--sp-25) var(--sp-3);
+    flex-wrap: wrap;
+  }
+
+  .jfo > .ftr > .prev {
+    flex-basis: 100%;
+  }
+}
