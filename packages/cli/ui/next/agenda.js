@@ -841,6 +841,10 @@ export function render(root, words, ctx) {
     },
     /** The pane wrote a change of a task: its event is the page's own; the list is read again. */
     wrote: () => view.sent(),
+    /** Opening a task in the pane marked it read: its event is the page's own; no row moves until the list is read again. */
+    opened: () => {
+      own++;
+    },
     leave() {
       left = true;
       watching();

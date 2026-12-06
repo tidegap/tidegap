@@ -5,7 +5,8 @@
 // show }: the words of its "N new events" pill), offline() (the link was
 // lost or is back), actions: { <key action>: fn }, leave() }; a list view
 // may add paneShown(pane) (the pane moved to another of its rows),
-// focusSelected() (the pane closed) and wrote() (the pane changed a task).
+// focusSelected() (the pane closed), wrote() (the pane changed a task) and
+// opened() (opening a task marked it read: one change of its own, no reread).
 // A pane module's handle may add changed(ids) (a task change from the
 // feed). The stubs draw "not built yet" and return nothing.
 
@@ -296,7 +297,7 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     shell.pane.replaceChildren();
     paneMounted = { key, handle: null };
     if (!route.pane) return;
-    const { abort, ctx: paneCtx } = mountCtx({ id: route.pane.id, group: route.pane.group ?? null, wrote: () => mounted.handle?.wrote?.() });
+    const { abort, ctx: paneCtx } = mountCtx({ id: route.pane.id, group: route.pane.group ?? null, wrote: () => mounted.handle?.wrote?.(), opened: () => mounted.handle?.opened?.() });
     paneMounted.abort = abort;
     paneMounted.handle = PANES[route.pane.kind].render(shell.pane, viewWords(), paneCtx) ?? null;
     store.setPane(paneMounted.handle);

@@ -49,8 +49,9 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
   await step("N4.2", "j walks the list with the pane open: the pane follows, one read per stop, never the task before", async () => {
     const p = await newPage(link);
     await drawn(p);
-    const rows = await dayRows(p);
-    expect(rows.length >= 3, `only ${rows.length} waiting rows`);
+    // Earlier flows cancel and read seeded tasks: any three task rows will do.
+    const rows = await p.$$eval("#content .row[tabindex][data-kind=task]", (els) => els.map((e) => e.getAttribute("data-id")));
+    expect(rows.length >= 3, `only ${rows.length} task rows`);
     await p.focus(`#content .row[data-id="${rows[0]}"]`);
     await p.keyboard.press("Enter");
     await paneDrawn(p);

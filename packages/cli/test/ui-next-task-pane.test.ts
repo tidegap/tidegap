@@ -146,6 +146,7 @@ function setup({ id = "t-wait", group = "day:2026-12-05", answers = [waitingAnsw
   const toasts: Any[] = [];
   const refused: Any[] = [];
   const wrote = vi.fn();
+  const opened = vi.fn();
   const queue = [...answers];
   const ctx: Any = {
     id,
@@ -163,6 +164,7 @@ function setup({ id = "t-wait", group = "day:2026-12-05", answers = [waitingAnsw
       },
     },
     wrote,
+    opened,
     api: {
       get: async (path: string) => {
         gets.push(path.replace(/[?&]tz=[^&]*/, ""));
@@ -179,7 +181,7 @@ function setup({ id = "t-wait", group = "day:2026-12-05", answers = [waitingAnsw
     },
   };
   const handle = pane.render(root, { ...WORDS }, ctx);
-  return { root, app, handle, ctx, gets, posts, toasts, refused, wrote };
+  return { root, app, handle, ctx, gets, posts, toasts, refused, wrote, opened };
 }
 
 const buttonNamed = (root: FakeEl, label: string) => root.querySelectorAll("button").find((b) => b.textContent === label)!;
@@ -220,9 +222,10 @@ describe("the pane draws the answer", () => {
   });
 
   it("a result opened unread is marked read: the list hears it as the page's own, and its event is not read again", async () => {
-    const { handle, gets, wrote } = setup({ id: "t-done", group: null, answers: [completedAnswer()] });
+    const { handle, gets, wrote, opened } = setup({ id: "t-done", group: null, answers: [completedAnswer()] });
     await flush();
-    expect(wrote).toHaveBeenCalledOnce();
+    expect(opened).toHaveBeenCalledOnce();
+    expect(wrote).not.toHaveBeenCalled();
     handle.changed(["t-done"]);
     await flush();
     expect(gets).toHaveLength(1);

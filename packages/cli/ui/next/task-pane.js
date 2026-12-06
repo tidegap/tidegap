@@ -149,9 +149,9 @@ export function render(root, words, ctx) {
     if (left) return;
     opening = false;
     if (next.marked_read) {
-      // Opening marked it read: its event is this page's own, and the list shows it read.
+      // Opening marked it read: its event is this page's own, here and in the list, whose row stays where it is.
       own++;
-      ctx.wrote?.();
+      ctx.opened?.();
     }
     answer = next;
     missing = null;
