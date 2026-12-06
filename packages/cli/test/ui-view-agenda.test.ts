@@ -5,14 +5,33 @@
  */
 
 import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { assessReadiness, DEFAULT_JOB_CAPS, mockGridFeed, TaskStore, type JobRecord, type Readiness, type TaskRecord } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
+
+interface RawDb {
+  exec(sql: string): void;
+  prepare(sql: string): { run(...a: unknown[]): unknown };
+  close(): void;
+}
+
+/** A raw connection for rows the store does not write (an event's time): node:sqlite, else better-sqlite3 (Node 20). */
+function openRawDb(path: string): RawDb {
+  try {
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: new (p: string) => RawDb };
+    return new DatabaseSync(path);
+  } catch {
+    const core = join(dirname(fileURLToPath(import.meta.url)), "../../core-ts/package.json");
+    const Database = createRequire(core)("better-sqlite3") as new (p: string) => RawDb;
+    return new Database(path);
+  }
+}
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -105,7 +124,7 @@ describe("GET /api/view/agenda", () => {
     store.upsert(row("run", { status: "running", originCwd: "/home/u/river-studio", bodyJson: JSON.stringify({ type: "provider_call", provider: "claude-code", model: "default", prompt: "p" }) }));
     store.recordEvent("run", { kind: "dispatched" });
     // Events carry the wall clock: set this one to the test's.
-    const db = new DatabaseSync(ctx.dbPath);
+    const db = openRawDb(ctx.dbPath);
     db.prepare("UPDATE task_events SET at = ? WHERE task_id = 'run' AND kind = 'dispatched'").run(iso(T0 - 95 * MIN));
     db.close();
     store.upsert(row("batch", { status: "submitted", deadline: iso(paris("2026-12-07T09:00:00")) }));
@@ -445,7 +464,7 @@ describe("GET /api/view/agenda", () => {
   });
 
   it("a filter that reads to its bound says exactly what it searched", async () => {
-    const db = new DatabaseSync(ctx.dbPath);
+    const db = openRawDb(ctx.dbPath);
     db.exec("BEGIN");
     const insert = db.prepare("INSERT INTO tasks (task_id, status, enqueued_at, region, title, scheduled_for, deadline) VALUES (?, 'scheduled', ?, 'FR', ?, ?, ?)");
     for (let i = 0; i < 1002; i++) insert.run(`b${String(i).padStart(4, "0")}`, iso(T0), i === 1001 ? "Inbox far" : `Inbox ${i}`, iso(T0 + HOUR + i * MIN), iso(T0 + 3 * DAY));
