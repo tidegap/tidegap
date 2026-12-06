@@ -1570,6 +1570,29 @@ export class TaskStore {
   }
 
   /**
+   * The events of `kinds` of each task in `taskIds`, in one statement: per
+   * task, what {@link listTaskEvents} returns with the other kinds left out.
+   */
+  listTaskEventsOf(taskIds: readonly string[], kinds: readonly TaskEventKind[]): Map<string, TaskEvent[]> {
+    const ids = [...new Set(taskIds)];
+    const out = new Map<string, TaskEvent[]>();
+    if (ids.length === 0 || kinds.length === 0) return out;
+    const rows = this.db
+      .prepare(
+        `SELECT id, task_id, at, kind, actor, details FROM task_events
+          WHERE task_id IN (${ids.map(() => "?").join(", ")}) AND kind IN (${kinds.map(() => "?").join(", ")})
+          ORDER BY task_id, at ASC, id ASC`,
+      )
+      .all(...ids, ...kinds);
+    for (const row of rows) {
+      if (!isTaskEventKind(row.kind)) continue;
+      const id = row.task_id as string;
+      out.set(id, [...(out.get(id) ?? []), rowToEvent(row, row.kind)]);
+    }
+    return out;
+  }
+
+  /**
    * A job's finished runs (completed, failed, cancelled), the newest enqueue
    * first (then the task id, descending), at most `limit`; `before` starts
    * after one row of that order (`at` is its enqueue time).

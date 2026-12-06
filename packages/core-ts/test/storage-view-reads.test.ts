@@ -283,6 +283,18 @@ describe("the job pane's reads", () => {
     expect(store.listJobRuns("job-a", { limit: 3 })).toEqual(all.slice(0, 3));
   });
 
+  it("listTaskEventsOf returns each task's events of the kinds asked, as listTaskEvents orders them", () => {
+    const ids = ["job-a~000", "job-a~001", "job-a~002", "job-a~003"];
+    for (const [i, id] of ids.entries()) {
+      for (let k = 0; k <= i; k++) store.recordEvent(id, { kind: k % 2 === 0 ? "deferred" : "dispatched", details: { retry_at: `2026-12-0${k + 1}T00:00:00.000Z` } });
+    }
+    const kinds = ["deferred", "dispatched"] as const;
+    const got = store.listTaskEventsOf([...ids, "missing", "job-a~000"], kinds);
+    for (const id of ids) expect(got.get(id) ?? []).toEqual(store.listTaskEvents(id).filter((e) => (kinds as readonly string[]).includes(e.kind)));
+    expect(got.has("missing")).toBe(false);
+    expect(store.listTaskEventsOf([], kinds).size).toBe(0);
+  });
+
   it("counts the runs and sums their grams as the full read does, after a cursor too", () => {
     for (const jobId of ["job-a", "job-b", "job-none"]) {
       const all = finished(jobId);

@@ -7,8 +7,8 @@
  * `status_line` on `/api/jobs?states=1` read.
  *
  * Reads: the jobs (one statement), the live runs of every job (one), the
- * events of a live run only when it may wait for the Claude limit (a later
- * earliest start) or runs (its start), and for the rows shown only: their
+ * deferral events of the live runs that may wait for the Claude limit (a later
+ * earliest start; one), and for the rows shown only: a running run's start, their
  * last runs (one) and, for an ended row, its run count. A command job's
  * command line is the user's text and may hold a secret: no answer here
  * carries it.
@@ -139,13 +139,24 @@ function startOf(t: TaskRecord<unknown>): number {
 export function jobFacts(store: TaskStore, jobs: readonly JobRecord[], secrets: SecretNames, now: Date): JobFacts[] {
   const ids = jobs.flatMap((j) => [j.pendingTaskId, j.extraTaskId].filter((id): id is string => typeof id === "string"));
   const rows = new Map(store.getMany(ids).map((r) => [r.taskId, r]));
-  return jobs.map((job) => {
+  const lives = jobs.map((job) => {
     const live = [job.pendingTaskId, job.extraTaskId]
       .map((id) => (id ? rows.get(id) : undefined))
       .filter((r): r is TaskRecord<unknown> => !!r && LIVE.has(r.status));
     const next = live.reduce<TaskRecord<unknown> | undefined>((a, r) => (!a || startOf(r) < startOf(a) ? r : a), undefined);
-    const pending = next && (next.status === "queued" || next.status === "scheduled");
-    const held = pending && Date.parse(next.notBefore ?? "") > now.getTime() ? deferredUntil(store, next, now) : null;
+    return { job, live, next };
+  });
+  // Only these runs can wait for the limit; their deferral and dispatch events in one read.
+  const candidates = lives
+    .map((l) => l.next)
+    .filter((t): t is TaskRecord<unknown> => !!t && (t.status === "queued" || t.status === "scheduled") && Date.parse(t.notBefore ?? "") > now.getTime());
+  const events = store.listTaskEventsOf(
+    candidates.map((t) => t.taskId),
+    ["deferred", "dispatched"],
+  );
+  const source = { listTaskEvents: (taskId: string) => events.get(taskId) ?? [] };
+  return lives.map(({ job, live, next }) => {
+    const held = next && candidates.includes(next) ? deferredUntil(source, next, now) : null;
     const missing = job.template.runner === "command" && secrets.guarded === null ? job.template.secrets.filter((n) => !secrets.names.has(n)) : [];
     return { job, next, live, deferredUntil: held, missing };
   });
