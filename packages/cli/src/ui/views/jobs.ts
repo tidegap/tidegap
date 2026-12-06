@@ -128,11 +128,21 @@ function quote(text: string): string {
   return `“${text.replace(/[.\s]+$/, "")}”`;
 }
 
+/**
+ * A job's problem or state line, in the shape of a readiness problem
+ * (`status.dialog.problems[]`): `text` what is so, `hint` what happens next
+ * or what to do (the page draws it after `text`), `copy` a command to copy
+ * under them (a secret to set). Every key is always there.
+ */
 export interface Line {
   text: string;
   tone: "danger" | "warn" | "info" | "muted";
-  /** A command to copy under the line (a secret to set). */
-  copy?: string;
+  hint: string | null;
+  copy: string | null;
+}
+
+function line(text: string, tone: Line["tone"], hint: string | null = null, copy: string | null = null): Line {
+  return { text, tone, hint, copy };
 }
 
 export interface WordsInput {
@@ -154,56 +164,57 @@ export function problemLine(f: JobFacts, state: JobState, w: WordsInput): Line |
   const deadline = next?.deadline ? fmt.when(next.deadline) : null;
   switch (state) {
     case "corrupt":
-      return { text: "Its saved settings cannot be read, so it does not run. Remove it and make it again.", tone: "danger" };
+      return line("Its saved settings cannot be read, so it does not run.", "danger", "Remove it and make it again.");
     case "removed":
-      return { text: "This job does not exist any more.", tone: "muted" };
+      return line("This job does not exist any more.", "muted");
     case "ended": {
       const at = job.endedAt ? ` ${fmt.shortDate(job.endedAt)}` : "";
       const why = job.endReason === "until" ? "its end date passed" : "its runs are done";
       const n = w.runs ?? 0;
       const kept = n === 0 ? "" : n === 1 ? "; its 1 run stays in the Journal" : `; its ${countText(n)} runs stay in the Journal`;
-      return { text: `Ended${at}: ${why}. An ended job can only be removed${kept}.`, tone: "muted" };
+      return line(`Ended${at}: ${why}.`, "muted", `An ended job can only be removed${kept}.`);
     }
     case "paused_itself":
-      return { text: `Paused itself after ${JOB_AUTO_PAUSE_FAILURES} failed runs in a row: ${jobAutoPauseReason(job.pauseReason)!.replace(/[.\s]+$/, "")}.`, tone: "danger" };
+      return line(`Paused itself after ${JOB_AUTO_PAUSE_FAILURES} failed runs in a row: ${jobAutoPauseReason(job.pauseReason)!.replace(/[.\s]+$/, "")}.`, "danger");
     case "paused": {
       const on = job.pausedAt ? ` on ${fmt.shortDate(job.pausedAt)}` : "";
-      return { text: `Paused by you${on} · ${scheduleText(job, fmt, w.nowMs)}`, tone: "muted" };
+      return line(`Paused by you${on} · ${scheduleText(job, fmt, w.nowMs)}`, "muted");
     }
     case "secret_missing": {
       const names = f.missing;
       const list = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-      return {
-        text: `${list} ${names.length === 1 ? "is" : "are"} not set, so its runs fail. Set ${names.length === 1 ? "it" : "each"} in a terminal:`,
-        tone: "danger",
-        copy: `tidegap jobs secrets set ${names[0]}`,
-      };
+      return line(
+        `${list} ${names.length === 1 ? "is" : "are"} not set, so its runs fail.`,
+        "danger",
+        `Set ${names.length === 1 ? "it" : "each"} in a terminal:`,
+        `tidegap jobs secrets set ${names[0]}`,
+      );
     }
     case "held_by_limit":
-      return { text: `Held by your Claude limit until ${fmt.when(f.deferredUntil!)}${deadline ? `, then runs before ${deadline}` : ""}.`, tone: "warn" };
+      return line(`Held by your Claude limit until ${fmt.when(f.deferredUntil!)}${deadline ? `, then runs before ${deadline}` : ""}.`, "warn");
     case "retry_planned": {
       const at = next!.scheduledFor ?? next!.notBefore;
       const cause = causeOf(w.last);
       const when = at ? ` ${fmt.when(at)}` : "";
-      return { text: `Retry planned${when}${deadline ? `, before ${deadline}` : ""}.${cause ? ` The last run failed: ${quote(cause)}.` : ""}`, tone: "info" };
+      return line(`Retry planned${when}${deadline ? `, before ${deadline}` : ""}.${cause ? ` The last run failed: ${quote(cause)}.` : ""}`, "info");
     }
     case "failing": {
       const n = job.consecutiveFailures;
       const left = JOB_AUTO_PAUSE_FAILURES - n;
       const cause = causeOf(w.last);
       const head = n === 1 ? "The last run failed" : `${countText(n)} runs in a row failed`;
-      const tail = left === 1 ? " One more failure pauses the job." : left > 1 ? ` ${left} more failures in a row pause the job.` : "";
-      return { text: `${head}${cause ? `: ${quote(cause)}` : ""}.${tail}`, tone: "warn" };
+      const tail = left === 1 ? "One more failure pauses the job." : left > 1 ? `${left} more failures in a row pause the job.` : null;
+      return line(`${head}${cause ? `: ${quote(cause)}` : ""}.`, "warn", tail);
     }
     case "late": {
       const by = deadline ? `, before ${deadline}` : "";
-      if (w.serviceOff) return { text: `Waiting to run: tasks cannot run now. It runs once they can${by}.`, tone: "warn" };
+      if (w.serviceOff) return line("Waiting to run: tasks cannot run now.", "warn", `It runs once they can${by}.`);
       const at = next?.scheduledFor ? ` at ${fmt.time(next.scheduledFor)}` : "";
-      return { text: `Waiting to run: the ${machine()} was off or asleep${at}. It runs at the next chance${by}.`, tone: "warn" };
+      return line(`Waiting to run: the ${machine()} was off or asleep${at}.`, "warn", `It runs at the next chance${by}.`);
     }
     default:
       if (w.secretsGuarded && job.template.runner === "command" && job.template.secrets.length > 0) {
-        return { text: `Its secrets were not checked: ${w.secretsGuarded}`, tone: "warn" };
+        return line(`Its secrets were not checked: ${w.secretsGuarded}`, "warn");
       }
       return null;
   }

@@ -102,6 +102,10 @@ describe("GET /api/view/job/<id>", () => {
     expect(body.run_now_toast).toBe("“Weekly digest” runs once more within 5 minutes. Its planned run Mon 03:00 stays.");
     expect(body.action_states).toMatchObject({ edit: { allowed: true }, pause: { allowed: true }, run_now: { allowed: true }, remove: { allowed: true } });
     expect(body.action_states.remove.confirm.body).toBe("Its waiting run is cancelled. Its 235 finished runs stay in the Journal. This cannot be undone.");
+    // A question only where an act cannot be undone: Remove asks; Pause, Run now and Edit do not.
+    expect(Object.keys(body.action_states).filter((k) => "confirm" in body.action_states[k])).toEqual(["remove"]);
+    // Every view answer ends with the router's `as_of`.
+    expect(body.as_of).toBe("11:40");
     const ids = new Set<string>(body.runs.items.map((r: any) => r.task_id));
     let more = body.runs.more;
     let pages = 1;

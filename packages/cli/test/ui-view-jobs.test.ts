@@ -143,7 +143,13 @@ describe("GET /api/view/jobs", () => {
       ["Planned", 5],
       ["Paused and ended", 2],
     ]);
-    const line = (id: string) => row(body, id).line?.text;
+    // What the page draws: the line's text, then its hint.
+    const line = (id: string) => {
+      const l = row(body, id).line;
+      return l ? [l.text, l.hint].filter(Boolean).join(" ") : undefined;
+    };
+    // One shape for every line, the readiness problems' (`text`, `tone`, `hint`, `copy`).
+    for (const r of rows(body)) if (r.line) expect(Object.keys(r.line).sort()).toEqual(["copy", "hint", "text", "tone"]);
     expect(line("cal")).toBe("2 runs in a row failed: “calsync: token expired”. One more failure pauses the job.");
     expect(row(body, "cal").about).toBe("Every weekday, 05:00–07:00 · Command");
     // One word list: the dense Repeats column says "Weekdays" where the sentence says "Every weekday".
@@ -152,7 +158,7 @@ describe("GET /api/view/jobs", () => {
     expect([row(body, "disk").schedule, row(body, "disk").schedule_short]).toEqual(["Every 6 hours", "Every 6 hours"]);
     expect(line("ip")).toBe("Paused itself after 3 failed runs in a row: Claude Code is not signed in on this Mac.");
     expect(row(body, "ip").action_states).toMatchObject({ resume: { allowed: true }, run_now: { allowed: false, reason: "Resume it first" } });
-    expect(row(body, "mail").line).toEqual({ text: "MAIL_PASSWORD is not set, so its runs fail. Set it in a terminal:", tone: "danger", copy: "tidegap jobs secrets set MAIL_PASSWORD" });
+    expect(row(body, "mail").line).toEqual({ text: "MAIL_PASSWORD is not set, so its runs fail.", tone: "danger", hint: "Set it in a terminal:", copy: "tidegap jobs secrets set MAIL_PASSWORD" });
     expect(row(body, "mail").action_states.run_now).toEqual({ allowed: false, reason: "A secret is missing" });
     expect(line("sw")).toBe("Held by your Claude limit until 16:30, then runs before tomorrow 08:00.");
     expect(row(body, "sw").next.text).toBe("after 16:30");
@@ -349,7 +355,7 @@ describe("GET /api/view/jobs", () => {
     store.insertJob(jobRecord("news", "News scan", { pendingTaskId: "news~4" }));
     const off = { ...ctx, readiness: async () => assessReadiness({ daemon: "not_installed", lastTickAt: null, runners: null, pendingByProvider: {}, now: new Date(now) }) };
     const body = await view("", off);
-    expect(row(body, "news").line.text).toBe("Waiting to run: tasks cannot run now. It runs once they can, before 16:00.");
+    expect(row(body, "news").line).toMatchObject({ text: "Waiting to run: tasks cannot run now.", hint: "It runs once they can, before 16:00." });
   });
 });
 
