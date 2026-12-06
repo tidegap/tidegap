@@ -324,10 +324,10 @@ export function render(root, words, ctx) {
   function groupEl(g) {
     const shown = isShown(g);
     const box = h("div", { class: "jg", role: "group", "data-group": g.id, "aria-label": g.title });
-    const words2 = [h("span", { class: "gt" }, g.title), h("span", { class: "c" }, g.line ?? String(g.count))];
-    if (g.open) box.append(h("div", { class: "gh" }, h("span", { class: "jgh", role: "heading", "aria-level": "2" }, words2)));
+    const head = [h("span", { class: "gt" }, g.title), h("span", { class: "c" }, g.line ?? String(g.count))];
+    if (g.open) box.append(h("div", { class: "gh" }, h("span", { class: "jgh", role: "heading", "aria-level": "2" }, head)));
     else {
-      const toggle = h("button", { type: "button", class: "jtg", "aria-expanded": String(shown), onclick: () => void fold(g, !shown) }, icon(shown ? "down" : "right", "s"), words2);
+      const toggle = h("button", { type: "button", class: "jtg", "aria-expanded": String(shown), onclick: () => void fold(g, !shown) }, icon(shown ? "down" : "right", "s"), head);
       box.append(h("div", { class: ["gh", "jfh"] }, h("span", { class: "jgh", role: "heading", "aria-level": "2" }, toggle), !shown && g.expand ? button({ label: g.expand.label, kind: "quiet", size: "sm", onClick: () => void fold(g, true) }) : null));
     }
     if (!shown) return box;
@@ -419,10 +419,7 @@ export function render(root, words, ctx) {
     );
     jobs.set(el, r);
     el.addEventListener("focus", () => {
-      if (selected === r.job_id) return;
-      for (const x of rows()) if (x !== el) markSelected(x, false);
-      selected = r.job_id;
-      markSelected(el, true);
+      if (selected !== r.job_id) select(el);
     });
     el.addEventListener("click", (e) => {
       if (!isControl(e.target, el)) openJob(r, el);
@@ -460,11 +457,16 @@ export function render(root, words, ctx) {
     return rows().find((el) => el.getAttribute("data-id") === selected) ?? null;
   }
 
-  function focusRow(el) {
-    if (!el) return;
+  /** Makes `el` the one selected row. */
+  function select(el) {
     for (const r of rows()) if (r !== el) markSelected(r, false);
     selected = el.getAttribute("data-id");
     markSelected(el, true);
+  }
+
+  function focusRow(el) {
+    if (!el) return;
+    select(el);
     el.focus({ preventScroll: true });
     el.scrollIntoView?.({ block: "nearest" });
   }
@@ -570,9 +572,7 @@ export function render(root, words, ctx) {
       if (pane?.kind !== "job" || pane.id === selected) return;
       const el = rows().find((r) => r.getAttribute("data-id") === pane.id);
       if (!el) return;
-      for (const r of rows()) if (r !== el) markSelected(r, false);
-      selected = pane.id;
-      markSelected(el, true);
+      select(el);
       el.scrollIntoView?.({ block: "nearest" });
     },
     focusSelected() {

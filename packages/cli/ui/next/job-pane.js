@@ -171,16 +171,15 @@ export function render(root, words, ctx) {
       actsEl(a),
       runsEl(a.runs),
       detailsEl(a),
-    ].filter(Boolean);
+    ];
   }
 
   /** The buttons (Run now, Pause or Resume, Edit) and ⋯ with every act; a grey act keeps its reason. */
   function actsEl(a) {
     const states = a.action_states ?? {};
     const off = ctx.offline?.() ? BOOT_WORDS.offline_reason : null;
-    const keys = BUTTONS.filter((k) => states[k]);
     if (!Object.keys(states).length) return null;
-    const buttons = keys.map((k) => {
+    const buttons = BUTTONS.filter((k) => states[k]).map((k) => {
       const label = jobActLabel(words, k);
       if (off) return button({ label, icon: JOB_ICONS[k], attrs: { "aria-disabled": "true" } });
       return actionButton(states[k], { label, icon: k === "edit" ? undefined : JOB_ICONS[k], onClick: () => void act(k, states[k]) });
@@ -244,8 +243,9 @@ export function render(root, words, ctx) {
   }
 
   function openRun(taskId) {
-    openRunFrom(taskId, { hash: routeHash({ view: ctx.route?.view ?? "jobs", query: ctx.route?.query ?? "", pane: { kind: "job", id } }), label: answer?.title ?? words.nav.jobs });
-    ctx.go(routeHash({ view: ctx.route?.view ?? "jobs", query: ctx.route?.query ?? "", pane: { kind: "task", id: taskId } }));
+    const at = { view: ctx.route?.view ?? "jobs", query: ctx.route?.query ?? "" };
+    openRunFrom(taskId, { hash: routeHash({ ...at, pane: { kind: "job", id } }), label: answer?.title ?? words.nav.jobs });
+    ctx.go(routeHash({ ...at, pane: { kind: "task", id: taskId } }));
   }
 
   async function showOlder(more, at) {
