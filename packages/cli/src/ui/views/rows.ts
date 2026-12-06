@@ -150,7 +150,7 @@ function shortDay(fmt: Formatter, ms: number): string {
 
 /** "by 23:59", "before the Claude limit resets", or null without a deadline. */
 function deadlineText(r: TaskRecord<unknown>, fmt: Formatter): string | null {
-  if (r.deadlineKind === "quota_reset") return r.quotaProvider === "anthropic" || r.quotaProvider === "claude-code" ? "before the Claude limit resets" : "before the limit resets";
+  if (r.deadlineKind === "quota_reset") return /^(claude|anthropic|claude-code)$/i.test(r.quotaProvider ?? "") ? "before the Claude limit resets" : "before the limit resets";
   const at = Date.parse(r.deadline ?? "");
   return Number.isFinite(at) ? `by ${shortWhen(fmt, at)}` : null;
 }

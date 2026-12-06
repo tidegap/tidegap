@@ -112,7 +112,7 @@ describe("presentRow", () => {
   });
 
   it("a series after each limit reset, a job run, a daily series and its next run", () => {
-    const quota = presentRow(task("scheduled", "anthropic", { deadlineKind: "quota_reset", quotaProvider: "anthropic", repeat: "quota_reset", seriesId: "s" }), "waiting", ctx());
+    const quota = presentRow(task("scheduled", "anthropic", { deadlineKind: "quota_reset", quotaProvider: "claude", repeat: "quota_reset", seriesId: "s" }), "waiting", ctx());
     expect([quota.meta, quota.tags.map((t) => t.text)]).toEqual(["before the Claude limit resets · Anthropic", ["Repeats after each limit reset"]]);
     const job = { jobId: "j", title: "Nightly report", status: "active", consecutiveFailures: 0 } as unknown as JobRecord;
     const run = presentRow(task("scheduled", "anthropic", { jobId: "j" }), "waiting", ctx({ jobs: new Map([["j", job]]) }));

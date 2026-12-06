@@ -276,7 +276,9 @@ function cleanestOf(points: readonly ForecastPoint[] | null, fmt: Formatter, key
     if (!Number.isFinite(at) || at + HOUR_MS <= now.getTime() || dayKey(fmt, at) !== key) continue;
     if (!best || p.g < best.g) best = { at, g: p.g };
   }
-  return best ? { text: `cleanest ${fmt.time(best.at)}`, band: bandOf(best.g) } : { text: WORDS.agenda.forecastMissing, band: null };
+  if (!best) return { text: WORDS.agenda.forecastMissing, band: null };
+  // The hour under way: "cleanest now", not an hour that began before now.
+  return { text: best.at <= now.getTime() ? "cleanest now" : `cleanest ${fmt.time(best.at)}`, band: bandOf(best.g) };
 }
 
 // ── The waiting index: counts per day and hour without the rows ────────

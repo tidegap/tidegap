@@ -146,7 +146,7 @@ describe("GET /api/view/agenda", () => {
 
     const today = group(body, "day:2026-12-05");
     expect([today.title, today.sub, today.folded]).toEqual(["Today", "Sat 5 Dec · 5", false]);
-    expect(today.cleanest.text).toMatch(/^cleanest \d\d:00$/);
+    expect(today.cleanest.text).toMatch(/^cleanest (now|\d\d:00)$/);
     expect(today.cleanest.band.word).toBeTruthy();
     const todayItems = items(today);
     expect(todayItems.map((i: any) => i.time)).toEqual(["15:00", "15:00", "16:00", "22:00"]);
