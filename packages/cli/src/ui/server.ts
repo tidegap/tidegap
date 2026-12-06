@@ -129,6 +129,65 @@ export const STATIC_FILES: Readonly<Record<string, { file: string; type: string 
   ...Object.fromEntries(UI_MODULES.map((f) => [`/${f}`, { file: f, type: JS }])),
 };
 
+/**
+ * The new page, built beside this one in `ui/next` and served instead of it
+ * only when the server starts with `TIDEGAP_UI_NEXT=1`. Not in the npm package
+ * until it replaces this page. Each file is listed: no path touches the disk.
+ */
+export const UI_NEXT_MODULES = [
+  "boot.js",
+  "boot-words.js",
+  "app.js",
+  "api.js",
+  "state.js",
+  "kit.js",
+  "shell.js",
+  "keys.js",
+  "status.js",
+  "row.js",
+  "row-menu.js",
+  "move.js",
+  "undo.js",
+  "agenda.js",
+  "task-pane.js",
+  "reply.js",
+  "attachments.js",
+  "journal.js",
+  "timeline.js",
+  "jobs.js",
+  "job-pane.js",
+  "job-form.js",
+  "settings.js",
+  "region.js",
+  "limits.js",
+  "notifications.js",
+  "telegram.js",
+  "tokens-section.js",
+  "qr.js",
+] as const;
+
+export const UI_NEXT_STYLES = [
+  "tokens.css",
+  "components.css",
+  "shell.css",
+  "rows.css",
+  "agenda.css",
+  "task-pane.css",
+  "journal.css",
+  "timeline.css",
+  "jobs.css",
+  "job-pane.css",
+  "job-form.css",
+  "settings.css",
+  "notifications.css",
+] as const;
+
+export const UI_NEXT_STATIC_FILES: Readonly<Record<string, { file: string; type: string }>> = {
+  "/": { file: "next/index.html", type: "text/html; charset=utf-8" },
+  ...Object.fromEntries(UI_NEXT_STYLES.map((f) => [`/${f}`, { file: `next/${f}`, type: CSS }])),
+  ...Object.fromEntries(UI_NEXT_MODULES.map((f) => [`/${f}`, { file: `next/${f}`, type: JS }])),
+};
+
 /** `packages/cli/ui`, from both `src/ui` (tests) and `dist/ui` (published). */
 export function defaultAssetDir(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "..", "ui");
@@ -311,8 +370,11 @@ class StaticAssets {
   private readonly raw = new Map<string, Buffer>();
   private readonly gzipped = new Map<string, Buffer>();
 
-  constructor(private readonly dir: string) {
-    for (const { file } of Object.values(STATIC_FILES)) this.get(file);
+  constructor(
+    private readonly dir: string,
+    files: Readonly<Record<string, { file: string }>>,
+  ) {
+    for (const { file } of Object.values(files)) this.get(file);
   }
 
   get(file: string): Buffer | undefined {
@@ -433,7 +495,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
   // Connect Claude Code stores the same launcher, with the node path that survives an upgrade.
   const statusline = opts.statusline ?? { settingsPath: claudeSettingsPath(), launcher: hookLauncher(launcher) };
   const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline };
-  const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir());
+  // The start switch is read once: a running server never changes pages.
+  const staticFiles = process.env.TIDEGAP_UI_NEXT === "1" ? UI_NEXT_STATIC_FILES : STATIC_FILES;
+  const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir(), staticFiles);
   const tokenDigest = digest(opts.token);
   /** Replies per minute, per token (the key is a digest, never the token). */
   const replyLimiter = new SlidingWindowLimiter(REPLIES_PER_MINUTE, 60_000);
@@ -550,7 +614,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
         return send(res, out.status, out.body);
       }
       if (origin === "extension") return send(res, 403, { error: "forbidden origin" });
-      const asset = Object.hasOwn(STATIC_FILES, url.pathname) ? STATIC_FILES[url.pathname] : undefined;
+      const asset = Object.hasOwn(staticFiles, url.pathname) ? staticFiles[url.pathname] : undefined;
       if (!asset) return send(res, 404, "not found", "text/plain; charset=utf-8");
       if (method !== "GET" && method !== "HEAD") return send(res, 405, "method not allowed", "text/plain; charset=utf-8");
       const bytes = assets.get(asset.file);

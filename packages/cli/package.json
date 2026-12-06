@@ -51,6 +51,7 @@
     "dist/usage/*.d.ts",
     "!dist/**/*.map",
     "ui",
+    "!ui/next",
     "README.md",
     "LICENSE"
   ],
