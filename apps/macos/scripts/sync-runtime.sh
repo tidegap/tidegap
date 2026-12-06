@@ -121,6 +121,6 @@ for label in com.tidegap.channels com.tidegap.tick; do
 done
 
 echo "synced commit: $commit"
-echo "page server: a running tidegap ui keeps the old API code and its old list of page files; it reads those files from cli/ui on each request."
+echo "page server: a running tidegap ui keeps the old API code and the page files it read from cli/ui when it started."
 echo "  Quit and reopen the Mac app to get a server on the new build: the app replaces the server by itself only when the version changes."
 exit "$status"
