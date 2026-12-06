@@ -787,6 +787,13 @@ function uiWorkloads() {
       requests: () => [{ name: "needsYou", paths: async () => ["/api/view/needs-you?tz=UTC"] }],
     }),
     uiRequests({
+      id: "ui-view-agenda",
+      area: "ui-views",
+      title: "page server: the Agenda view (the due rows, one count per planned time of the other waiting rows, and only the rows it shows)",
+      ledgers: ALL,
+      requests: () => [{ name: "agenda", paths: async () => ["/api/view/agenda?tz=UTC"] }],
+    }),
+    uiRequests({
       id: "ui-view-usage",
       area: "ui-views",
       title: "page server: the usage view (limit reads are off in the harness): it reads nothing of the ledger beyond the change counter",
