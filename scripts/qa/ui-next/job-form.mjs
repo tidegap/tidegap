@@ -213,4 +213,64 @@ export default async function jobForm({ step, newPage, link, base, token, pageEr
     expect((await hashStarting(p, "#/jobs")) === "#/jobs", "the way back did not leave");
     await p.close();
   });
+
+  await step("N6.11", "every way out of a changed form asks once: a view key, a nav link, browser Back; closing the tab is held only while changed", async () => {
+    const p = await newPage();
+    await open(p, "#/agenda");
+    await p.evaluate(() => (location.hash = "#/jobs/new"));
+    await formDrawn(p);
+    await answered(p);
+    const held = () => p.evaluate(() => { const e = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+    expect(!(await held()), "an unchanged form holds the tab");
+    await p.fill(control("title"), "QA every way out");
+    expect(await held(), "a changed form does not hold the tab");
+    const keepAfter = async (how, label) => {
+      await p.waitForSelector(".scrim", { timeout: 10_000 });
+      expect((await p.$$(".scrim")).length === 1, `${how}: more than one question`);
+      await p.click(`.scrim .btn >> text=${label}`);
+      await waitFor(async () => !(await p.$(".scrim")), 10_000, 100);
+    };
+    await p.locator("body").click({ position: { x: 1, y: 1 } });
+    await p.keyboard.press("2");
+    await keepAfter("view key", "Keep editing");
+    expect((await p.evaluate(() => location.hash)) === "#/jobs/new", "the view key left on Keep");
+    await p.click('.sb a[href="#/timeline"]');
+    await keepAfter("nav link", "Keep editing");
+    expect((await p.evaluate(() => location.hash)) === "#/jobs/new", "the nav link left on Keep");
+    await p.goBack();
+    await keepAfter("browser Back", "Keep editing");
+    expect((await p.evaluate(() => location.hash)) === "#/jobs/new", "browser Back left on Keep");
+    expect((await p.inputValue(control("title"))) === "QA every way out", "Keep lost the title");
+    await p.goBack();
+    await keepAfter("browser Back", "Discard");
+    expect((await hashStarting(p, "#/agenda")) === "#/agenda", "Discard after Back did not go back");
+    expect(!(await held()), "the tab is still held after Discard");
+    await p.close();
+  });
+
+  await step("N6.12", "a job's own unavailable Runs on stays chosen with the server's warning and saves; switching to it is off", async () => {
+    const created = await api("/api/jobs", { title: "QA gemini job", runner: "prompt", prompt: "Say hello.", provider: "gemini", cadence: { kind: "daily" }, notify: "every_run" });
+    const id = created.job_id ?? created.id;
+    expect(Boolean(id), `create: ${JSON.stringify(created)}`);
+    const answer = await api(`/api/view/job-form?job=${encodeURIComponent(id)}`);
+    const mine = (answer.choices?.runs_on ?? []).find((o) => o.provider === "gemini" && !o.model);
+    expect(Boolean(mine?.warning) && !mine.disabled, `gemini choice: ${JSON.stringify(mine)}`);
+    const p = await newPage();
+    await open(p, `#/jobs/edit/${encodeURIComponent(id)}`);
+    await formDrawn(p);
+    await answered(p);
+    expect((await p.inputValue(control("provider"))).startsWith("gemini|"), "the own choice is not selected");
+    expect(((await p.textContent("#jfo-runs-on-warn")) ?? "") === mine.warning, `warning: ${await p.textContent("#jfo-runs-on-warn")}`);
+    expect(((await p.getAttribute(control("provider"), "aria-describedby")) ?? "").includes("jfo-runs-on-warn"), "the warning does not describe the select");
+    await p.fill(control("title"), "QA gemini job saved");
+    await answered(p);
+    await p.click("#content .ftr [data-k=save]");
+    expect(Boolean(await hashStarting(p, "#/jobs/job/")), "Save on the own unavailable choice did not save");
+    const after = await api(`/api/view/job-form?job=${encodeURIComponent(id)}`);
+    expect(after.values.title === "QA gemini job saved" && after.values.provider === "gemini", `saved: ${after.values.title} / ${after.values.provider}`);
+    const fresh = await api("/api/view/job-form");
+    const other = (fresh.choices?.runs_on ?? []).find((o) => o.provider === "gemini");
+    expect(Boolean(other?.disabled) && other.option !== other.label, `a new job's gemini choice: ${JSON.stringify(other)}`);
+    await p.close();
+  });
 }
