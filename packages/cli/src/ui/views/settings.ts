@@ -243,7 +243,8 @@ export function regionSection(inputs: RegionViewInputs, query: string): Record<s
 
 // ── Run limits ──────────────────────────────────────────────────────────
 
-const COLUMN_LABEL: Readonly<Record<RunLimitName, string>> = {
+/** Each run limit's name, in Settings and in the job form's Limits. */
+export const COLUMN_LABEL: Readonly<Record<RunLimitName, string>> = {
   command_timeout: "Command time limit",
   llm_timeout: "Model time limit",
   retries: "Retries",

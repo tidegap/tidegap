@@ -67,7 +67,8 @@ const RETRY_ID = /~\d+x?r\d*$/;
 /** An extra run's id (Run now): `~<seq>x`; its retries are retries. */
 const EXTRA_ID = /~\d+x$/;
 const LIVE: ReadonlySet<string> = new Set(["queued", "scheduled", "running", "submitted"]);
-const DAY_SHORT: Readonly<Record<Weekday, string>> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+/** The weekdays in calendar order with their short names: the job form's day row and every day list. */
+export const DAY_SHORT: Readonly<Record<Weekday, string>> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
 
 /** When a pending row becomes due: its planned time, or its earliest start when later; NaN without a planned time. */
 export function dueAt(row: TaskRecord<unknown>): number {

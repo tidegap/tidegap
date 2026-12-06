@@ -37,6 +37,8 @@ describe("the job form's view and check", () => {
       now: () => new Date(T0),
       caller: "page",
       scheduler,
+      // Never the real secrets file: the names the server knows here.
+      jobSecretNames: () => ["RIVER_API_KEY"],
     };
   };
 
@@ -181,6 +183,101 @@ describe("the job form's view and check", () => {
     expect(missing.save).toEqual({ allowed: true });
   });
 
+  it("the first run in parts: the bold time, the band chip, the small note, the toast", async () => {
+    const body = await check(prompt);
+    const fr = body.first_run;
+    expect(fr.at).toMatch(/^First run Mon 7 Dec \d\d:\d\d$/);
+    expect(fr.band).toEqual({ band: expect.any(String), word: expect.any(String) });
+    expect(fr.note).toMatch(/^\d+ g\/kWh · picked from the forecast; later runs pick their own hour$/);
+    expect(fr.text).toBe(`${fr.at} · ${fr.band.word} · ${fr.note}`);
+    expect(fr.toast).toBe(`Job saved. ${fr.at}.`);
+    // A forecast hour without an intensity: no band, no grams, never "0 g/kWh".
+    scheduler.previewProviderCall = async () => ({ scheduledFor: "2026-12-07T03:00:00.000Z", intensityGCo2PerKwh: null }) as never;
+    const none = (await check(prompt)).first_run;
+    expect(none.band).toBeNull();
+    expect(none.note).toBe("picked from the forecast; later runs pick their own hour");
+    expect(none.text).not.toMatch(/g\/kWh/);
+  });
+
+  it("secret states beside each name: set, not set with the line that sets it, never a value", async () => {
+    const command = { title: "Nightly", runner: "command", command: "./r.sh", secrets: ["RIVER_API_KEY", "MAIL_PASSWORD", "bad name"], cadence: { kind: "daily" }, time_zone: "Europe/Paris" };
+    const body = await check(command);
+    expect(body.secrets).toEqual([
+      { name: "RIVER_API_KEY", state: "set", label: "set", copy: null },
+      { name: "MAIL_PASSWORD", state: "not_set", label: "not set", copy: "tidegap jobs secrets set MAIL_PASSWORD" },
+    ]);
+    expect(body.secrets_note).toBeNull();
+    expect((await check(prompt)).secrets).toEqual([]);
+    const unread = await check(command, [], { ...ctx, jobSecretNames: () => { throw new Error("no file"); } });
+    expect(unread.secrets.map((x: { state: string }) => x.state)).toEqual(["unknown", "unknown"]);
+    expect(unread.secrets_note).toBe("Could not read the secret names.");
+    store.insertJob(jobRecord("s", "Labels", { template: { runner: "command", command: "./l.sh", secrets: ["MAIL_PASSWORD"] } }));
+    const edit = (await handleApi(ctx, "GET", "/api/view/job-form", new URLSearchParams("job=s"))).body as Record<string, any>;
+    expect(edit.secrets).toEqual([{ name: "MAIL_PASSWORD", state: "not_set", label: "not set", copy: "tidegap jobs secrets set MAIL_PASSWORD" }]);
+  });
+
+  it("an edit: the job changed elsewhere turns Save off with the conflict words; a removed job is read-only", async () => {
+    store.insertJob(jobRecord("j", "Inbox", {}));
+    const job = store.getJob("j")!;
+    const at = async (revision: number, id = "j") =>
+      (await handleApi(ctx, "POST", "/api/view/job-form/check", new URLSearchParams("tz=Europe/Paris"), { fields: { ...prompt, revision }, touched: [], job_id: id })).body as Record<string, any>;
+    const fresh = await at(job.revision);
+    expect([fresh.save, fresh.changed_elsewhere, fresh.read_only]).toEqual([{ allowed: true }, null, null]);
+    const stale = await at(job.revision - 1);
+    expect(stale.changed_elsewhere).toEqual({ title: "This job changed while you edited it.", body: "Reload shows the new version; the fields you typed stay.", action: "Reload", save_off: "Save is off until you reload." });
+    expect(stale.save).toEqual({ allowed: false, reason: "Save is off until you reload." });
+    const view = (await handleApi(ctx, "GET", "/api/view/job-form", new URLSearchParams("job=j"))).body as Record<string, any>;
+    expect(view.conflict).toEqual(stale.changed_elsewhere);
+    const gone = await at(1, "nope");
+    expect([gone.read_only, gone.save]).toEqual([{ line: "This job does not exist any more." }, { allowed: false, reason: "This job does not exist any more." }]);
+  });
+
+  it("Discard names the changed fields in the form's words, or is null when nothing changed", async () => {
+    const ask = async (fields: Record<string, unknown>, given: Record<string, unknown>) =>
+      ((await handleApi(ctx, "POST", "/api/view/job-form/check", new URLSearchParams("tz=Europe/Paris"), { fields, touched: [], given })).body as Record<string, any>).discard;
+    expect(await ask(prompt, { ...prompt, secrets: [], model: "" })).toBeNull();
+    expect(await ask({ ...prompt, cadence: { kind: "daily" }, window: null }, prompt)).toEqual({
+      title: "Discard your changes?",
+      body: "You changed Repeats and Window in “Summarize inbox”. Closing now loses them.",
+      keep: "Keep editing",
+      discard: "Discard",
+    });
+    expect((await ask({ ...prompt, until: "2027-01-01" }, prompt)).body).toBe("You changed Until in “Summarize inbox”. Closing now loses it.");
+    expect((await ask({ title: "x" }, {})).body).toBe("You changed Title in “x”. Closing now loses it.");
+  });
+
+  it("the choices the form draws: values and words, Runs on with the default and each unavailable one off with its reason", async () => {
+    const readiness = { runners: { source: "snapshot", providers: ["claude-code", "anthropic"], unknown: ["ollama"] } };
+    const c = { ...ctx, readiness: async () => readiness } as unknown as ApiContext;
+    const body = (await handleApi(c, "GET", "/api/view/job-form", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+    const ch = body.choices;
+    expect(ch.days.map((d: { label: string }) => d.label)).toEqual(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+    expect(ch.days[0].value).toBe("mon");
+    expect(ch.cadence.map((x: { value: string }) => x.value)).toEqual(["daily", "weekdays", "weekly", "hours"]);
+    expect(ch.until.map((x: { label: string }) => x.label)).toEqual(["No end", "A date", "A number of runs"]);
+    expect(ch.notify.map((x: { value: string }) => x.value)).toEqual(["every_run", "failures", "summary"]);
+    expect(ch.tools.map((x: { value: string }) => x.value)).toEqual(["none", "files", "web"]);
+    expect(ch.runner.map((x: { label: string }) => x.label)).toEqual(["A prompt", "A command, then a summary"]);
+    expect(ch.runs_on).toEqual([
+      { provider: "claude-code", model: null, label: "Claude Code · default model", default: true, disabled: false, reason: null },
+      { provider: "anthropic", model: null, label: expect.stringMatching(/^Anthropic · (?!claude-)\S+$/), default: false, disabled: false, reason: null },
+      { provider: "openai", model: null, label: expect.stringMatching(/^OpenAI · /), default: false, disabled: true, reason: "There is no OpenAI key." },
+      { provider: "gemini", model: null, label: expect.stringMatching(/^Gemini · /), default: false, disabled: true, reason: "There is no Gemini key." },
+      { provider: "ollama", model: null, label: expect.stringMatching(/^Ollama · /), default: false, disabled: false, reason: null },
+    ]);
+    // Runners not known: nothing is off.
+    expect(((await handleApi(ctx, "GET", "/api/view/job-form", new URLSearchParams())).body as Record<string, any>).choices.runs_on.every((x: { disabled: boolean }) => !x.disabled)).toBe(true);
+    // A job's own model stays listed beside its provider.
+    store.insertJob(jobRecord("m", "Model", { template: { runner: "prompt", prompt: "Hi.", provider: "anthropic", model: "claude-haiku-4-5", tools: "none" } }));
+    const edit = (await handleApi(c, "GET", "/api/view/job-form", new URLSearchParams("job=m"))).body as Record<string, any>;
+    expect(edit.choices.runs_on[2]).toEqual({ provider: "anthropic", model: "claude-haiku-4-5", label: "Anthropic · haiku-4-5", default: false, disabled: false, reason: null });
+    const zones = ch.time_zone as { value: string; label: string }[];
+    expect(zones.length).toBeGreaterThan(100);
+    expect(zones.find((z) => z.value === "Europe/Paris")?.label).toMatch(/^Paris \((CET|GMT\+1)\)/);
+    expect(body.limits.map((l: { key: string }) => l.key)).toEqual(expect.arrayContaining(["llm_timeout_s", "retries"]));
+    expect(body.limits.find((l: { key: string }) => l.key === "retries")).toEqual({ key: "retries", label: "Retries", value: expect.stringMatching(/retr/), from: "settings" });
+  });
+
   it("a folder in Documents gets the hint on a Mac; an unknown zone gets no zone name; the zone's name", async () => {
     const body = await check({ ...prompt, cwd: "~/Documents/reports" });
     expect(body.folder_hint).toBe(
@@ -208,7 +305,9 @@ describe("the job form's view and check", () => {
     expect(tpl.values).toMatchObject({ title: "Morning inbox summary", cadence: { kind: "weekdays" }, window: { start: "00:00", end: "08:00" } });
     store.insertJob(jobRecord("e", "Holiday promo copy", { status: "ended", endReason: "count", endedAt: "2026-11-30T01:00:00.000Z" }));
     const ended = await form("&job=e");
-    expect(ended.read_only).toEqual({ line: "This job ended 30 Nov: its runs are done. An ended job cannot be edited.", remove: "Remove…" });
+    expect(ended.read_only).toMatchObject({ line: "This job ended 30 Nov: its runs are done. An ended job cannot be edited.", remove: "Remove…" });
+    expect(ended.read_only.rows.map((r: { label: string }) => r.label)).toEqual(["Runs", "Repeats", "Prompt", "Tell me"]);
+    expect(ended.read_only.rows[0].value).toMatch(/^A prompt · /);
     expect(ended.title).toBe("Edit “Holiday promo copy”");
     store.insertJob(jobRecord("r", "Old", { status: "removed" }));
     expect((await form("&job=r")).read_only.line).toBe("This job was removed. Changes can no longer be saved.");

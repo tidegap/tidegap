@@ -291,7 +291,38 @@ export const WORDS = {
     weekdays: "Weekdays",
     someDays: "Some days",
     everyFewHours: "Every few hours",
+    /** "Only between 00:00 and 08:00": the window's check box and the word between its two times. */
+    onlyBetween: "Only between",
+    and: "and",
+    /** "Every 6 hours" around the hours input. */
+    every: "Every",
+    hours: "hours",
     timeZone: "Time zone",
+    /** The labels of Until's two inputs. */
+    endDate: "End date",
+    numberOfRuns: "Number of runs",
+    /** A secret's state beside its name, and the act that takes the name off the job. */
+    secretSet: "set",
+    secretNotSet: "not set",
+    secretUnknown: "not checked",
+    removeSecret: "Remove",
+    copy: "Copy",
+    limits: "Limits",
+    /** The footer's states beside Save (design "Footer"). */
+    checking: "Checking the first run…",
+    checkingNote: "Save waits for this.",
+    checkFailed: "Could not check the first run.",
+    checkFailedNote: "Tidegap did not answer.",
+    tryAgain: "Try again",
+    needsCheck: "Needs the check",
+    saved: "Job saved.",
+    /** Discard (design "Confirmations"); its body comes from the check. */
+    discardTitle: "Discard your changes?",
+    keepEditing: "Keep editing",
+    discard: "Discard",
+    close: "Close",
+    removeJob: "Remove job…",
+    accessFailed: "Could not check your access. Close and open the job again.",
     noEnd: "No end",
     aDate: "A date",
     aNumberOfRuns: "A number of runs",
