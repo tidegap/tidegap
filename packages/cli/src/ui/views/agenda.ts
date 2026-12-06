@@ -390,7 +390,6 @@ interface Build {
   ctx: ApiContext;
   fmt: Formatter;
   now: Date;
-  nowIso: string;
   version: number;
   rows: RowContext;
   needs: NeedsYouRead;
@@ -398,6 +397,7 @@ interface Build {
   dueSoon: TaskRecord<unknown>[];
   days: Map<string, DayIndex>;
   source: RowSource;
+  forecast: AgendaForecast;
   points: ForecastPoint[] | null;
   match: ((r: TaskRecord<unknown>) => boolean) | null;
   /** A filter read stopped at its limit. */
@@ -527,11 +527,13 @@ function needsYouGroup(b: Build, dense: boolean): Group {
   const acts: BulkAct[] = [];
   if (failedN > 1 && !b.match) {
     const ids = needs.failures.slice(-AGENDA.bulkMax).map((r) => r.taskId).reverse();
-    acts.push({ key: "bulk", label: `Dismiss ${plural(ids.length, "failure", "failures")}`, state: allowed, bulk: { act: "dismiss", group: "failed", ids } });
+    const label = ids.length < counts.failed ? `Dismiss the newest ${countText(ids.length)} failures` : `Dismiss ${plural(ids.length, "failure", "failures")}`;
+    acts.push({ key: "bulk", label, state: allowed, bulk: { act: "dismiss", group: "failed", ids } });
   }
   if (resultsN > 1 && !b.match) {
     const ids = ctx.store.unreadCompletedIds(AGENDA.bulkMax);
-    acts.push({ key: "bulk", label: `Mark ${plural(ids.length, "result", "results")} read`, state: allowed, bulk: { act: "read", group: "results", ids } });
+    const label = ids.length < counts.new_results ? `Mark the newest ${countText(ids.length)} results read` : `Mark ${plural(ids.length, "result", "results")} read`;
+    acts.push({ key: "bulk", label, state: allowed, bulk: { act: "read", group: "results", ids } });
   }
   const count = failedN + resultsN + lateN;
   return {
@@ -773,7 +775,7 @@ function emptyOf(f: AgendaForecast) {
 
 // The view ───────────────────────────────────────────────────────────────
 
-async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build | ApiResponse> {
+async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   const now = ctx.now?.() ?? new Date();
   const fmt = formatterFor(params, now);
   const query = (params.get("q") ?? "").slice(0, AGENDA.queryMax);
@@ -810,7 +812,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build | 
     holding: needs.holding,
     runningSince: runningSince(ctx.store, running),
   };
-  return { ctx, fmt, now, nowIso, version, rows, needs, dueSoon, days: indexDays(slots, dueSoon, fmt, nowMs), source, points, match, filterCut, running, forecast } as Build & { forecast: AgendaForecast };
+  return { ctx, fmt, now, version, rows, needs, dueSoon, days: indexDays(slots, dueSoon, fmt, nowMs), source, forecast, points, match, filterCut, running };
 }
 
 /** One page of a group: `?group=<id>&cursor=<c>`. */
@@ -873,25 +875,25 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
   if (group !== null && !GROUP_RE.test(group)) return { status: 400, body: { error: "unknown group" } };
   const cursor = decodeCursor(params.get("cursor"));
   if (cursor === undefined) return { status: 400, body: { error: "bad cursor" } };
-  const built = await build(ctx, params);
-  if ("status" in built) return built;
-  const b = built as Build & { forecast: AgendaForecast };
+  const b = await build(ctx, params);
   if (group !== null) return groupPage(b, group, cursor);
 
   const { fmt, now } = b;
   const counts = b.needs.counts;
   const statusCounts = ctx.store.countByStatus({ status: ["queued", "scheduled", "submitted", "running"] });
   const waiting = (statusCounts.queued ?? 0) + (statusCounts.scheduled ?? 0) + (statusCounts.submitted ?? 0);
-  const total = counts.failed + counts.late + counts.new_results + (statusCounts.running ?? 0) + waiting;
+  // Late tasks are waiting tasks: counted once.
+  const total = counts.failed + counts.new_results + (statusCounts.running ?? 0) + waiting;
   const dense = total >= AGENDA.denseFrom;
   b.rows = { ...b.rows, subheads: dense };
 
   const needsYou = needsYouGroup(b, dense);
   const running = runningGroup(b, dense);
-  // Projections come from the rows this answer reads: the due rows and the first rows of each day.
+  // The first waiting rows: a series' next run and the next job run come from them.
+  const head = [...b.dueSoon, ...b.source.after(undefined, AGENDA.dayItems * 2)];
   const keys = dayGroupKeys(b);
   const openN = dense ? AGENDA.openDaysDense : AGENDA.openDays;
-  const repeating = [...b.dueSoon, ...b.source.after(undefined, AGENDA.dayItems * 2)].filter((r) => r.repeat && r.repeat !== "none");
+  const repeating = head.filter((r) => r.repeat && r.repeat !== "none");
   const projections = repeating.map((r) => projectedNext(r, b.rows)).filter((p): p is { at: number; row: ProjectedRow } => p !== null);
   const days = keys.map((k, i) => dayGroup(b, k, !k.later && i < openN, projections));
 
@@ -906,7 +908,7 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
 
   // The next run: the first waiting time after now.
   const nextAt = [...b.days.values()].map((d) => d.first).filter((t) => t > now.getTime()).sort((x, y) => x - y)[0];
-  const nextJob = [...b.dueSoon, ...b.source.after(undefined, AGENDA.dayItems * 2)].find((r) => r.jobId && dueAt(r) > now.getTime());
+  const nextJob = head.find((r) => r.jobId && dueAt(r) > now.getTime());
   const sub = waiting === 0 ? WORDS.agenda.nothingWaiting : `${countText(waiting)} waiting${nextAt !== undefined ? ` · next run ${shortWhen(fmt, nextAt)}` : ""}`;
   const query = (params.get("q") ?? "").slice(0, AGENDA.queryMax);
   const shownTasks = groups.reduce((n, g) => n + g.count, 0);

@@ -182,6 +182,12 @@ describe("the Agenda's reads", () => {
     expect(finish).toEqual([...finish].sort().reverse());
   });
 
+  it("unreadCompletedIds lists the ids of listUnreadCompleted's rows, in its order", () => {
+    for (const limit of [0, 1, 3, 1000]) {
+      expect(store.unreadCompletedIds(limit)).toEqual(store.listUnreadCompleted({ limit }).map((r) => r.taskId));
+    }
+  });
+
   it("getMany returns the rows get returns, in the order asked, unknown ids left out", () => {
     const want = ["t-007", "missing", "t-001", "t-007", "t-100"];
     expect(store.getMany(want)).toEqual(["t-007", "t-001", "t-100"].map((id) => store.get(id)));
