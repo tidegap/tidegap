@@ -14,7 +14,7 @@ import { handleApi, type ApiContext } from "../src/ui/api.js";
 import { ClientRegistry } from "../src/ui/clients.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
 import { VIEW_NAMES } from "../src/ui/views/router.js";
-import { bandOf, countText, durationText, Formatter, gramsText, newEventsText, serverZone, WORDS, WORDS_VERSION, zoneOf } from "../src/ui/views/words.js";
+import { bandOf, countText, durationText, Formatter, gramsText, serverZone, WORDS, WORDS_VERSION, zoneOf } from "../src/ui/views/words.js";
 
 /** Words R29 keeps out of every label, line and toast. */
 const BANNED = [/\btick/i, /dispatcher/i, /daemon/i, /ledger/i, /\bmcp\b/i, /quota reset/i, /enqueued/i, /task id/i];
@@ -168,13 +168,12 @@ describe("the word list", () => {
     expect([WORDS.loading.answeredError, WORDS.loading.noAnswer]).toEqual(["Tidegap answered with an error. Nothing changed.", "Tidegap did not answer. Nothing changed."]);
   });
 
-  it("the new-events pill: the words for each count, one past the most for more", () => {
-    const counts = WORDS.events.counts;
-    expect(counts.length).toBe(101);
-    expect([counts[1], counts[3], counts[99], counts[100]]).toEqual(["1 new event", "3 new events", "99 new events", "99+ new events"]);
-    expect(counts.every((c, n) => c === newEventsText(n))).toBe(true);
-    expect(newEventsText(5_000)).toBe("99+ new events");
-    expect(WORDS.events.show).toBe("Show");
+  it("the new-events pill: one, many with the number's slot up to the most, more past it", () => {
+    const e = WORDS.events;
+    expect(e).toEqual({ show: "Show", one: "1 new event", many: "{n} new events", max: 99, more: "99+ new events" });
+    // What a page does: pick by the server's most, put the number in; no word of its own.
+    const pill = (n: number) => (n === 1 ? e.one : n > e.max ? e.more : e.many.replace("{n}", String(n)));
+    expect([1, 3, 99, 100, 5_000].map(pill)).toEqual(["1 new event", "3 new events", "99 new events", "99+ new events", "99+ new events"]);
   });
 
   it("its version follows its content", () => {
@@ -224,6 +223,23 @@ describe("GET /api/view/*", () => {
       expect([name, Object.keys(body).at(-1), body.as_of]).toEqual([name, "as_of", "08:32"]);
     }
     expect((await handleApi(ctx, "GET", "/api/view/nope", new URLSearchParams())).body).toEqual({ error: "not found" });
+  });
+
+  it("as_of across midnight and both DST changes, in the caller's zone (fixed instants, no wall clock)", async () => {
+    const cases: [string, string, string][] = [
+      ["2026-12-05T22:59:00.000Z", "Europe/Paris", "23:59"],
+      ["2026-12-05T23:00:00.000Z", "Europe/Paris", "00:00"],
+      ["2026-03-29T00:59:00.000Z", "Europe/Paris", "01:59"],
+      ["2026-03-29T01:00:00.000Z", "Europe/Paris", "03:00"],
+      ["2026-10-25T00:30:00.000Z", "Europe/Paris", "02:30"],
+      ["2026-10-25T01:30:00.000Z", "Europe/Paris", "02:30"],
+      ["2026-11-01T05:30:00.000Z", "America/New_York", "01:30"],
+      ["2026-11-01T06:30:00.000Z", "America/New_York", "01:30"],
+    ];
+    for (const [at, tz, want] of cases) {
+      const body = (await handleApi({ ...ctx, now: () => new Date(at) }, "GET", "/api/view/words", new URLSearchParams(`tz=${tz}`))).body as Record<string, unknown>;
+      expect([at, tz, body.as_of]).toEqual([at, tz, want]);
+    }
   });
 });
 

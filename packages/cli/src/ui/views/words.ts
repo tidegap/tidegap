@@ -22,16 +22,6 @@ function keyLine(line: string): ShortcutPart[] {
     .map((piece) => (piece.startsWith("{") && piece.endsWith("}") ? { key: piece.slice(1, -1) } : { text: piece }));
 }
 
-/** The most "N new events" the pill counts; more reads "99+ new events". */
-export const NEW_EVENTS_MAX = 99;
-
-/** The live-events pill's words for `n` events: `No new events`, `1 new event`, `3 new events`, `99+ new events`. */
-export function newEventsText(n: number): string {
-  if (n > NEW_EVENTS_MAX) return `${NEW_EVENTS_MAX}+ new events`;
-  if (n <= 0) return "No new events";
-  return n === 1 ? "1 new event" : `${n} new events`;
-}
-
 /** Fixed labels: nothing here depends on data. Data-dependent sentences come with each view. */
 export const WORDS = {
   nav: {
@@ -207,10 +197,17 @@ export const WORDS = {
       ],
     },
   },
-  /** The "3 new events · Show" pill: `counts[n]` for n events; the last entry stands for more than {@link NEW_EVENTS_MAX}. */
+  /**
+   * The "3 new events · Show" pill: `one` for 1 event, `many` with the number
+   * put in for `{n}` up to `max`, `more` past it. The page picks by `max` and
+   * puts in the number; it writes no word of its own.
+   */
   events: {
     show: "Show",
-    counts: Array.from({ length: NEW_EVENTS_MAX + 2 }, (_, n) => newEventsText(n)),
+    one: "1 new event",
+    many: "{n} new events",
+    max: 99,
+    more: "99+ new events",
   },
   jobs: {
     title: "Jobs",

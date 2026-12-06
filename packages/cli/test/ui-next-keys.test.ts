@@ -131,3 +131,19 @@ describe("the shortcuts dialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 });
+
+describe("the word list's key caps and the key map", () => {
+  it("every bound key is a key cap in the shortcut lines and every key cap is bound; only the r alias is unlisted", () => {
+    // A cap as the dialog draws it (Mac glyphs, design.md) → the key map's key (`Mod+` is ⌘ or Ctrl).
+    const GLYPH: Record<string, string> = { "↵": "Enter", Esc: "Escape", "⇧C": "C", "⌘↵": "Mod+Enter", "⌘Z": "Mod+z" };
+    const caps = Object.values(WORDS.shortcuts.lines)
+      .flat()
+      .flatMap((line) => line.flatMap((part) => ("key" in part ? [part.key] : [])));
+    const listed = new Set(caps.map((cap) => GLYPH[cap] ?? cap));
+    // "1–4" draws the ends of the range.
+    for (const between of ["2", "3"]) listed.add(between);
+    const bound = new Set(Object.keys(keys.KEYMAP as Record<string, string>));
+    bound.delete("r");
+    expect([...listed].sort()).toEqual([...bound].sort());
+  });
+});
