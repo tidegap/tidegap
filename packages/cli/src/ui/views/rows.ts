@@ -22,7 +22,7 @@ import {
 
 import { taskSummary } from "../../commands/queue.js";
 import { commandOf, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
-import { failureSentence } from "./failures.js";
+import { failureSentence, plainText } from "./failures.js";
 import { dueAt, RUNNER_NAMES, waitsForText, type HoldingTask, type LateCause } from "./needs-you.js";
 import { bandOf, durationText, machine, WORDS, type Formatter } from "./words.js";
 
@@ -372,7 +372,7 @@ export function taskMenu(r: TaskRecord<unknown>, states: ActionStates, title: st
   add("reply", WORDS.acts.reply, "R");
   if (r.jobId && r.status === "failed") {
     if (runJobNow) items.push({ key: "run_job_now", label: WORDS.acts.runJobNow, state: runJobNow, shortcut: null, job_id: r.jobId });
-    items.push({ key: "open_job", label: job ? `${WORDS.acts.openJob} “${clipEnd(job.title, 60)}”` : WORDS.acts.openJob, state: ALLOWED, shortcut: null, job_id: r.jobId });
+    items.push({ key: "open_job", label: job ? `${WORDS.acts.openJob} “${clipEnd(plainText(job.title), 60)}”` : WORDS.acts.openJob, state: ALLOWED, shortcut: null, job_id: r.jobId });
   }
   items.push(
     command
