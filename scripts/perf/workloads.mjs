@@ -37,7 +37,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { openEvents, getRaw, startPageServer, staticPaths, stopProcess } from "./drivers/ui-client.mjs";
 import { median, round } from "./report.mjs";
-import { copyLedger, PANE_JOB, seedPaneJob } from "./seed.mjs";
+import { copyLedger, PANE_JOB, PANE_JOB_BIG, seedPaneJob } from "./seed.mjs";
 import { clockEnv, SHOT_NOW } from "../ui-states/clock.mjs";
 
 const require = createRequire(import.meta.url);
@@ -859,19 +859,29 @@ function uiWorkloads() {
     uiRequests({
       id: "ui-view-jobs",
       area: "ui-views",
-      title: "page server: the Jobs list on the shot clock (the jobs, their live runs in one read, and the last runs of the rows it shows)",
+      title: "page server: the Jobs list on the shot clock (the jobs, their live runs in one read, and the last runs of the rows it shows), and /api/jobs?states=1 (the Mac menu's and the extension's states and lines)",
       ledgers: ALL,
       clock: SHOT_NOW,
-      requests: () => [{ name: "jobs", paths: async () => ["/api/view/jobs?tz=UTC"] }],
+      requests: () => [
+        { name: "jobs", paths: async () => ["/api/view/jobs?tz=UTC"] },
+        // Remove's counts are one read per job; the rest is read for every job at once.
+        { name: "jobRoute", paths: async () => ["/api/jobs?states=1&tz=UTC"] },
+      ],
     }),
     uiRequests({
       id: "ui-view-job",
       area: "ui-views",
-      title: "page server: one job's pane on the shot clock, a job with 214 finished runs and 21 retries added to this workload's copy of each ledger (a page of 20 runs, their count and grams in one statement)",
+      title: "page server: one job's pane on the shot clock, a job with 214 runs and 21 retries and one with 5,000 runs and 500 retries added to this workload's copy of each ledger (a page of 20 runs in index order, their retries, their count and grams in one statement)",
       ledgers: ALL,
       clock: SHOT_NOW,
-      prepare: (db, anchor) => seedPaneJob(db, { anchor }),
-      requests: () => [{ name: "job", paths: async () => [`/api/view/job/${PANE_JOB}?tz=UTC`] }],
+      prepare: (db, anchor) => {
+        seedPaneJob(db, { anchor });
+        seedPaneJob(db, { anchor, runs: 5000, jobId: PANE_JOB_BIG });
+      },
+      requests: () => [
+        { name: "job", paths: async () => [`/api/view/job/${PANE_JOB}?tz=UTC`] },
+        { name: "jobBig", paths: async () => [`/api/view/job/${PANE_JOB_BIG}?tz=UTC`] },
+      ],
     }),
     uiRequests({
       id: "ui-view-usage",

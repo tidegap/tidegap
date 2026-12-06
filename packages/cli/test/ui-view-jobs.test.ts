@@ -211,6 +211,42 @@ describe("GET /api/view/jobs", () => {
     expect([of("bk").group, of("bk").status_line]).toEqual(["paused", "paused"]);
   });
 
+  it("states=1 reads what the jobs need at once: per job only Remove's counts, none for a caller that may not remove", async () => {
+    const db = (store as unknown as { db: { prepare(sql: string): unknown } }).db;
+    const prepare = db.prepare.bind(db);
+    let statements = 0;
+    db.prepare = (sql: string) => {
+      statements++;
+      return prepare(sql);
+    };
+    const seed = (from: number, to: number) => {
+      for (let i = from; i < to; i++) {
+        const id = `j${i}`;
+        store.upsert(run(`${id}~1`, id, { status: "completed", completedAt: iso(T0 - DAY) }));
+        store.upsert(run(`${id}~2`, id, { status: i % 3 === 0 ? "running" : "scheduled", scheduledFor: iso(T0 + HOUR) }));
+        store.insertJob(jobRecord(id, `Job ${i}`, { pendingTaskId: `${id}~2`, lastTaskId: `${id}~1`, lastOutcome: "ok" }));
+      }
+    };
+    /** The statements `states=1` adds to `/api/jobs`. */
+    const added = async (c: ApiContext) => {
+      const count = async (q: string) => {
+        statements = 0;
+        await handleApi({ ...c, scheduler: undefined }, "GET", "/api/jobs", new URLSearchParams(q));
+        return statements;
+      };
+      return (await count("states=1&tz=Europe/Paris")) - (await count("tz=Europe/Paris"));
+    };
+    seed(0, 10);
+    const author10 = await added(ctx);
+    const reader10 = await added({ ...ctx, canAuthorJobs: false });
+    seed(10, 30);
+    const author30 = await added(ctx);
+    const reader30 = await added({ ...ctx, canAuthorJobs: false });
+    db.prepare = prepare;
+    // 20 more jobs: Remove's two counts each (its waiting runs, its finished runs), nothing else per job.
+    expect([author30 - author10, reader30 - reader10]).toEqual([40, 0]);
+  });
+
   it("empty: the one sentence, New job and the templates; an extension-like caller gets no New job", async () => {
     const body = await view();
     expect(body.sub).toBe("No jobs yet");

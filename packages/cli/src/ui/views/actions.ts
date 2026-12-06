@@ -22,8 +22,7 @@ import {
 } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import type { JobsContext, JobView } from "../jobs-api.js";
-import { countText, formatterFor, machine, plainText, type Formatter } from "./words.js";
+import { countText, machine, plainText, type Formatter } from "./words.js";
 
 /** The words of a question asked before the action; `keep` is the way back. */
 export interface Confirm {
@@ -347,29 +346,4 @@ export function jobActionStates(job: JobRecord, input: JobStateInput): ActionSta
   }
   if (input.canAuthor && job.status !== "removed") states.remove = { allowed: true, confirm: removeConfirm(job, input.store) };
   return states;
-}
-
-/**
- * `states=1` on `GET /api/jobs` and `/api/jobs/<id>`: the job answer plus
- * `action_states` after its fields; undefined without it, so the answer
- * stays as before. The page server hands this to the jobs routes.
- */
-export function jobStatesFor(ctx: JobsContext, params: URLSearchParams): ((job: JobRecord, view: JobView) => JobView) | undefined {
-  if (params.get("states") !== "1") return undefined;
-  const now = ctx.now?.() ?? new Date();
-  const fmt = formatterFor(params, now);
-  return (job, view) => ({ ...view, action_states: jobStatesOf(ctx, job, view, now, fmt) });
-}
-
-/** A job's action states from its answer: its missing secrets and its Claude-limit wait. */
-function jobStatesOf(ctx: JobsContext, job: JobRecord, view: JobView, now: Date, fmt: Formatter): ActionStates {
-  const next = view.next_run as { deferred_until?: string | null } | null;
-  return jobActionStates(job, {
-    store: ctx.store,
-    canAuthor: ctx.canAuthorJobs !== false,
-    missingSecrets: view.missing_secrets as string[],
-    deferredUntil: next?.deferred_until ?? null,
-    now,
-    fmt,
-  });
 }

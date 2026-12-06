@@ -97,8 +97,9 @@ export interface JobsContext {
    * What `states=1` adds to a job answer (redesign KTD3), given by the page
    * server (`views/actions.ts`), so the CLI's `jobs` commands, which import
    * this file, never load the view code. Absent = no `action_states`.
+   * `jobs` are the jobs of the answer, so it reads what they need at once.
    */
-  states?: (ctx: JobsContext, params: URLSearchParams) => ((job: JobRecord, view: JobView) => JobView) | undefined;
+  states?: (ctx: JobsContext, params: URLSearchParams, jobs: readonly JobRecord[]) => ((job: JobRecord, view: JobView) => JobView) | undefined;
 }
 
 /** Longest preview of a run's result or error, in characters. */
@@ -652,8 +653,8 @@ function viewCtx(ctx: JobsContext, secrets = secretNames(ctx)) {
 }
 
 /** The job answer, plus what `states=1` adds when the server gives it; without it the answer stays as before. */
-function withStates(ctx: JobsContext, params: URLSearchParams): (job: JobRecord, view: JobView) => JobView {
-  return ctx.states?.(ctx, params) ?? ((_job, view) => view);
+function withStates(ctx: JobsContext, params: URLSearchParams, jobs: readonly JobRecord[]): (job: JobRecord, view: JobView) => JobView {
+  return ctx.states?.(ctx, params, jobs) ?? ((_job, view) => view);
 }
 
 /** `GET /api/jobs/secrets`: the names, or the refusal of a secrets file in a folder macOS guards. */
@@ -695,7 +696,7 @@ function list(ctx: JobsContext, params: URLSearchParams): JobsResponse {
   const jobs = ctx.store.listJobs({ status: statuses as JobRecord["status"][] });
   const secrets = secretNames(ctx);
   const view = viewCtx(ctx, secrets);
-  const states = withStates(ctx, params);
+  const states = withStates(ctx, params, jobs);
   return {
     status: 200,
     body: {
@@ -710,7 +711,7 @@ function list(ctx: JobsContext, params: URLSearchParams): JobsResponse {
 function detail(ctx: JobsContext, jobId: string, params: URLSearchParams): JobsResponse {
   const job = ctx.store.getJob(jobId);
   if (!job) return error(404, "job not found");
-  return { status: 200, body: withStates(ctx, params)(job, jobDetailView(job, viewCtx(ctx))) };
+  return { status: 200, body: withStates(ctx, params, [job])(job, jobDetailView(job, viewCtx(ctx))) };
 }
 
 function history(ctx: JobsContext, jobId: string, params: URLSearchParams): JobsResponse {

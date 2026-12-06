@@ -28,7 +28,7 @@ import {
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams, type JobsContext, type JobView } from "../jobs-api.js";
-import { jobStatesFor, type ActionStates } from "./actions.js";
+import type { ActionStates } from "./actions.js";
 import { agendaForecast } from "./agenda.js";
 import { JOB_TEMPLATES, JOB_TEMPLATES_ASK } from "./job-form.js";
 import {
@@ -725,25 +725,33 @@ export async function jobsView(ctx: ApiContext, params: URLSearchParams): Promis
 // `/api/jobs?states=1` ─────────────────────────────────────────────────
 
 /**
- * What `states=1` adds to a `/api/jobs` answer: `action_states` (as before),
- * then `group` and `status_line`, the Mac menu's and the extension's line
- * for the job by the same rule as the Jobs list. The page server hands this
- * to the jobs routes; without `states=1` the answer stays as it was.
+ * What `states=1` adds to a `/api/jobs` answer: `action_states`, then
+ * `group` and `status_line`, the Mac menu's and the extension's line for the
+ * job by the same rule as the Jobs list. The page server hands this to the
+ * jobs routes; without `states=1` the answer stays as it was. What the
+ * jobs of the answer need is read at once: their live runs and Claude-limit
+ * events, their last runs and the starts of the running ones, one grouped
+ * read each, not one per job. Remove's counts stay one read per job.
  */
-export function jobRouteStates(ctx: JobsContext, params: URLSearchParams): ((job: JobRecord, view: JobView) => JobView) | undefined {
-  const base = jobStatesFor(ctx, params);
-  if (!base) return undefined;
+export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: readonly JobRecord[]): ((job: JobRecord, view: JobView) => JobView) | undefined {
+  if (params.get("states") !== "1") return undefined;
   const now = ctx.now?.() ?? new Date();
   const fmt = formatterFor(params, now);
+  const store = ctx.store;
+  const noSecrets: SecretNames = { names: new Set(), guarded: null };
+  const facts = new Map(jobFacts(store, jobs, noSecrets, now).map((f) => [f.job.jobId, f]));
+  const lasts = new Map(store.getMany(jobs.flatMap((j) => (j.lastTaskId ? [j.lastTaskId] : []))).map((r) => [r.taskId, r]));
+  const running = [...facts.values()].flatMap((f) => (f.next?.status === "running" ? [f.next.taskId] : []));
+  const dispatched = store.listTaskEventsOf(running, ["dispatched"]);
   return (job, view) => {
-    const out = base(job, view);
     const next = view.next_run as { deferred_until?: string | null } | null;
-    const [f] = jobFacts(ctx.store, [job], { names: new Set(), guarded: null }, now);
-    const facts: JobFacts = { ...f!, deferredUntil: next?.deferred_until ?? null, missing: view.missing_secrets as string[] };
-    const state = jobState(facts, now.getTime());
-    const lastRun = job.lastTaskId ? ctx.store.get(job.lastTaskId) : undefined;
-    const running = facts.next && facts.next.status === "running" ? startedAt(ctx.store, facts.next) : null;
-    const line = statusLine(facts, state, { fmt, nowMs: now.getTime(), serviceOff: false, last: lastRun && runOutcome(lastRun) ? lastRun : undefined, started: running });
-    return { ...out, group: GROUP_OF[state], status_line: line };
+    const known = facts.get(job.jobId) ?? jobFacts(store, [job], noSecrets, now)[0]!;
+    // The answer's own words for the Claude limit and the missing secrets: one source with its other fields.
+    const f: JobFacts = { ...known, deferredUntil: next?.deferred_until ?? null, missing: view.missing_secrets as string[] };
+    const state = jobState(f, now.getTime());
+    const lastRun = job.lastTaskId ? lasts.get(job.lastTaskId) : undefined;
+    const started = f.next ? (dispatched.get(f.next.taskId)?.at(-1)?.at ?? null) : null;
+    const line = statusLine(f, state, { fmt, nowMs: now.getTime(), serviceOff: false, last: lastRun && runOutcome(lastRun) ? lastRun : undefined, started });
+    return { ...view, action_states: jobStatesOfFacts(f, store, ctx.canAuthorJobs !== false, now, fmt), group: GROUP_OF[state], status_line: line };
   };
 }
