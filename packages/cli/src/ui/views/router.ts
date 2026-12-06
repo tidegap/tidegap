@@ -5,8 +5,7 @@
  * Scope: every view answers the page token and a `macos` client token; a
  * view marked `extension` also answers an extension token. A known view the
  * caller may not use is 403, an unknown view 404, any method but GET 405.
- * The server tells the caller kind through `canReply`: it is `false` exactly
- * for an extension token or any token from an extension origin.
+ * The server sets the caller kind (`ctx.caller`) per request.
  */
 
 import type { ApiContext, ApiResponse } from "../api.js";
@@ -31,7 +30,7 @@ export const VIEW_NAMES: readonly string[] = Object.keys(VIEWS);
 export async function handleView(ctx: ApiContext, method: string, route: readonly string[], params: URLSearchParams): Promise<ApiResponse> {
   const view = route.length === 1 && Object.hasOwn(VIEWS, route[0]!) ? VIEWS[route[0]!] : undefined;
   if (!view) return { status: 404, body: { error: "not found" } };
-  if (ctx.canReply === false && !view.extension) return { status: 403, body: { error: "forbidden" } };
+  if (ctx.caller === "extension" && !view.extension) return { status: 403, body: { error: "forbidden" } };
   if (method !== "GET") return { status: 405, body: { error: "method not allowed" } };
   return view.answer(ctx, params);
 }

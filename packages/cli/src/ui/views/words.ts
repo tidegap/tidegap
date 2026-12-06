@@ -265,6 +265,11 @@ const DAY_MS = 86_400_000;
 const NUMBER = new Intl.NumberFormat("en-US");
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
+/** What this computer is called in a sentence: `Mac` on macOS, else `computer` (as core's sleep note). */
+export function machine(): "Mac" | "computer" {
+  return process.platform === "darwin" ? "Mac" : "computer";
+}
+
 /** The server's own IANA zone. */
 export function serverZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;

@@ -150,7 +150,7 @@ describe("GET /api/view/*", () => {
     expect((await handleApi(ctx, "GET", "/api/view", new URLSearchParams())).status).toBe(404);
     expect((await handleApi(ctx, "GET", "/api/view/words/x", new URLSearchParams())).status).toBe(404);
     expect((await handleApi(ctx, "POST", "/api/view/words", new URLSearchParams())).status).toBe(405);
-    const ext = { ...ctx, canReply: false };
+    const ext: ApiContext = { ...ctx, canReply: false, caller: "extension" };
     for (const name of VIEW_NAMES) {
       expect([name, (await handleApi(ext, "GET", `/api/view/${name}`, new URLSearchParams())).status]).toEqual([name, name === "words" ? 200 : 403]);
     }

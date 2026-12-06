@@ -9,6 +9,8 @@
  */
 
 import {
+  BATCH_SUBMIT_INTERRUPTED_ERROR,
+  isBatchLostError,
   JOB_AUTO_PAUSE_FAILURES,
   runNowRefusal,
   taskActions,
@@ -19,7 +21,8 @@ import {
 } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import { countText, type Formatter } from "./words.js";
+import type { JobsContext, JobView } from "../jobs-api.js";
+import { countText, formatterFor, machine, type Formatter } from "./words.js";
 
 /** The words of a question asked before the action; `keep` is the way back. */
 export interface Confirm {
@@ -29,6 +32,8 @@ export interface Confirm {
   go: string;
   /** The command the action runs again, shown under the body. */
   command?: string;
+  /** The folder it runs in (`~` when the task names none), shown with the command. */
+  folder?: string;
 }
 
 export type ActionState = { allowed: true; confirm?: Confirm } | { allowed: false; reason: string };
@@ -49,10 +54,18 @@ export const NOTES = {
   command: "A command task runs at the time it was given. It cannot be moved, run early or replied to.",
   cancelled:
     "Run now, Move, Retry and Reply are gone: a cancelled task does not run again. To do this work, ask the agent to queue it again; you can copy the prompt below.",
+  cancelledCommand:
+    "Run now, Move, Retry and Reply are gone: a cancelled task does not run again. To do this work, ask the agent to queue it again; you can copy the command below.",
+  cancelledJobRun: "Run now, Move, Retry and Reply are gone: a cancelled run does not run again. The job makes its next run by itself.",
   jobRetry: "No Retry on a job's run: the job retries by itself.",
+  jobPaused: "No Retry on a job's run. The job paused itself after 3 failed runs in a row; resume it to run again.",
+  jobStopped: "No Retry on a job's run: the job does not run any more.",
+  mayHaveBilled: "No Retry: the provider may have run this task and billed it. Check the provider's batch list before you ask for it again.",
 } as const;
 
 const ALLOWED: ActionState = { allowed: true };
+/** Core's `pauseReason` of a job whose stored template does not parse (`jobs.ts`). */
+const CORRUPT_TEMPLATE = "corrupt template";
 const KEEP = "Keep";
 
 function blocked(reason: string): ActionState {
@@ -70,11 +83,12 @@ export interface TaskStateInput {
   fmt: Formatter;
 }
 
-/** The command of a one-off `command` task, or undefined. */
-function commandOf(r: TaskRecord<unknown>): string | undefined {
+/** The command and folder of a `command` task, or undefined for every other task. */
+export function commandOf(r: TaskRecord<unknown>): { run: string; cwd?: string } | undefined {
   try {
-    const spec = JSON.parse(r.bodyJson ?? "null") as { command?: { run?: unknown } } | null;
-    return typeof spec?.command?.run === "string" ? spec.command.run : undefined;
+    const spec = JSON.parse(r.bodyJson ?? "null") as { provider?: unknown; command?: { run?: unknown; cwd?: unknown } } | null;
+    if (spec?.provider !== "command" || typeof spec.command?.run !== "string") return undefined;
+    return { run: spec.command.run, ...(typeof spec.command.cwd === "string" ? { cwd: spec.command.cwd } : {}) };
   } catch {
     return undefined;
   }
@@ -82,7 +96,7 @@ function commandOf(r: TaskRecord<unknown>): string | undefined {
 
 function stopSeriesConfirm(r: TaskRecord<unknown>, fmt: Formatter): Confirm {
   const title = String(taskSummary(r).display_title);
-  const run = r.status === "running" || r.status === "submitted" ? "Its run now" : r.scheduledFor ? `Its waiting run at ${fmt.when(r.scheduledFor)}` : "Its waiting run";
+  const run = r.status === "running" || r.status === "submitted" ? "Its current run" : r.scheduledFor ? `Its waiting run at ${fmt.when(r.scheduledFor)}` : "Its waiting run";
   return {
     title: "Stop this series?",
     body: `“${title}” will not repeat. ${run} is cancelled too. Earlier results stay in the Journal.`,
@@ -91,22 +105,34 @@ function stopSeriesConfirm(r: TaskRecord<unknown>, fmt: Formatter): Confirm {
   };
 }
 
-/** The question before a command task runs its command again, with the command under it. */
-function commandRetryConfirm(run: string | undefined): Confirm {
+/** The question before a command task runs its command again, with the command and its folder under it. */
+function commandRetryConfirm(command: { run: string; cwd?: string } | undefined): Confirm {
   return {
     title: "Run the command again?",
-    body: "Within 5 minutes Tidegap runs this on this Mac, as you:",
+    body: `Within 5 minutes Tidegap runs this on this ${machine()}, as you:`,
     keep: KEEP,
     go: "Run again",
-    ...(run !== undefined ? { command: run } : {}),
+    ...(command ? { command: command.run, folder: command.cwd ?? "~" } : {}),
   };
 }
 
-/** The job's own retry line: who retries, and how many failures in a row pause it. */
-function jobRetryNote(job: JobRecord | undefined): string {
-  if (!job || job.consecutiveFailures < 1) return NOTES.jobRetry;
+/**
+ * Why a failed run of a job has no Retry. The failure count shows only on
+ * the job's latest run while the job is active: an older run, or a job that
+ * paused itself or ended, would read a count that is not this run's.
+ */
+function jobRetryNote(r: TaskRecord<unknown>, job: JobRecord | undefined): string {
+  if (!job) return NOTES.jobRetry;
+  if (job.status === "ended" || job.status === "removed") return NOTES.jobStopped;
+  if (job.status === "paused") return job.consecutiveFailures >= JOB_AUTO_PAUSE_FAILURES ? NOTES.jobPaused : NOTES.jobRetry;
+  if (job.lastTaskId !== r.taskId || job.consecutiveFailures < 1) return NOTES.jobRetry;
   const n = Math.min(job.consecutiveFailures, JOB_AUTO_PAUSE_FAILURES);
   return `${NOTES.jobRetry} This is failure ${n} of ${JOB_AUTO_PAUSE_FAILURES}; after ${JOB_AUTO_PAUSE_FAILURES} in a row the job pauses itself.`;
+}
+
+/** A failure the provider may have run and billed (a Batch submit cut off, a lost batch): no Retry, from anyone. */
+function mayHaveBilled(r: TaskRecord<unknown>): boolean {
+  return r.error === BATCH_SUBMIT_INTERRUPTED_ERROR || isBatchLostError(r.error);
 }
 
 /**
@@ -131,6 +157,8 @@ export function taskActionStates(r: TaskRecord<unknown>, input: TaskStateInput):
     };
     if (base.runNow) {
       moves(undefined);
+      // Only Run now: it promises a start now. Retry, Reply and Move only set a time (design toasts:
+      // "set to run now, but tasks cannot run" with Start it), so they stay allowed.
       if (input.serviceOff) states.runNow = blocked(REASONS.cannotRun);
     } else if (r.status === "running") moves(REASONS.whileRunning);
     else if (r.status === "submitted") moves(REASONS.sentToProvider);
@@ -139,10 +167,12 @@ export function taskActionStates(r: TaskRecord<unknown>, input: TaskStateInput):
   if (base.markRead) states.markRead = ALLOWED;
   if (base.retry) {
     states.retry = command ? { allowed: true, confirm: commandRetryConfirm(commandOf(r)) } : ALLOWED;
+  } else if (r.status === "failed" && mayHaveBilled(r)) {
+    note = NOTES.mayHaveBilled;
   } else if (r.status === "failed" && r.jobId) {
-    note = jobRetryNote(input.job);
+    note = jobRetryNote(r, input.job);
   }
-  if (r.status === "cancelled") note = NOTES.cancelled;
+  if (r.status === "cancelled") note = r.jobId ? NOTES.cancelledJobRun : command ? NOTES.cancelledCommand : NOTES.cancelled;
   return { states, note };
 }
 
@@ -182,17 +212,37 @@ function runNowReason(job: JobRecord, live: readonly TaskRecord<unknown>[], inpu
   return undefined;
 }
 
-function removeConfirm(job: JobRecord, live: readonly TaskRecord<unknown>[], store: TaskStore): Confirm {
+/**
+ * The question before a removal, counted as core `removeJob` acts: it
+ * cancels every queued and scheduled run of the job; a run that is running
+ * or in a provider batch is not stopped and finishes.
+ */
+function removeConfirm(job: JobRecord, store: TaskStore): Confirm {
   const byStatus = store.countByStatus({ jobId: job.jobId });
+  const waitingN = (byStatus.queued ?? 0) + (byStatus.scheduled ?? 0);
+  const runningN = (byStatus.running ?? 0) + (byStatus.submitted ?? 0);
   const finished = (byStatus.completed ?? 0) + (byStatus.failed ?? 0);
-  const waiting = live.length === 0 ? "Nothing waits to run." : live.length === 1 ? "Its waiting run is cancelled." : `Its ${countText(live.length)} waiting runs are cancelled.`;
-  const kept = finished === 0 ? "" : finished === 1 ? " Its finished run stays in the Journal." : ` Its ${countText(finished)} finished runs stay in the Journal.`;
-  return { title: `Remove the job “${job.title}”?`, body: `${waiting}${kept} This cannot be undone.`, keep: KEEP, go: "Remove job" };
+  const waiting =
+    waitingN === 0 ? (runningN === 0 ? "Nothing waits to run." : "") : waitingN === 1 ? "Its waiting run is cancelled." : `Its ${countText(waitingN)} waiting runs are cancelled.`;
+  const running = runningN === 0 ? "" : runningN === 1 ? "Its run that is running now is not stopped; it finishes." : `Its ${countText(runningN)} runs that are running now are not stopped; they finish.`;
+  const kept = finished === 0 ? "" : finished === 1 ? "Its finished run stays in the Journal." : `Its ${countText(finished)} finished runs stay in the Journal.`;
+  const body = [waiting, running, kept, "This cannot be undone."].filter(Boolean).join(" ");
+  return { title: `Remove the job “${job.title}”?`, body, keep: KEEP, go: "Remove job" };
 }
 
-/** A job's action states. Keys follow the job's `actions`: `edit`, `pause`, `resume`, `run_now`, `remove`. */
+/**
+ * A job's action states. Keys follow the job's `actions`: `edit`, `pause`,
+ * `resume`, `run_now`, `remove`. Run now is grey with a missing secret or
+ * the Claude limit (design "Jobs" reasons) although the server would queue
+ * the run: it would fail or wait.
+ */
 export function jobActionStates(job: JobRecord, input: JobStateInput): ActionStates {
   const states: ActionStates = {};
+  // A stored template that does not parse: core refuses every action but remove.
+  if (job.pauseReason === CORRUPT_TEMPLATE) {
+    if (input.canAuthor) states.remove = { allowed: true, confirm: removeConfirm(job, input.store) };
+    return states;
+  }
   const open = job.status === "active" || job.status === "paused";
   const live = liveRuns(input.store, job);
   if (input.canAuthor && open) states.edit = ALLOWED;
@@ -205,6 +255,29 @@ export function jobActionStates(job: JobRecord, input: JobStateInput): ActionSta
     states.resume = ALLOWED;
     states.run_now = blocked(REASONS.resumeFirst);
   }
-  if (input.canAuthor && job.status !== "removed") states.remove = { allowed: true, confirm: removeConfirm(job, live, input.store) };
+  if (input.canAuthor && job.status !== "removed") states.remove = { allowed: true, confirm: removeConfirm(job, input.store) };
   return states;
+}
+
+/**
+ * `states=1` on `GET /api/jobs` and `/api/jobs/<id>`: the job answer plus
+ * `action_states` after its fields; undefined without it, so the answer
+ * stays as before. The page server hands this to the jobs routes.
+ */
+export function jobStatesFor(ctx: JobsContext, params: URLSearchParams): ((job: JobRecord, view: JobView) => JobView) | undefined {
+  if (params.get("states") !== "1") return undefined;
+  const now = ctx.now?.() ?? new Date();
+  const fmt = formatterFor(params, now);
+  return (job, view) => {
+    const next = view.next_run as { deferred_until?: string | null } | null;
+    const states = jobActionStates(job, {
+      store: ctx.store,
+      canAuthor: ctx.canAuthorJobs !== false,
+      missingSecrets: view.missing_secrets as string[],
+      deferredUntil: next?.deferred_until ?? null,
+      now,
+      fmt,
+    });
+    return { ...view, action_states: states };
+  };
 }

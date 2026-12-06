@@ -95,7 +95,7 @@ describe("needs you through the summary and the view", () => {
     expect(v.failed_groups).toEqual([
       { cause: "OpenAI refused the request: too many requests", count: 2, task_ids: ["f2", "f1"], title: "title f2", line: "Same cause · 2 failed" },
     ]);
-    expect(v.late_groups).toEqual([{ cause: "not_started", count: 1, task_ids: ["late"], line: "Late: it did not start at its time · oldest due 13:38" }]);
+    expect(v.late_groups).toEqual([{ cause: "not_started", count: 1, task_ids: ["late"], line: "Late: not started at its time · oldest due 13:38" }]);
     expect(typeof v.version).toBe("number");
   });
 
@@ -148,7 +148,7 @@ describe("needs you through the summary and the view", () => {
     readiness = { ...base, ticker: { ...base.ticker, slept_s: 1800 } };
     store.upsert(row("due", { scheduledFor: iso(T0 - 40 * MIN) }));
     expect(lateCauses(store.list({ status: "scheduled" }), new Date(T0), readiness).get("due")).toBe("asleep");
-    expect((await view()).late_groups[0].line).toMatch(/^Late because the (Mac|computer) was asleep · oldest due 13:28$/);
+    expect((await view()).late_groups[0].line).toMatch(/^Late because the (Mac|computer) was off or asleep · oldest due 13:28$/);
   });
 
   it("a failure opened or dismissed leaves the count", async () => {
@@ -166,6 +166,21 @@ describe("needs you through the summary and the view", () => {
     store.upsert(row("a", { scheduledFor: iso(T0 - MIN) }));
     const text = JSON.stringify([(await summary()).tooltip, (await summary()).badge, await view()]);
     for (const word of BANNED) expect([word, word.test(text)]).toEqual([word, false]);
+  });
+
+  it("one late task reads 1 needs you", async () => {
+    store.upsert(row("a", { scheduledFor: iso(T0 - 30 * MIN) }));
+    expect((await summary()).tooltip).toContain("1 needs you · 1 waiting");
+  });
+
+  it("a failure in the new fields leaves them out and keeps the 0.32.0 answer", async () => {
+    // A readiness without its problem list: the old fields carry it as they always did.
+    readiness = { ...ready(T0), problems: undefined } as unknown as Readiness;
+    const res = await handleApi(ctx, "GET", "/api/summary", new URLSearchParams());
+    expect(res.status).toBe(200);
+    const body = res.body as Record<string, unknown>;
+    for (const key of ["needs_you", "badge", "tooltip"]) expect([key, key in body]).toEqual([key, false]);
+    expect(Object.keys(body).slice(-2)).toEqual(["region_source", "readiness"]);
   });
 
   it("a summary without readiness never adds the !", async () => {
@@ -194,6 +209,13 @@ describe("the badge", () => {
     expect(badgeOf(0, true, window(45), now)).toEqual({ text: "45m", tone: "none" });
     expect(badgeOf(0, true, window(5 * 60 + 10), now)).toEqual({ text: "5h", tone: "none" });
     expect(badgeOf(0, true, null, now)).toEqual({ text: "", tone: "none" });
+  });
+
+  it("minutes up to 59, whole hours from 60", () => {
+    expect(badgeOf(0, true, window(59), now).text).toBe("59m");
+    expect(badgeOf(0, true, window(60), now).text).toBe("1h");
+    expect(badgeOf(0, true, window(119), now).text).toBe("1h");
+    expect(badgeOf(0, true, window(0.2), now).text).toBe("1m");
   });
 
   it("not ready: ! alone, or with the number", () => {

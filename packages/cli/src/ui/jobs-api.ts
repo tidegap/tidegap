@@ -66,8 +66,6 @@ import {
 } from "@tidegap/core";
 
 import { GuardedFolderError, guardedFolderResponse } from "../providers/macos-privacy.js";
-import { jobActionStates } from "./views/actions.js";
-import { formatterFor } from "./views/words.js";
 
 /** A job answer, the `Job` object of the contract. */
 export type JobView = Record<string, unknown>;
@@ -94,6 +92,12 @@ export interface JobsContext {
   /** Names in the job secrets file; never values. */
   jobSecretNames?: () => string[];
   now?: () => Date;
+  /**
+   * What `states=1` adds to a job answer (redesign KTD3), given by the page
+   * server (`views/actions.ts`), so the CLI's `jobs` commands, which import
+   * this file, never load the view code. Absent = no `action_states`.
+   */
+  states?: (ctx: JobsContext, params: URLSearchParams) => ((job: JobRecord, view: JobView) => JobView) | undefined;
 }
 
 /** Longest preview of a run's result or error, in characters. */
@@ -625,26 +629,9 @@ function viewCtx(ctx: JobsContext, secrets = secretNames(ctx)) {
   return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now: ctx.now?.() };
 }
 
-/**
- * The job answer, plus `action_states` after its fields with `states=1`
- * (redesign KTD3); without it the answer stays as before.
- */
+/** The job answer, plus what `states=1` adds when the server gives it; without it the answer stays as before. */
 function withStates(ctx: JobsContext, params: URLSearchParams): (job: JobRecord, view: JobView) => JobView {
-  if (params.get("states") !== "1") return (_job, view) => view;
-  const now = ctx.now?.() ?? new Date();
-  const fmt = formatterFor(params, now);
-  return (job, view) => {
-    const next = view.next_run as { deferred_until?: string | null } | null;
-    const states = jobActionStates(job, {
-      store: ctx.store,
-      canAuthor: ctx.canAuthorJobs !== false,
-      missingSecrets: view.missing_secrets as string[],
-      deferredUntil: next?.deferred_until ?? null,
-      now,
-      fmt,
-    });
-    return { ...view, action_states: states };
-  };
+  return ctx.states?.(ctx, params) ?? ((_job, view) => view);
 }
 
 /** `GET /api/jobs/secrets`: the names, or the refusal of a secrets file in a folder macOS guards. */

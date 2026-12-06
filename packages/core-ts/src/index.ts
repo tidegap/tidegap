@@ -64,6 +64,8 @@ export { recommendWindow } from "./recommend.js";
 // Task visibility (v0.17): titles, history, display helpers.
 export {
   TITLE_MAX_CHARS,
+  BATCH_SUBMIT_INTERRUPTED_ERROR,
+  isBatchLostError,
   deadlineKindLabel,
   deriveTitle,
   displayTitle,

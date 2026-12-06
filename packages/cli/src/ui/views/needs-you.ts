@@ -28,7 +28,7 @@ import {
 import { taskSummary } from "../../commands/queue.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { CleanWindow } from "../summary.js";
-import { countText, durationText, formatterFor, type Formatter } from "./words.js";
+import { countText, durationText, formatterFor, machine, type Formatter } from "./words.js";
 
 /** Seconds between two checks when the readiness does not say: the background service's interval. */
 const DEFAULT_CHECK_S = 300;
@@ -112,11 +112,6 @@ function plural(n: number, one: string, many: string): string {
   return `${countText(n)} ${n === 1 ? one : many}`;
 }
 
-/** What "the computer" is called here. */
-function machine(): string {
-  return process.platform === "darwin" ? "the Mac" : "the computer";
-}
-
 const RUNNER_NAMES: Readonly<Record<string, string>> = {
   anthropic: "Anthropic",
   openai: "OpenAI",
@@ -128,7 +123,7 @@ const RUNNER_NAMES: Readonly<Record<string, string>> = {
 
 /** Why tasks of one runner cannot start, in plain words. */
 const RUNNER_MISSING: Readonly<Record<string, string>> = {
-  anthropic: "there is no Anthropic key",
+  anthropic: "there is no Anthropic key and Claude Code is not installed",
   openai: "there is no OpenAI key",
   gemini: "there is no Gemini key",
   ollama: "Ollama is not set up",
@@ -219,7 +214,7 @@ function windowLine(window: CleanWindow | null, forecastOk: boolean, region: str
 /** "2 need you · 12 new results · 1 running · 23 waiting", zeros left out. */
 function countsLine(needs: NeedsYouCounts, running: number, waiting: number): string {
   const parts = [
-    needs.count > 0 ? `${countText(needs.count)} need you` : "",
+    needs.count > 0 ? `${countText(needs.count)} ${needs.count === 1 ? "needs" : "need"} you` : "",
     needs.new_results > 0 ? plural(needs.new_results, "new result", "new results") : "",
     running > 0 ? `${countText(running)} running` : "",
     waiting > 0 ? `${countText(waiting)} waiting` : "",
@@ -317,8 +312,8 @@ export function lateGroups(
     const line = {
       cannot_run: `Late because tasks cannot run · oldest due ${oldest}`,
       waits_for: `${waitsForText(holding, now.getTime())} Due tasks start when it ends.`,
-      asleep: `Late because ${machine()} was asleep · oldest due ${oldest}`,
-      not_started: `Late: it did not start at its time · oldest due ${oldest}`,
+      asleep: `Late because the ${machine()} was off or asleep · oldest due ${oldest}`,
+      not_started: `Late: not started at its time · oldest due ${oldest}`,
     }[cause];
     return [{ cause, count: rows.length, task_ids: rows.map((r) => r.taskId), line }];
   });

@@ -75,7 +75,7 @@ import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
 import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary } from "./jobs-api.js";
-import { taskActionStates } from "./views/actions.js";
+import { commandOf, jobStatesFor, taskActionStates } from "./views/actions.js";
 import { badgeOf, holdingTask, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, tooltipLines } from "./views/needs-you.js";
 import { handleView } from "./views/router.js";
 import { formatterFor } from "./views/words.js";
@@ -135,6 +135,12 @@ export interface ApiContext {
    * off so a client hides the form. Absent = true.
    */
   canReply?: boolean;
+  /**
+   * Who asks, set per request: the page, a `macos` token, or an extension
+   * (an extension token, or any token from an extension origin). Absent =
+   * the page. The view routes answer by it (redesign KTD2).
+   */
+  caller?: "page" | "macos" | "extension";
   /** Settings → Integrations (page and Mac app only); absent = no `/api/integrations` routes. */
   integrations?: Integrations;
   /**
@@ -411,16 +417,6 @@ function attemptFields(ctx: ApiContext, r: TaskRecord<unknown>, events: ReturnTy
   };
 }
 
-/** The command of a one-off `command` task, for the page's retry confirm; null for every other task. */
-function commandText(r: TaskRecord<unknown>): string | null {
-  try {
-    const spec = JSON.parse(r.bodyJson ?? "null") as { provider?: unknown; command?: { run?: unknown } } | null;
-    return spec?.provider === "command" && typeof spec.command?.run === "string" ? spec.command.run : null;
-  } catch {
-    return null;
-  }
-}
-
 async function taskDetail(ctx: ApiContext, taskId: string, params: URLSearchParams): Promise<ApiResponse> {
   const r = ctx.store.get(taskId);
   if (!r) return error(404, "task not found");
@@ -448,7 +444,7 @@ async function taskDetail(ctx: ApiContext, taskId: string, params: URLSearchPara
       history: taskHistory(r),
       events: events.slice(-TASK_EVENTS_MAX).map(taskEventJson),
       ...attemptFields(ctx, r, events),
-      command: commandText(r),
+      command: commandOf(r)?.run ?? null,
       result_text: taskResultText(r) ?? null,
       summary_text: taskSummaryText(r) ?? null,
       summary_error: taskSummaryError(r) ?? null,
@@ -930,9 +926,22 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
       ...(readiness ? { readiness } : {}),
       ...(limits !== undefined ? { limits } : {}),
       // Redesign KTD4, after every older field: what needs the person, the badge and the tooltip.
-      ...needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region }),
+      ...appendedFields(() => needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region })),
     },
   };
+}
+
+/**
+ * Fields appended to an answer every released client reads: a failure in
+ * them leaves them out, so the old fields still answer 200; a client that
+ * finds no `needs_you` keeps its own rule, as against an older server.
+ */
+function appendedFields(read: () => Record<string, unknown>): Record<string, unknown> {
+  try {
+    return read();
+  } catch {
+    return {};
+  }
 }
 
 /** `needs_you`, `badge` and `tooltip` of the summary, from what it already read plus one count of unread failures. */
@@ -1117,7 +1126,7 @@ export async function handleApi(
   }
   if (route[0] === "jobs") {
     return handleJobs(
-      { ...ctx, jobSecretNames: ctx.jobSecretNames ?? (() => guardedJobSecretNames(ctx.guard)) },
+      { ...ctx, jobSecretNames: ctx.jobSecretNames ?? (() => guardedJobSecretNames(ctx.guard)), states: jobStatesFor },
       method,
       route,
       params,
