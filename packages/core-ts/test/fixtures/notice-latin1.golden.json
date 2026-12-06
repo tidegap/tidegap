@@ -1,0 +1,257 @@
+[
+  {
+    "text": "✅ Done. All 12 tests pass.",
+    "structureSummary": {
+      "verdict": "Done. All 12 tests pass.",
+      "bullets": []
+    },
+    "cutPreview": [
+      "✅ Done. A…",
+      "✅ Done. All 12 tests pass.",
+      "✅ Done. All 12 tests pass."
+    ],
+    "stripBidiControls": "✅ Done. All 12 tests pass."
+  },
+  {
+    "text": "✔ list item stays\n▪ another one\n• bullet\n– dash item\n● dot\n■ square\n◦ ring\n‣ tri\n✓ check\n✔️ emoji form",
+    "structureSummary": {
+      "verdict": "list item stays",
+      "bullets": [
+        "another one",
+        "bullet",
+        "dash item",
+        "…"
+      ]
+    },
+    "cutPreview": [
+      "✔ list it…",
+      "✔ list item stays\n▪ another one\n• bulle…",
+      "✔ list item stays\n▪ another one\n• bullet\n– dash item\n● dot\n■ square\n◦ ring\n‣ tri\n✓ check\n✔️ emoji form"
+    ],
+    "stripBidiControls": "✔ list item stays\n▪ another one\n• bullet\n– dash item\n● dot\n■ square\n◦ ring\n‣ tri\n✓ check\n✔️ emoji form"
+  },
+  {
+    "text": "🚀🔥 Shipped the release. Next: docs.",
+    "structureSummary": {
+      "verdict": "Shipped the release. Next: docs.",
+      "bullets": []
+    },
+    "cutPreview": [
+      "🚀🔥 Shippe…",
+      "🚀🔥 Shipped the release. Next: docs.",
+      "🚀🔥 Shipped the release. Next: docs."
+    ],
+    "stripBidiControls": "🚀🔥 Shipped the release. Next: docs."
+  },
+  {
+    "text": "1️⃣ first\n2) second\n3. third",
+    "structureSummary": {
+      "verdict": "1️⃣ first",
+      "bullets": [
+        "second",
+        "third"
+      ]
+    },
+    "cutPreview": [
+      "1️⃣ first…",
+      "1️⃣ first\n2) second\n3. third",
+      "1️⃣ first\n2) second\n3. third"
+    ],
+    "stripBidiControls": "1️⃣ first\n2) second\n3. third"
+  },
+  {
+    "text": "OK — all good. Attention – one flaky test.",
+    "structureSummary": {
+      "status": "ok",
+      "verdict": "all good. Attention – one flaky test.",
+      "bullets": []
+    },
+    "cutPreview": [
+      "OK — all …",
+      "OK — all good. Attention – one flaky te…",
+      "OK — all good. Attention – one flaky test."
+    ],
+    "stripBidiControls": "OK — all good. Attention – one flaky test."
+  },
+  {
+    "text": "ok: fine\nattention: the build is slow",
+    "structureSummary": {
+      "status": "ok",
+      "verdict": "fine",
+      "bullets": [
+        "attention: the build is slow"
+      ]
+    },
+    "cutPreview": [
+      "ok: fine\n…",
+      "ok: fine\nattention: the build is slow",
+      "ok: fine\nattention: the build is slow"
+    ],
+    "stripBidiControls": "ok: fine\nattention: the build is slow"
+  },
+  {
+    "text": "[OK] done — nothing else",
+    "structureSummary": {
+      "verdict": "[OK] done — nothing else",
+      "bullets": []
+    },
+    "cutPreview": [
+      "[OK] done…",
+      "[OK] done — nothing else",
+      "[OK] done — nothing else"
+    ],
+    "stripBidiControls": "[OK] done — nothing else"
+  },
+  {
+    "text": "Done… next step. Then more!",
+    "structureSummary": {
+      "verdict": "Done… next step. Then more!",
+      "bullets": []
+    },
+    "cutPreview": [
+      "Done… nex…",
+      "Done… next step. Then more!",
+      "Done… next step. Then more!"
+    ],
+    "stripBidiControls": "Done… next step. Then more!"
+  },
+  {
+    "text": "完成。下一步！好吗？结束",
+    "structureSummary": {
+      "verdict": "完成。下一步！好吗？结束",
+      "bullets": []
+    },
+    "cutPreview": [
+      "完成。下一步！好吗…",
+      "完成。下一步！好吗？结束",
+      "完成。下一步！好吗？结束"
+    ],
+    "stripBidiControls": "完成。下一步！好吗？结束"
+  },
+  {
+    "text": "Сделано, т.е. всё. Напр. так. Ещё т. е. пример. И т.д. дальше. И т. д. Дальше.",
+    "structureSummary": {
+      "verdict": "Сделано, т.е. всё. Напр. так. Ещё т. е. пример. И т.д. дальше. И т. д. Дальше.",
+      "bullets": []
+    },
+    "cutPreview": [
+      "Сделано, …",
+      "Сделано, т.е. всё. Напр. так. Ещё т. е.…",
+      "Сделано, т.е. всё. Напр. так. Ещё т. е. пример. И т.д. дальше. И т. д. Дальше."
+    ],
+    "stripBidiControls": "Сделано, т.е. всё. Напр. так. Ещё т. е. пример. И т.д. дальше. И т. д. Дальше."
+  },
+  {
+    "text": "See e.g. the docs. Dr. Who came. No. 5 is here. Use etc. and more. Etc. Next.",
+    "structureSummary": {
+      "verdict": "See e.g. the docs. Dr. Who came. No. 5 is here. Use etc. and more. Etc. Next.",
+      "bullets": []
+    },
+    "cutPreview": [
+      "See e.g. …",
+      "See e.g. the docs. Dr. Who came. No. 5 …",
+      "See e.g. the docs. Dr. Who came. No. 5 is here. Use etc. and more. Etc. Next."
+    ],
+    "stripBidiControls": "See e.g. the docs. Dr. Who came. No. 5 is here. Use etc. and more. Etc. Next."
+  },
+  {
+    "text": "Version 1.2.3 shipped. Pi is 3.14 today.",
+    "structureSummary": {
+      "verdict": "Version 1.2.3 shipped. Pi is 3.14 today.",
+      "bullets": []
+    },
+    "cutPreview": [
+      "Version 1…",
+      "Version 1.2.3 shipped. Pi is 3.14 today.",
+      "Version 1.2.3 shipped. Pi is 3.14 today."
+    ],
+    "stripBidiControls": "Version 1.2.3 shipped. Pi is 3.14 today."
+  },
+  {
+    "text": "‮evil‬ text with bidi ⁦x⁩ and ​zero width‌‍",
+    "structureSummary": {
+      "verdict": "evil text with bidi x and zero width",
+      "bullets": []
+    },
+    "cutPreview": [
+      "‮evil‬ te…",
+      "‮evil‬ text with bidi ⁦x⁩ and ​zero wid…",
+      "‮evil‬ text with bidi ⁦x⁩ and ​zero width‌‍"
+    ],
+    "stripBidiControls": "evil text with bidi x and ​zero width‌‍"
+  },
+  {
+    "text": "👨‍👩‍👧 family and 🇺🇸 flag. 👍🏽 ok.",
+    "structureSummary": {
+      "verdict": "family and 🇺🇸 flag. 👍🏽 ok.",
+      "bullets": []
+    },
+    "cutPreview": [
+      "👨‍👩‍👧 fam…",
+      "👨‍👩‍👧 family and 🇺🇸 flag. 👍🏽 ok.",
+      "👨‍👩‍👧 family and 🇺🇸 flag. 👍🏽 ok."
+    ],
+    "stripBidiControls": "👨‍👩‍👧 family and 🇺🇸 flag. 👍🏽 ok."
+  },
+  {
+    "text": "## Heading\n\n- item one — with dash\n- item two…\n\n```\ncode ✓\n```\n\n---\n| a | b |\n|---|---|",
+    "structureSummary": {
+      "verdict": "Heading",
+      "bullets": [
+        "item one — with dash",
+        "item two…",
+        "code ✓",
+        "| a | b |"
+      ]
+    },
+    "cutPreview": [
+      "## Headin…",
+      "## Heading\n\n- item one — with dash\n- it…",
+      "## Heading\n\n- item one — with dash\n- item two…\n\n```\ncode ✓\n```\n\n---\n| a | b |\n|---|---|"
+    ],
+    "stripBidiControls": "## Heading\n\n- item one — with dash\n- item two…\n\n```\ncode ✓\n```\n\n---\n| a | b |\n|---|---|"
+  },
+  {
+    "text": "Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово конец.",
+    "structureSummary": {
+      "verdict": "Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово…",
+      "bullets": [
+        "Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово С…"
+      ]
+    },
+    "cutPreview": [
+      "Слово Сло…",
+      "Слово Слово Слово Слово Слово Слово Сло…",
+      "Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово С…"
+    ],
+    "stripBidiControls": "Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово Слово конец."
+  },
+  {
+    "text": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word end.",
+    "structureSummary": {
+      "verdict": "word word word word word word word word word word word word word word word word word word word word word word word word…",
+      "bullets": [
+        "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word…"
+      ]
+    },
+    "cutPreview": [
+      "word word…",
+      "word word word word word word word word…",
+      "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word…"
+    ],
+    "stripBidiControls": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word end."
+  },
+  {
+    "text": "︎plain text‌ with joiners‍ inside",
+    "structureSummary": {
+      "verdict": "plain text with joiners inside",
+      "bullets": []
+    },
+    "cutPreview": [
+      "︎plain te…",
+      "︎plain text‌ with joiners‍ inside",
+      "︎plain text‌ with joiners‍ inside"
+    ],
+    "stripBidiControls": "︎plain text‌ with joiners‍ inside"
+  }
+]

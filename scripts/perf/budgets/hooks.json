@@ -7,31 +7,31 @@
       "workload": "cron-guard-167b",
       "ledger": "-",
       "metric": "programs",
-      "max": 8
+      "max": 4
     },
     {
       "workload": "cron-guard-5kb",
       "ledger": "-",
       "metric": "programs",
-      "max": 8
+      "max": 4
     },
     {
       "workload": "cron-guard-200kb-heredoc",
       "ledger": "-",
       "metric": "programs",
-      "max": 8
+      "max": 4
     },
     {
       "workload": "cron-guard-200kb",
       "ledger": "-",
       "metric": "programs",
-      "max": 8
+      "max": 4
     },
     {
       "workload": "cron-guard-ask",
       "ledger": "-",
       "metric": "programs",
-      "max": 20
+      "max": 16
     },
     {
       "workload": "cron-guard-bypass-167b",

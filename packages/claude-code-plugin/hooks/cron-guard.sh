@@ -34,27 +34,91 @@
 LC_ALL=C
 export LC_ALL
 
-input=$(head -c 262144 2>/dev/null | tr -d '\n\r')
-# Escaped backslashes and quotes go first, so a command that holds the
-# field's words cannot pose as the field.
-mode=$(printf '%s' "$input" | sed -e 's/\\\\//g' -e 's/\\"//g' \
-  -n -e 's/.*"permission_mode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-[ "$mode" = bypassPermissions ] && exit 0
-# The command as the shell reads it, with real line breaks and tabs.
-BS=$(printf '\001'); DQ=$(printf '\002'); NL=$(printf '\003'); TB=$(printf '\004')
-raw=$(printf '%s' "$input" |
-  sed -e 's/\\\\/'"$BS"'/g' -e 's/\\"/'"$DQ"'/g' -e 's/\\[nr]/'"$NL"'/g' -e 's/\\t/'"$TB"'/g' \
-    -e 's/\\[bf]/ /g' -e 's/\\u[0-9A-Fa-f]\{4\}/ /g' -e 's/\\\//\//g' \
-    -n -e 's/.*"command"[[:space:]]*:[[:space:]]*"\([^"]*\).*/\1/p' | tr "$BS$DQ$NL$TB" '\\"\n\t')
-[ -n "$raw" ] || exit 0
-# Quoted data the parse drops can join its two sides into one word
-# (`$X jo"a b"bs`), hence the check for a word start before a quote. Only
-# "no match" (1) exits; a grep that failed (2) goes on to the parse.
-if [ "${TIDEGAP_GUARD_FULL:-}" != 1 ]; then
-  printf '%s' "$raw" | tr -d '\\\n' |
-    grep -Eq "crontab|launchctl|systemctl|tidegap|jobs|queue|(j|jo|job|q|qu|que|queu)[\"']"
-  [ $? -eq 1 ] && exit 0
+# One awk reads the hook JSON once (line breaks and NUL bytes removed) and
+# prints the command as the shell reads it, with real line breaks and tabs,
+# or nothing when the guard has nothing to do: bypass mode, no command, or
+# no rule word. Every step is linear in the input, as the sed steps were:
+# split() on one character and one pass over the pieces, never gsub() or a
+# split() on a regex (both quadratic in the macOS awk with many matches),
+# and regexes anchored with ^, so a miss on 256 KiB is one scan. A string
+# grown piece by piece is copied each time, so pieces are joined 64 at a
+# time, then 64 of those.
+TB=$(printf '\004')
+input=$(head -c 262144 2>/dev/null | tr -d '\n\r\000')
+if ! raw=$({ printf '%s' "$input" | awk '
+# s with each sep made r. A one-character sep also splits at a line break
+# in some awks, so s holds none unless sep is the line break.
+function tr(s, sep, r,   p, n, i, k, j, b, c, o) {
+  if (!index(s, sep)) return s
+  n = split(s, p, sep); b = p[1]
+  for (i = 2; i <= n; i++) {
+    b = b r p[i]
+    if (++k == 64) { c = c b; b = ""; k = 0; if (++j == 64) { o = o c; c = ""; j = 0 } }
+  }
+  return o c b
+}
+{ s = s $0 }
+END {
+  # The JSON escapes in one pass, as one sed substitution after another:
+  # backslash pairs first. m drops escaped backslashes and quotes, so a
+  # command that holds the words of the permission field cannot pose as it;
+  # e marks them with \001 and \002, line breaks with \003, tabs with \004.
+  n = split(s, p, "\\"); e = m = p[1]
+  for (i = 2; i <= n; i++) {
+    x = p[i]
+    if (x == "" && i < n) { be = be "\001" p[++i]; bm = bm p[i] }
+    else {
+      c = substr(x, 1, 1); y = substr(x, 2)
+      if (c == "\"") { be = be "\002" y; bm = bm y }
+      else {
+        bm = bm "\\" x
+        if (c == "n" || c == "r") be = be "\003" y
+        else if (c == "t") be = be "\004" y
+        else if (c == "b" || c == "f") be = be " " y
+        else if (c == "/") be = be x
+        else if (x ~ /^u[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/) be = be " " substr(x, 6)
+        else be = be "\\" x
+      }
+    }
+    if (++k == 64) {
+      ce = ce be; cm = cm bm; be = bm = ""; k = 0
+      if (++j == 64) { e = e ce; m = m cm; ce = cm = ""; j = 0 }
+    }
+  }
+  e = e ce be; m = m cm bm
+  # [ \t\n\v\f\r] is [[:space:]] in the C locale, spelled out: mawk 1.3.3
+  # (Debian 10, Ubuntu 18.04) reads no character class.
+  if (match(m, /^.*"permission_mode"[ \t\n\v\f\r]*:[ \t\n\v\f\r]*"[^"]*"/)) {
+    m = substr(m, 1, RLENGTH - 1); sub(/^.*"/, "", m)
+    if (m == "bypassPermissions") exit
+  }
+  if (!match(e, /^.*"command"[ \t\n\v\f\r]*:[ \t\n\v\f\r]*"/)) exit
+  s = substr(e, RLENGTH + 1); match(s, /^[^"]*/); s = substr(s, 1, RLENGTH)
+  # Every \001-\004 byte, marks and raw ones alike; line breaks last.
+  s = tr(tr(tr(tr(s, "\001", "\\"), "\002", "\""), "\004", "\t"), "\003", "\n")
+  # Quoted data the parse drops can join its two sides into one word
+  # (`$X jo"a b"bs`), hence the check for a word start before a quote.
+  if (ENVIRON["TIDEGAP_GUARD_FULL"] != "1") {
+    t = tr(tr(s, "\n", ""), "\\", "")
+    if (t !~ "crontab|launchctl|systemctl|tidegap|jobs|queue|(j|jo|job|q|qu|que|queu)[\"\047]") exit
+  }
+  printf "%s", s
+}'; } 2>/dev/null); then
+  # An awk that fails (a crash, an awk that rejects this program, or the
+  # mawk 1.3.3 that aborts on some long inputs; the shell's note on that
+  # goes to /dev/null too) leaves the 0.32.0 steps: escaped backslashes
+  # and quotes go first, so a command that holds the field's words cannot
+  # pose as the field. No early exit.
+  mode=$(printf '%s' "$input" | sed -e 's/\\\\//g' -e 's/\\"//g' \
+    -n -e 's/.*"permission_mode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  [ "$mode" = bypassPermissions ] && exit 0
+  BS=$(printf '\001'); DQ=$(printf '\002'); NL=$(printf '\003')
+  raw=$(printf '%s' "$input" |
+    sed -e 's/\\\\/'"$BS"'/g' -e 's/\\"/'"$DQ"'/g' -e 's/\\[nr]/'"$NL"'/g' -e 's/\\t/'"$TB"'/g' \
+      -e 's/\\[bf]/ /g' -e 's/\\u[0-9A-Fa-f]\{4\}/ /g' -e 's/\\\//\//g' \
+      -n -e 's/.*"command"[[:space:]]*:[[:space:]]*"\([^"]*\).*/\1/p' | tr "$BS$DQ$NL$TB" '\\"\n\t')
 fi
+[ -n "$raw" ] || exit 0
 
 # The same text without heredoc bodies, comments and quoted data (see the
 # header). One line at a time; the quote and heredoc state carries over.

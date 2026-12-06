@@ -23,12 +23,20 @@ const WAKE = join(PLUGIN, "hooks/session-wake.sh");
 const START = join(PLUGIN, "hooks/session-start.sh");
 const WRAPPER = join(PLUGIN, "scripts/tidegap");
 
+/** The 0.32.0 cron guard, kept verbatim: the guard must answer every input here byte for byte as it does. */
+const OLD_GUARD = join(ROOT, "scripts/fixtures/cron-guard-0.32.0.sh");
+
 /** Run a hook script with `input` on stdin; returns exit code, stdout and wall time in ms. */
 function runOnce(script, input, env = {}) {
   const t0 = process.hrtime.bigint();
-  const r = spawnSync("/bin/sh", [script], { input, encoding: "utf8", env: { PATH: "/usr/bin:/bin", ...env } });
+  const r = spawnSync("/bin/sh", [script], { input, env: { PATH: "/usr/bin:/bin", ...env } });
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  return { code: r.status, stdout: r.stdout, stderr: r.stderr, ms };
+  if (script === GUARD) {
+    const old = spawnSync("/bin/sh", [OLD_GUARD], { input, env: { PATH: "/usr/bin:/bin", ...env } });
+    const view = (x) => ({ code: x.status, stdout: x.stdout.toString("latin1"), stderr: x.stderr.toString("latin1") });
+    assert.deepEqual(view(r), view(old), `the guard differs from 0.32.0: ${String(input).slice(0, 300)}`);
+  }
+  return { code: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8"), ms };
 }
 
 /**
@@ -511,7 +519,7 @@ test("cron guard: 200 KB of text with and without a rule word answers as the ful
   }
 });
 
-test("cron guard: a command with no rule word starts at most 8 programs and never the full parse", () => {
+test("cron guard: a command with no rule word starts 3 programs besides sh and never the full parse", () => {
   const dir = mkdtempSync(join(tmpdir(), "guard-progs-"));
   try {
     const log = join(dir, "log");
@@ -526,23 +534,23 @@ test("cron guard: a command with no rule word starts at most 8 programs and neve
     assert.equal(r.status, 0);
     assert.equal(r.stdout, "");
     const progs = readFileSync(log, "utf8").trim().split("\n");
-    assert.ok(progs.length <= 8, progs.join(" "));
-    assert.ok(!progs.includes("awk"), progs.join(" "));
+    // head, tr and the one awk that reads the input (a pipeline: any order); the full parse is a second awk.
+    assert.deepEqual(progs.sort(), ["awk", "head", "tr"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("cron guard: an early-exit grep that fails goes on to the full parse", () => {
-  const dir = mkdtempSync(join(tmpdir(), "guard-grep-"));
+test("cron guard: an awk that fails on the input goes on through the 0.32.0 sed steps", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-awk-"));
   try {
-    const real = ["/usr/bin/grep", "/bin/grep"].find((f) => existsSync(f));
-    // Exit 2 (an error) for the early exit's pattern only.
-    writeFileSync(join(dir, "grep"), `#!/bin/sh\ncase "$*" in *"queu)"*) exit 2 ;; esac\nexec ${real} "$@"\n`);
-    chmodSync(join(dir, "grep"), 0o755);
-    const r = spawnSync("/bin/sh", [GUARD], { input: bash("crontab -e", "default"), encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
-    assert.equal(r.status, 0);
-    assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "ask");
+    const real = ["/usr/bin/awk", "/bin/awk"].find((f) => existsSync(f));
+    // Exit 2 (an error) for the input reader only: its program names permission_mode, the parse's does not.
+    writeFileSync(join(dir, "awk"), `#!/bin/sh\ncase "$*" in *permission_mode*) printf ls; exit 2 ;; esac\nexec ${real} "$@"\n`);
+    chmodSync(join(dir, "awk"), 0o755);
+    const run = (cmd, mode) => spawnSync("/bin/sh", [GUARD], { input: bash(cmd, mode), encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
+    assert.equal(JSON.parse(run("crontab -e", "default").stdout).hookSpecificOutput.permissionDecision, "ask");
+    assert.deepEqual([run("crontab -e", "bypassPermissions"), run("ls -la", "default")].map((r) => [r.status, r.stdout, r.stderr]), [[0, "", ""], [0, "", ""]]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

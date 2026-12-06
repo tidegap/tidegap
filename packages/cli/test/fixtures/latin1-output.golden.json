@@ -1,0 +1,17 @@
+{
+  "stats": {
+    "status": 0,
+    "stdout": "Tidegap · personal impact\n================================================\n\nTasks dispatched          0\nEstimated CO2e accounted  0 g\nCleanest-window hits      0 (—)\nRun-now dispatches        0\nExpedited (skip window)   0\nFirst task                —\nMost recent               —\n\nachievements  (0/7 unlocked)\n------------------------------------------------\n  · 🌱  First Deferral     Queue your first Tidegap task.\n  · ⚡  Ten Up              Ship 10 deferred tasks.\n  · 🔋  Centurion          Ship 100 deferred tasks.\n  · 🌍  Long Run           Ship 1 000 deferred tasks.\n  · 🗺️  World Tour        Dispatch across three or more grid regions.\n  · 🎯  Sniper             Honour the scored window for 90%+ of completed tasks.\n  · 📅  Endurance          Active across 7+ calendar days.\n\nQueue is empty. Run `/tidegap:defer …` from a Claude Code session,\nor `npx -y @tidegap/mcp` from your MCP host, to start.\n",
+    "stderr": ""
+  },
+  "verify --help": {
+    "status": 0,
+    "stdout": "Usage: tidegap verify [options] [task-id]\n\nVerify the Ed25519 signature on a carbon receipt — from the ledger by task_id,\nor from a JSON file via --file\n\nOptions:\n  --db <path>                 SQLite queue path\n  --file <path>               Path to a receipt JSON file (alternative to\n                              task_id)\n  --trusted-public-key <b64>  Pin the expected signer's public key (base64);\n                              fail if the receipt was signed by anyone else\n  --json                      Emit JSON instead of the human-readable summary\n  -h, --help                  display help for command\n",
+    "stderr": ""
+  },
+  "channels add --help": {
+    "status": 0,
+    "stdout": "Usage: tidegap channels add [options] <kind>\n\nSet up a channel in one step: validate, send a test message, then save.\nTelegram prints a pairing code instead. Secrets come from --secrets-stdin (one\nJSON object) or a hidden prompt, never from flags. `tidegap channels kinds`\nlists each kind's flags\n\nOptions:\n  --db <path>         SQLite queue path\n  --no-load           Telegram: pair only; do not install or load the listener\n                      unit\n  --secrets-stdin     Read the secret fields as one JSON object on stdin, e.g.\n                      {\"url\": \"https://…\"}\n  --events <list>     Comma-separated:\n                      task_done,task_failed,clean_window,not_ready,digest\n                      (default: the kind's)\n  --quiet <mode>      night (no messages 22:00–09:00 but the daily summary) or\n                      off\n  --clear <fields>    Comma-separated optional secrets to remove (an empty\n                      secret otherwise keeps the stored one)\n  --preset <id>       Email: gmail, icloud, fastmail or m365 fills the server,\n                      port and security\n  --user <value>      Email address (email)\n  --host <value>      SMTP server (email)\n  --port <value>      Port (email)\n  --security <value>  Security (email)\n  --from <value>      From (email)\n  --to <value>        Send to (email)\n  --server <value>    Server (ntfy)\n  --priority <value>  Priority (ntfy)\n  --format <value>    Body format (webhook)\n  --name <value>      Shortcut name (shortcuts)\n  --path <value>      Program (command)\n  --args <value>      Arguments (command); repeat for each line\n  -h, --help          display help for command\n",
+    "stderr": ""
+  }
+}
