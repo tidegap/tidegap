@@ -34,7 +34,7 @@ function setup({ answers = [dayAnswer()], pages = {}, words = WORDS as Any, post
   const toasts: Any[] = [];
   const refused: Any[] = [];
   const posts: Any[] = [];
-  const ctx = {
+  const ctx: Any = {
     route: { view: "agenda", pane: null, query: "" },
     go: (hash: string) => {
       win.location.hash = hash;

@@ -93,7 +93,7 @@ describe("rows", () => {
   it("a press on the row opens it; on a button it is the button's", () => {
     const { el, calls } = draw(FAILED, { where: "failed", layout: "acts" });
     el.click();
-    el.querySelectorAll("button").find((b) => b.textContent === "Retry")!.click();
+    el.querySelectorAll("button").find((b: Any) => b.textContent === "Retry")!.click();
     expect(calls).toEqual([["open"], ["act", "retry"]]);
   });
 
@@ -122,7 +122,7 @@ describe("the row menu", () => {
       ["Cancel", "c", false, null],
       ["Stop series…", "⇧C", false, null],
     ]);
-    expect(pop.element.querySelectorAll(".mi.dg").map((m) => m.textContent)).toEqual(["Cancelc", "Stop series…⇧C"]);
+    expect(pop.element.querySelectorAll(".mi.dg").map((m: Any) => m.textContent)).toEqual(["Cancelc", "Stop series…⇧C"]);
     pop.close(false);
   });
 

@@ -20,7 +20,7 @@
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
 import { announce, button, confirmDialog, copyChip, emptyBlock, errorCard, h, icon, loadingBlock, ribbon } from "./kit.js";
-import { BANDS, actButtons, itemRow, markSelected } from "./row.js";
+import { BANDS, actButtons, bandChip, itemRow, markSelected } from "./row.js";
 import { openRowMenu } from "./row-menu.js";
 import { routeHash } from "./shell.js";
 
@@ -255,7 +255,7 @@ export function render(root, words, ctx) {
 
   function groupHead(g, open) {
     const end = [];
-    if (g.cleanest) end.push(g.cleanest.text, g.cleanest.band ? itemChip(g.cleanest.band) : null);
+    if (g.cleanest) end.push(g.cleanest.text, bandChip(g.cleanest.band));
     if (g.acts.length) end.push(actButtons(g.acts, (a) => groupAct(a), { quiet: true }));
     const parts = [h("span", { class: "gt" }, g.title), h("span", { class: "c" }, g.sub), end.length ? h("span", { class: "m" }, end) : null];
     if (g.kind === "needs_you") return h("div", { class: "gh" }, parts);
@@ -264,10 +264,6 @@ export function render(root, words, ctx) {
     const toggle = h("button", { type: "button", class: "gtg", "aria-expanded": String(open), onclick: () => fold(g, !open) }, open ? null : icon("right", "s"), parts.slice(0, 2));
     head.append(...[toggle, parts[2], !open && g.expand && g.kind === "running" ? button({ label: g.expand.label, kind: "quiet", size: "sm", onClick: () => fold(g, true) }) : null].filter(Boolean));
     return head;
-  }
-
-  function itemChip(band) {
-    return BANDS[band.band] ? h("span", { class: ["chip", `b${BANDS[band.band]}`] }, band.word) : null;
   }
 
   /** Opens or folds a group; a folded group's rows come from its first page. */
