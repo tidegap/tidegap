@@ -522,6 +522,27 @@ describe("the window", () => {
     expect(doc.activeElement).toBe(s.content);
   });
 
+  it("the rail ends with the status dot and Settings (mockup task-scheduled); Settings waits for the status", () => {
+    const root = new FakeEl("div");
+    const s = shell.buildShell(root, WORDS, { onSearch: vi.fn(), onShortcuts: vi.fn() });
+    const rail = root.querySelector(".rail")!;
+    const settings = rail.querySelector("a[href=#/settings]")!;
+    expect(settings.hidden).toBe(true);
+    s.setSettings(true);
+    expect(settings.hidden).toBe(false);
+    expect(rail.children.at(-1)).toBe(settings);
+    expect(rail.children.at(-2)).toBe(s.railStatus);
+    s.setRoute(shell.parseRoute("#/settings"));
+    expect(settings.getAttribute("aria-current")).toBe("page");
+    const onOpen = vi.fn();
+    const dot = status.statusRailDot(STATUS_RUN, { onOpen });
+    expect(dot.getAttribute("aria-label")).toBe("Tasks run");
+    expect(dot.querySelector(".sdot")!.classList.contains("o")).toBe(true);
+    dot.click();
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(status.statusRailDot(null, { onOpen })).toBeNull();
+  });
+
   it("the search field opens the Journal's search on Enter", () => {
     const onSearch = vi.fn();
     const root = new FakeEl("div");
