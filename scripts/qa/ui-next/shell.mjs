@@ -77,51 +77,113 @@ export default async function shell({ step, newPage, link, base, token, pageErro
     await p.close();
   });
 
-  // Real time (about 100 s): the page's timers and the server's keep-alives must run together.
-  await step("N2.6", "the feed: idle 60 s asks status and usage once; a task change refetches needs-you and status once; hidden 30 s asks nothing, shown catches up once", async () => {
-    const api = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
+  const api = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
+  const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const visibility = (p, hidden) =>
+    p.evaluate((h) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => h });
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (h ? "hidden" : "visible") });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+
+  /**
+   * A loaded page that counts what it asks (view names, other API paths),
+   * how often it opens the event stream, and the events the stream brings
+   * (a copy of the stream; keep-alives are not events). It waits out the
+   * load first: the server tells a new stream to reload everything on its
+   * first poll (2 s) when a recent read may predate a commit, as the writes
+   * of an earlier flow do, and that catch-up is part of the load.
+   * `tally()` returns what came since the last call.
+   */
+  const watched = async () => {
+    const p = await newPage();
+    const asked = [];
+    let streams = 0;
+    p.on("request", (r) => {
+      const path = new URL(r.url()).pathname;
+      if (path === "/api/events") streams += 1;
+      else if (path.startsWith("/api/")) asked.push(path.replace(/^\/api\/view\//, ""));
+    });
+    await p.addInitScript(() => {
+      window.__events = [];
+      const fetch0 = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await fetch0(...args);
+        if (!String(args[0]).startsWith("/api/events") || !res.body) return res;
+        const [own, copy] = res.body.tee();
+        const reader = copy.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        void (async () => {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) return;
+            buf += decoder.decode(value, { stream: true });
+            for (let at; (at = buf.indexOf("\n\n")) >= 0; buf = buf.slice(at + 2)) {
+              const name = /^event: (.+)$/m.exec(buf.slice(0, at))?.[1];
+              if (name) window.__events.push(name);
+            }
+          }
+        })().catch(() => {});
+        return new Response(own, { status: res.status, statusText: res.statusText, headers: res.headers });
+      };
+    });
+    await p.goto(link);
+    await framed(p);
+    const tally = async () => {
+      const events = (await p.evaluate(() => window.__events.splice(0))).join(",");
+      const out = { asked: asked.splice(0).sort().join(","), events, streams };
+      streams = 0;
+      return out;
+    };
+    await pause(5_000);
+    await tally();
+    return { p, tally };
+  };
+
+  // Real time (about 110 s): the page's timers and the server's keep-alives must run together.
+  await step("N2.6", "the feed: idle 60 s asks status and usage once; a task change refetches needs-you and status, the Agenda only on Show; hidden 30 s asks nothing, shown catches up once", async () => {
     const list = await (await api("/api/tasks?status=completed&limit=1")).json();
     const id = list.tasks?.[0]?.task_id;
     expect(Boolean(id), "the seed has no completed task");
     const change = async () => {
       for (const act of ["unread", "read"]) expect((await api(`/api/tasks/${encodeURIComponent(id)}/${act}`, { method: "POST" })).ok, `${act} failed`);
     };
-    const p = await newPage();
-    const asked = [];
-    p.on("request", (r) => {
-      const path = new URL(r.url()).pathname;
-      if (path.startsWith("/api/") && path !== "/api/events") asked.push(path.replace(/^\/api\/view\//, ""));
-    });
-    await p.goto(link);
-    await framed(p);
-    const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
-    const tally = () => asked.splice(0).sort().join(",");
-    await pause(1_500);
-    tally();
+    const { p, tally } = await watched();
     await pause(61_000);
-    const idle = tally();
-    expect(idle === "status,usage", `idle 60 s asked: ${idle}`);
+    const idle = await tally();
+    expect(idle.events === "" && idle.streams === 0, `idle 60 s brought events [${idle.events}] and ${idle.streams} new streams`);
+    expect(idle.asked === "status,usage", `idle 60 s asked: ${idle.asked}`);
     await change();
     await pause(2_000);
-    const changed = tally();
-    expect(changed === "needs-you,needs-you,status,status" || changed === "needs-you,status", `a task change asked: ${changed}`);
-    await p.evaluate(() => {
-      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    const changed = await tally();
+    expect(changed.asked === "needs-you,needs-you,status,status" || changed.asked === "needs-you,status", `a task change asked: ${changed.asked}`);
+    await p.waitForSelector(".pillw .livep button", { timeout: 5_000 });
+    await p.click(".pillw .livep button");
+    await p.waitForSelector(".pillw .livep", { state: "detached" });
+    await pause(1_000);
+    const show = await tally();
+    expect(show.asked === "agenda", `Show asked: ${show.asked}`);
+    await visibility(p, true);
     await change();
     await pause(30_000);
-    const hidden = tally();
-    expect(hidden === "", `a hidden page asked: ${hidden}`);
-    await p.evaluate(() => {
-      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    const hidden = await tally();
+    expect(hidden.asked === "", `a hidden page asked: ${hidden.asked}`);
+    await visibility(p, false);
     await pause(2_000);
-    const shown = tally();
-    expect(shown === "needs-you,status", `shown again, the page asked: ${shown}`);
+    // A hidden page refreshes once when shown: the frame's views it missed and the open view.
+    const shown = await tally();
+    expect(shown.asked === "agenda,needs-you,status", `shown again, the page asked: ${shown.asked}`);
+    await p.close();
+  });
+
+  // Real time (about 190 s).
+  await step("N2.7", "idle 180 s with no event: the stream stays open and the page asks status and usage three times each, nothing else", async () => {
+    const { p, tally } = await watched();
+    await pause(181_000);
+    const idle = await tally();
+    expect(idle.events === "" && idle.streams === 0, `idle 180 s brought events [${idle.events}] and ${idle.streams} new streams`);
+    expect(idle.asked === "status,status,status,usage,usage,usage", `idle 180 s asked: ${idle.asked}`);
     await p.close();
   });
 }
