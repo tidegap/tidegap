@@ -483,6 +483,30 @@ describe("boot words and the API client", () => {
 });
 
 describe("the window", () => {
+  it("setHeader: a view's own title in the header and the top bar, and its way back before the title; the next view's setHeader takes both back", () => {
+    const root = new FakeEl("div");
+    const s = shell.buildShell(root, WORDS, { onSearch: vi.fn(), onShortcuts: vi.fn() });
+    s.setRoute(shell.parseRoute("#/jobs/new"));
+    const onClick = vi.fn();
+    const back = { label: WORDS.form.back, onClick };
+    s.setHeader({ title: "New job", back });
+    const title = root.querySelector("#view-title")!;
+    expect(title.textContent).toBe("New job");
+    expect(texts(root.querySelector(".ntop")!)).toContain("New job");
+    const way = root.querySelector(".vh .vbk")!;
+    expect(way.textContent).toBe(WORDS.form.back);
+    expect(title.parentNode!.children.indexOf(way)).toBeLessThan(title.parentNode!.children.indexOf(title));
+    way.click();
+    expect(onClick).toHaveBeenCalledOnce();
+    // The same way back again keeps the one button.
+    s.setHeader({ title: "Edit “Nightly”", back });
+    expect(root.querySelectorAll(".vh .vbk")).toHaveLength(1);
+    s.setRoute(shell.parseRoute("#/agenda"));
+    s.setHeader();
+    expect(title.textContent).toBe("Agenda");
+    expect(root.querySelector(".vh .vbk")).toBeNull();
+  });
+
   it("draws the views with their counts, the foot and the bottom bar from the word list; Settings waits for the status", () => {
     const root = new FakeEl("div");
     const s = shell.buildShell(root, WORDS, { onSearch: vi.fn(), onShortcuts: vi.fn() });

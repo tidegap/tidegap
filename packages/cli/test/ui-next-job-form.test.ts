@@ -134,8 +134,13 @@ function mount(answer: Any, { route = { view: "jobs", form: { id: answer?.job_id
     },
   };
   const handle = jobForm.render(root, { ...WORDS }, ctx);
+  handles.set(root, handle);
   return { root, title, header, handle, ctx, views, checks, saves, refused, headers, toasts };
 }
+
+/** Each mounted form's handle, by its root. */
+const handles = new WeakMap<FakeEl, Any>();
+const jobFormHandle = (root: FakeEl): Any => handles.get(root);
 
 const settle = async () => {
   await vi.advanceTimersByTimeAsync(jobForm.CHECK_PAUSE_MS + 50);
@@ -407,5 +412,312 @@ describe("a form that could not load", () => {
     await settle();
     expect(views).toHaveLength(1);
     expect(root.querySelectorAll(".fs")).toHaveLength(4);
+  });
+});
+
+/** Choices as the server gives them (`choices`). */
+const CHOICES = {
+  days: [
+    { value: "mon", label: "Mon" },
+    { value: "tue", label: "Tue" },
+    { value: "wed", label: "Wed" },
+    { value: "thu", label: "Thu" },
+    { value: "fri", label: "Fri" },
+    { value: "sat", label: "Sat" },
+    { value: "sun", label: "Sun" },
+  ],
+  runs_on: [
+    { provider: "claude-code", model: null, label: "Claude Code", default: true, disabled: false, reason: null },
+    { provider: "openai", model: null, label: "OpenAI · gpt-6-sol", default: false, disabled: true, reason: "There is no OpenAI key." },
+  ],
+  time_zone: [ZONE, { value: "Asia/Tokyo", label: "Tokyo (JST)" }],
+};
+const ERRORS = { title: "Give the job a title.", prompt: "Enter the prompt.", cwd: "Use ~ or a full path." };
+/** The check after Save on an empty form: three wrong fields. */
+const REFUSED = {
+  ...CHECKED,
+  errors: ERRORS,
+  save: { allowed: false, reason: "Fix 3 fields to save: Title, Prompt, Folder" },
+  save_fields: [
+    { key: "title", label: "Title" },
+    { key: "prompt", label: "Prompt" },
+    { key: "cwd", label: "Folder" },
+  ],
+  first_run: null,
+};
+const DISCARD = { title: "Discard your changes?", body: "You changed Title in “Nightly report”. Closing now loses them.", keep: "Keep editing", discard: "Discard" };
+const scrim = () => doc.body.querySelector(".scrim");
+
+describe("the fields the answer gives", () => {
+  it("Runs on: each place, an unavailable one off with the server's reason; choosing one sends its provider and model", async () => {
+    const { root, checks } = mount({ ...newAnswer(), choices: CHOICES });
+    await settle();
+    const on = control(root, "provider");
+    expect(on.children.map((o) => [o.textContent, o.getAttribute("disabled")])).toEqual([
+      ["Claude Code", null],
+      ["OpenAI · gpt-6-sol", ""],
+    ]);
+    expect(texts(root)).toContain("There is no OpenAI key.");
+    on.value = "openai|";
+    on.fire("change");
+    await settle();
+    expect(checks.at(-1).fields).toMatchObject({ provider: "openai", model: null });
+  });
+
+  it("Some days: a pressed button per day in the answer's order; pressing one sends the days and names the field", async () => {
+    const { root, checks } = mount({ ...newAnswer({ cadence: { kind: "weekly", days: ["mon"] } }), choices: CHOICES });
+    await settle();
+    const days = control(root, "days");
+    expect(days.getAttribute("aria-label")).toBe(WORDS.form.someDays);
+    expect(days.querySelectorAll("button").map((b) => [b.textContent, b.getAttribute("aria-pressed")]).slice(0, 3)).toEqual([
+      ["Mon", "true"],
+      ["Tue", "false"],
+      ["Wed", "false"],
+    ]);
+    buttonNamed(days, "Wed").click();
+    await settle();
+    expect(checks.at(-1).fields.cadence).toEqual({ kind: "weekly", days: ["mon", "wed"] });
+    expect(checks.at(-1).touched).toContain("cadence.days");
+    expect(buttonNamed(days, "Wed").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("Only between: two times with its words; off for every few hours with the answer's reason, and no window sent", async () => {
+    const { root, checks } = mount(newAnswer());
+    await settle();
+    const on = control(root, "window-on");
+    on.checked = true;
+    on.fire("change");
+    type(control(root, "window-start"), "22:00");
+    type(control(root, "window-end"), "06:00");
+    await settle();
+    expect(checks.at(-1).fields.window).toEqual({ start: "22:00", end: "06:00" });
+    expect(texts(root)).toContain(WORDS.form.onlyBetween);
+    expect(texts(root)).toContain(WORDS.form.and);
+    radio(root, WORDS.form.everyFewHours).click();
+    await settle();
+    expect(control(root, "window-on").getAttribute("aria-disabled")).toBe("true");
+    expect(texts(root)).toContain(HINTS.window);
+    expect(checks.at(-1).fields.window).toBeNull();
+    expect(texts(root)).toContain(WORDS.form.every);
+    expect(texts(root)).toContain(WORDS.form.hours);
+  });
+
+  it("Time zone: the answer's list, the job's zone chosen", async () => {
+    const { root, checks } = mount({ ...newAnswer(), choices: CHOICES });
+    await settle();
+    const tz = control(root, "time_zone");
+    expect(tz.children.map((o) => o.textContent)).toEqual(["Paris (CET)", "Tokyo (JST)"]);
+    tz.value = "Asia/Tokyo";
+    tz.fire("change");
+    await settle();
+    expect(checks.at(-1).fields.time_zone).toBe("Asia/Tokyo");
+  });
+
+  it("secrets: each name with its state from the check, the copy line for one not set, never a value", async () => {
+    const { root } = mount(editAnswer({ secrets: ["RIVER_API_KEY", "MAIL_PASSWORD"] }), {
+      check: () => ({
+        ...CHECKED,
+        secrets: [
+          { name: "RIVER_API_KEY", state: "set", label: "set", copy: null },
+          { name: "MAIL_PASSWORD", state: "not_set", label: "not set", copy: "tidegap jobs secrets set MAIL_PASSWORD" },
+        ],
+      }),
+    });
+    await settle();
+    const rows = root.querySelectorAll(".jfo-secret");
+    expect(rows.map((r) => texts(r))).toEqual([
+      ["RIVER_API_KEY", "set", WORDS.form.removeSecret],
+      ["MAIL_PASSWORD", "not set", WORDS.form.removeSecret],
+    ]);
+    expect(rows[1]!.classList.contains("bad")).toBe(true);
+    expect(texts(root)).toContain("tidegap jobs secrets set MAIL_PASSWORD");
+    expect(root.querySelectorAll("input[type=password]")).toHaveLength(0);
+  });
+
+  it("the limits: the answer's line, opening to its rows", async () => {
+    const { root } = mount({ ...newAnswer(), limits: [{ key: "retries", label: "Retries", value: "1 retry", from: "settings" }] });
+    await settle();
+    const lim = root.querySelector("details.jfo-lim")!;
+    expect(texts(lim)).toEqual(["Limits: from Settings · 30 min, 1 retry after 30 min", "Retries", "1 retry"]);
+  });
+
+  it("the first run in parts: the time in bold, the band chip and the note", async () => {
+    const { root } = mount(newAnswer(), { check: () => ({ ...CHECKED, first_run: { text: "x", tone: "ok", at: "First run Mon 7 Dec 03:00", band: { band: "very_clean", word: "very clean" }, note: "31 g/kWh · picked from the forecast" } }) });
+    await settle();
+    const prev = root.querySelector(".ftr .prev")!;
+    expect(prev.querySelector("b")!.textContent).toBe("First run Mon 7 Dec 03:00");
+    expect(texts(prev)).toContain("very clean");
+    expect(prev.querySelector("small")!.textContent).toBe("31 g/kWh · picked from the forecast");
+  });
+});
+
+describe("errors and Save", () => {
+  it("an untouched form shows no error; a field left sends its name and shows its error under it", async () => {
+    const { root, checks } = mount(newAnswer(), { check: (b: Any) => ({ ...CHECKED, errors: b.touched.includes("title") ? { title: ERRORS.title } : {} }) });
+    await settle();
+    expect(checks[0].touched).toEqual([]);
+    expect(root.querySelectorAll(".err")).toHaveLength(0);
+    const title = control(root, "title");
+    title.fire("focusout");
+    await settle();
+    expect(checks.at(-1).touched).toEqual(["title"]);
+    const err = root.querySelector(".err")!;
+    expect(err.textContent).toBe(ERRORS.title);
+    expect(title.getAttribute("aria-invalid")).toBe("true");
+    expect(title.getAttribute("aria-describedby")).toContain(err.getAttribute("id"));
+  });
+
+  it("a refused Save: every error under its field, the reason beside Save with the names as links, the focus on the first wrong field", async () => {
+    const { root, checks, saves } = mount(newAnswer(), { check: (b: Any) => (b.touched.includes("*") ? REFUSED : CHECKED) });
+    await settle();
+    buttonNamed(root, "Save job").click();
+    await settle();
+    expect(checks.at(-1).touched).toContain("*");
+    expect(saves).toEqual([]);
+    expect(root.querySelectorAll(".err").map((e) => e.textContent)).toEqual([ERRORS.title, ERRORS.prompt, ERRORS.cwd]);
+    expect(doc.activeElement).toBe(control(root, "title"));
+    const prev = root.querySelector(".ftr .prev")!;
+    expect(texts(prev).join("")).toBe("Fix 3 fields to save: Title, Prompt, Folder");
+    expect(buttonNamed(root, "Save job").getAttribute("aria-disabled")).toBe("true");
+    buttonNamed(prev, "Folder").click();
+    expect(doc.activeElement).toBe(control(root, "cwd"));
+  });
+
+  it("the check fails: its words, Try again, and Save waits for the check", async () => {
+    let down = true;
+    const { root } = mount(newAnswer(), {
+      check: () => {
+        if (down) throw new ApiError(500, "boom");
+        return CHECKED;
+      },
+    });
+    await settle();
+    expect(texts(root)).toEqual(expect.arrayContaining([WORDS.form.checkFailed, WORDS.form.checkFailedNote, WORDS.form.tryAgain, WORDS.form.needsCheck]));
+    expect(buttonNamed(root, "Save job").getAttribute("aria-disabled")).toBe("true");
+    down = false;
+    buttonNamed(root, WORDS.form.tryAgain).click();
+    await settle();
+    expect(texts(root)).not.toContain(WORDS.form.checkFailed);
+    expect(buttonNamed(root, "Save job").getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("checking: the card while Save waits for the check", async () => {
+    let release: (v: Any) => void = () => {};
+    let waiting = false;
+    const { root } = mount(newAnswer(), { check: () => (waiting ? new Promise((r) => (release = r)) : CHECKED) });
+    await settle();
+    waiting = true;
+    buttonNamed(root, "Save job").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(texts(root)).toEqual(expect.arrayContaining([WORDS.form.checking, WORDS.form.checkingNote]));
+    release(CHECKED);
+    await settle();
+    expect(texts(root)).not.toContain(WORDS.form.checking);
+  });
+
+  it("a saved job: the check's toast, or the word list's", async () => {
+    const { root, toasts } = mount(newAnswer(), { check: () => ({ ...CHECKED, first_run: { ...CHECKED.first_run, toast: "Job saved. First run Mon 7 Dec 03:00." } }) });
+    await settle();
+    buttonNamed(root, "Save job").click();
+    await settle();
+    expect(toasts).toEqual([{ text: "Job saved. First run Mon 7 Dec 03:00." }]);
+    expect(win.location.hash).toBe("#/jobs/job/job-new");
+  });
+});
+
+describe("a job changed elsewhere", () => {
+  const elsewhere = editAnswer().conflict;
+
+  it("the check's conflict: its title, body and Reload; Save is off; Reload keeps the typed fields", async () => {
+    let changed = true;
+    const { root, views, saves } = mount(editAnswer(), { check: () => ({ ...CHECKED, changed_elsewhere: changed ? elsewhere : null, save: changed ? { allowed: false, reason: elsewhere.save_off } : { allowed: true } }) });
+    await settle();
+    type(control(root, "title"), "Nightly report v2");
+    await settle();
+    expect(texts(root)).toEqual(expect.arrayContaining([elsewhere.title, elsewhere.body, elsewhere.save_off]));
+    expect(buttonNamed(root, "Save changes").getAttribute("aria-disabled")).toBe("true");
+    buttonNamed(root, "Save changes").click();
+    await settle();
+    expect(saves).toEqual([]);
+    changed = false;
+    buttonNamed(root, "Reload").click();
+    await settle();
+    expect(views).toHaveLength(2);
+    expect(control(root, "title").value).toBe("Nightly report v2");
+    expect(texts(root)).not.toContain(elsewhere.title);
+    expect(buttonNamed(root, "Save changes").getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("a save answered 409 draws the answer's conflict", async () => {
+    const { root } = mount(editAnswer(), {
+      save: () => {
+        throw new ApiError(409, "conflict");
+      },
+    });
+    await settle();
+    type(control(root, "title"), "Nightly report v2");
+    await settle();
+    buttonNamed(root, "Save changes").click();
+    await settle();
+    expect(texts(root)).toEqual(expect.arrayContaining([elsewhere.title, elsewhere.save_off]));
+  });
+});
+
+describe("a read-only job", () => {
+  it("rows in place of the fields, the server's reason, Close and Remove job…", async () => {
+    const answer = { ...editAnswer(), read_only: { line: "This job ended on 1 Dec. It no longer runs.", remove: "Remove…", rows: [{ label: "Runs", value: "A command" }, { label: "Repeats", value: "Weekdays" }] } };
+    const { root, checks } = mount(answer);
+    await settle();
+    expect(checks).toEqual([]);
+    expect(root.querySelectorAll("input, textarea, select")).toHaveLength(0);
+    expect(texts(root)).toEqual(expect.arrayContaining(["This job ended on 1 Dec. It no longer runs.", "Runs", "A command", "Repeats", "Weekdays", WORDS.form.close, WORDS.form.removeJob]));
+    buttonNamed(root, WORDS.form.close).click();
+    expect(win.location.hash).toBe("#/jobs/job/job-night");
+  });
+});
+
+describe("Discard", () => {
+  it("an unchanged form leaves at once", async () => {
+    const { root } = mount(newAnswer());
+    await settle();
+    buttonNamed(root, WORDS.form.cancel).click();
+    await settle();
+    expect(scrim()).toBeNull();
+    expect(win.location.hash).toBe("#/jobs");
+  });
+
+  it("a changed form asks the server's question: Keep stays, Discard leaves", async () => {
+    const { root, checks } = mount(editAnswer(), { check: (b: Any) => ({ ...CHECKED, discard: b.fields.title !== b.given.title ? DISCARD : null }) });
+    await settle();
+    type(control(root, "title"), "Nightly v2");
+    buttonNamed(root, WORDS.form.cancel).click();
+    await settle();
+    expect(checks.at(-1).given.title).toBe("Nightly report");
+    expect(texts(scrim()!)).toEqual(expect.arrayContaining([DISCARD.title, DISCARD.body, DISCARD.keep, DISCARD.discard]));
+    buttonNamed(scrim()!, DISCARD.keep).click();
+    await settle();
+    expect(scrim()).toBeNull();
+    expect(win.location.hash).toBe("");
+    // Escape asks too.
+    jobFormHandle(root).actions.close();
+    await settle();
+    buttonNamed(scrim()!, DISCARD.discard).click();
+    await settle();
+    expect(win.location.hash).toBe("#/jobs/job/job-night");
+  });
+
+  it("a link of the frame asks too, and goes to that link", async () => {
+    const { root } = mount(editAnswer(), { check: () => ({ ...CHECKED, discard: DISCARD }) });
+    await settle();
+    type(control(root, "title"), "Nightly v2");
+    await settle();
+    const link = new FakeEl("a");
+    link.setAttribute("href", "#/agenda");
+    doc.body.append(link);
+    expect(link.click().defaultPrevented).toBe(true);
+    await settle();
+    buttonNamed(scrim()!, DISCARD.discard).click();
+    await settle();
+    expect(win.location.hash).toBe("#/agenda");
   });
 });

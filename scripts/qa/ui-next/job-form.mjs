@@ -1,12 +1,18 @@
 // The job form in a real browser: it opens from New job with its heading
 // focused, switching Runs keeps what was typed, the check answers into the
-// footer, Save creates the job and opens its pane, and a template and an
-// edit fill the same form from the server's values.
+// footer, Save creates a prompt or a command job and opens its pane, a
+// template and an edit fill the same form from the server's values, a
+// refused Save shows each error under its field, a job changed elsewhere
+// offers Reload and keeps the typed fields, a removed job is read only,
+// leaving a changed form asks Discard, and the narrow header shows the
+// form's title and its way back.
 
 export default async function jobForm({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
   const auth = { authorization: `Bearer ${token}` };
   const api = async (path, body) => {
-    const res = await fetch(`${base}${path}`, body === undefined ? { headers: auth } : { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
+    // No body: a GET; null: a POST that takes no body (remove); else a JSON POST.
+    const init = body === undefined ? { headers: auth } : body === null ? { method: "POST", headers: auth } : { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) };
+    const res = await fetch(`${base}${path}`, init);
     return res.json();
   };
   const formDrawn = (p) => p.waitForSelector("#content .jfo .fs h4", { timeout: 10_000 });
@@ -83,6 +89,128 @@ export default async function jobForm({ step, newPage, link, base, token, pageEr
     const edit = await api(`/api/view/job-form?job=${encodeURIComponent(id)}`);
     expect((await p.textContent("#view-title")) === edit.title, `edit heading ${await p.textContent("#view-title")}`);
     expect((await p.inputValue(control("title"))) === "QA edit me", "the edit title is not filled");
+    await p.close();
+  });
+
+  /** Waits until the page's hash starts with `prefix`; resolves the hash or null. */
+  const hashStarting = (p, prefix) =>
+    waitFor(async () => {
+      const h = await p.evaluate(() => location.hash);
+      return h.startsWith(prefix) ? h : null;
+    }, 10_000, 100);
+
+  await step("N6.5", "Save creates a command job with its secrets and opens its pane", async () => {
+    const p = await newPage();
+    await open(p, "#/jobs/new");
+    await formDrawn(p);
+    await p.fill(control("title"), "QA command job");
+    await press(p, "runner", "A command, then a summary");
+    await p.fill(control("command"), "echo qa");
+    await p.fill(control("secret-new"), "QA_SECRET");
+    await p.press(control("secret-new"), "Enter");
+    await p.waitForSelector("#content .jfo-secret .jfo-sst .sdot", { timeout: 10_000 });
+    expect((await p.textContent("#content .jfo-secret .mono")) === "QA_SECRET", "the secret row is not drawn");
+    await answered(p);
+    await p.click("#content .ftr .btn >> text=Save job");
+    const hash = await hashStarting(p, "#/jobs/job/");
+    expect(Boolean(hash), "Save did not open the job");
+    const list = JSON.stringify(await api("/api/view/jobs"));
+    expect(list.includes("QA command job"), "the command job is not in the list");
+    await p.close();
+  });
+
+  await step("N6.6", "a refused Save: each error under its field, the field marked, the focus on the first wrong field, the reason beside Save", async () => {
+    const p = await newPage();
+    await open(p, "#/jobs/new");
+    await formDrawn(p);
+    await answered(p);
+    // Save is marked aria-disabled while the form is not ready, yet still answers a click: that is how the errors show.
+    await p.click("#content .ftr .btn >> text=Save job", { force: true });
+    await p.waitForSelector("#content .jfo .err", { timeout: 10_000 });
+    const errors = await p.$$eval("#content .jfo .err", (els) => els.map((e) => e.textContent));
+    expect(errors.includes("Give the job a title."), `errors: ${errors.join(" | ")}`);
+    expect((await p.getAttribute(control("title"), "aria-invalid")) === "true", "the title is not marked invalid");
+    const described = (await p.getAttribute(control("title"), "aria-describedby")) ?? "";
+    expect(described.includes("jfo-err-title"), `the title is described by ${described}`);
+    expect(await p.evaluate(() => document.activeElement?.getAttribute("data-k") === "title"), "the focus is not on the title");
+    const reason = ((await p.textContent("#content .ftr .prev")) ?? "").trim();
+    expect(/to save/.test(reason), `the reason beside Save: ${reason}`);
+    expect((await p.evaluate(() => location.hash)) === "#/jobs/new", "a refused Save left the form");
+    await p.close();
+  });
+
+  await step("N6.7", "a job changed elsewhere: the conflict and Reload; Save is off; Reload keeps the typed title", async () => {
+    const created = await api("/api/jobs", { title: "QA conflict", runner: "prompt", prompt: "Say hello.", cadence: { kind: "daily" }, notify: "every_run" });
+    const id = created.job_id ?? created.id;
+    const p = await newPage();
+    await open(p, `#/jobs/edit/${encodeURIComponent(id)}`);
+    await formDrawn(p);
+    await answered(p);
+    const before = await api(`/api/view/job-form?job=${encodeURIComponent(id)}`);
+    await api(`/api/jobs/${encodeURIComponent(id)}/update`, { prompt: "Say hello twice.", revision: before.revision });
+    await p.fill(control("title"), "QA conflict typed");
+    await p.waitForSelector("#content .jfo [data-k=reload]", { timeout: 10_000 });
+    expect((await p.getAttribute("#content .ftr [data-k=save]", "aria-disabled")) === "true", "Save is not off");
+    await p.click("#content .jfo [data-k=reload]");
+    await waitFor(async () => !(await p.$("#content .jfo [data-k=reload]")), 10_000, 100);
+    expect((await p.inputValue(control("title"))) === "QA conflict typed", "Reload lost the typed title");
+    expect((await p.inputValue(control("prompt"))) === "Say hello twice.", "Reload did not take the new prompt");
+    await answered(p);
+    expect((await p.getAttribute("#content .ftr [data-k=save]", "aria-disabled")) !== "true", "Save is still off after Reload");
+    await p.close();
+  });
+
+  await step("N6.8", "a removed job: rows and the server's reason in place of the fields, Close leaves", async () => {
+    const created = await api("/api/jobs", { title: "QA read only", runner: "prompt", prompt: "Say hello.", cadence: { kind: "daily" }, notify: "every_run" });
+    const id = created.job_id ?? created.id;
+    const removed = await api(`/api/jobs/${encodeURIComponent(id)}/remove`, null);
+    const answer = await api(`/api/view/job-form?job=${encodeURIComponent(id)}`);
+    expect(Boolean(answer.read_only), `remove: ${JSON.stringify(removed)}; read_only: ${JSON.stringify(answer.read_only)}; title ${answer.title}`);
+    const p = await newPage();
+    await open(p, `#/jobs/edit/${encodeURIComponent(id)}`);
+    await p.waitForSelector("#content .jfo-ro", { timeout: 10_000 });
+    expect((await p.$$("#content .jfo input, #content .jfo textarea, #content .jfo select")).length === 0, "a read-only job draws inputs");
+    const text = (await p.textContent("#content .jfo")) ?? "";
+    expect(Boolean(answer.read_only) && text.includes(answer.read_only.line), "the reason is not drawn");
+    for (const r of answer.read_only?.rows ?? []) expect(text.includes(r.label), `row ${r.label} missing`);
+    await p.click("#content .ftr [data-k=close]");
+    expect(Boolean(await hashStarting(p, "#/jobs/job/")), "Close did not leave the form");
+    await p.close();
+  });
+
+  await step("N6.9", "leaving a changed form asks Discard: Keep stays, Escape asks, Discard leaves; an unchanged form leaves at once", async () => {
+    const p = await newPage();
+    await open(p, "#/jobs/new");
+    await formDrawn(p);
+    await answered(p);
+    await p.click("#content .ftr [data-k=cancel]");
+    expect((await hashStarting(p, "#/jobs")) === "#/jobs", "an unchanged form did not leave at once");
+    await open(p, "#/jobs/new");
+    await formDrawn(p);
+    await p.fill(control("title"), "QA discard me");
+    await p.click("#content .ftr [data-k=cancel]");
+    await p.waitForSelector(".scrim", { timeout: 10_000 });
+    await p.click(".scrim .btn >> text=Keep editing");
+    expect((await p.evaluate(() => location.hash)) === "#/jobs/new", "Keep left the form");
+    expect((await p.inputValue(control("title"))) === "QA discard me", "Keep lost the title");
+    await p.focus(control("title"));
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".scrim", { timeout: 10_000 });
+    await p.click(".scrim .btn >> text=Discard");
+    expect((await hashStarting(p, "#/jobs")) === "#/jobs", "Discard did not leave");
+    await p.close();
+  });
+
+  await step("N6.10", "narrow: the top bar shows the form's title and the way back shows; the way back leaves", async () => {
+    const p = await newPage();
+    await p.setViewportSize({ width: 390, height: 844 });
+    await open(p, "#/jobs/new");
+    await formDrawn(p);
+    const answer = await api("/api/view/job-form");
+    expect(((await p.textContent(".ntop .tt")) ?? "") === answer.title, `top bar: ${await p.textContent(".ntop .tt")}`);
+    expect(await p.isVisible(".vh .vbk"), "the way back is not visible");
+    await p.click(".vh .vbk");
+    expect((await hashStarting(p, "#/jobs")) === "#/jobs", "the way back did not leave");
     await p.close();
   });
 }

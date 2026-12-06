@@ -14,6 +14,11 @@ async function formDrawn(page) {
 const press = (page, key, label) => page.click(`#content [data-k="${key}"] button >> text="${label}"`);
 /** The check is asked after a pause in typing: wait for its answer. */
 const checked = (page) => page.waitForTimeout(1200);
+/** The shot server's API, as the person's other window or an agent uses it. */
+const api = async ({ base, token }, path, body) => {
+  const res = await fetch(`${base}${path}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return res.json();
+};
 
 export default [
   {
@@ -122,19 +127,63 @@ export default [
     surface: "page",
     scenario: "day",
     route: "#/jobs/new",
-    viewport: "wide",
+    viewport: "window",
     chrome: "title bar",
-    note: "blur empty fields; change the job through the API",
-    ready: false,
+    note: "three wrong fields after Save; a job changed elsewhere; the Discard question on leaving a changed form",
+    variants: [
+      { name: "fields", window: 0 },
+      { name: "elsewhere", window: 1 },
+      { name: "discard", window: 1 },
+    ],
+    open: async (hook) => {
+      const { page, base, token, ids, variant } = hook;
+      const route = variant === "fields" ? "jobs/new" : `jobs/edit/${encodeURIComponent(ids["job-weekly"])}`;
+      await page.goto(`${base}/#token=${token}&view=${encodeURIComponent(route)}`, { waitUntil: "load" });
+    },
+    steps: async (hook) => {
+      const { page, ids, variant } = hook;
+      await formDrawn(page);
+      if (variant === "fields") {
+        await page.fill('#content [data-k="prompt"]', "Read my unread mail and list what needs a reply today.");
+        await press(page, "cadence", "Some days");
+        await page.check('#content [data-k="window-on"]');
+        await page.fill('#content [data-k="window-start"]', "22:00");
+        await page.fill('#content [data-k="window-end"]', "25:00");
+        await checked(page);
+        // Save answers a click while it is marked off: that is how the errors show.
+        await page.click('#content [data-k="save"]', { force: true });
+        await checked(page);
+        await page.evaluate(() => document.querySelector("#content")?.scrollTo(0, 0));
+        return;
+      }
+      const id = ids["job-weekly"];
+      if (variant === "elsewhere") {
+        const answer = await api(hook, `/api/view/job-form?job=${encodeURIComponent(id)}`);
+        await api(hook, `/api/jobs/${encodeURIComponent(id)}/update`, { prompt: "Write the weekly report from the merged pull requests and the open issues.", revision: answer.revision });
+        await page.fill('#content [data-k="title"]', "Weekly report (team)");
+        await checked(page);
+        await page.evaluate(() => document.activeElement?.blur());
+        await page.evaluate(() => document.querySelector("#content")?.scrollTo(0, 0));
+        return;
+      }
+      await press(page, "cadence", "Weekdays");
+      await checked(page);
+      await page.click('#content [data-k="cancel"]');
+      await page.waitForSelector(".scrim", { timeout: 15_000 });
+    },
+    ready: true,
   },
   {
     id: "job-read-only",
     surface: "page",
     scenario: "day",
-    route: "#/jobs/job/{job-release}",
-    viewport: "wide",
+    route: "#/jobs/edit/{job-release}",
+    viewport: "window",
     chrome: "title bar",
-    note: "an ended job; a removed job; the extension-token view",
-    ready: false,
+    note: "an ended job: its rows and the server's reason in place of the fields",
+    steps: async ({ page }) => {
+      await page.waitForSelector("#content .jfo-ro", { timeout: 15_000 });
+    },
+    ready: true,
   },
 ];
