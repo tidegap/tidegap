@@ -208,12 +208,31 @@ function failureLine(r: TaskRecord<unknown>): string {
   return clipEnd(failureSentence(r.error, taskProvider(r)), LINE_MAX);
 }
 
-/** Why a waiting row runs at its hour: "cleanest hour before today 23:59"; null for a picked time or a reply. */
+/** `today 23:59`, `Sun 08:00`: a time in a row's line, the day named as the row's time column names it. */
+function lineWhen(fmt: Formatter, ms: number): string {
+  return fmt.dayOffset(ms) === 0 ? `today ${fmt.time(ms)}` : shortWhen(fmt, ms);
+}
+
+/**
+ * Why a waiting row runs at its hour, as the scheduler picked it: "you
+ * picked this exact time"; a job's run "cleanest hour in its window
+ * 00:00–08:00" (the run's earliest start to its deadline, both in the
+ * answer's zone); else "cleanest hour [from Mon 09:00] before today 23:59"
+ * or "… before the Claude limit resets". Null for a reply (it waits for no
+ * clean hour) and a one-off command (a job's run, of either runner, is
+ * planned in its window: `materializeOccurrence`).
+ */
 function cleanestLine(r: TaskRecord<unknown>, ctx: RowContext): string | null {
-  if (r.parentTaskId || (r.notBefore && r.notBefore === r.scheduledFor) || taskProvider(r) === "command") return null;
-  const by = deadlineText(r, ctx.fmt);
-  if (!by) return null;
-  return by.startsWith("by ") ? `cleanest hour before ${ctx.fmt.when(r.deadline!)}` : `cleanest hour ${by}`;
+  if (r.parentTaskId) return null;
+  if (r.notBefore && r.notBefore === r.scheduledFor) return "you picked this exact time";
+  if (taskProvider(r) === "command" && !r.jobId) return null;
+  const earliest = Date.parse(r.notBefore ?? "");
+  const deadline = Date.parse(r.deadline ?? "");
+  const quota = r.deadlineKind === "quota_reset";
+  if (r.jobId && !quota && Number.isFinite(earliest) && Number.isFinite(deadline) && earliest < deadline) return `cleanest hour in its window ${ctx.fmt.time(earliest)}–${ctx.fmt.time(deadline)}`;
+  const from = Number.isFinite(earliest) && earliest > ctx.now.getTime() ? ` from ${lineWhen(ctx.fmt, earliest)}` : "";
+  if (quota) return `cleanest hour${from} ${deadlineText(r, ctx.fmt)}`;
+  return Number.isFinite(deadline) ? `cleanest hour${from} before ${lineWhen(ctx.fmt, deadline)}` : null;
 }
 
 function lateLine(cause: LateCause | undefined, ctx: RowContext): string {
@@ -460,11 +479,11 @@ function gramsOf(r: TaskRecord<unknown>): string | null {
   return rc?.gridSource === "mock" ? `${gramsText(g)} · sample data` : gramsText(g);
 }
 
-/** One row of the Journal: its outcome word, its finish time, its first line, the receipt's band and grams. */
-export function presentFinished(r: TaskRecord<unknown>, fmt: Formatter): FinishedRow {
+/** One row of the Journal: its outcome word, its finish time, its first line, the receipt's band and grams. `byYou`: the cancel came from this page. */
+export function presentFinished(r: TaskRecord<unknown>, fmt: Formatter, byYou = false): FinishedRow {
   const tags: Tag[] = [];
   if (r.status === "failed") tags.push({ kind: "failed", text: WORDS.tags.failed });
-  if (r.status === "cancelled") tags.push({ kind: "cancelled", text: WORDS.states.cancelled });
+  if (r.status === "cancelled") tags.push({ kind: "cancelled", text: byYou ? "Cancelled by you" : WORDS.states.cancelled });
   if (r.jobId) tags.push({ kind: "job_run", text: WORDS.tags.jobRun });
   const done = Date.parse(r.completedAt ?? "");
   const line = r.status === "completed" ? firstLine(taskSummaryText(r) ?? taskResultText(r)) : r.status === "failed" ? failureLine(r) : null;

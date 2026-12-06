@@ -13,19 +13,21 @@
  * other row (no finish time, another form: no current writer makes them)
  * is read whole and placed in memory by `Date.parse`, and the two merge by
  * one key. The counts are one statement. A search (`q`) is a `LIKE` over
- * the title, the prompt and the job's title first, then over the result
- * text and the error to fill the rest; no full-text index (deferred).
+ * the title, the prompt and the job's title, and over the result text and
+ * the error; the two reads (a row matches one of them, never both) merge
+ * into one stream by the same key before a page is cut, so each day shows
+ * once and a cursor is one place in one order. No full-text index
+ * (deferred).
  */
 
-import { localToUtcMs, type FinishedFilter, type FinishedStatus, type TaskRecord } from "@tidegap/core";
+import { countFinished, type FinishedFilter, type FinishedStatus, listFinishedOdd, listFinishedPage, listTaskEventsOf, localToUtcMs, type TaskRecord, unreadCompletedIds } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { ActionState } from "./actions.js";
 import { dayKey } from "./agenda.js";
-import { plainText } from "./failures.js";
 import { plural, RUNNER_NAMES } from "./needs-you.js";
 import { clipEnd, LINE_MAX, presentFinished, type FinishedRow } from "./rows.js";
-import { countText, formatterFor, WORDS, type Formatter } from "./words.js";
+import { countText, formatterFor, plainText, WORDS, type Formatter } from "./words.js";
 
 export const JOURNAL = {
   /** Rows of one page ("Load 1,000 older"). */
@@ -62,11 +64,10 @@ interface Query {
   jump: string;
 }
 
-/** A position in the list: the pass (1: titles, prompts, jobs; 2: results), the last row shown (none: the pass's start), rows loaded so far, and the jump date the list started at. */
+/** A position in the list (a keyset, never an offset): the last row shown (its key and task id), rows loaded so far, and the jump date the list started at. */
 interface Cursor {
-  p: 1 | 2;
-  k?: number;
-  id?: string;
+  k: number;
+  id: string;
   n: number;
   j?: string;
 }
@@ -80,14 +81,12 @@ function decodeCursor(raw: string): Cursor | undefined {
   try {
     const c = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as Record<string, unknown>;
     if (!c || typeof c !== "object" || Array.isArray(c)) return undefined;
-    const { p, k, id, n, j } = c;
-    if (p !== 1 && p !== 2) return undefined;
+    const { k, id, n, j } = c;
     if (!Number.isSafeInteger(n) || (n as number) < 0) return undefined;
-    if ((k === undefined) !== (id === undefined)) return undefined;
-    if (k !== undefined && !(Number.isSafeInteger(k) && (k as number) >= UNKNOWN)) return undefined;
-    if (id !== undefined && (typeof id !== "string" || id.length > 200)) return undefined;
+    if (!(Number.isSafeInteger(k) && (k as number) >= UNKNOWN)) return undefined;
+    if (typeof id !== "string" || id.length > 200) return undefined;
     if (j !== undefined && !(typeof j === "string" && validDay(j))) return undefined;
-    return { p, n: n as number, ...(k !== undefined ? { k: k as number, id: id as string } : {}), ...(j !== undefined ? { j: j as string } : {}) };
+    return { k: k as number, id, n: n as number, ...(j !== undefined ? { j: j as string } : {}) };
   } catch {
     return undefined;
   }
@@ -212,11 +211,13 @@ function isoBound(ms: number): string | undefined {
 }
 
 interface Pass {
+  pass: 1 | 2;
   filter: FinishedFilter;
   /** The odd rows of this pass in the range, read once per answer, in order. */
   odd: Keyed[] | null;
 }
 
+/** The matches of every pass as one stream in {@link newestFirst} order: a page is cut from it by a keyset. */
 class Reader {
   private readonly passes: Pass[];
   private readonly range: { from?: string; to?: string };
@@ -227,12 +228,13 @@ class Reader {
     private readonly text: { query: string; jobIds: string[] } | null,
     private readonly rangeMs: { from: number; to: number } | null,
   ) {
-    this.passes = text ? [{ filter: { ...base, text: { ...text, pass: "first" } }, odd: null }, { filter: { ...base, text: { ...text, pass: "result" } }, odd: null }] : [{ filter: base, odd: null }];
+    this.passes = text
+      ? [
+          { pass: 1, filter: { ...base, text: { ...text, pass: "first" } }, odd: null },
+          { pass: 2, filter: { ...base, text: { ...text, pass: "result" } }, odd: null },
+        ]
+      : [{ pass: 1, filter: base, odd: null }];
     this.range = isoRange(rangeMs);
-  }
-
-  get passCount(): number {
-    return this.passes.length;
   }
 
   /** The filter that counts every match (both passes). */
@@ -248,56 +250,46 @@ class Reader {
     return !this.rangeMs || (key >= this.rangeMs.from && key < this.rangeMs.to);
   }
 
-  /** Every odd row of pass `p` in the range, newest first. */
-  odd(p: 1 | 2): Keyed[] {
-    const pass = this.passes[p - 1]!;
+  /** Every odd row of a pass in the range, newest first. */
+  private odd(pass: Pass): Keyed[] {
     if (!pass.odd) {
-      pass.odd = this.ctx.store
-        .listFinishedOdd(pass.filter)
-        .map((r) => ({ r, key: keyOf(r), pass: p }))
+      pass.odd = listFinishedOdd(this.ctx.store, pass.filter)
+        .map((r) => ({ r, key: keyOf(r), pass: pass.pass }))
         .filter((e) => this.inRange(e.key))
         .sort(newestFirst);
     }
     return pass.odd;
   }
 
-  /** At most `limit` rows of pass `p` after `c`, in order. */
-  after(p: 1 | 2, c: { k: number; id: string } | null, limit: number): Keyed[] {
+  /** At most `limit` matches after `c`, in order, every pass merged. */
+  after(c: { k: number; id: string } | null, limit: number): Keyed[] {
     if (limit <= 0) return [];
     const before = c ? { at: new Date(c.k).toISOString(), id: c.id } : undefined;
-    // A cursor before every dated row: the ledger holds nothing after it.
-    const ledger =
-      c && c.k <= UNKNOWN
-        ? []
-        : this.ctx.store.listFinishedPage(this.passes[p - 1]!.filter, { ...this.range, ...(before ? { before } : {}), limit }).map((r) => ({ r, key: keyOf(r), pass: p }));
-    const odd = this.odd(p).filter((e) => isAfter(e, c)).slice(0, limit);
-    return odd.length === 0 ? ledger : [...ledger, ...odd].sort(newestFirst).slice(0, limit);
+    const merged: Keyed[] = [];
+    for (const pass of this.passes) {
+      // A cursor before every dated row: the ledger holds nothing after it.
+      if (!c || c.k > UNKNOWN) {
+        for (const r of listFinishedPage(this.ctx.store, pass.filter, { ...this.range, ...(before ? { before } : {}), limit })) merged.push({ r, key: keyOf(r), pass: pass.pass });
+      }
+      merged.push(...this.odd(pass).filter((e) => isAfter(e, c)).slice(0, limit));
+    }
+    return merged.sort(newestFirst).slice(0, limit);
   }
 
   /** The odd rows of every pass that a count adds to the ledger's (they are in no count statement). */
   oddMatches(): Keyed[] {
-    return this.passes.flatMap((_, i) => this.odd((i + 1) as 1 | 2));
+    return this.passes.flatMap((pass) => this.odd(pass));
   }
 }
 
-/** One page: the rows in their pass order, and the cursor after them (null at the end). */
+/** One page: the rows in order, and the cursor after them (null at the end). */
 function readPage(reader: Reader, start: Cursor | null, limit: number): { rows: Keyed[]; next: Cursor | null } {
-  const rows: Keyed[] = [];
-  const loaded = start?.n ?? 0;
-  const j = start?.j;
-  for (let p = (start?.p ?? 1) as 1 | 2; p <= reader.passCount; p = (p + 1) as 1 | 2) {
-    const from = start && start.p === p && start.k !== undefined ? { k: start.k, id: start.id! } : null;
-    const room = limit - rows.length;
-    const got = reader.after(p, from, room + 1);
-    const take = got.slice(0, room);
-    rows.push(...take);
-    if (got.length > take.length) {
-      const last = take[take.length - 1];
-      const next: Cursor = last ? { p, k: last.key, id: last.r.taskId, n: loaded + rows.length } : { p, n: loaded + rows.length };
-      return { rows, next: j ? { ...next, j } : next };
-    }
-  }
-  return { rows, next: null };
+  const got = reader.after(start ? { k: start.k, id: start.id } : null, limit + 1);
+  const rows = got.slice(0, limit);
+  const last = rows[rows.length - 1];
+  if (got.length <= limit || !last) return { rows, next: null };
+  const next: Cursor = { k: last.key, id: last.r.taskId, n: (start?.n ?? 0) + rows.length };
+  return { rows, next: start?.j ? { ...next, j: start.j } : next };
 }
 
 // ── Words ──────────────────────────────────────────────────────────────
@@ -337,8 +329,8 @@ function excerpt(r: TaskRecord<unknown>, query: string): string | null {
 
 type JournalRow = FinishedRow & { marks?: { title: [number, number][]; line: [number, number][] } };
 
-function rowOf(e: Keyed, fmt: Formatter, query: string): JournalRow {
-  const row: JournalRow = presentFinished(e.r, fmt);
+function rowOf(e: Keyed, fmt: Formatter, query: string, byYou: ReadonlySet<string>): JournalRow {
+  const row: JournalRow = presentFinished(e.r, fmt, byYou.has(e.r.taskId));
   if (!query) return row;
   if (e.pass === 2) row.line = excerpt(e.r, query) ?? row.line;
   row.marks = { title: ranges(row.title, query), line: ranges(row.line, query) };
@@ -377,6 +369,15 @@ function runnerLabel(provider: string): string {
 
 const STATUS_LABELS: Readonly<Record<string, string>> = { "": "All", completed: WORDS.states.completed, failed: WORDS.states.failed, cancelled: WORDS.states.cancelled };
 
+/** The "Or between" pickers: the days the filter covers (the last 7 days without one), each with its words. */
+function betweenOf(fmt: Formatter, q: Query, range: { from: number; to: number } | null, nowMs: number) {
+  const today = dayKey(fmt, nowMs);
+  const from = q.from || (q.date && range ? dayKey(fmt, range.from) : addDays(today, -6));
+  const to = q.to || (q.date && range ? dayKey(fmt, range.to - 1) : today);
+  const words = (day: string) => fmt.date(dayStart(fmt.zone, day) + 43_200_000);
+  return { label: "Or between", from, to, from_label: words(from), to_label: words(to) };
+}
+
 /** `28 Nov to 5 Dec`, `5 Dec`. */
 function daysLabel(fmt: Formatter, first: string, last: string): string {
   const a = fmt.shortDate(Date.parse(`${first}T12:00:00Z`));
@@ -412,20 +413,17 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
   const reader = new Reader(ctx, base, text, range);
 
   // The page: from the top, after a cursor, or from the end of a jump day.
-  const start: Cursor | null = q.jump ? { p: 1, k: dayStart(fmt.zone, addDays(q.jump, 1)), id: "", n: 0, j: q.jump } : q.cursor;
-  const { rows, next } = readPage(reader, start, q.limit);
-  const shown = [...rows].sort(newestFirst);
+  const start: Cursor | null = q.jump ? { k: dayStart(fmt.zone, addDays(q.jump, 1)), id: "", n: 0, j: q.jump } : q.cursor;
+  const { rows: shown, next } = readPage(reader, start, q.limit);
 
-  // Days a page may hold only part of: the first one after a cursor, the last one before the next; every day once the result pass is on the page.
+  // Days a page may hold only part of: the first one after a cursor (a jump starts at the end of a day: its first day is whole), the last one before the next.
   const dayOf = (e: Keyed) => (e.key === UNKNOWN ? "unknown" : dayKey(fmt, e.key));
   const days = [...new Set(shown.map(dayOf))];
-  const mixed = rows.some((e) => e.pass === 2) && (start !== null || next !== null);
-  // A jump starts at the end of a day: its first day is whole.
-  const partial = new Set<string>(mixed ? days : [...(q.cursor?.k !== undefined && days[0] ? [days[0]] : []), ...(next && days.length > 0 ? [days[days.length - 1]!] : [])]);
+  const partial = new Set<string>([...(q.cursor && days[0] ? [days[0]] : []), ...(next && days.length > 0 ? [days[days.length - 1]!] : [])]);
   const spanDays = [...partial].filter((d) => d !== "unknown");
   const clip = (from: number, to: number) => ({ from: Math.max(from, range?.from ?? from), to: Math.min(to, range?.to ?? to) });
   const spanMs = spanDays.map((d) => clip(dayStart(fmt.zone, d), dayStart(fmt.zone, addDays(d, 1))));
-  const counts = ctx.store.countFinished(reader.countFilter, {
+  const counts = countFinished(ctx.store, reader.countFilter, {
     ...reader.rangeIso,
     spans: spanMs.map(isoRange),
   });
@@ -435,6 +433,13 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
   for (const e of shown) dayCount.set(dayOf(e), (dayCount.get(dayOf(e)) ?? 0) + 1);
   spanDays.forEach((d, i) => dayCount.set(d, counts.spans[i]! + odd.filter((e) => e.key >= spanMs[i]!.from && e.key < spanMs[i]!.to).length));
   if (partial.has("unknown")) dayCount.set("unknown", odd.filter((e) => e.key === UNKNOWN).length);
+
+  // "Cancelled by you" only when the cancel came from this page (its last `cancelled` event): one read for the page's cancelled rows.
+  const cancelled = shown.filter((e) => e.r.status === "cancelled").map((e) => e.r.taskId);
+  const byYou = new Set<string>();
+  for (const [id, events] of cancelled.length > 0 ? listTaskEventsOf(ctx.store, cancelled, ["cancelled"]) : []) {
+    if (events[events.length - 1]?.actor === "page") byYou.add(id);
+  }
 
   const groups: DayGroup[] = [];
   for (const e of shown) {
@@ -446,12 +451,15 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
       g = { id, title: head.title, sub: head.date ? `${head.date} · ${countText(count)}` : countText(count), count, items: [] };
       groups.push(g);
     }
-    g.items.push(rowOf(e, fmt, q.q));
+    g.items.push(rowOf(e, fmt, q.q, byYou));
   }
 
   const total = counts.total;
-  const filtered = !!(q.q || q.status || q.job || q.runner || q.date || q.from || q.to || q.newOnly);
-  const loaded = (start?.n ?? 0) + rows.length;
+  // Filters beside the search narrow what it covers: the sentences say so.
+  const narrowed = !!(q.status || q.job || q.runner || q.date || q.from || q.to || q.newOnly);
+  const filtered = !!q.q || narrowed;
+  const covered = narrowed ? " Search covered every finished task within these filters." : ` Search covered all ${countText(total)} finished tasks.`;
+  const loaded = (start?.n ?? 0) + shown.length;
 
   const sub =
     total === 0
@@ -461,7 +469,8 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
           ? `0 matches in ${countText(total)}`
           : `${plural(matches, "match", "matches")} in ${countText(total)} finished tasks`
         : `${countText(total)} finished${counts.newResults > 0 ? ` · ${countText(counts.newResults)} new` : ""}`;
-  const markIds = counts.newResults > 0 ? ctx.store.unreadCompletedIds(JOURNAL.bulkMax) : [];
+  // Mark all read marks the newest new results of the whole Journal: it is offered only on the whole list (`journal-find` has none), never under a filter whose rows it would not match.
+  const markIds = counts.newResults > 0 && !filtered ? unreadCompletedIds(ctx.store, JOURNAL.bulkMax) : [];
   const markAll: { key: "bulk"; label: string; state: ActionState; bulk: { act: "read"; group: "results"; ids: string[] } } = {
     key: "bulk",
     label: counts.newResults > markIds.length ? `Mark the newest ${countText(markIds.length)} read` : "Mark all read",
@@ -481,14 +490,14 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
       value: q.date,
       on: dateLabel !== "Any",
       options: Object.entries(DATE_PRESETS).map(([value, label]) => ({ value, label, selected: q.date === value })),
-      between: { label: "Or between", from: q.from || (q.date && range ? dayKey(fmt, range.from) : addDays(dayKey(fmt, nowMs), -6)), to: q.to || dayKey(fmt, nowMs) },
+      between: betweenOf(fmt, q, range, nowMs),
     },
     { key: "runner", label: `Runner: ${q.runner ? runnerLabel(q.runner) : "Any"}`, value: q.runner, on: q.runner !== "", options: Object.keys(RUNNER_NAMES).map((value) => ({ value, label: runnerLabel(value), selected: q.runner === value })) },
     { key: "new", label: "New only", value: q.newOnly ? "1" : "", on: q.newOnly, options: [] },
   ];
 
   let end: { line: string; more: { label: string; cursor: string } | null; jump: { label: string } | null } | null = null;
-  if (matches > 0 && rows.length > 0) {
+  if (matches > 0 && shown.length > 0) {
     const of = filtered ? `of ${plural(matches, "match", "matches")}` : `of ${countText(total)} finished tasks`;
     const line = next
       ? start?.j
@@ -496,8 +505,8 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
         : `Showing the newest ${countText(loaded)} ${of}.`
       : filtered
         ? matches === 1
-          ? `That is the only match.${q.q ? ` Search covered all ${countText(total)} finished tasks.` : ""}`
-          : `That is all ${countText(matches)} matches.${q.q ? ` Search covered all ${countText(total)} finished tasks.` : ""}`
+          ? `That is the only match.${q.q ? covered : ""}`
+          : `That is all ${countText(matches)} matches.${q.q ? covered : ""}`
         : total === 1
           ? "That is the only finished task."
           : `That is all ${countText(total)} finished tasks.`;
@@ -535,7 +544,7 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
       ? {
           title: "No task matches these filters.",
           body: q.q
-            ? `${NOTHING[q.status]} with “${q.q}” in its title, prompt, job or result. Search covers all finished tasks.`
+            ? `${NOTHING[q.status]} with “${q.q}” in its title, prompt, job or result. ${q.job || q.runner || q.date || q.from || q.to || q.newOnly ? "Search covers the finished tasks within these filters." : "Search covers all finished tasks."}`
             : "Clear a filter to see more.",
           action: { key: "clear", label: WORDS.acts.clearFilters },
         }
@@ -552,7 +561,7 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
       total,
       new_results: counts.newResults,
       matches,
-      acts: total > 0 ? [markAll] : [],
+      acts: total > 0 && !filtered ? [markAll] : [],
       search: {
         query: q.q,
         placeholder: "Search titles, prompts, jobs and results",

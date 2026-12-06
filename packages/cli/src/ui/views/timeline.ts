@@ -15,7 +15,7 @@
  * the rows it shows, as the Agenda does, and pages by cursor.
  */
 
-import { REGION_CATALOG } from "@tidegap/core";
+import { countWaitingByDeadline, localToUtcMs, REGION_CATALOG } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { ForecastPoint } from "../summary.js";
@@ -104,6 +104,8 @@ interface Build {
   rows: RowContext;
   source: RowSource;
   hours: HourIndex[];
+  /** The late tasks among the due ones: in the list, under no marker. */
+  lateCount: number;
 }
 
 /** The chart, or null without a forecast to draw. */
@@ -130,20 +132,30 @@ function chartOf(b: Build, points: readonly ForecastPoint[], hours: readonly Hou
   const curve = [{ x: 0, y: y(hours[0]!.g) }, ...hours.map((h) => ({ x: x(h.at + HOUR_MS / 2), y: y(h.g) })), { x: 1, y: y(hours[hours.length - 1]!.g) }];
   const gAt = (ms: number) => hours.find((h) => h.at <= ms && ms < h.at + HOUR_MS)?.g;
 
+  // Midnights and noons by the calendar of the answer's zone: in a zone 30 or 45 minutes off the hour they fall between forecast hours.
+  const midnights: number[] = [];
+  const noons: number[] = [];
+  for (let key = dayKey(fmt, t0); ; ) {
+    const [y, m, d] = key.split("-").map(Number) as [number, number, number];
+    const midnight = localToUtcMs(y, m - 1, d, 0, 0, fmt.zone);
+    if (midnight >= t1) break;
+    midnights.push(midnight);
+    noons.push(localToUtcMs(y, m - 1, d, 12, 0, fmt.zone));
+    key = dayKey(fmt, midnight + 30 * HOUR_MS);
+  }
   // Days: a line at each midnight with the date, and the day's cleanest hour (the Agenda's words for its day header).
-  const days: { x: number; label: string; cleanest: string; band: string | null }[] = [];
-  for (let at = hours[0]!.at; at < t1; at += HOUR_MS) {
-    if (fmt.time(at) !== "00:00" || at === t0) continue;
-    const c = dayCleanest(points, fmt, dayKey(fmt, at), now);
-    days.push({ x: x(at), label: fmt.date(at), cleanest: c.text, band: c.band?.word ?? null });
-  }
-  // Hour labels: the first hour after now, then every 00:00 and 12:00.
-  const ticks: { x: number; label: string }[] = [];
-  const firstFull = Math.ceil(nowMs / HOUR_MS) * HOUR_MS;
-  for (let at = hours[0]!.at; at < t1; at += HOUR_MS) {
-    const label = fmt.time(at);
-    if ((at === firstFull && inside(at)) || label === "00:00" || label === "12:00") ticks.push({ x: x(at), label });
-  }
+  const days = midnights
+    .filter((at) => at > t0)
+    .map((at) => {
+      const c = dayCleanest(points, fmt, dayKey(fmt, at), now);
+      return { x: x(at), label: fmt.date(at), cleanest: c.text, band: c.band?.word ?? null };
+    });
+  // Hour labels: the first whole hour of the clock after now, then every 00:00 and 12:00.
+  const firstFull = Math.floor(nowMs / 60_000) * 60_000 + (60 - Number(fmt.time(nowMs).slice(3, 5))) * 60_000;
+  const ticks = [...new Set([firstFull, ...midnights, ...noons])]
+    .filter(inside)
+    .sort((a, b2) => a - b2)
+    .map((at) => ({ x: x(at), label: fmt.time(at) }));
   const scale = Array.from({ length: Math.floor(top / step) + 1 }, (_, i) => ({ y: y(i * step), label: countText(i * step) }));
 
   // Markers: one per hour with waiting tasks, hollow for the tasks that start within 5 minutes.
@@ -151,21 +163,22 @@ function chartOf(b: Build, points: readonly ForecastPoint[], hours: readonly Hou
   for (const h of b.hours) {
     const soon = h.key.endsWith("Tsoon");
     if (h.key.endsWith("Tunplanned")) continue;
+    // A late task is due but did not start (Needs you says why): it is no "starts within 5 minutes" marker.
+    const count = soon ? h.count - b.lateCount : h.count;
     const at = soon ? nowMs : h.startK;
-    if (!inside(at)) continue;
+    if (count <= 0 || !inside(at)) continue;
     const g = gAt(at);
     const band = g === undefined ? null : bandOf(g);
-    const when = soon ? "within 5 minutes" : `at ${shortWhen(fmt, h.startK)}`;
-    const tasks = h.count === 1 ? "1 task" : `${countText(h.count)} tasks`;
+    const tasks = count === 1 ? "1 task" : `${countText(count)} tasks`;
     markers.push({
       id: markerId(h.key),
       x: x(at),
       y: g === undefined ? 1 : y(g),
-      count: h.count,
-      label: h.count > 1 ? countText(h.count) : null,
+      count,
+      label: count > 1 ? countText(count) : null,
       hollow: soon,
       band: band?.band ?? null,
-      aria: `${tasks} ${soon ? "start " : ""}${when}${band && !soon ? `, ${band.word}` : ""}`,
+      aria: soon ? `${tasks} ${count === 1 ? "starts" : "start"} within 5 minutes` : `${tasks} at ${shortWhen(fmt, h.startK)}${band ? `, ${band.word}` : ""}`,
       selected: `selected: ${soon ? "within 5 minutes" : shortWhen(fmt, h.startK)} · ${tasks}`,
     });
   }
@@ -213,7 +226,7 @@ function rowItem(b: Build, e: Keyed, hour: HourIndex): ListItem {
   const row = late ? presentRow(e.r, "late", b.rows, late) : presentRow(e.r, "waiting", b.rows);
   // One list over three days: a planned time names its day (`Sun 03:00`), as the markers do.
   const planned = !late && e.key > b.now.getTime();
-  return { ...row, ...(planned ? { time: shortWhen(b.fmt, e.key) } : {}), marker: hour.key.endsWith("Tunplanned") ? null : markerId(hour.key) };
+  return { ...row, ...(planned ? { time: shortWhen(b.fmt, e.key) } : {}), marker: late || hour.key.endsWith("Tunplanned") ? null : markerId(hour.key) };
 }
 
 /** The list after `cursor`, at most `max` items, in key order; an hour of {@link TIMELINE.foldFrom} or more shows its first rows and a "Show N more" (unless one hour is asked for). */
@@ -235,7 +248,7 @@ function listItems(b: Build, cursor: Cursor | null, max: number, oneHour?: strin
       const unplanned = h.key.endsWith("Tunplanned");
       items.push({
         kind: "more",
-        label: soon ? `Show ${countText(rest)} more that start within 5 minutes` : unplanned ? `Show ${countText(rest)} more not planned yet` : `Show ${countText(rest)} more at ${shortWhen(b.fmt, h.startK)}`,
+        label: soon ? `Show ${countText(rest)} more due now` : unplanned ? `Show ${countText(rest)} more not planned yet` : `Show ${countText(rest)} more at ${shortWhen(b.fmt, h.startK)}`,
         group: markerId(h.key),
         marker: markerId(h.key),
         count: rest,
@@ -294,7 +307,8 @@ export async function timelineView(ctx: ApiContext, params: URLSearchParams): Pr
     runningSince: new Map(),
   };
   const waiting = entries.reduce((n, e) => n + e.count, 0);
-  const b: Build = { fmt, now, needs, rows, source, hours };
+  const lateCount = memory.filter((e) => needs.causes.has(e.r.taskId) && e.key < now.getTime()).length;
+  const b: Build = { fmt, now, needs, rows, source, hours, lateCount };
 
   if (hour !== undefined || cursor !== null) {
     const page = listItems(b, cursor, TIMELINE.page, hour);
@@ -302,11 +316,12 @@ export async function timelineView(ctx: ApiContext, params: URLSearchParams): Pr
   }
 
   const first = listItems(b, null, TIMELINE.page);
+  const batch = ctx.store.countByStatus({ status: ["submitted"] }).submitted ?? 0;
   const rest = waiting - tasksIn(first.items);
   const sample = isSample(forecast.forecast?.source);
   const f = forecast.forecast;
   const span = points ? hoursOf(points) : [];
-  const chart = span.length >= 2 ? chartOf(b, points!, span, ctx.store.countWaitingByDeadline()) : null;
+  const chart = span.length >= 2 ? chartOf(b, points!, span, countWaitingByDeadline(ctx.store)) : null;
   const forecastHours = span.length >= 2 ? Math.round((span[span.length - 1]!.at + HOUR_MS - span[0]!.at) / HOUR_MS) : 0;
 
   return {
@@ -327,11 +342,13 @@ export async function timelineView(ctx: ApiContext, params: URLSearchParams): Pr
       },
       list: {
         title: "Waiting, by run time",
-        count: waiting,
-        count_text: countText(waiting),
+        // The Agenda's waiting count: tasks in a provider batch wait too, without a run time to draw.
+        count: waiting + batch,
+        count_text: countText(waiting + batch),
         items: first.items,
         more: first.next && rest > 0 ? { label: `Show ${countText(rest)} more`, cursor: encodeCursor(first.next), count: rest } : null,
-        empty: waiting === 0 ? "No waiting tasks." : null,
+        batch_line: batch > 0 ? `${countText(batch)} more ${batch === 1 ? "is" : "are"} in a provider batch, without a run time.` : null,
+        empty: waiting + batch === 0 ? "No waiting tasks." : null,
       },
     },
   };
