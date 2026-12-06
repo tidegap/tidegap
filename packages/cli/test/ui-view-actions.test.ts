@@ -51,6 +51,10 @@ function shape(states: ActionStates): Record<string, string> {
 }
 
 const MOVE = { reschedule: "ok", runNow: "ok", later: "ok" };
+/** The tables below write Cancel as allowed; it always asks first (its question is checked on its own). */
+function cancelAsks(want: Record<string, string>): Record<string, string> {
+  return want.cancel === "ok" ? { ...want, cancel: "ok?" } : { ...want };
+}
 const page = { canReply: true, serviceOff: false, fmt };
 const extension = { ...page, canReply: false };
 
@@ -80,7 +84,7 @@ describe("task action states", () => {
 
   it.each(table)("%s %s task: states and note", (status, runner, input, want, note) => {
     const out = taskActionStates(task(status, runner), input);
-    expect(shape(out.states)).toEqual(want);
+    expect(shape(out.states)).toEqual(cancelAsks(want));
     expect(out.note).toBe(note);
   });
 
@@ -215,7 +219,7 @@ const CASES = STATUSES.flatMap((status) =>
 describe("every status × runner × caller × service state × action", () => {
   it.each(CASES)("$status $runner canReply=$canReply serviceOff=$serviceOff repeat=$repeat", ({ status, runner, canReply, serviceOff, repeat }) => {
     const [base, note] = MATRIX[status][runner];
-    const want: Record<string, string> = { ...base };
+    const want: Record<string, string> = cancelAsks(base);
     if (!canReply) delete want.reply;
     if (serviceOff && want.runNow === "ok") want.runNow = REASONS.cannotRun;
     if (repeat && ["queued", "scheduled", "running", "submitted"].includes(status)) want.stopSeries = "ok?";
@@ -224,6 +228,32 @@ describe("every status × runner × caller × service state × action", () => {
     for (const action of ACTIONS) expect([action, got[action] ?? "absent"]).toEqual([action, want[action] ?? "absent"]);
     expect(Object.keys(got).every((k) => (ACTIONS as readonly string[]).includes(k))).toBe(true);
     expect(out.note).toBe(note);
+  });
+});
+
+/**
+ * Cancel's question per status and runner: the body says what Cancel does
+ * to that task (core `cancelTask`); a repeating task's series goes on.
+ */
+const CANCEL_BODY: Record<"queued" | "scheduled" | "running" | "submitted", string> = {
+  queued: "“Weekly digest” will not run.",
+  scheduled: "“Weekly digest” will not run at 16:00.",
+  running: "“Weekly digest” is running now. Its run is stopped, and it does not run again.",
+  submitted: "“Weekly digest” is in a provider batch. Tidegap stops waiting for its answer, but the provider may still run it and bill it.",
+};
+
+describe("Cancel asks first, in every state where it is allowed", () => {
+  const cases = (Object.keys(CANCEL_BODY) as (keyof typeof CANCEL_BODY)[]).flatMap((status) => RUNNERS.map((runner) => ({ status, runner })));
+  it.each(cases)("$status $runner", ({ status, runner }) => {
+    const job = runner === "job";
+    const want = { title: job ? "Cancel this run?" : "Cancel this task?", body: `${CANCEL_BODY[status]}${job ? " The job makes its next run by itself." : ""}`, keep: "Keep", go: "Yes, cancel" };
+    for (const input of [page, extension, { ...page, serviceOff: true }]) {
+      expect(taskActionStates(task(status, runner), input).states.cancel).toEqual({ allowed: true, confirm: want });
+    }
+    if (!job) {
+      const repeating = taskActionStates(task(status, runner, { repeat: "daily", seriesId: "s" }), page).states.cancel;
+      expect(repeating).toEqual({ allowed: true, confirm: { ...want, body: `${CANCEL_BODY[status]} Its series goes on: the next run is planned as usual.` } });
+    }
   });
 });
 

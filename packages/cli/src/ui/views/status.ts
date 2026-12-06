@@ -18,7 +18,7 @@ import type { DispatcherState } from "../dispatcher.js";
 import { INSTALL_COMMAND } from "../service-install.js";
 import { heldFor, holdingTask, NO_RUNNER, plural, problemText, readinessOrNone, RUNNER_MISSING, RUNNER_NAMES, type HoldingTask } from "./needs-you.js";
 import { durationText, formatterFor, machine, type Formatter } from "./words.js";
-import type { ActionState } from "./actions.js";
+import { cancelConfirm, type ActionState, type Confirm } from "./actions.js";
 
 export type StatusState = "run" | "may_not_run" | "will_not_run" | "unknown";
 
@@ -34,10 +34,16 @@ export interface Fix {
   value?: string;
   /** `open_task`, `cancel_task`. */
   task_id?: string;
+  /** `cancel_task`: the question asked before it cancels. */
+  confirm?: Confirm;
 }
+
+/** `danger`: nothing starts until it is fixed; `warn`: it stops some tasks, or may. */
+export type ProblemTone = "danger" | "warn";
 
 export interface StatusProblem {
   code: string;
+  tone: ProblemTone;
   text: string;
   hint: string | null;
   fixes: Fix[];
@@ -91,7 +97,13 @@ interface Facts {
 
 const installChip: Fix = { kind: "copy", label: "Copy", lead: `To start it with the ${machine()}, run this once in a terminal:`, value: INSTALL_COMMAND };
 
-/** The dialog's sentence, hint and fixes for one problem. */
+/** The question before "Cancel it…" stops the task that holds the due ones (it is running). */
+function holdingCancelConfirm(f: Facts): Confirm {
+  if (f.holding) return cancelConfirm(f.holding.title, { status: "running" }, f.fmt);
+  return { title: "Cancel this task?", body: "Its run is stopped, and it does not run again.", keep: "Keep", go: "Yes, cancel" };
+}
+
+/** The dialog's sentence, hint and fixes for one problem. A problem that stops every task is `danger`, one that stops some is `warn`. */
 function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
   const where = machine();
   const buttons = (...fixes: (Fix | null)[]) => fixes.filter((x): x is Fix => x !== null);
@@ -100,6 +112,7 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
     case "daemon_not_loaded":
       return {
         code: p.code,
+        tone: "danger",
         text:
           p.code === "no_daemon"
             ? `Tidegap's background service is not running on this ${where}.`
@@ -116,17 +129,18 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
           : "It is set up but has not checked since."
         : `Start it with the ${where} sets it up again.`;
       const chip: Fix = loaded ? { kind: "copy", label: "Copy", lead: "To see why, run this in a terminal:", value: TICK_ONCE } : installChip;
-      return { code: p.code, text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true), hint, fixes: buttons(f.start, loaded ? null : f.install, chip) };
+      return { code: p.code, tone: "warn", text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true), hint, fixes: buttons(f.start, loaded ? null : f.install, chip) };
     }
     case "long_run":
       return {
         code: p.code,
+        tone: "warn",
         text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
         hint: null,
         fixes: p.task_id
           ? [
               { kind: "open_task", label: "Open task", task_id: p.task_id },
-              { kind: "cancel_task", label: "Cancel it…", task_id: p.task_id },
+              { kind: "cancel_task", label: "Cancel it…", task_id: p.task_id, confirm: holdingCancelConfirm(f) },
             ]
           : [],
       };
@@ -136,6 +150,7 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
       if (provider === "command") {
         return {
           code: p.code,
+          tone: "warn",
           text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
           hint: `Start the background service with the ${where}; command tasks start at their hour after that.`,
           fixes: buttons(f.install, installChip),
@@ -143,6 +158,7 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
       }
       return {
         code: p.code,
+        tone: "warn",
         text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
         hint: `${keyHint ?? "Set it up in Tidegap's key file"}; they start at their hour after that.`,
         fixes: [{ kind: "copy", label: "Copy path", value: keyFile() }],
@@ -313,6 +329,7 @@ export async function statusView(ctx: ApiContext, params: URLSearchParams): Prom
         details_title: "Details",
         details: detailsOf(readiness, dispatcher, ctx.dbPath, fmt),
       },
+      can_open_settings: ctx.caller !== "extension",
       install: installer?.last ? { state: installer.last.state, line: installer.last.line, ...(installer.last.state === "failed" ? { command: INSTALL_COMMAND } : {}) } : null,
     },
   };

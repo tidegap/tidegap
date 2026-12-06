@@ -451,6 +451,11 @@ function ms(at: number | string): number {
   return typeof at === "number" ? at : Date.parse(at);
 }
 
+/** The "As of 14:31" time of a view answer: when the server answered, in the caller's zone. */
+export function asOfLabel(fmt: Formatter, now: Date): string {
+  return fmt.time(now.getTime());
+}
+
 /** The formatter of one request: the zone the caller sent (`tz`), else the server's, at `now`. */
 export function formatterFor(params: URLSearchParams, now: Date): Formatter {
   return new Formatter(zoneOf(params.get("tz")), now);

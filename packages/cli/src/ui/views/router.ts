@@ -7,6 +7,9 @@
  * view marked `extension` also answers an extension token. A known view the
  * caller may not use is 403, an unknown view 404, a method the view does not
  * take 405. The server sets the caller kind (`ctx.caller`) per request.
+ *
+ * Every answer ends with `as_of`, the time it was made (`14:31`, the
+ * caller's zone), for the page's "As of 14:31" and "lost its link at 14:31".
  */
 
 import type { ApiContext, ApiResponse } from "../api.js";
@@ -15,7 +18,7 @@ import { bulkAct } from "./bulk.js";
 import { needsYouView } from "./needs-you.js";
 import { statusView } from "./status.js";
 import { usageView } from "./usage.js";
-import { WORDS, WORDS_VERSION } from "./words.js";
+import { asOfLabel, formatterFor, WORDS, WORDS_VERSION } from "./words.js";
 
 interface View {
   /** Also for an extension token. */
@@ -43,5 +46,8 @@ export async function handleView(ctx: ApiContext, method: string, route: readonl
   if (!view) return { status: 404, body: { error: "not found" } };
   if (ctx.caller === "extension" && !view.extension) return { status: 403, body: { error: "forbidden" } };
   if (method !== (view.method ?? "GET")) return { status: 405, body: { error: "method not allowed" } };
-  return view.answer(ctx, params, body);
+  const out = await view.answer(ctx, params, body);
+  if (out.status !== 200 || !out.body || typeof out.body !== "object") return out;
+  const now = ctx.now?.() ?? new Date();
+  return { ...out, body: { ...out.body, as_of: asOfLabel(formatterFor(params, now), now) } };
 }

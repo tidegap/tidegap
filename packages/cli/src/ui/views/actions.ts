@@ -11,6 +11,7 @@
 import {
   BATCH_SUBMIT_INTERRUPTED_ERROR,
   isBatchLostError,
+  isRepeating,
   JOB_AUTO_PAUSE_FAILURES,
   runNowRefusal,
   taskActions,
@@ -105,6 +106,23 @@ function stopSeriesConfirm(r: TaskRecord<unknown>, fmt: Formatter): Confirm {
   };
 }
 
+/**
+ * The question before Cancel, as core `cancelTask` acts: a waiting task does
+ * not run; a running one has its run stopped; a batch is only dropped here
+ * (the provider may still run and bill it); a repeating task skips this run
+ * and its series goes on; a job's run leaves the job to plan its next run.
+ */
+export function cancelConfirm(title: string, r: Pick<TaskRecord<unknown>, "status" | "scheduledFor" | "jobId" | "repeat">, fmt: Formatter): Confirm {
+  const what =
+    r.status === "running"
+      ? `“${title}” is running now. Its run is stopped, and it does not run again.`
+      : r.status === "submitted"
+        ? `“${title}” is in a provider batch. Tidegap stops waiting for its answer, but the provider may still run it and bill it.`
+        : `“${title}” will not run${r.scheduledFor ? ` at ${fmt.when(r.scheduledFor)}` : ""}.`;
+  const after = r.jobId ? " The job makes its next run by itself." : isRepeating(r) ? " Its series goes on: the next run is planned as usual." : "";
+  return { title: r.jobId ? "Cancel this run?" : "Cancel this task?", body: `${what}${after}`, keep: KEEP, go: "Yes, cancel" };
+}
+
 /** The question before a command task runs its command again, with the command and its folder under it. */
 function commandRetryConfirm(command: { run: string; cwd?: string } | undefined): Confirm {
   return {
@@ -145,7 +163,7 @@ export function taskActionStates(r: TaskRecord<unknown>, input: TaskStateInput):
   const command = taskProvider(r) === "command";
   const states: ActionStates = {};
   let note: string | null = command ? NOTES.command : null;
-  if (base.cancel) states.cancel = ALLOWED;
+  if (base.cancel) states.cancel = { allowed: true, confirm: cancelConfirm(String(taskSummary(r).display_title), r, input.fmt) };
   if (base.stopSeries) states.stopSeries = { allowed: true, confirm: stopSeriesConfirm(r, input.fmt) };
   // Run now and Move: a provider call that is not a command, while it waits.
   if (!command) {

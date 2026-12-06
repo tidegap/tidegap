@@ -152,7 +152,7 @@ describe("GET /api/view/*", () => {
 
   it("words: the list and its version; a title of 120 characters passes through the needs-you view unchanged", async () => {
     const res = await handleApi(ctx, "GET", "/api/view/words", new URLSearchParams());
-    expect(res).toEqual({ status: 200, body: { version: WORDS_VERSION, words: WORDS } });
+    expect(res).toEqual({ status: 200, body: { version: WORDS_VERSION, words: WORDS, as_of: new Formatter(serverZone(), NOW).time(NOW.getTime()) } });
     const title = "T".repeat(120);
     store.upsert({ taskId: "f1", status: "failed", enqueuedAt: "2026-12-05T10:00:00.000Z", completedAt: "2026-12-05T11:00:00.000Z", region: "FR", title, error: "boom", bodyJson: "{}" });
     const view = await handleApi(ctx, "GET", "/api/view/needs-you", new URLSearchParams("tz=Europe/Paris"));
@@ -169,6 +169,14 @@ describe("GET /api/view/*", () => {
     for (const name of VIEW_NAMES) {
       expect([name, (await handleApi(ext, "GET", `/api/view/${name}`, new URLSearchParams())).status]).toEqual([name, name === "words" ? 200 : 403]);
     }
+  });
+
+  it("every view answer ends with its time in the caller's zone; an error answer has none", async () => {
+    for (const name of VIEW_NAMES) {
+      const body = (await handleApi(ctx, "GET", `/api/view/${name}`, new URLSearchParams("tz=America/New_York"))).body as Record<string, unknown>;
+      expect([name, Object.keys(body).at(-1), body.as_of]).toEqual([name, "as_of", "08:32"]);
+    }
+    expect((await handleApi(ctx, "GET", "/api/view/nope", new URLSearchParams())).body).toEqual({ error: "not found" });
   });
 });
 

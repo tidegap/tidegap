@@ -80,13 +80,23 @@ describe("the status view", () => {
 
   it("the background service runs: tasks run, no banner, the dialog says yes", async () => {
     const v = await view();
-    expect(v).toMatchObject({ state: "run", tone: "ok", title: "Tasks run", line: "Checked 2 min ago", banner: null, tz: "Europe/Paris", install: null });
+    expect(v).toMatchObject({ state: "run", tone: "ok", title: "Tasks run", line: "Checked 2 min ago", banner: null, tz: "Europe/Paris", install: null, can_open_settings: true, as_of: "14:08" });
     expect(typeof v.version).toBe("number");
     expect(v.dialog).toMatchObject({ title: "Will tasks run? Yes.", line: "Last check 2 minutes ago; the next in 3 minutes.", problems: [] });
     expect(v.dialog.details.map((d: { label: string }) => d.label)).toEqual(["Last check", "Checks", "Started from this page", "Log file", "Data file"]);
     expect(v.dialog.details[0].value).toBe("2 min ago (14:06)");
     expect(v.dialog.details[1].value).toBe("every 5 minutes");
     expect(v.dialog.details[2].value).toBe("no");
+  });
+
+  it("the page and the Mac window may open Settings; the answer ends with its time in the caller's zone", async () => {
+    for (const caller of ["page", "macos"] as const) {
+      ctx.caller = caller;
+      expect((await view()).can_open_settings).toBe(true);
+    }
+    const tokyo = (await handleApi(ctx, "GET", "/api/view/status", new URLSearchParams("tz=Asia/Tokyo"))).body as Record<string, unknown>;
+    expect(Object.keys(tokyo).at(-1)).toBe("as_of");
+    expect(tokyo.as_of).toBe("22:08");
   });
 
   it("a runner fact adds that every runner is ready", async () => {
@@ -110,6 +120,7 @@ describe("the status view", () => {
     expect(v.dialog.problems).toEqual([
       {
         code: "no_daemon",
+        tone: "danger",
         text: `Tidegap's background service is not running on this ${MACHINE}.`,
         hint: `Nothing starts until it runs. Start it here; it runs until the ${MACHINE} restarts.`,
         fixes: [
@@ -152,6 +163,7 @@ describe("the status view", () => {
     expect(v.banner.title).toBe("Tasks may not run: the last check was 42 minutes ago.");
     expect(v.dialog.problems[0]).toMatchObject({
       code: "daemon_stale",
+      tone: "warn",
       text: "Tasks may not run: the last check was 42 minutes ago.",
       hint: "It is set up but has not checked since.",
     });
@@ -167,6 +179,7 @@ describe("the status view", () => {
     expect(v.dialog.problems).toEqual([
       {
         code: "no_runner",
+        tone: "warn",
         text: "3 Gemini tasks cannot start: there is no Gemini key.",
         hint: "Add GEMINI_API_KEY to Tidegap's key file; they start at their hour after that.",
         fixes: [{ kind: "copy", label: "Copy path", value: expect.stringMatching(/\.config\/tidegap\/env$/) }],
@@ -183,11 +196,22 @@ describe("the status view", () => {
     expect(v).toMatchObject({ state: "may_not_run", line: "Waits for “Refactor the date helpers”" });
     expect(v.dialog.problems[0]).toEqual({
       code: "long_run",
+      tone: "warn",
       text: "“Refactor the date helpers” has run for 95 minutes; due tasks wait until it ends.",
       hint: null,
       fixes: [
         { kind: "open_task", label: "Open task", task_id: "long" },
-        { kind: "cancel_task", label: "Cancel it…", task_id: "long" },
+        {
+          kind: "cancel_task",
+          label: "Cancel it…",
+          task_id: "long",
+          confirm: {
+            title: "Cancel this task?",
+            body: "“Refactor the date helpers” is running now. Its run is stopped, and it does not run again.",
+            keep: "Keep",
+            go: "Yes, cancel",
+          },
+        },
       ],
     });
     expect(v.banner).toMatchObject({ title: "Tasks may not run: “Refactor the date helpers” has run for 95 minutes.", body: "Due tasks start when it ends." });
@@ -198,7 +222,10 @@ describe("the status view", () => {
     readiness = assess({ daemon: "not_installed", lastTickAt: null, runners: { providers: [], unknown: [], source: "probe" }, pendingByProvider: { gemini: 2 } });
     const v = await view();
     expect(v.dialog.line).toBe("2 problems stop 2 waiting tasks. Fix them in this order.");
-    expect(v.dialog.problems.map((p: { code: string }) => p.code)).toEqual(["no_daemon", "no_runner"]);
+    expect(v.dialog.problems.map((p: { code: string; tone: string }) => [p.code, p.tone])).toEqual([
+      ["no_daemon", "danger"],
+      ["no_runner", "warn"],
+    ]);
   });
 
   it("Start it is grey with its reason while a service started here runs", async () => {

@@ -233,7 +233,7 @@ describe("the usage view", () => {
 
   it("a server without a usage source draws nothing", async () => {
     delete ctx.usage;
-    expect(await view()).toEqual({ tz: "Europe/Paris", control: null, panel: null });
+    expect(await view()).toEqual({ tz: "Europe/Paris", control: null, panel: null, as_of: "14:32" });
   });
 
   it("no word R29 bans in any state", async () => {
