@@ -91,13 +91,13 @@
       "workload": "ui-view-needs-you",
       "ledger": "0",
       "metric": "needsYouRowBytes",
-      "max": 726
+      "max": 704
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "0",
       "metric": "needsYouBytes",
-      "max": 258
+      "max": 250
     },
     {
       "workload": "ui-view-needs-you",
@@ -115,37 +115,37 @@
       "workload": "ui-view-needs-you",
       "ledger": "1k",
       "metric": "needsYouRowBytes",
-      "max": 18528
+      "max": 17988
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "1k",
       "metric": "needsYouBytes",
-      "max": 263
+      "max": 254
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "20k",
       "metric": "needsYouStatements",
-      "max": 24
+      "max": 23
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "20k",
       "metric": "needsYouRows",
-      "max": 1220
+      "max": 1120
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "20k",
       "metric": "needsYouRowBytes",
-      "max": 419223
+      "max": 368080
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "20k",
       "metric": "needsYouBytes",
-      "max": 266
+      "max": 257
     },
     {
       "workload": "ui-view-agenda",
@@ -295,73 +295,73 @@
       "workload": "ui-view-job",
       "ledger": "0",
       "metric": "jobStatements",
-      "max": 2
+      "max": 25
     },
     {
       "workload": "ui-view-job",
       "ledger": "0",
       "metric": "jobRows",
-      "max": 0
+      "max": 99
     },
     {
       "workload": "ui-view-job",
       "ledger": "0",
       "metric": "jobRowBytes",
-      "max": 0
+      "max": 10900
     },
     {
       "workload": "ui-view-job",
       "ledger": "0",
       "metric": "jobBytes",
-      "max": 71
+      "max": 4472
     },
     {
       "workload": "ui-view-job",
       "ledger": "1k",
       "metric": "jobStatements",
-      "max": 2
+      "max": 25
     },
     {
       "workload": "ui-view-job",
       "ledger": "1k",
       "metric": "jobRows",
-      "max": 1
+      "max": 149
     },
     {
       "workload": "ui-view-job",
       "ledger": "1k",
       "metric": "jobRowBytes",
-      "max": 9
+      "max": 28146
     },
     {
       "workload": "ui-view-job",
       "ledger": "1k",
       "metric": "jobBytes",
-      "max": 71
+      "max": 4473
     },
     {
       "workload": "ui-view-job",
       "ledger": "20k",
       "metric": "jobStatements",
-      "max": 22
+      "max": 25
     },
     {
       "workload": "ui-view-job",
       "ledger": "20k",
       "metric": "jobRows",
-      "max": 1131
+      "max": 1149
     },
     {
       "workload": "ui-view-job",
       "ledger": "20k",
       "metric": "jobRowBytes",
-      "max": 431773
+      "max": 378238
     },
     {
       "workload": "ui-view-job",
       "ledger": "20k",
       "metric": "jobBytes",
-      "max": 3600
+      "max": 4474
     },
     {
       "workload": "ui-view-usage",

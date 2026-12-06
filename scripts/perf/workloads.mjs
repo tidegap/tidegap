@@ -37,7 +37,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { openEvents, getRaw, startPageServer, staticPaths, stopProcess } from "./drivers/ui-client.mjs";
 import { median, round } from "./report.mjs";
-import { copyLedger } from "./seed.mjs";
+import { copyLedger, PANE_JOB, seedPaneJob } from "./seed.mjs";
 import { clockEnv, SHOT_NOW } from "../ui-states/clock.mjs";
 
 const require = createRequire(import.meta.url);
@@ -720,7 +720,7 @@ function shiftLedgerTimes(dbPath, deltaMs) {
  * clock), the ledger's times moved to it, so an answer that depends on the
  * hour (days, hours, the forecast) is the same at any hour of the run.
  */
-function uiRequests({ id, title, ledgers, requests, area = "ui", clock }) {
+function uiRequests({ id, title, ledgers, requests, area = "ui", clock, prepare }) {
   return {
     id,
     area,
@@ -730,6 +730,8 @@ function uiRequests({ id, title, ledgers, requests, area = "ui", clock }) {
     node: true,
     timedRuns: 3,
     async run(ctx, home, ledger, { mode, env }) {
+      // Rows only this workload reads, added to its own fresh copy of the ledger.
+      prepare?.(join(home.home, ".tidegap", "queue.db"), ctx.ledgerAnchor(ledger));
       if (clock !== undefined) {
         shiftLedgerTimes(join(home.home, ".tidegap", "queue.db"), clock - ctx.ledgerAnchor(ledger));
         env = { ...env, ...clockEnv(clock, env) };
@@ -865,10 +867,11 @@ function uiWorkloads() {
     uiRequests({
       id: "ui-view-job",
       area: "ui-views",
-      title: "page server: one job's pane on the shot clock (a page of 20 finished runs, their count and grams in one statement; no job below 20k: the not-found answer)",
+      title: "page server: one job's pane on the shot clock, a job with 214 finished runs and 21 retries added to this workload's copy of each ledger (a page of 20 runs, their count and grams in one statement)",
       ledgers: ALL,
       clock: SHOT_NOW,
-      requests: () => [{ name: "job", paths: async () => ["/api/view/job/perf-job-01?tz=UTC"] }],
+      prepare: (db, anchor) => seedPaneJob(db, { anchor }),
+      requests: () => [{ name: "job", paths: async () => [`/api/view/job/${PANE_JOB}?tz=UTC`] }],
     }),
     uiRequests({
       id: "ui-view-usage",

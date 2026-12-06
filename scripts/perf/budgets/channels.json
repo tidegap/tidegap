@@ -13,7 +13,7 @@
       "workload": "channels-idle",
       "ledger": "-",
       "metric": "moduleBytes",
-      "max": 480419
+      "max": 480766
     },
     {
       "workload": "ui-commit",

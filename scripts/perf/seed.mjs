@@ -210,6 +210,83 @@ export function seedInto(path, tpl, size, { jobs = false, anchor = Date.now() } 
   }
 }
 
+/** The job the job pane workload opens: added only to that workload's own copy of a ledger, so no other workload's rows change. */
+export const PANE_JOB = "perf-pane-job";
+
+/**
+ * Adds {@link PANE_JOB} to the ledger at `path`: a daily prompt job with
+ * `runs` finished runs, one a day back from `anchor` (ms), every 10th failed
+ * and retried (the retry completed), each completed run with a receipt of
+ * 0.2 g and a short result, and its next run planned 15 h ahead. The rows
+ * are a function of the arguments only.
+ */
+export function seedPaneJob(path, { anchor, runs = 214 }) {
+  const at = (ms) => new Date(anchor + ms).toISOString();
+  const hour = 3_600_000;
+  const day = 24 * hour;
+  const receipt = JSON.stringify({ taskId: "", actualCarbonGCo2: 0.2, estimatedCarbonGCo2: 0.3, intensityGCo2PerKwh: 120, durationMs: 10 });
+  const body = JSON.stringify({ type: "provider_call", provider: "claude-code", model: "default", prompt: "Check the nightly report." });
+  const run = (taskId, status, startMs, text) => ({
+    task_id: taskId,
+    status,
+    enqueued_at: at(startMs - hour),
+    region: "FR",
+    title: "perf pane job",
+    job_id: PANE_JOB,
+    body_json: body,
+    scheduled_for: at(startMs),
+    deadline: at(startMs + 8 * hour),
+    completed_at: status === "scheduled" ? null : at(startMs + 60_000),
+    read_at: status === "scheduled" ? null : at(startMs + 2 * 60_000),
+    result_json: status === "completed" ? JSON.stringify({ text }) : null,
+    receipt_json: status === "completed" ? receipt : null,
+    error: status === "failed" ? "perf seed: a synthetic failure" : null,
+  });
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("BEGIN");
+    let last = null;
+    for (let n = 1; n <= runs; n++) {
+      const start = -(runs - n + 1) * day + 3 * hour;
+      const failed = n % 10 === 0;
+      const id = `${PANE_JOB}~${n}`;
+      insertRow(db, "tasks", run(id, failed ? "failed" : "completed", start, `Run ${n} said this.`));
+      last = id;
+      if (failed) {
+        insertRow(db, "tasks", run(`${id}r`, "completed", start + 1.5 * hour, `Run ${n} said this on its retry.`));
+        last = `${id}r`;
+      }
+    }
+    const pending = `${PANE_JOB}~${runs + 1}`;
+    insertRow(db, "tasks", run(pending, "scheduled", 15 * hour, ""));
+    insertRow(db, "jobs", {
+      job_id: PANE_JOB,
+      title: "perf pane job",
+      status: "active",
+      cadence: "daily",
+      window_start: "00:00",
+      window_end: "08:00",
+      time_zone: "UTC",
+      runner: "prompt",
+      template_json: JSON.stringify({ runner: "prompt", prompt: "Check the nightly report.", provider: "claude-code", tools: "none" }),
+      caps_json: JSON.stringify({ capsVersion: 2, maxBudgetUsd: 1, outputCapBytes: 1_000_000 }),
+      notify: "every_run",
+      created_at: at(-(runs + 1) * day),
+      updated_at: at(-hour),
+      revision: 1,
+      next_seq: runs + 2,
+      pending_task_id: pending,
+      last_task_id: last,
+      last_outcome: "ok",
+      consecutive_failures: 0,
+      retry_used: 0,
+    });
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+}
+
 /** Row counts and a content hash of a ledger (ids, statuses, read flags, jobs, results; not the times). */
 export function ledgerSummary(path) {
   const db = new DatabaseSync(path, { readOnly: true });
