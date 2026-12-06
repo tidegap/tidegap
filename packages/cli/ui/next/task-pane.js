@@ -32,25 +32,19 @@ import { announce, button, callout, confirmDialog, errorCard, h, icon, keyValues
 import { openMove, taskView } from "./move.js";
 import { replyBox } from "./reply.js";
 import { openRowMenu } from "./row-menu.js";
-import { ACT_POSTS, DANGER_ACTS, KEY_ACTS, actButtons, actLabel, bandChip, moreButton } from "./row.js";
+import { ACT_ICONS, ACT_POSTS, DANGER_ACTS, KEY_ACTS, actButtons, actLabel, bandChip, moreButton } from "./row.js";
 import { routeHash } from "./shell.js";
 import { pageUndo } from "./undo.js";
 
 /** The folds the person opened or closed, by fold id: kept while the page is open (the session). */
 const FOLDS = new Map();
-/** The folds open until the person closes them; the others start closed (the server's `folded` ones among them). */
-const OPEN_FIRST = new Set(["from", "receipt"]);
 /** "Open full width" pressed: the next pane opens full width too, until pressed again. */
 let fullWidth = false;
 /** The pane's Previous or Next was pressed: the next pane gives the focus back to that button. */
 let navFocus = null;
 
-/** The pane's look of an act: the kit button kind and icon, by action key. */
+/** The pane's look of an act beyond the row's icons (row.js): the kit button kind, and the icons of the pane's own acts. */
 const LOOK = {
-  runNow: { icon: "play" },
-  later: { icon: "clock" },
-  reschedule: { icon: "clock" },
-  reply: { icon: "reply" },
   run_job_now: { icon: "play" },
   copy: { icon: "copy" },
   cancel: { kind: "danger", icon: "x" },
@@ -58,6 +52,8 @@ const LOOK = {
   markRead: { kind: "quiet" },
   markUnread: { kind: "quiet" },
 };
+/** Sections drawn above the acts, as the design draws them: what failed, why this hour, who runs it now. */
+const LEAD = new Set(["failure", "why", "batch"]);
 /** The tag of the head's state, by the answer's `status`: its tone and lead mark. */
 const STATE_LOOK = { failed: { tone: "failed" }, running: { spin: true }, submitted: { icon: "batch" } };
 /** Text sections the pane draws as code (a command's output), not as reading text. */
@@ -82,7 +78,6 @@ export function render(root, words, ctx) {
   let missing = null;
   let failure = null;
   let left = false;
-  let seq = 0;
   let loading = null;
   let again = false;
   /** The page's own writes on this task since it was read: their events are not news. */
@@ -110,7 +105,7 @@ export function render(root, words, ctx) {
   root.replaceChildren(bar, body);
   setWide(fullWidth);
 
-  const store = () => pageUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body) });
+  const undo = pageUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body) });
 
   // ── loading ────────────────────────────────────────────────────────────
   /** Reads the task; a second call while one is on its way reads once more after it. The first read opens it (`open=1`). */
@@ -130,7 +125,6 @@ export function render(root, words, ctx) {
   }
 
   async function fetchOnce() {
-    const mine = ++seq;
     const params = {};
     if (opening) params.open = "1";
     if (group) params.group = group;
@@ -139,7 +133,7 @@ export function render(root, words, ctx) {
     try {
       next = await taskView(ctx.api, "task", id, params);
     } catch (err) {
-      if (left || mine !== seq) return;
+      if (left) return;
       if (err instanceof SessionExpired) return ctx.refused("", err);
       if (err instanceof ApiError && err.status === 404 && err.body?.title) {
         // Gone while it was open: the pane closes with the server's sentence.
@@ -152,7 +146,7 @@ export function render(root, words, ctx) {
       else failure = err instanceof ApiError ? "error" : "unreachable";
       return draw();
     }
-    if (left || mine !== seq) return;
+    if (left) return;
     opening = false;
     if (next.marked_read) {
       // Opening marked it read: its event is this page's own, and the list shows it read.
@@ -227,14 +221,16 @@ export function render(root, words, ctx) {
 
   /** The head, the acts and the sections, in the answer's order. */
   function paneEls(a) {
-    const held = store().holds(id);
+    const held = undo.holds(id);
     const look = STATE_LOOK[a.status] ?? {};
     const state = tag(a.head.state, look.tone);
     if (look.spin) state.prepend(h("span", { class: "spin" }));
     if (look.icon) state.prepend(icon(look.icon, "s"));
     const title = h("h2", { tabindex: "-1", class: held?.kind === "cancel" && "del" }, a.head.title);
     const meta = h("div", { class: "meta" }, state, a.head.line ? h("span", {}, a.head.line) : null, bandChip(a.head.band));
-    return [title, meta, a.action_note ? callout({ body: a.action_note }) : null, actsEl(a, held), ...a.sections.map((s) => sectionEl(s, a))].filter(Boolean);
+    const lead = a.sections.filter((s) => LEAD.has(s.id));
+    const rest = a.sections.filter((s) => !LEAD.has(s.id));
+    return [title, meta, ...lead.map((s) => sectionEl(s, a)), a.action_note ? callout({ body: a.action_note }) : null, actsEl(a, held), ...rest.map((s) => sectionEl(s, a))].filter(Boolean);
   }
 
   /** The acts row: the server's acts with the ⋯ menu, the lines of allowed acts that say what they do now; or, while an act is held, its words and count. */
@@ -257,16 +253,15 @@ export function render(root, words, ctx) {
   }
 
   function lookOf(act) {
-    if (act.key === "retry") return { kind: act.state?.allowed && !act.state.confirm ? "primary" : "secondary", icon: "retry" };
     const look = LOOK[act.key] ?? {};
-    return { kind: look.kind ?? "secondary", icon: look.icon };
+    const primary = act.key === "retry" && act.state?.allowed && !act.state.confirm;
+    return { kind: primary ? "primary" : (look.kind ?? "secondary"), icon: look.icon ?? ACT_ICONS[act.key] };
   }
 
   function countWords(deadline) {
     return fill(words.held.undoIn, { n: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
   }
 
-  /** A section with its heading. */
   function sec(s, ...content) {
     return h("section", { class: "sec", "data-section": s.id }, s.title ? h("h3", {}, s.title) : null, content);
   }
@@ -314,8 +309,9 @@ export function render(root, words, ctx) {
           s.copy ? h("div", { class: "pcp" }, s.copy.lead ? h("span", {}, s.copy.lead) : null, chipOf(s.copy.value, s.copy.value)) : null,
         );
       case "attempts":
+        return sec(s, linesEl(s.lines));
       case "history":
-        return s.id === "history" ? fold("history", s.title, linesEl(s.lines), false) : sec(s, linesEl(s.lines));
+        return fold("history", s.title, linesEl(s.lines), false);
       case "error":
         return fold("error", s.title, textBlock(s, true), false);
       case "summary":
@@ -352,7 +348,7 @@ export function render(root, words, ctx) {
           true,
         );
       case "attachments":
-        return attachmentsSection(s, { words, refused: ctx.refused, offline: ctx.offline });
+        return attachmentsSection(s, { refused: ctx.refused, offline: ctx.offline });
       case "receipt":
         return fold(
           "receipt",
@@ -447,7 +443,7 @@ export function render(root, words, ctx) {
     if (heldNow()) return;
     if (!state.allowed) return ctx.toasts?.show({ text: state.reason });
     if (ctx.offline?.()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
-    if (act.key === "reply") return focusReply();
+    if (act.key === "reply") return reply?.focus();
     if (act.key === "later" || act.key === "reschedule") return move(anchor);
     if (act.key === "run_job_now") return post(act.label, `/api/jobs/${encodeURIComponent(act.job_id)}/run-now`);
     const req = ACT_POSTS[act.key];
@@ -489,7 +485,7 @@ export function render(root, words, ctx) {
   }
 
   function heldNow() {
-    const held = store().holds(id);
+    const held = undo.holds(id);
     if (!held) return false;
     announce(held.kind === "cancel" ? words.held.cancelling : words.held.moving);
     return true;
@@ -497,11 +493,11 @@ export function render(root, words, ctx) {
 
   function hold(u, kind) {
     const label = kind === "cancel" ? words.acts.cancel : words.acts.move;
-    store().hold({ id, kind, line: u.line, kept: u.kept, send: u.send, onRefused: (err) => ctx.refused(label, err) });
+    undo.hold({ id, kind, line: u.line, kept: u.kept, send: u.send, onRefused: (err) => ctx.refused(label, err) });
   }
 
   /** The held acts as they change, here or at the row: this task's drawn held or as it is; a sent or refused one read again. */
-  const watching = store().watch((e) => {
+  const watching = undo.watch((e) => {
     if (left || (e.id !== id && e.kind !== "restore")) return;
     if (e.kind === "sent") {
       own++;
@@ -524,15 +520,10 @@ export function render(root, words, ctx) {
     void openRowMenu(anchor, { task_id: id, title: answer.head.title, action_note: answer.action_note }, { api: ctx.api, refused: ctx.refused, words }, { run: menuAct, onClose: () => {} });
   }
 
-  /** One item of the ⋯ menu: the same acts as the buttons. */
   async function menuAct(entry) {
     if (entry.key === "open") return body.querySelector("h2")?.focus({ preventScroll: true });
     if (entry.copy !== undefined) return copy(entry.copy, entry.label);
     return onAct(entry, body.querySelector(".acts .more"));
-  }
-
-  function focusReply() {
-    reply?.focus();
   }
 
   /** A key on the pane's task: the first of its action keys the pane has an act for. */
@@ -592,11 +583,9 @@ export function render(root, words, ctx) {
       cancel: () => keyAct("cancel"),
       stopSeries: () => keyAct("stopSeries"),
       read: () => keyAct("read"),
-      reply: () => (reply ? focusReply() : keyAct("reply")),
-      // ⌘↵ in the reply box sends it.
+      reply: () => (reply ? reply.focus() : keyAct("reply")),
       send: () => reply?.sendIfFocused(),
-      // ⌘Z: the last Cancel or Move still held is not sent.
-      undo: () => store().undoLast(),
+      undo: () => undo.undoLast(),
     },
     leave() {
       left = true;

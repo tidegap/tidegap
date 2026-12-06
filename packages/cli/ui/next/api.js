@@ -42,16 +42,25 @@ export async function request(path, init = {}) {
   return res;
 }
 
-async function answer(res) {
-  let body = null;
+/** The JSON body of an answer, or null when it has none. */
+async function bodyOf(res) {
   try {
-    body = await res.json();
+    return await res.json();
   } catch {
-    body = null;
+    return null;
   }
-  if (res.ok) return body;
+}
+
+/** The refusal of a non-2xx answer, with the server's sentence. */
+export async function errorOf(res) {
+  const body = await bodyOf(res);
   const sentence = body && typeof body.error === "string" ? body.error : "";
-  throw new ApiError(res.status, sentence, { code: body?.code, field: body?.field, body });
+  return new ApiError(res.status, sentence, { code: body?.code, field: body?.field, body });
+}
+
+async function answer(res) {
+  if (res.ok) return bodyOf(res);
+  throw await errorOf(res);
 }
 
 /** GET a JSON answer. */

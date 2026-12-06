@@ -7,11 +7,11 @@
 // page token in the request's header, never in an address, and handed to the
 // browser as a `blob:` address of this page.
 
-import { ApiError, request } from "./api.js";
+import { errorOf, request } from "./api.js";
 import { actionButton, h, icon } from "./kit.js";
 
 /** How long a file's `blob:` address lives after it was handed to the browser. */
-export const BLOB_MS = 60_000;
+const BLOB_MS = 60_000;
 /** The look of each act of a file, by its key. */
 const LOOK = { save_file: { icon: "dl" }, open_in_browser: { kind: "quiet", icon: "ext" } };
 
@@ -19,21 +19,15 @@ const LOOK = { save_file: { icon: "dl" }, open_in_browser: { kind: "quiet", icon
 async function fileOf(path) {
   const res = await request(path);
   if (res.ok) return res.blob();
-  let body = null;
-  try {
-    body = await res.json();
-  } catch {
-    body = null;
-  }
-  throw new ApiError(res.status, typeof body?.error === "string" ? body.error : "", { body });
+  throw await errorOf(res);
 }
 
 /**
  * Opens a file in a new browser tab. The tab opens at the press (a tab opened
  * after a wait is blocked as a pop-up) and gets the file once it is read.
  */
-async function openFile(path, win) {
-  const tab = win.open("about:blank");
+async function openFile(path) {
+  const tab = globalThis.open("about:blank");
   try {
     const url = URL.createObjectURL(await fileOf(path));
     if (tab) tab.location.href = url;
@@ -45,26 +39,26 @@ async function openFile(path, win) {
 }
 
 /** Saves a file under its name, as a download. */
-async function saveFile(path, name, doc) {
+async function saveFile(path, name) {
   const url = URL.createObjectURL(await fileOf(path));
   const a = h("a", { href: url, download: name, hidden: true });
-  doc.body.append(a);
+  globalThis.document.body.append(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), BLOB_MS);
 }
 
 /**
- * The Attachments section from the answer's `{title, items}`. ctx: { words,
+ * The Attachments section from the answer's `{title, items}`. ctx: {
  * refused(label, err), offline() }.
  */
-export function attachmentsSection(section, { refused, offline, win = globalThis, doc = globalThis.document }) {
+export function attachmentsSection(section, { refused, offline }) {
   const run = async (item, act) => {
     if (!act.state.allowed) return;
     if (offline?.()) return;
     try {
-      if (act.key === "save_file") await saveFile(item.path, item.name, doc);
-      else await openFile(item.path, win);
+      if (act.key === "save_file") await saveFile(item.path, item.name);
+      else await openFile(item.path);
     } catch (err) {
       refused(act.label, err);
     }

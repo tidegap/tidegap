@@ -337,7 +337,9 @@ describe("acts by the server's states", () => {
   it("Run again of a command asks with the command and its folder; Keep sends nothing, Run again posts the retry", async () => {
     const { root, posts } = setup({ id: "t-cmd", group: "failed", answers: [commandAnswer()] });
     await flush();
-    expect(texts(root.querySelector(".pnb .call")!)).toEqual(["A command task runs at the time it was given. It cannot be moved, run early or replied to."]);
+    // The failure leads, above the note on the acts it lacks, then the acts.
+    expect(root.querySelectorAll(".pnb .call").map((c) => c.classList.contains("pfl"))).toEqual([true, false]);
+    expect(texts(root.querySelectorAll(".pnb .call")[1]!)).toEqual(["A command task runs at the time it was given. It cannot be moved, run early or replied to."]);
     buttonNamed(root, "Run again…").click();
     await flush();
     const dlg = doc.body.querySelector(".dlg")!;
