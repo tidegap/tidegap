@@ -2,14 +2,14 @@
  * Client token registry and `tidegap clients` (native clients U1, KTD2).
  */
 
-import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { runClientsAdd, runClientsList, runClientsRevoke } from "../src/commands/clients.js";
-import { ClientRegistry, CLIENTS_FILE } from "../src/ui/clients.js";
+import { ClientRegistry, CLIENTS_FILE, CLIENTS_USE_FILE, REVOKED_KEPT } from "../src/ui/clients.js";
 
 describe("client token registry", () => {
   let dir: string;
@@ -126,5 +126,75 @@ describe("tidegap clients", () => {
   it("list on a corrupt registry throws with a message", () => {
     writeFileSync(join(dir, CLIENTS_FILE), "[]");
     expect(() => runClientsList({}, { stateDir: dir })).toThrow(/malformed/);
+  });
+});
+
+describe("client use file (redesign U41)", () => {
+  let dir: string;
+  let reg: ClientRegistry;
+  const T0 = Date.parse("2026-12-05T13:32:00.000Z");
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-clients-use-"));
+    reg = new ClientRegistry(dir);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const useFile = () => join(dir, CLIENTS_USE_FILE);
+
+  it("a verified token notes its last use beside the registry, mode 0600, with no token or hash", () => {
+    const { client, token } = reg.add({ name: "Chrome", kind: "extension" });
+    const registry = readFileSync(join(dir, CLIENTS_FILE), "utf8");
+    expect(reg.verify(token, new Date(T0))).toEqual(client);
+    expect(reg.uses()).toEqual({ [client.id]: { last_used_at: new Date(T0).toISOString() } });
+    const text = readFileSync(useFile(), "utf8");
+    expect(text).not.toContain(token.slice(4));
+    expect(text).not.toMatch(/[0-9a-f]{64}/);
+    if (process.platform !== "win32") expect(statSync(useFile()).mode & 0o777).toBe(0o600);
+    // The registry is never rewritten by a use.
+    expect(readFileSync(join(dir, CLIENTS_FILE), "utf8")).toBe(registry);
+  });
+
+  it("a write storm updates the use file once a minute", () => {
+    const { client, token } = reg.add({ name: "Chrome", kind: "extension" });
+    for (let i = 0; i < 200; i++) reg.verify(token, new Date(T0 + i * 250));
+    expect(reg.uses()[client.id]!.last_used_at).toBe(new Date(T0).toISOString());
+    reg.verify(token, new Date(T0 + 60_000));
+    expect(reg.uses()[client.id]!.last_used_at).toBe(new Date(T0 + 60_000).toISOString());
+  });
+
+  it("a revoke from the CLI between two uses stays revoked", () => {
+    const server = new ClientRegistry(dir);
+    const { client, token } = reg.add({ name: "Chrome", kind: "extension" });
+    expect(server.verify(token, new Date(T0))).toBeDefined();
+    expect(reg.revoke(client.id, new Date(T0 + 1000))).toBe(true);
+    expect(server.verify(token, new Date(T0 + 120_000))).toBeUndefined();
+    expect(new ClientRegistry(dir).list()).toEqual([]);
+    expect(server.uses()[client.id]).toEqual({
+      last_used_at: new Date(T0).toISOString(),
+      revoked_at: new Date(T0 + 1000).toISOString(),
+      name: "Chrome",
+      kind: "extension",
+      created_at: client.created_at,
+    });
+  });
+
+  it("an unwritable use file does not fail the request", () => {
+    const { client, token } = reg.add({ name: "Chrome", kind: "extension" });
+    mkdirSync(useFile());
+    expect(reg.verify(token, new Date(T0))).toEqual(client);
+    expect(reg.uses()).toEqual({});
+    expect(reg.revoke(client.id)).toBe(true);
+  });
+
+  it("keeps the newest revoked tokens only", () => {
+    for (let i = 0; i < REVOKED_KEPT + 3; i++) {
+      const { client } = reg.add({ name: `Token ${i}`, kind: "extension" });
+      reg.revoke(client.id, new Date(T0 + i * 1000));
+    }
+    const names = Object.values(reg.uses()).map((u) => u.name);
+    expect(names).toHaveLength(REVOKED_KEPT);
+    expect(names).not.toContain("Token 0");
+    expect(names).toContain(`Token ${REVOKED_KEPT + 2}`);
   });
 });
