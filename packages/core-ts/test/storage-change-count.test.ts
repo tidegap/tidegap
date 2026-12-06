@@ -247,6 +247,21 @@ describe("the change counter's schema", () => {
     store.close();
   });
 
+  it("changeCountAndMeta reads the counter and the asked meta values as ledgerChangeCount and getMeta do", () => {
+    const store = new TaskStore({ dbPath });
+    const read = () => store.changeCountAndMeta(["last_tick_at", "tick_runners"]);
+    expect(read()).toEqual({ count: 0, meta: new Map() });
+    store.setMeta("last_tick_at", "2026-12-06T10:00:00.000Z");
+    store.upsert(task("meta-1"));
+    store.upsert(task("meta-2"));
+    expect(read()).toEqual({ count: store.ledgerChangeCount(), meta: new Map([["last_tick_at", "2026-12-06T10:00:00.000Z"]]) });
+    expect(read().count).toBeGreaterThan(0);
+    store.setMeta("tick_runners", "{}");
+    expect(read().meta.get("tick_runners")).toBe(store.getMeta("tick_runners"));
+    expect(store.changeCountAndMeta([]).meta.size).toBe(0);
+    store.close();
+  });
+
   it("the store keeps temp files in memory, so a triggered write's statement journal never reaches disk", () => {
     const store = new TaskStore({ dbPath });
     const db = (store as unknown as { db: RawDb }).db;

@@ -32,7 +32,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 import { AGENT_HOSTS, CLI_AGENTS_BLOCK, resolveTidegapHome, TaskStore, TIDEGAP_HOME_DIR } from "@tidegap/core";
 import { readEnvCredentials } from "../env.js";
@@ -174,6 +174,18 @@ function guardedFolderWarning(launcher: string[], home: string): string | undefi
       );
     }
   }
+  return undefined;
+}
+
+/**
+ * Why a background service could not run `launcher`: a path that is not an
+ * absolute path on disk (`missing`), or, on macOS, one inside a folder macOS
+ * guards (`guarded`); undefined when it can. The page's "Start it with the
+ * Mac" refuses then, where `tidegap install` warns.
+ */
+export function launcherProblem(launcher: readonly string[], platform: PlatformName, home: string): "missing" | "guarded" | undefined {
+  if (launcher.length === 0 || launcher.some((p) => !isAbsolute(p) || !existsSync(p))) return "missing";
+  if (platform === "macos" && guardedFolderWarning([...launcher], home)) return "guarded";
   return undefined;
 }
 

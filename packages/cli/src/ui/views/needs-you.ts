@@ -108,11 +108,11 @@ export function holdingTask(store: TaskStore, readiness: Readiness | undefined):
   return { task_id: id, title: String(taskSummary(row).display_title), since };
 }
 
-function plural(n: number, one: string, many: string): string {
+export function plural(n: number, one: string, many: string): string {
   return `${countText(n)} ${n === 1 ? one : many}`;
 }
 
-const RUNNER_NAMES: Readonly<Record<string, string>> = {
+export const RUNNER_NAMES: Readonly<Record<string, string>> = {
   anthropic: "Anthropic",
   openai: "OpenAI",
   gemini: "Gemini",
@@ -121,8 +121,11 @@ const RUNNER_NAMES: Readonly<Record<string, string>> = {
   command: "command",
 };
 
+/** Why tasks of a runner Tidegap does not know cannot start. */
+export const NO_RUNNER = "nothing on this computer can run them";
+
 /** Why tasks of one runner cannot start, in plain words. */
-const RUNNER_MISSING: Readonly<Record<string, string>> = {
+export const RUNNER_MISSING: Readonly<Record<string, string>> = {
   anthropic: "there is no Anthropic key and Claude Code is not installed",
   openai: "there is no OpenAI key",
   gemini: "there is no Gemini key",
@@ -131,9 +134,9 @@ const RUNNER_MISSING: Readonly<Record<string, string>> = {
   command: "commands run only from the background service",
 };
 
-/** How long the holding task has run (`95 min`), or null when no dispatch is recorded. */
-function heldFor(holding: HoldingTask, nowMs: number): string | null {
-  return holding.since ? durationText(nowMs - Date.parse(holding.since)) : null;
+/** How long the holding task has run (`95 min`; `long`: `95 minutes`), or null when no dispatch is recorded. */
+export function heldFor(holding: HoldingTask, nowMs: number, long = false): string | null {
+  return holding.since ? durationText(nowMs - Date.parse(holding.since), long) : null;
 }
 
 /** "Waits for “…”, which has run for 95 min." */
@@ -143,24 +146,27 @@ function waitsForText(holding: HoldingTask | null, nowMs: number): string {
   return `Waits for “${holding.title}”${ran ? `, which has run for ${ran}` : ""}.`;
 }
 
-/** One sentence for a problem that stops tasks; never an internal word. */
-function problemText(p: ReadinessProblem, readiness: Readiness, holding: HoldingTask | null, fmt: Formatter, nowMs: number): string {
+/**
+ * One sentence for a problem that stops tasks; never an internal word.
+ * `long` spells durations out (`42 minutes ago`), as the readiness dialog does.
+ */
+export function problemText(p: ReadinessProblem, readiness: Readiness, holding: HoldingTask | null, fmt: Formatter, nowMs: number, long = false): string {
   switch (p.code) {
     case "no_daemon":
     case "daemon_not_loaded":
       return "Tasks will not run: the background service is off.";
     case "daemon_stale": {
       const last = readiness.ticker.last_tick_at;
-      return last ? `Tasks may not run: the last check was ${fmt.ago(last)}.` : "Tasks may not run: no check has run yet.";
+      return last ? `Tasks may not run: the last check was ${fmt.ago(last, long)}.` : "Tasks may not run: no check has run yet.";
     }
     case "long_run": {
       if (!holding) return "A running task holds the due tasks until it ends.";
-      const ran = heldFor(holding, nowMs);
+      const ran = heldFor(holding, nowMs, long);
       return `“${holding.title}” ${ran ? `has run for ${ran}` : "is running"}; due tasks wait until it ends.`;
     }
     case "no_runner": {
       const name = RUNNER_NAMES[p.provider ?? ""] ?? p.provider ?? "Some";
-      const why = RUNNER_MISSING[p.provider ?? ""] ?? "nothing on this computer can run them";
+      const why = RUNNER_MISSING[p.provider ?? ""] ?? NO_RUNNER;
       return `${plural(p.tasks ?? 0, `${name} task cannot`, `${name} tasks cannot`)} start: ${why}.`;
     }
   }
@@ -328,20 +334,29 @@ export async function readinessOrNone(ctx: Pick<ApiContext, "readiness">): Promi
   }
 }
 
+/** Most unread failures the view groups: the newest; the count of all stays exact. */
+export const NEEDS_YOU_FAILED_MAX = 100;
+
 /**
  * `GET /api/view/needs-you`: the counts and their groups, failures merged by
- * cause and late tasks by cause, at the ledger change count `version`.
+ * cause and late tasks by cause, at the ledger change count `version`. The
+ * groups hold the newest {@link NEEDS_YOU_FAILED_MAX} unread failures;
+ * `failed_more` counts the rest.
  */
 export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
   const now = ctx.now?.() ?? new Date();
   const fmt = formatterFor(params, now);
   const version = ctx.store.ledgerChangeCount();
   const readiness = await readinessOrNone(ctx);
-  const pending = [...ctx.store.list({ status: "scheduled" }), ...ctx.store.list({ status: "queued" })];
-  const failures = ctx.store.listUnreadFailures();
+  // Only rows planned for now or earlier can be late (a row without a planned time never is): the due sweep's bounded read.
+  const dueBy = now.toISOString();
+  const pending = [...ctx.store.list({ status: "scheduled", scheduledBy: dueBy }), ...ctx.store.list({ status: "queued", scheduledBy: dueBy })];
+  const failures = ctx.store.listUnreadFailures(NEEDS_YOU_FAILED_MAX);
+  const failed = ctx.store.countUnread({ status: "failed" });
   const causes = lateCauses(pending, now, readiness);
   const holding = holdingTask(ctx.store, readiness);
-  const counts = needsYouCounts({ unread: ctx.store.countUnread(), failed: failures.length, pending, now, readiness });
+  const counts = needsYouCounts({ unread: ctx.store.countUnread(), failed, pending, now, readiness });
+  const more = Math.max(0, failed - failures.length);
   return {
     status: 200,
     body: {
@@ -350,6 +365,8 @@ export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Pr
       ...counts,
       readiness_line: notReadyLine(readiness, holding, fmt, now),
       failed_groups: failedGroups(failures),
+      failed_more: more,
+      failed_more_line: more > 0 ? `${plural(more, "older failure is", "older failures are")} not listed here.` : null,
       late_groups: lateGroups(pending, causes, holding, fmt, now),
     },
   };

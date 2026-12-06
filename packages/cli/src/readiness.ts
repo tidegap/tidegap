@@ -76,6 +76,10 @@ export interface GatherReadinessOptions {
   /** The sleep reading now; default {@link readSleep}. */
   sleepNow?: SleepReading | null;
   now?: Date;
+  /** Probe again instead of using this process's 30 s probe answers (the page server, after its own install or start). */
+  fresh?: boolean;
+  /** Called when the ledger exists but cannot be read: the answer then has no ledger facts and should not be kept. */
+  onLedgerError?: () => void;
 }
 
 const PROBE_TTL_MS = 30_000;
@@ -96,7 +100,7 @@ const probeCache = new WeakMap<ProbeExec, Map<string, { at: number; probe: Daemo
 
 /** The daemon fact: unit file on disk, then the cached loaded probe. */
 export function probeDaemon(
-  opts: Pick<GatherReadinessOptions, "exec" | "uid">,
+  opts: Pick<GatherReadinessOptions, "exec" | "uid" | "fresh">,
   platform: NodeJS.Platform,
   home: string,
   nowMs: number,
@@ -122,7 +126,7 @@ export function probeDaemon(
   if (!cache) probeCache.set(exec, (cache = new Map()));
   const key = [platform, home, cmd, ...args].join("\u0000");
   const hit = cache.get(key);
-  if (hit && nowMs - hit.at < PROBE_TTL_MS) return hit.probe;
+  if (hit && !opts.fresh && nowMs - hit.at < PROBE_TTL_MS) return hit.probe;
   const { status, stdout } = exec(cmd, args);
   const fact: DaemonFact = status === null ? "installed" : status === 0 ? "loaded" : "installed_not_loaded";
   const probe = { fact, lastExit: fact === "loaded" && platform === "darwin" ? parseLastExit(stdout) : null };
@@ -131,7 +135,7 @@ export function probeDaemon(
 }
 
 /** Ledger facts; nothing when the file does not exist or cannot be read. */
-function ledgerFacts(dbPath: string): {
+function ledgerFacts(dbPath: string, onError?: () => void): {
   lastTickAt: string | null;
   lastTickSleep: SleepReading | null;
   snapshot: ReturnType<typeof readTickRunners>;
@@ -151,6 +155,7 @@ function ledgerFacts(dbPath: string): {
       oldestRun: oldestTickRun(store),
     };
   } catch {
+    onError?.();
     return none;
   } finally {
     store?.close();
@@ -215,7 +220,7 @@ async function cachedProbeRunners(
 ): Promise<RunnerFact> {
   if (opts.creds || opts.claudeLookup || opts.envFile) return probeRunners(opts, platform, home, pending);
   const key = [platform, home, ...Object.entries(pending).filter(([, n]) => n > 0).map(([p]) => p).sort()].join("\u0000");
-  if (runnerCache && runnerCache.key === key && nowMs - runnerCache.at < PROBE_TTL_MS) return runnerCache.fact;
+  if (runnerCache && !opts.fresh && runnerCache.key === key && nowMs - runnerCache.at < PROBE_TTL_MS) return runnerCache.fact;
   const fact = await probeRunners(opts, platform, home, pending);
   runnerCache = { key, at: nowMs, fact };
   return fact;
@@ -228,7 +233,7 @@ export async function gatherReadiness(opts: GatherReadinessOptions = {}): Promis
   const home = opts.home ?? homedir();
   const { fact: daemon, lastExit } = probeDaemon(opts, platform, home, now.getTime());
   const intervalS = tickIntervalFor(daemon);
-  const ledger = ledgerFacts(opts.dbPath ?? defaultDbPath());
+  const ledger = ledgerFacts(opts.dbPath ?? defaultDbPath(), opts.onLedgerError);
   // `sysctl` runs only for a gap that could raise a problem.
   const sleepNow = !sleepReadNeeded(ledger.lastTickSleep, ledger.lastTickAt, now, intervalS) ? null : opts.sleepNow !== undefined ? opts.sleepNow : readSleep(platform, opts.exec);
   const runners =

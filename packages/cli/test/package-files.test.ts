@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -72,10 +72,10 @@ describe("published files", () => {
 
   for (const b of BUNDLES) {
     it(`${b} reads no tsc file of the program at run time`, () => {
-      // Its relative imports: the core's own providers file, by URL (see scripts/bundle.mjs), and for the program the entries' bundles.
+      // Its relative imports: the core's own providers file, by URL (see scripts/bundle.mjs); for the program the entries' bundles; for the page server the program's bundle ("Start it with the Mac").
       const bundle = readFileSync(join(cliRoot, b), "utf8");
-      const relative = [...bundle.matchAll(/(?:from|import)\s*\(?\s*["'](\.\.?\/[^"']+)["']/g)].map((m) => `dist/${m[1]!.replace(/^\.\//, "")}`);
-      const allowed = b === BUNDLES[0] ? BUNDLES.slice(1) : [];
+      const relative = [...bundle.matchAll(/(?:from|import)\s*\(?\s*["'](\.\.?\/[^"']+)["']/g)].map((m) => posix.normalize(posix.join(posix.dirname(b), m[1]!)));
+      const allowed = b === BUNDLES[0] ? BUNDLES.slice(1) : b === BUNDLES[2] ? [BUNDLES[0]!] : [];
       expect(relative.filter((f) => !allowed.includes(f))).toEqual([]);
     });
   }
@@ -84,6 +84,22 @@ describe("published files", () => {
     const program = readFileSync(join(cliRoot, BUNDLES[0]!), "utf8");
     expect([...program.matchAll(/import\(\s*"(\.\/entries\/[^"]+)"\s*\)/g)].map((m) => m[1]).sort()).toEqual(["./entries/channels-serve.js", "./entries/ui-server.js"]);
     expect(program).not.toMatch(/from\s*"node:http"/);
+  });
+
+  it("the install code is in the program only: the page server loads the program's bundle for it, on the first click", () => {
+    const marker = "Make your agent prefer Tidegap over cron";
+    expect(readFileSync(join(cliRoot, BUNDLES[0]!), "utf8")).toContain(marker);
+    expect(readFileSync(join(cliRoot, BUNDLES[2]!), "utf8")).not.toContain(marker);
+    expect(readFileSync(join(cliRoot, BUNDLES[2]!), "utf8")).toMatch(/import\(\s*"\.\.\/program\.js"\s*\)/);
+  });
+
+  it("the page's view code is in the page server's entry only, never in the program or the channels listener", () => {
+    // One fixed sentence from each view module; only `src/ui/views/*` holds them.
+    const markers = ["Skip to tasks", "Tasks cannot run now", "older failures are", "Fix them in this order.", "Reset since the last reading"];
+    const has = (b: string) => markers.filter((m) => readFileSync(join(cliRoot, b), "utf8").includes(m));
+    expect(has(BUNDLES[2]!)).toEqual(markers);
+    expect(has(BUNDLES[0]!)).toEqual([]);
+    expect(has(BUNDLES[1]!)).toEqual([]);
   });
 
   it("the resident entries inline no third-party package and no command parser", () => {

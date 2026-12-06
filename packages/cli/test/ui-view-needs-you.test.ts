@@ -131,6 +131,19 @@ describe("needs you through the summary and the view", () => {
     expect(v.late_groups).toEqual([{ cause: "cannot_run", count: 2, task_ids: ["b", "a"], line: "Late because tasks cannot run · oldest due 09:08" }]);
   });
 
+  it("reads only rows planned by now, and finds the same late tasks as the full read", async () => {
+    readiness = off(T0);
+    const odd = ["", "soon", "2026-12-05", "2026-12-05T13:07:00", "2026-12-05T13:07:00+01:00", iso(T0), iso(T0 + 30_000), iso(T0 - 5 * MIN)];
+    odd.forEach((at, i) => store.upsert(row(`s${i}`, { scheduledFor: at })));
+    odd.forEach((at, i) => store.upsert(row(`q${i}`, { status: "queued", scheduledFor: at, notBefore: iso(T0 - MIN) })));
+    store.upsert(row("none", { scheduledFor: undefined }));
+    store.upsert(row("held", { scheduledFor: iso(T0 - 10 * MIN), notBefore: iso(T0 + 10 * MIN) }));
+    const full = [...store.list({ status: "scheduled" }), ...store.list({ status: "queued" })];
+    const expected = [...lateCauses(full, new Date(T0), readiness).keys()].sort();
+    expect(expected.length).toBeGreaterThan(2);
+    expect((await view()).late_groups.flatMap((g: { task_ids: string[] }) => g.task_ids).sort()).toEqual(expected);
+  });
+
   it("a long run holds due tasks: they wait for it, by name", async () => {
     store.upsert(row("long", { status: "running", title: "Translate the guide" }));
     // The store stamps events with the wall clock: this one is written at the run's start.
@@ -158,6 +171,21 @@ describe("needs you through the summary and the view", () => {
     store.markRead("f1", new Date(T0));
     expect((await summary()).needs_you).toMatchObject({ count: 1, failed: 1 });
     expect((await view()).failed_groups.map((g: { task_ids: string[] }) => g.task_ids)).toEqual([["f2"]]);
+  });
+
+  it("groups only the newest 100 unread failures; the count stays exact and the rest are named", async () => {
+    for (let i = 0; i < 130; i++) {
+      store.upsert(row(`f${i}`, { status: "failed", error: `cause ${i % 2}`, enqueuedAt: iso(T0 - (200 - i) * MIN), completedAt: iso(T0 - (130 - i) * MIN), scheduledFor: undefined }));
+    }
+    const v = await view();
+    expect(v).toMatchObject({ failed: 130, count: 130, failed_more: 30, failed_more_line: "30 older failures are not listed here." });
+    const ids = v.failed_groups.flatMap((g: { task_ids: string[] }) => g.task_ids);
+    expect(ids).toHaveLength(100);
+    expect(ids).not.toContain("f29");
+    expect(ids).toContain("f30");
+    expect((await summary()).needs_you.failed).toBe(130);
+    store.markRead("f129", new Date(T0));
+    expect((await view()).failed_more).toBe(29);
   });
 
   it("no word R29 bans in the tooltip, the readiness line or the groups", async () => {

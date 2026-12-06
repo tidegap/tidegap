@@ -689,10 +689,10 @@ function uiCommit() {
 }
 
 /** One page-server request set, counted (count mode) or timed `reps` times (time mode). */
-function uiRequests({ id, title, ledgers, requests }) {
+function uiRequests({ id, title, ledgers, requests, area = "ui" }) {
   return {
     id,
-    area: "ui",
+    area,
     sampled: true,
     title,
     ledgers,
@@ -770,6 +770,28 @@ function uiWorkloads() {
         { name: "refresh", paths: async () => ["/api/tasks?status=queued,scheduled,submitted,running", "/api/tasks?status=completed,failed,cancelled&limit=1000", "/api/status"] },
         { name: "detail", paths: firstFinished },
       ],
+    }),
+    // The new page's view answers (redesign): each one's reads must not grow with the ledger past its bound.
+    uiRequests({
+      id: "ui-view-status",
+      area: "ui-views",
+      title: "page server: the status view (the background service is off in the harness, so the banner's counts are read)",
+      ledgers: ALL,
+      requests: () => [{ name: "status", paths: async () => ["/api/view/status?tz=UTC"] }],
+    }),
+    uiRequests({
+      id: "ui-view-needs-you",
+      area: "ui-views",
+      title: "page server: the needs-you view (unread failures bounded to the newest 100, the count exact)",
+      ledgers: ALL,
+      requests: () => [{ name: "needsYou", paths: async () => ["/api/view/needs-you?tz=UTC"] }],
+    }),
+    uiRequests({
+      id: "ui-view-usage",
+      area: "ui-views",
+      title: "page server: the usage view (limit reads are off in the harness): it reads nothing of the ledger beyond the change counter",
+      ledgers: ALL,
+      requests: () => [{ name: "usage", paths: async () => ["/api/view/usage?tz=UTC"] }],
     }),
     uiRequests({
       id: "ui-static",

@@ -295,14 +295,24 @@ export function gramsText(g: number): string {
   return g < 100 ? `${(Math.round(g * 10) / 10).toFixed(1)} g` : `${countText(Math.round(g))} g`;
 }
 
-/** A length of time: `under 1 min`, `95 min` up to two hours, `3 h 5 min` up to two days, then `3 days`. */
-export function durationText(ms: number): string {
+/** `1 minute`, `3 hours`: a count with its unit spelled out. */
+function unitWords(n: number, unit: string): string {
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+/**
+ * A length of time: `under 1 min`, `95 min` up to two hours, `3 h 5 min` up
+ * to two days, then `3 days`. `long` spells the units out, as the readiness
+ * dialog's sentences do: `under a minute`, `95 minutes`, `3 hours 5 minutes`.
+ */
+export function durationText(ms: number, long = false): string {
   const min = Math.floor(Math.max(0, ms) / MINUTE_MS);
-  if (min < 1) return "under 1 min";
-  if (min <= 120) return `${min} min`;
+  if (min < 1) return long ? "under a minute" : "under 1 min";
+  if (min <= 120) return long ? unitWords(min, "minute") : `${min} min`;
   if (ms < 2 * DAY_MS) {
     const h = Math.floor(min / 60);
     const m = min % 60;
+    if (long) return m === 0 ? unitWords(h, "hour") : `${unitWords(h, "hour")} ${unitWords(m, "minute")}`;
     return m === 0 ? `${h} h` : `${h} h ${m} min`;
   }
   return `${Math.floor(ms / DAY_MS)} days`;
@@ -424,12 +434,15 @@ export class Formatter {
     return this.dayOffset(ms(at)) === 0 ? this.time(at) : this.dayTime(at);
   }
 
-  /** How long ago: `just now`, `2 min ago`, `3 h ago`, `2 days ago`. A time ahead of now reads `just now`. */
-  ago(at: number | string): string {
+  /**
+   * How long ago: `just now`, `2 min ago`, `3 h ago`, `2 days ago`. A time
+   * ahead of now reads `just now`. `long` spells the units out: `2 minutes ago`, `3 hours ago`.
+   */
+  ago(at: number | string, long = false): string {
     const d = this.nowMs - ms(at);
     if (d < MINUTE_MS) return "just now";
-    if (d < HOUR_MS) return `${Math.floor(d / MINUTE_MS)} min ago`;
-    if (d < 2 * DAY_MS) return `${Math.floor(d / HOUR_MS)} h ago`;
+    if (d < HOUR_MS) return long ? `${unitWords(Math.floor(d / MINUTE_MS), "minute")} ago` : `${Math.floor(d / MINUTE_MS)} min ago`;
+    if (d < 2 * DAY_MS) return long ? `${unitWords(Math.floor(d / HOUR_MS), "hour")} ago` : `${Math.floor(d / HOUR_MS)} h ago`;
     return `${Math.floor(d / DAY_MS)} days ago`;
   }
 }

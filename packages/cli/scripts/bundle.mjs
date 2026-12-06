@@ -59,13 +59,21 @@ const keepModuleUrls = (outDir) => ({
   },
 });
 
-/** The program imports a resident entry's bundle at run time (only its command needs that code), so the entries stay out of the program's file. */
-const entriesAtRunTime = {
+/**
+ * The program imports a resident entry's bundle at run time (only its command needs that code), so the entries stay out of the program's file;
+ * the page server imports the program at run time for "Start it with the Mac" (`ui/service-install.js`), so the install code stays out of the page server's file.
+ */
+const entriesAtRunTime = (outDir) => ({
   name: "entries-at-run-time",
   setup(b) {
     b.onResolve({ filter: /^\.\/entries\/[\w-]+\.js$/ }, (args) => (args.importer === join(cliDist, "program.js") ? { path: args.path, external: true } : undefined));
+    b.onResolve({ filter: /^\.\.\/program\.js$/ }, (args) => {
+      if (args.importer !== join(cliDist, "ui", "service-install.js")) return undefined;
+      const rel = posix(relative(outDir, join(cliDist, "program.js")));
+      return { path: rel.startsWith(".") ? rel : `./${rel}`, external: true };
+    });
   },
-};
+});
 
 /**
  * The program, then one bundle per resident entry; each replaces its tsc file,
@@ -94,7 +102,7 @@ for (const file of BUNDLES) {
     keepNames: true,
     external: [...CORE_RUNTIME_IMPORTS, "better-sqlite3"],
     banner: { js: BANNER },
-    plugins: [entriesAtRunTime, keepModuleUrls(dirname(out))],
+    plugins: [entriesAtRunTime(dirname(out)), keepModuleUrls(dirname(out))],
     logLevel: "warning",
     metafile: true,
   });

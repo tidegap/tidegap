@@ -1372,18 +1372,22 @@ export class TaskStore {
    * "Needs you" groups read (redesign KTD5): the id, the title (the body
    * only for a row without one, to derive it), the error, the job and the
    * finish time. The rows `list({ status: "failed", unread: true })` returns,
-   * without their result, receipt or events.
+   * without their result, receipt or events. With `limit`, only the last
+   * `limit` of them (the newest queued), still in `list()` order; the count
+   * of all of them is `countUnread({ status: "failed" })`.
    */
-  listUnreadFailures(): TaskRecord<unknown>[] {
-    return this.db
+  listUnreadFailures(limit?: number): TaskRecord<unknown>[] {
+    const bounded = limit !== undefined && Number.isFinite(limit);
+    const rows = this.db
       .prepare(
         `SELECT task_id, enqueued_at, region, title, CASE WHEN title IS NULL THEN body_json END AS body_json,
                 error, completed_at, job_id
            FROM tasks
           WHERE status = 'failed' AND read_at IS NULL
-          ORDER BY enqueued_at ASC, rowid ASC`,
+          ORDER BY enqueued_at ${bounded ? "DESC" : "ASC"}, rowid ${bounded ? "DESC" : "ASC"}${bounded ? " LIMIT ?" : ""}`,
       )
-      .all()
+      .all(...(bounded ? [Math.max(0, Math.floor(limit))] : []));
+    return (bounded ? rows.reverse() : rows)
       .map((r) => ({
         taskId: r.task_id as string,
         status: "failed" as const,
@@ -1445,6 +1449,21 @@ export class TaskStore {
       .prepare(`SELECT enqueued_at FROM tasks${clause} ORDER BY enqueued_at DESC LIMIT 1 OFFSET ?`)
       .get(...params, Math.floor(n) - 1);
     return row?.enqueued_at as string | undefined;
+  }
+
+  /**
+   * The ledger's change counter (as {@link ledgerChangeCount}, 0 before the
+   * first write) and the values of `keys`, in one statement, so they come
+   * from one snapshot of the file: a key without a row is absent.
+   */
+  changeCountAndMeta(keys: readonly string[]): { count: number; meta: Map<string, string> } {
+    const rows = this.db
+      .prepare(`SELECT key, value FROM meta WHERE key IN (${[LEDGER_CHANGE_COUNT_META_KEY, ...keys].map(() => "?").join(", ")})`)
+      .all(LEDGER_CHANGE_COUNT_META_KEY, ...keys) as { key: string; value: string }[];
+    const meta = new Map(rows.map((r) => [r.key, r.value] as const));
+    const count = Number.parseInt(meta.get(LEDGER_CHANGE_COUNT_META_KEY) ?? "0", 10);
+    if (!keys.includes(LEDGER_CHANGE_COUNT_META_KEY)) meta.delete(LEDGER_CHANGE_COUNT_META_KEY);
+    return { count: Number.isFinite(count) ? count : 0, meta };
   }
 
   /** Read one ledger-wide meta value (e.g. `last_tick_at`). */

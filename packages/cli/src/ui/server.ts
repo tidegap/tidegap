@@ -12,9 +12,10 @@
  *     only; `tidegap clients`). A client token never reaches `/api/clients*`
  *     and never creates a task (`POST /api/tasks`: 403);
  *   - `POST /api/tasks/<id>/reply`, `/api/integrations*` (the Telegram bot
- *     token's screen), `/api/settings*` (the grid region, the run limits) and
+ *     token's screen), `/api/settings*` (the grid region, the run limits),
  *     `/api/usage/statusline` (Connect Claude Code, which edits
- *     `~/.claude/settings.json`) answer the page token and a `macos` client token only,
+ *     `~/.claude/settings.json`) and `/api/service*` ("Start it with the
+ *     Mac", which installs the background service) answer the page token and a `macos` client token only,
  *     and never an extension origin, whatever the token (403). A caller that
  *     cannot reply gets `actions.reply: false`;
  *   - `GET /api/tasks/<id>/attachments/<n>` (a run's stored file) answers
@@ -45,7 +46,7 @@
  *     application/json` (415 otherwise: a cross-site form cannot send it
  *     without a preflight, which gets no CORS answer) and at most 64 KiB
  *     (413); body-less routes (read, unread, run-now, retry, dispatcher/start,
- *     revoke, usage/statusline) refuse a non-empty body (400); bodies are strict JSON objects.
+ *     revoke, usage/statusline, service/install) refuse a non-empty body (400); bodies are strict JSON objects.
  *     No cookie is ever set.
  * The static page holds no data; it reads the token from the URL fragment,
  * which browsers never send to the server.
@@ -60,21 +61,23 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-import { ATTACHMENT_TYPES, taskAttachments, TaskStore } from "@tidegap/core";
+import { ATTACHMENT_TYPES, LAST_TICK_META_KEY, taskAttachments, TaskStore, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, type Readiness } from "@tidegap/core";
 
 import { resolveLauncher } from "../commands/install.js";
 import { claudeSettingsPath, hookLauncher } from "../commands/statusline-setup.js";
 import { actionScheduler } from "../commands/queue.js";
 import { attachmentPath, attachmentsRoot } from "../jobs/attachments.js";
 import { regionGetter } from "../region.js";
-import { handleApi, postBodyKind, type ApiContext } from "./api.js";
+import { handleApi, postBodyKind, type ApiContext, type ReadinessRead } from "./api.js";
 import { isJobAuthorRoute, isJobPreviewRoute, isJobWriteRoute, JOB_PREVIEWS_PER_MINUTE, JOB_WRITES_PER_MINUTE } from "./jobs-api.js";
 import { ClientRegistry } from "./clients.js";
 import { DEFAULT_UI_PORT } from "./discovery.js";
+import { Appearance, type Theme } from "./appearance.js";
 import { DispatcherControl, type Spawner } from "./dispatcher.js";
 import { TaskEvents } from "./events.js";
 import { Integrations, type IntegrationsConfig } from "./integrations.js";
 import { rateLimited, SlidingWindowLimiter } from "./rate-limit.js";
+import { ServiceInstaller } from "./service-install.js";
 
 /** Largest POST body read, in bytes. */
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -194,7 +197,7 @@ export function defaultAssetDir(): string {
 }
 
 export interface UiServerOptions
-  extends Omit<ApiContext, "store" | "dispatcher" | "integrations"> {
+  extends Omit<ApiContext, "store" | "dispatcher" | "integrations" | "appearance"> {
   token: string;
   /** Settings → Integrations; absent = no `/api/integrations` routes. */
   integrations?: IntegrationsConfig;
@@ -220,6 +223,70 @@ export interface UiServer {
   server: Server;
   events: TaskEvents;
   close(): Promise<void>;
+}
+
+/** How long one readiness answer is reused while neither the ledger nor the last check moved. */
+export const READINESS_CACHE_MS = 30_000;
+
+/** The meta values a tick writes that readiness reads: the last check, the runners it saw, the sleep reading. */
+const READINESS_META_KEYS = [LAST_TICK_META_KEY, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY] as const;
+
+/** The shared readiness read; {@link CachedReadiness.forget} drops the kept answer. */
+export interface CachedReadiness {
+  (): Promise<Readiness>;
+  /** The next read reads again and probes the service and the runners anew (the server's own install or start). */
+  forget(): void;
+}
+
+/**
+ * The readiness read shared by every request of one server (the summary
+ * polls, the status view, needs-you). Reading it opens the ledger and lists
+ * the waiting tasks: about 20 ms and 1,100 rows at 20,000 tasks. One answer
+ * is reused for {@link READINESS_CACHE_MS}, keyed in one statement by the
+ * ledger's change count and the meta a tick writes (the last check, its
+ * runners, its sleep reading), so a task, a job or a check written by any
+ * process is read again at once; the server forgets it after its own
+ * "Start it with the Mac" or Start it. What the key does not see
+ * shows up to 30 s later, on top of the 30 s the service and runner probes
+ * keep their own answers: a time threshold (a check turning late, a run
+ * turning long), the service unloaded or a key added outside Tidegap.
+ * Concurrent misses share one read; a failed read, or one that could not
+ * read the ledger, is not kept.
+ */
+export function cachedReadiness(read: (opts: ReadinessRead) => Promise<Readiness>, store: TaskStore, now: () => number = Date.now): CachedReadiness {
+  let hit: { key: string; at: number; value: Promise<Readiness> } | undefined;
+  let fresh = false;
+  const get = (() => {
+    let key: string;
+    try {
+      const { count, meta } = store.changeCountAndMeta(READINESS_META_KEYS);
+      key = JSON.stringify([count, ...READINESS_META_KEYS.map((k) => meta.get(k) ?? null)]);
+    } catch {
+      // A busy ledger: read without the cache.
+      return read({});
+    }
+    const at = now();
+    // A clock set back counts as expired.
+    if (hit && hit.key === key && at >= hit.at && at - hit.at < READINESS_CACHE_MS) return hit.value;
+    let entry: { key: string; at: number; value: Promise<Readiness> } | undefined;
+    let kept = true;
+    // The ledger error can come before the read returns (its first step is synchronous).
+    const drop = () => {
+      kept = false;
+      if (entry && hit === entry) hit = undefined;
+    };
+    const value = read({ ...(fresh ? { fresh: true } : {}), onLedgerError: drop });
+    fresh = false;
+    entry = { key, at, value };
+    if (kept) hit = entry;
+    value.catch(drop);
+    return value;
+  }) as CachedReadiness;
+  get.forget = () => {
+    hit = undefined;
+    fresh = true;
+  };
+  return get;
 }
 
 /** Most replies one token may send in a minute. */
@@ -389,6 +456,23 @@ class StaticAssets {
     return bytes;
   }
 
+  /**
+   * `file` (an HTML page) with `data-theme` on its `<html>` tag set to
+   * `theme`, kept as one copy per theme under its own key (for {@link gzip}).
+   */
+  themed(file: string, theme: Theme): { key: string; bytes: Buffer } | undefined {
+    const key = `${file}#${theme}`;
+    let bytes = this.raw.get(key);
+    if (!bytes) {
+      const page = this.get(file)?.toString("utf8");
+      if (page === undefined) return undefined;
+      const set = /(<html\b[^>]*?\sdata-theme=")[^"]*"/;
+      bytes = Buffer.from(set.test(page) ? page.replace(set, `$1${theme}"`) : page.replace(/<html\b/, `<html data-theme="${theme}"`));
+      this.raw.set(key, bytes);
+    }
+    return { key, bytes };
+  }
+
   /** The gzip copy of a text file; undefined for an image (already compressed). */
   gzip(file: string, type: string): Buffer | undefined {
     if (!type.startsWith("text/")) return undefined;
@@ -494,9 +578,18 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
     : undefined;
   // Connect Claude Code stores the same launcher, with the node path that survives an upgrade.
   const statusline = opts.statusline ?? { settingsPath: claudeSettingsPath(), launcher: hookLauncher(launcher) };
-  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline };
+  // "Start it with the Mac" installs the same launcher Start it runs, for this ledger.
+  const serviceInstall = opts.serviceInstall ?? new ServiceInstaller({ launcher, dbPath: opts.dbPath, ...(opts.now ? { now: opts.now } : {}) });
+  const appearance = new Appearance({
+    ...(opts.region?.configPath ? { configPath: opts.region.configPath } : {}),
+    ...(opts.guard ? { guard: opts.guard } : {}),
+    onChange: (theme) => events.emitAppearance(theme),
+  });
+  const readiness = opts.readiness ? cachedReadiness(opts.readiness, store, () => (opts.now?.() ?? new Date()).getTime()) : undefined;
+  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, appearance, ...(readiness ? { readiness } : {}) };
   // The start switch is read once: a running server never changes pages.
-  const staticFiles = process.env.TIDEGAP_UI_NEXT === "1" ? UI_NEXT_STATIC_FILES : STATIC_FILES;
+  const next = process.env.TIDEGAP_UI_NEXT === "1";
+  const staticFiles = next ? UI_NEXT_STATIC_FILES : STATIC_FILES;
   const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir(), staticFiles);
   const tokenDigest = digest(opts.token);
   /** Replies per minute, per token (the key is a digest, never the token). */
@@ -532,11 +625,17 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       open = false;
       clearInterval(keepAlive);
       unsubscribe();
+      unsubscribeTheme();
       res.end();
     };
     const unsubscribe = events.subscribe((ids, jobs) => {
       if (!valid()) return end();
       res.write(`event: tasks\ndata: ${JSON.stringify(jobs ? { ids, jobs: true } : { ids })}\n\n`);
+    });
+    // A client that does not know this event ignores it, as the released page, Mac app and extension do.
+    const unsubscribeTheme = events.subscribeAppearance((theme) => {
+      if (!valid()) return end();
+      res.write(`event: appearance\ndata: ${JSON.stringify({ theme })}\n\n`);
     });
     const keepAlive = setInterval(() => (valid() ? res.write(`: keep-alive\n\n`) : end()), 15_000);
     keepAlive.unref();
@@ -569,6 +668,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
           isSettingsRoute(url.pathname) ||
           isTaskReplyRoute(method, url.pathname) ||
           isUsageStatuslineRoute(url.pathname) ||
+          isApiRoute(url.pathname, "service") ||
           jobAuthor ||
           isAttachmentRoute(segments);
         if (pageOrMacOnly && !pageOrMac) {
@@ -617,15 +717,20 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
           body,
         );
         if (out.changedIds || out.jobsChanged) events.emit(out.changedIds ?? [], out.jobsChanged === true);
+        // "Start it with the Mac" and Start it change readiness where the ledger does not show it (a refused install can leave its file).
+        if (method === "POST" && (isApiRoute(url.pathname, "service") || isApiRoute(url.pathname, "dispatcher"))) readiness?.forget();
         return send(res, out.status, out.body);
       }
       if (origin === "extension") return send(res, 403, { error: "forbidden origin" });
       const asset = Object.hasOwn(staticFiles, url.pathname) ? staticFiles[url.pathname] : undefined;
       if (!asset) return send(res, 404, "not found", "text/plain; charset=utf-8");
       if (method !== "GET" && method !== "HEAD") return send(res, 405, "method not allowed", "text/plain; charset=utf-8");
-      const bytes = assets.get(asset.file);
+      // The new page paints the stored theme from its first byte.
+      const themed = next && url.pathname === "/" ? assets.themed(asset.file, appearance.theme()) : undefined;
+      const key = themed?.key ?? asset.file;
+      const bytes = themed?.bytes ?? assets.get(asset.file);
       if (!bytes) return send(res, 404, "not found", "text/plain; charset=utf-8");
-      const gzip = acceptsGzip(req.headers["accept-encoding"]) ? assets.gzip(asset.file, asset.type) : undefined;
+      const gzip = acceptsGzip(req.headers["accept-encoding"]) ? assets.gzip(key, asset.type) : undefined;
       if (!gzip) return send(res, 200, bytes, asset.type);
       res.writeHead(200, { ...SECURITY_HEADERS, "content-type": asset.type, "content-encoding": "gzip", vary: "accept-encoding" });
       return void res.end(gzip);

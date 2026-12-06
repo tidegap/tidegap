@@ -215,7 +215,7 @@ export async function startUi(
       ...(env.defaultModel ? { defaultModel: env.defaultModel } : {}),
       quota: () => quotaConfigUnlessGuarded(PAGE_GUARD),
       daemonStatus: () => daemonStatus(),
-      readiness: () => gatherReadiness({ dbPath, guard: PAGE_GUARD }),
+      readiness: (read) => gatherReadiness({ dbPath, guard: PAGE_GUARD, ...read }),
       limitReset,
       usage: usageProvider({ env: usageEnv, ttlS: SERVER_TTL_S, guard: PAGE_GUARD }, SUMMARY_TIMEOUT_MS),
       // Writes only: this scheduler has no adapters and never dispatches.

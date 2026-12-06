@@ -91,6 +91,21 @@ describe("formatters", () => {
     expect(durationText(3 * 86_400_000)).toBe("3 days");
   });
 
+  it("ages and durations spelled out, as the readiness dialog writes them", () => {
+    expect(paris.ago(NOW.getTime() - 30_000, true)).toBe("just now");
+    expect(paris.ago(NOW.getTime() - 60_000, true)).toBe("1 minute ago");
+    expect(paris.ago(NOW.getTime() - 42 * 60_000, true)).toBe("42 minutes ago");
+    expect(paris.ago(NOW.getTime() - 3_600_000, true)).toBe("1 hour ago");
+    expect(paris.ago(NOW.getTime() - 3 * 3_600_000, true)).toBe("3 hours ago");
+    expect(paris.ago(NOW.getTime() - 2 * 86_400_000, true)).toBe("2 days ago");
+    expect(durationText(20_000, true)).toBe("under a minute");
+    expect(durationText(60_000, true)).toBe("1 minute");
+    expect(durationText(95 * 60_000, true)).toBe("95 minutes");
+    expect(durationText(181 * 60_000, true)).toBe("3 hours 1 minute");
+    expect(durationText(180 * 60_000, true)).toBe("3 hours");
+    expect(durationText(3 * 86_400_000, true)).toBe("3 days");
+  });
+
   it("bands come from the grid feed's thresholds", () => {
     expect([bandOf(31), bandOf(99.9), bandOf(100), bandOf(449), bandOf(700)]).toEqual([
       { band: "very_clean", word: "very clean" },

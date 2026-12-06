@@ -1,6 +1,6 @@
 {
   "area": "ui",
-  "note": "The page server, measured by its command line: what its start reads, what one commit by another process costs it (meta only, or a new task; without and with an SSE client; the data_version polls left out), what the Mac app's poll and the page's refresh read, and the bytes and file reads of a page open. The code the page server loads is budgeted in channels.json (the resident-entry PR lowers it). Started at the values of main after 0.30.0 (counts exact, bytes plus 3 %); lowered by the page server reads PR (wave 2 U11-U13). Raised there on purpose: a task commit with a client reads the change counter (+1 statement, +1 row), and while no SSE client listens each API answer reads it first (+1 statement and row per request; the poll and refresh workloads run without a client), so a client that read before it subscribed is told to reload. Raised by the redesign's needs-you counts (PR2, KTD4): the summary reads one more count (unread failures: +1 statement, +1 row) and appends needs_you, badge and tooltip (summaryBytes at the measured value plus 3 %, since the tooltip's clean-window words follow the forecast's hour).",
+  "note": "The page server, measured by its command line: what its start reads, what one commit by another process costs it (meta only, or a new task; without and with an SSE client; the data_version polls left out), what the Mac app's poll and the page's refresh read, and the bytes and file reads of a page open. The code the page server loads is budgeted in channels.json (the resident-entry PR lowers it). Started at the values of main after 0.30.0 (counts exact, bytes plus 3 %); lowered by the page server reads PR (wave 2 U11-U13). Raised there on purpose: a task commit with a client reads the change counter (+1 statement, +1 row), and while no SSE client listens each API answer reads it first (+1 statement and row per request; the poll and refresh workloads run without a client), so a client that read before it subscribed is told to reload. Raised by the redesign's needs-you counts (PR2, KTD4): the summary reads one more count (unread failures: +1 statement, +1 row) and appends needs_you, badge and tooltip (summaryBytes at the measured value plus 3 %, since the tooltip's clean-window words follow the forecast's hour). Raised by the shared readiness read (PR4, KTD4): the summary and /api/status read its cache key first, in one statement (the ledger's change count and the meta a tick writes; +1 statement and +1 row on a cold request: ui-app-poll summary statements 23 -> 24 and 73 -> 74, rows 412 -> 413 and 2,512 -> 2,513; ui-page-refresh statements 31 -> 32 and 102 -> 103, rows 1,118 -> 1,119 and 3,240 -> 3,241; the harness has no tick, so its meta rows are absent). A poll within 30 s of the last one with nothing changed then reads that 1 statement instead of the readiness read's 14 statements and about 1,100 rows at 20,000 tasks.",
   "baseline": "0.30.0",
   "budgets": [
     {
@@ -139,13 +139,13 @@
       "workload": "ui-app-poll",
       "ledger": "1k",
       "metric": "summaryStatements",
-      "max": 23
+      "max": 24
     },
     {
       "workload": "ui-app-poll",
       "ledger": "1k",
       "metric": "summaryRows",
-      "max": 412
+      "max": 413
     },
     {
       "workload": "ui-app-poll",
@@ -187,13 +187,13 @@
       "workload": "ui-app-poll",
       "ledger": "20k",
       "metric": "summaryStatements",
-      "max": 73
+      "max": 74
     },
     {
       "workload": "ui-app-poll",
       "ledger": "20k",
       "metric": "summaryRows",
-      "max": 2512
+      "max": 2513
     },
     {
       "workload": "ui-app-poll",
@@ -235,13 +235,13 @@
       "workload": "ui-page-refresh",
       "ledger": "1k",
       "metric": "refreshStatements",
-      "max": 31
+      "max": 32
     },
     {
       "workload": "ui-page-refresh",
       "ledger": "1k",
       "metric": "refreshRows",
-      "max": 1118
+      "max": 1119
     },
     {
       "workload": "ui-page-refresh",
@@ -283,13 +283,13 @@
       "workload": "ui-page-refresh",
       "ledger": "20k",
       "metric": "refreshStatements",
-      "max": 102
+      "max": 103
     },
     {
       "workload": "ui-page-refresh",
       "ledger": "20k",
       "metric": "refreshRows",
-      "max": 3240
+      "max": 3241
     },
     {
       "workload": "ui-page-refresh",
