@@ -8,6 +8,9 @@
 // the token goes in its header as on every request (a keepalive fetch, not
 // a beacon, so no token in a URL). One act per task at a time: a second act
 // on a task whose act is held is refused here (`hold` returns null).
+// The page has one store (`pageUndo`): the Agenda and the task pane hold
+// their acts in it, and each watches it, so an act held in one is drawn
+// held in the other.
 
 import { request } from "./api.js";
 
@@ -24,6 +27,11 @@ export const UNDO_MS = 5000;
 export function createUndo({ toasts, words, send, win = globalThis, now = () => Date.now(), onRestore }) {
   /** The acts held now, oldest first: { id, req, toast, timer, done(result) }. */
   const held = [];
+  /** Who draws the held acts: each is told `{ kind: hold | undo | sent | refused | restore, id }`. */
+  const watchers = new Set();
+  const tell = (kind, id) => {
+    for (const fn of [...watchers]) fn({ kind, id });
+  };
 
   function finish(entry) {
     const at = held.indexOf(entry);
@@ -49,6 +57,7 @@ export function createUndo({ toasts, words, send, win = globalThis, now = () => 
       },
     });
     held.push(entry);
+    tell("hold", act.id);
     return entry;
   }
 
@@ -59,6 +68,7 @@ export function createUndo({ toasts, words, send, win = globalThis, now = () => 
     entry.toast?.dismiss();
     toasts.show({ text: entry.kept });
     entry.onUndo?.();
+    tell("undo", entry.id);
   }
 
   /** The bar ended: send the act as the server wrote it. */
@@ -70,8 +80,10 @@ export function createUndo({ toasts, words, send, win = globalThis, now = () => 
     try {
       const answer = await send(entry.send);
       entry.onSent?.(answer);
+      tell("sent", entry.id);
     } catch (err) {
       entry.onRefused?.(err);
+      tell("refused", entry.id);
     }
   }
 
@@ -102,8 +114,29 @@ export function createUndo({ toasts, words, send, win = globalThis, now = () => 
   win.addEventListener?.("pagehide", flush);
   // Back from the back-forward cache: nothing is held any more (pagehide sent it), and nothing is sent again.
   win.addEventListener?.("pageshow", (e) => {
-    if (e?.persisted) onRestore?.();
+    if (!e?.persisted) return;
+    onRestore?.();
+    tell("restore", null);
   });
 
-  return { hold, undoLast, flush, holds };
+  /** Calls `fn(event)` on every change of what is held; returns the call that stops it. */
+  function watch(fn) {
+    watchers.add(fn);
+    return () => watchers.delete(fn);
+  }
+
+  return { hold, undoLast, flush, holds, watch };
+}
+
+/** The page's one store, by its toast host (the page has one; a test makes its own). */
+let page = null;
+
+/**
+ * The page's held acts, made at the first call for `toasts`: `send(req)`
+ * posts one request. The store outlives the view that made it: an act held
+ * is sent even after its view left.
+ */
+export function pageUndo({ toasts, words, send }) {
+  if (page?.toasts !== toasts) page = { toasts, store: createUndo({ toasts, words, send }) };
+  return page.store;
 }

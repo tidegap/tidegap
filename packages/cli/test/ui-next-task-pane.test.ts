@@ -1,0 +1,551 @@
+/**
+ * The task pane of the new page (ui/next/task-pane.js, reply.js,
+ * attachments.js): it draws the server's answer as it comes, opens a task
+ * once with `open=1`, walks the list the server names, keeps task text as
+ * text, reads a long section in full only when asked, acts by the server's
+ * states through the row's code and the page's one store of held acts, and
+ * keeps the reply draft, the reading place and the folds across reads.
+ */
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { WORDS } from "../src/ui/views/words.js";
+import { doc, FakeEl, installNextDom, texts, win } from "./fixtures/next-dom.js";
+
+installNextDom();
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Any = any;
+const pane = (await import("../ui/next/task-pane.js")) as Any;
+const replyMod = (await import("../ui/next/reply.js")) as Any;
+const attachments = (await import("../ui/next/attachments.js")) as Any;
+const undoMod = (await import("../ui/next/undo.js")) as Any;
+const api = (await import("../ui/next/api.js")) as Any;
+const { BOOT_WORDS } = (await import("../ui/next/boot-words.js")) as Any;
+
+const flush = async (n = 8) => {
+  for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+const ALLOWED = { allowed: true };
+const CANCEL_UNDO = { allowed: true, undo: { line: "Cancelled “Translate the guide”.", kept: "Kept “Translate the guide”." } };
+
+/** `GET /api/view/task/t-wait?group=day:2026-12-05` as the server answers it: a waiting model task. */
+function waitingAnswer(over: Any = {}): Any {
+  return {
+    version: 40,
+    tz: "Europe/Paris",
+    task_id: "t-wait",
+    status: "scheduled",
+    runner: "model",
+    job_run: false,
+    repeats: false,
+    head: {
+      state: "Waiting",
+      title: "Translate the guide <b>into Polish</b>",
+      line: "runs today 15:00 · must finish by today 23:59",
+      band: { band: "very_clean", word: "very clean" },
+      position: { text: "2 of 14 today", previous: "t-prev", next: "t-next" },
+      unread: false,
+    },
+    acts: [
+      { key: "runNow", label: "Run now", state: ALLOWED },
+      { key: "later", label: "Move…", state: ALLOWED },
+      { key: "cancel", label: "Cancel task", state: CANCEL_UNDO },
+      { key: "copy", label: "Copy prompt", state: ALLOWED, section: "prompt", full: true },
+    ],
+    action_states: { runNow: ALLOWED, later: ALLOWED, reschedule: ALLOWED, cancel: CANCEL_UNDO },
+    action_note: null,
+    marked_read: false,
+    sections: [
+      { id: "why", title: null, text: "Why 15:00: it is the cleanest hour from now before the deadline, 34 g/kWh, 58% less than now." },
+      { id: "schedule", title: "Schedule", rows: [{ label: "Runs", value: "today 15:00" }, { label: "Grid", value: "France (FR)" }] },
+      { id: "prompt", title: "Prompt", text: "Translate docs/onboarding.md.\nSee https://example.com/x and <script>x</script>", more: { label: "Show all 38 lines", hidden: 36, full: "prompt" } },
+      { id: "from", title: "From", line: "A Claude Code session in site, today 13:40", hint: "Back to the session that queued this task: run this in a terminal.", copy: { text: "claude --resume 11111111", value: "cd site && claude --resume 11111111-2222-4333-8444-555555555555" }, acts: [] },
+      { id: "history", title: "History", lines: ["today 13:40 · Queued from a terminal"] },
+      { id: "details", title: "Details", folded: true, rows: [{ label: "Task", value: "t-wait", copy: true }] },
+    ],
+    ...over,
+  };
+}
+
+/** A completed task with a question, the reply box, attachments and the receipt. */
+function completedAnswer(over: Any = {}): Any {
+  return {
+    ...waitingAnswer(),
+    task_id: "t-done",
+    status: "completed",
+    head: { state: "Completed", title: "Release notes draft", line: "ran today 10:12 · 4 min", band: null, position: null, unread: false },
+    acts: [
+      { key: "reply", label: "Reply", state: ALLOWED },
+      { key: "copy", label: "Copy result", state: ALLOWED, section: "result" },
+      { key: "markUnread", label: "Mark unread", state: ALLOWED },
+    ],
+    action_states: { reply: ALLOWED, markRead: ALLOWED },
+    marked_read: true,
+    sections: [
+      { id: "result", title: "Result", text: "Should the breaking change go first?", more: null },
+      {
+        id: "conversation",
+        title: "Conversation · 1 turn",
+        turns: [{ who: "You", role: "user", text: "Draft release notes.", more: null }],
+        more: null,
+        reply: { placeholder: "Reply to continue…", note: "Same model, with this conversation. Starts within 5 minutes.", send: "Send", key: "⌘↵", state: ALLOWED },
+        note: null,
+        earlier: null,
+      },
+      {
+        id: "attachments",
+        title: "Attachments",
+        items: [
+          { name: "chart.png", size: "84 KB", image: true, path: "/api/tasks/t-done/attachments/1", line: null, acts: [{ key: "open_file", label: "Open", state: ALLOWED }, { key: "save_file", label: "Save", state: ALLOWED }] },
+          { name: "old.pdf", size: "2 KB", image: false, path: null, line: "Expired: files are kept 7 days", acts: [] },
+        ],
+      },
+      { id: "receipt", title: "Carbon receipt", text: "Ran 10:12 in France (FR) at 31 g/kWh · 0.4 g CO₂e", mark: { text: "signed ✓", tone: "ok" }, numbers_label: "Show numbers", numbers: [{ label: "Region", value: "France (FR)" }] },
+    ],
+    ...over,
+  };
+}
+
+/** A failed command task: Run again asks with the command and its folder. */
+function commandAnswer(): Any {
+  const retry = { allowed: true, confirm: { title: "Run the command again?", body: "Within 5 minutes Tidegap runs this on this Mac, as you:", keep: "Keep", go: "Run again", command: "make index", folder: "~/projects/site" } };
+  return {
+    ...waitingAnswer(),
+    task_id: "t-cmd",
+    status: "failed",
+    runner: "command",
+    head: { state: "Failed", title: "Rebuild the search index", line: "failed today 06:42", band: null, position: { text: "1 of 3 failed", previous: null, next: "t-f2" }, unread: true },
+    acts: [
+      { key: "retry", label: "Run again…", state: retry },
+      { key: "copy", label: "Copy output", state: ALLOWED, section: "output" },
+      { key: "markRead", label: "Mark read", state: ALLOWED },
+    ],
+    action_states: { retry, markRead: ALLOWED },
+    action_note: "A command task runs at the time it was given. It cannot be moved, run early or replied to.",
+    sections: [
+      { id: "failure", title: null, sentence: "The command stopped with exit code 2.", help: "Its last line: “index: no such file”", copy: null, tried: null },
+      { id: "output", title: "Output", text: "index: no such file", more: null },
+      { id: "command", title: "Command", command: "make index", folder: "~/projects/site" },
+    ],
+  };
+}
+
+const NOT_HERE = { error: "not found", title: "This task is not here.", line: "It may have been removed, or the link comes from another Tidegap setup.", acts: [{ key: "back", label: "Back to the Agenda", state: ALLOWED }] };
+
+/** A context as the app hands one to the pane; `answers` answers the pane's reads in turn (the last one repeats). */
+function setup({ id = "t-wait", group = "day:2026-12-05", answers = [waitingAnswer()], fulls = {}, post = async () => ({}), route = { view: "agenda", pane: { kind: "task", id, group }, query: "" } }: Any = {}) {
+  const root = new FakeEl("section");
+  root.setAttribute("id", "pane");
+  const app = new FakeEl("div");
+  app.append(root);
+  doc.body.append(app);
+  const gets: string[] = [];
+  const posts: Any[] = [];
+  const toasts: Any[] = [];
+  const refused: Any[] = [];
+  const wrote = vi.fn();
+  const queue = [...answers];
+  const ctx: Any = {
+    id,
+    group,
+    route,
+    go: (hash: string) => (win.location.hash = hash),
+    offline: () => false,
+    refused: (label: string, err: Error) => refused.push([label, err.message]),
+    // An Undo toast runs out at its deadline, as the kit's does.
+    toasts: {
+      show: (t: Any) => {
+        toasts.push(t);
+        const timer = t.undo ? setTimeout(() => t.undo.onExpire?.(), Math.max(0, t.undo.deadline - Date.now())) : null;
+        return { dismiss: () => clearTimeout(timer ?? undefined) };
+      },
+    },
+    wrote,
+    api: {
+      get: async (path: string) => {
+        gets.push(path.replace(/[?&]tz=[^&]*/, ""));
+        const full = /[?&]full=([^&]+)/.exec(path)?.[1];
+        if (full) return fulls[decodeURIComponent(full)];
+        const next = queue.length > 1 ? queue.shift() : queue[0];
+        if (next instanceof Error) throw next;
+        return typeof next === "function" ? next(path) : next;
+      },
+      post: async (path: string, body: Any) => {
+        posts.push([path, body]);
+        return post(path, body);
+      },
+    },
+  };
+  const handle = pane.render(root, { ...WORDS }, ctx);
+  return { root, app, handle, ctx, gets, posts, toasts, refused, wrote };
+}
+
+const buttonNamed = (root: FakeEl, label: string) => root.querySelectorAll("button").find((b) => b.textContent === label)!;
+const notFound = () => new api.ApiError(404, "not found", { body: NOT_HERE });
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("the pane draws the answer", () => {
+  it("draws the head, its place in the list, the acts and the sections in the answer's order", async () => {
+    const { root } = setup();
+    await flush();
+    expect(root.querySelector("h2")!.textContent).toBe("Translate the guide <b>into Polish</b>");
+    expect(texts(root.querySelector(".meta")!)).toEqual(["Waiting", "runs today 15:00 · must finish by today 23:59", "very clean"]);
+    expect(root.querySelector(".ppos")!.textContent).toBe("2 of 14 today");
+    expect(root.querySelectorAll(".pnb .acts .btn").map((b) => b.textContent)).toEqual(["Run now", "Move…", "Cancel task", "Copy prompt"]);
+    expect(root.querySelectorAll(".pnb [data-section]").map((s) => s.getAttribute("data-section"))).toEqual(["schedule", "prompt", "from", "history", "details"]);
+    expect(texts(root.querySelector(".call.a")!)).toEqual(["Why 15:00: it is the cleanest hour from now before the deadline, 34 g/kWh, 58% less than now."]);
+  });
+
+  it("task text stays text: no markup, no link the server did not mark", async () => {
+    const { root } = setup();
+    await flush();
+    const prompt = root.querySelector("[data-section=prompt] .res")!;
+    expect(prompt.textContent).toContain("<script>x</script>");
+    expect(prompt.querySelectorAll("a")).toHaveLength(0);
+    expect(prompt.children).toHaveLength(0);
+  });
+
+  it("opens the task once with open=1 and the list it came from; a later read does not open it again", async () => {
+    const { handle, gets } = setup();
+    await flush();
+    handle.changed(["t-wait"]);
+    await flush();
+    expect(gets).toEqual(["/api/view/task/t-wait?open=1&group=day%3A2026-12-05", "/api/view/task/t-wait?group=day%3A2026-12-05"]);
+  });
+
+  it("a result opened unread is marked read: the list hears it as the page's own, and its event is not read again", async () => {
+    const { handle, gets, wrote } = setup({ id: "t-done", group: null, answers: [completedAnswer()] });
+    await flush();
+    expect(wrote).toHaveBeenCalledOnce();
+    handle.changed(["t-done"]);
+    await flush();
+    expect(gets).toHaveLength(1);
+    handle.changed(["t-done"]);
+    await flush();
+    expect(gets).toHaveLength(2);
+  });
+
+  it("the heading takes the focus when the pane opens; a list row keeps it (j and k)", async () => {
+    const first = setup();
+    first.root.focus();
+    await flush();
+    expect(doc.activeElement).toBe(first.root.querySelector("h2"));
+    const row = new FakeEl("div");
+    doc.body.append(row);
+    row.focus();
+    setup();
+    await flush();
+    expect(doc.activeElement).toBe(row);
+  });
+});
+
+describe("Previous and Next", () => {
+  it("go to the neighbours the server names, in the same list; one with none is grey", async () => {
+    const { root } = setup({ id: "t-cmd", group: "failed", answers: [commandAnswer()] });
+    await flush();
+    const prev = buttonNamed(root, WORDS.pane.previous);
+    const next = buttonNamed(root, WORDS.pane.next);
+    expect(prev.getAttribute("aria-disabled")).toBe("true");
+    prev.click();
+    expect(win.location.hash).toBe("");
+    next.click();
+    expect(win.location.hash).toBe("#/agenda/task/t-f2?group=failed");
+  });
+
+  it("are not drawn when the pane names no list", async () => {
+    const { root } = setup({ id: "t-done", group: null, answers: [completedAnswer()] });
+    await flush();
+    expect(root.querySelector(".pnv")!.hidden).toBe(true);
+  });
+});
+
+describe("long text and Copy", () => {
+  it("Show all reads the rest with full=, once, and the reading place stays", async () => {
+    const { root, gets } = setup({ fulls: { prompt: { text: "line 1\nline 2\nline 38", more: null } } });
+    await flush();
+    const body = root.querySelector(".pnb")!;
+    (body as Any).scrollTop = 240;
+    buttonNamed(root, "Show all 38 lines").click();
+    await flush();
+    expect(root.querySelector("[data-section=prompt] .res")!.textContent).toBe("line 1\nline 2\nline 38");
+    expect(buttonNamed(root, "Show all 38 lines")).toBeUndefined();
+    expect((body as Any).scrollTop).toBe(240);
+    expect(gets.filter((g) => g.includes("full="))).toEqual(["/api/view/task/t-wait?full=prompt"]);
+  });
+
+  it("Copy of a section cut short reads it in full first; Copy of a whole one copies what is drawn", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { root, gets } = setup({ fulls: { prompt: { text: "the whole prompt", more: null } } });
+    await flush();
+    buttonNamed(root, "Copy prompt").click();
+    await flush();
+    expect(gets.at(-1)).toBe("/api/view/task/t-wait?full=prompt");
+    expect(writeText).toHaveBeenLastCalledWith("the whole prompt");
+    const done = setup({ id: "t-done", group: null, answers: [completedAnswer()] });
+    await flush();
+    buttonNamed(done.root, "Copy result").click();
+    await flush();
+    expect(writeText).toHaveBeenLastCalledWith("Should the breaking change go first?");
+    expect(done.gets.some((g) => g.includes("full="))).toBe(false);
+  });
+
+  it("the resume command's chip shows its start and copies the whole command", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { root } = setup();
+    await flush();
+    const chip = root.querySelector("[data-section=from] .cpy")!;
+    expect(chip.firstElementChild!.textContent).toBe("claude --resume 11111111");
+    chip.querySelector("button")!.click();
+    await flush();
+    expect(writeText).toHaveBeenCalledWith("cd site && claude --resume 11111111-2222-4333-8444-555555555555");
+  });
+});
+
+describe("acts by the server's states", () => {
+  it("Run now posts once, reads the task again, and the list hears it as the page's own", async () => {
+    const { root, posts, gets, wrote, handle } = setup();
+    await flush();
+    buttonNamed(root, "Run now").click();
+    await flush();
+    expect(posts).toEqual([["/api/tasks/t-wait/run-now", undefined]]);
+    expect(gets).toHaveLength(2);
+    expect(wrote).toHaveBeenCalledOnce();
+    // Its event is the page's own: not read a third time.
+    handle.changed(["t-wait"]);
+    await flush();
+    expect(gets).toHaveLength(2);
+  });
+
+  it("a grey act keeps its reason; pressed, it sends nothing", async () => {
+    const grey = waitingAnswer({ acts: [{ key: "runNow", label: "Run now", state: { allowed: false, reason: "Tasks cannot run now: the background service is off." } }] });
+    const { root, posts } = setup({ answers: [grey] });
+    await flush();
+    expect(root.querySelector(".pnb .acts .why")!.textContent).toBe("Tasks cannot run now: the background service is off.");
+    buttonNamed(root, "Run now").click();
+    await flush();
+    expect(posts).toEqual([]);
+  });
+
+  it("Run again of a command asks with the command and its folder; Keep sends nothing, Run again posts the retry", async () => {
+    const { root, posts } = setup({ id: "t-cmd", group: "failed", answers: [commandAnswer()] });
+    await flush();
+    expect(texts(root.querySelector(".pnb .call")!)).toEqual(["A command task runs at the time it was given. It cannot be moved, run early or replied to."]);
+    buttonNamed(root, "Run again…").click();
+    await flush();
+    const dlg = doc.body.querySelector(".dlg")!;
+    expect(texts(dlg)).toEqual(["Run the command again?", "Within 5 minutes Tidegap runs this on this Mac, as you:", "make index", "~/projects/site", "Keep", "Run again"]);
+    buttonNamed(dlg, "Keep").click();
+    await flush();
+    expect(posts).toEqual([]);
+    buttonNamed(root, "Run again…").click();
+    await flush();
+    buttonNamed(doc.body.querySelector(".dlg")!, "Run again").click();
+    await flush();
+    expect(posts).toEqual([["/api/tasks/t-cmd/retry", undefined]]);
+  });
+
+  it("Cancel is held in the page's one store: the pane shows it held, the row's store holds it, Undo sends nothing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { root, posts, ctx } = setup();
+    await vi.advanceTimersByTimeAsync(10);
+    buttonNamed(root, "Cancel task").click();
+    await vi.advanceTimersByTimeAsync(10);
+    const store = undoMod.pageUndo({ toasts: ctx.toasts, words: WORDS, send: () => {} });
+    expect(store.holds("t-wait")?.kind).toBe("cancel");
+    expect(texts(root.querySelector(".acts.held")!)).toEqual([WORDS.held.cancelling, "Undo in 5 s"]);
+    expect(root.querySelector("h2")!.classList.contains("del")).toBe(true);
+    // A second act on the held task waits: nothing posted.
+    store.undoLast();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(posts).toEqual([]);
+    expect(root.querySelector(".acts.held")).toBeNull();
+  });
+
+  it("Cancel left to run out is sent as the server wrote it, and the task is read again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { root, posts, gets } = setup();
+    await vi.advanceTimersByTimeAsync(10);
+    buttonNamed(root, "Cancel task").click();
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(posts).toEqual([["/api/tasks/t-wait/cancel", { waiting: true }]]);
+    expect(gets).toHaveLength(2);
+  });
+
+  it("a Cancel held at the row shows held in the pane of that task", async () => {
+    const { root, ctx } = setup();
+    await flush();
+    const store = undoMod.pageUndo({ toasts: ctx.toasts, words: WORDS, send: async () => ({}) });
+    store.hold({ id: "t-wait", kind: "move", line: "Moved.", kept: "Kept.", send: { method: "POST", path: "/x" } });
+    expect(texts(root.querySelector(".acts.held")!)[0]).toBe(WORDS.held.moving);
+    store.undoLast();
+    expect(root.querySelector(".acts.held")).toBeNull();
+  });
+});
+
+describe("the reply", () => {
+  it("keeps its draft per task across panes and reads, in memory only; ⌘↵ sends it and the new task opens", async () => {
+    const first = setup({ id: "t-done", group: null, answers: [completedAnswer()], post: async () => ({ task_id: "t-child" }) });
+    await flush();
+    const field = first.root.querySelector(".reply textarea")!;
+    expect(field.getAttribute("placeholder")).toBe("Reply to continue…");
+    expect(texts(first.root.querySelector(".reply .ft")!)[0]).toBe("Same model, with this conversation. Starts within 5 minutes.");
+    field.value = "First, in a short box.";
+    field.fire("input");
+    first.handle.leave();
+    // Another pane of the same task, then a read from the feed: the text is still there.
+    const again = setup({ id: "t-done", group: null, answers: [completedAnswer({ marked_read: false })], post: async () => ({ task_id: "t-child" }) });
+    await flush();
+    again.handle.changed(["t-done"]);
+    await flush();
+    const box = again.root.querySelector(".reply textarea")!;
+    expect(box.value).toBe("First, in a short box.");
+    box.focus();
+    again.handle.actions.send();
+    await flush();
+    expect(again.posts).toEqual([["/api/tasks/t-done/reply", { text: "First, in a short box." }]]);
+    expect(win.location.hash).toBe("#/agenda/task/t-child");
+    expect(replyMod.replyBox(completedAnswer().sections[1].reply, { taskId: "t-done", onSend: async () => true }).element.querySelector("textarea")!.value).toBe("");
+  });
+
+  it("a refused reply keeps its text and says the server's sentence", async () => {
+    const { root, refused } = setup({ id: "t-done", group: null, answers: [completedAnswer()], post: async () => Promise.reject(new api.ApiError(429, "Wait 20 seconds and try again.")) });
+    await flush();
+    const field = root.querySelector(".reply textarea")!;
+    field.value = "Again please";
+    field.fire("input");
+    buttonNamed(root, "Send⌘↵").click();
+    await flush();
+    expect(refused).toEqual([["Reply", "Wait 20 seconds and try again."]]);
+    expect(root.querySelector(".reply textarea")!.value).toBe("Again please");
+  });
+
+  it("is grey with the server's reason where Reply is not allowed; absent, the server's note says why", async () => {
+    const grey = completedAnswer();
+    grey.sections[1] = { ...grey.sections[1], reply: { ...grey.sections[1].reply, state: { allowed: false, reason: "Offline: no change can be sent" } } };
+    const { root } = setup({ id: "t-done", group: null, answers: [grey] });
+    await flush();
+    expect(root.querySelector(".reply textarea")!.hasAttribute("disabled")).toBe(true);
+    expect(root.querySelector(".reply .why")!.textContent).toBe("Offline: no change can be sent");
+    const none = completedAnswer();
+    none.sections[1] = { ...none.sections[1], reply: null, note: "A failed task cannot be replied to." };
+    const other = setup({ id: "t-done", group: null, answers: [none] });
+    await flush();
+    expect(other.root.querySelector(".reply")).toBeNull();
+    expect(texts(other.root.querySelector("[data-section=conversation]")!)).toContain("A failed task cannot be replied to.");
+  });
+});
+
+describe("attachments", () => {
+  it("names and sizes as given; an expired file has its line and no act; Save reads the file with the token in a header", async () => {
+    const fetch = vi.fn(async () => new Response(new Blob(["png"]), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    api.setToken("tok");
+    const { root } = setup({ id: "t-done", group: null, answers: [completedAnswer()] });
+    await flush();
+    const rows = root.querySelectorAll(".att");
+    expect(texts(rows[0]!)).toEqual(["chart.png", "84 KB", "Open", "Save"]);
+    expect(texts(rows[1]!)).toEqual(["old.pdf", "Expired: files are kept 7 days"]);
+    expect(rows[1]!.querySelectorAll("button")).toHaveLength(0);
+    buttonNamed(rows[0]!, "Save").click();
+    await flush();
+    const [path, init] = fetch.mock.calls[0] as Any;
+    expect(path).toBe("/api/tasks/t-done/attachments/1");
+    expect(init.headers.authorization).toBe("Bearer tok");
+  });
+
+  it("Save grey in a Mac window that cannot save, with the reason and Open in browser", () => {
+    const section = {
+      id: "attachments",
+      title: "Attachments",
+      items: [{ name: "a.csv", size: "1 KB", image: false, path: "/api/tasks/t/attachments/1", line: null, acts: [{ key: "open_file", label: "Open", state: ALLOWED }, { key: "save_file", label: "Save", state: { allowed: false, reason: "Saving works in the browser" } }, { key: "open_in_browser", label: "Open in browser", state: ALLOWED }] }],
+    };
+    const el = attachments.attachmentsSection(section, { refused: () => {}, offline: () => false });
+    expect(texts(el)).toEqual(["Attachments", "a.csv", "1 KB", "Open", "Save", "Saving works in the browser", "Open in browser"]);
+  });
+});
+
+describe("the feed, folds and the states of a pane", () => {
+  it("a change of another task reads nothing; of this task, once; the folds, the draft and the place stay", async () => {
+    const { root, handle, gets } = setup();
+    await flush();
+    handle.changed(["t-other"]);
+    await flush();
+    expect(gets).toHaveLength(1);
+    const history = root.querySelector("[data-section=history]")! as Any;
+    history.open = true;
+    history.fire("toggle");
+    (root.querySelector(".pnb") as Any).scrollTop = 90;
+    handle.changed(["t-wait"]);
+    handle.changed(null);
+    await flush();
+    expect(gets).toHaveLength(3);
+    expect(root.querySelector("[data-section=history]")!.hasAttribute("open")).toBe(true);
+    expect((root.querySelector(".pnb") as Any).scrollTop).toBe(90);
+    // The fold stays open in the next pane too (the session).
+    const other = setup();
+    await flush();
+    expect(other.root.querySelector("[data-section=history]")!.hasAttribute("open")).toBe(true);
+  });
+
+  it("a task that is gone closes the pane with the server's sentence", async () => {
+    const { handle, toasts } = setup({ answers: [waitingAnswer(), notFound()] });
+    await flush();
+    handle.changed(["t-wait"]);
+    await flush();
+    expect(toasts.at(-1).text).toBe("This task is not here.");
+    expect(win.location.hash).toBe("#/agenda");
+  });
+
+  it("a task that is not here says so with the server's words and its way back", async () => {
+    const { root } = setup({ id: "nope", answers: [notFound()] });
+    await flush();
+    expect(texts(root.querySelector(".pnb")!)).toEqual(["This task is not here.", NOT_HERE.line, "Back to the Agenda"]);
+    buttonNamed(root, "Back to the Agenda").click();
+    expect(win.location.hash).toBe("#/agenda");
+  });
+
+  it("a load that failed says nothing changed, with Retry and Close; Retry reads again", async () => {
+    const { root, gets } = setup({ answers: [new Error("down"), waitingAnswer()] });
+    await flush();
+    expect(texts(root.querySelector(".pnb")!)).toEqual([WORDS.loading.failed.task, WORDS.loading.noAnswer, WORDS.loading.retry, WORDS.acts.close]);
+    buttonNamed(root, WORDS.loading.retry).click();
+    await flush();
+    expect(root.querySelector("h2")!.textContent).toBe("Translate the guide <b>into Polish</b>");
+    expect(gets[1]).toContain("open=1");
+  });
+
+  it("a running command's new lines wait under the server's button until pressed", async () => {
+    const running = (lines: string[], seq: number, fresh: string | null) =>
+      waitingAnswer({ status: "running", runner: "command", acts: [], sections: [{ id: "progress", title: "Progress", lines, new_lines: fresh, seq }] });
+    const { root, handle, gets } = setup({ answers: [running(["a", "b"], 2, null), running(["a", "b", "c"], 3, "1 new line")] });
+    await flush();
+    handle.changed(["t-wait"]);
+    await flush();
+    expect(gets[1]).toContain("since=2");
+    expect(texts(root.querySelector("[data-section=progress] .code")!)).toEqual(["a", "b"]);
+    buttonNamed(root, "1 new line").click();
+    expect(texts(root.querySelector("[data-section=progress] .code")!)).toEqual(["a", "b", "c"]);
+  });
+
+  it("the receipt's mark is the server's word and tone", async () => {
+    const { root } = setup({ id: "t-done", group: null, answers: [completedAnswer()] });
+    await flush();
+    const mark = root.querySelector("[data-section=receipt] .rmk")!;
+    expect(mark.textContent).toBe("signed ✓");
+    expect(mark.classList.contains("ok")).toBe(true);
+  });
+
+  it("no word of its own before an answer: the loading block says the word list's words", () => {
+    const { root } = setup({ answers: [new Promise(() => {})] });
+    expect(root.querySelector(".pnb .skel .sr")!.textContent).toBe(WORDS.loading.loading);
+    expect(BOOT_WORDS.copied).toBe("Copied.");
+  });
+});

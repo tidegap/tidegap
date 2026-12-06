@@ -3,7 +3,11 @@
 // pane module a context. A view module exports `render(root, words, ctx)`
 // and may return a handle: { reload() (refetch its answer), pill(n) ({ text,
 // show }: the words of its "N new events" pill), offline() (the link was
-// lost or is back), actions: { <key action>: fn }, leave() }. The stubs draw "not built yet" and return nothing.
+// lost or is back), actions: { <key action>: fn }, leave() }; a list view
+// may add paneShown(pane) (the pane moved to another of its rows),
+// focusSelected() (the pane closed) and wrote() (the pane changed a task).
+// A pane module's handle may add changed(ids) (a task change from the
+// feed). The stubs draw "not built yet" and return nothing.
 
 import * as agenda from "./agenda.js";
 import { ApiError, appChannel, get, post, request, SessionExpired, setToken, view as fetchView } from "./api.js";
@@ -283,17 +287,20 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     store.setView(handle);
   }
 
+  /** The pane of the route: a new task or job is a new pane; the earlier one's request is aborted, so its answer is never drawn. */
   function mountPane() {
     const key = route.pane ? `${route.pane.kind}/${route.pane.id}` : null;
     if (paneMounted.key === key) return;
     leave(paneMounted);
+    store.setPane(null);
     shell.setRoute(route);
     shell.pane.replaceChildren();
     paneMounted = { key, handle: null };
     if (!route.pane) return;
-    const { abort, ctx: paneCtx } = mountCtx({ id: route.pane.id });
+    const { abort, ctx: paneCtx } = mountCtx({ id: route.pane.id, group: route.pane.group ?? null, wrote: () => mounted.handle?.wrote?.() });
     paneMounted.abort = abort;
     paneMounted.handle = PANES[route.pane.kind].render(shell.pane, viewWords(), paneCtx) ?? null;
+    store.setPane(paneMounted.handle);
   }
 
   function follow() {
@@ -305,14 +312,15 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     mountMain();
     mountPane();
     if (before.view !== route.view) return void shell.app.querySelector("#view-title")?.focus({ preventScroll: true });
-    // The pane opened: focus moves into it. It closed: back to what opened it, else the list.
+    if (route.pane) mounted.handle?.paneShown?.(route.pane);
+    // The pane opened: focus moves into it (the pane gives it to its heading). It closed: back to the list's selected row, else what opened it, else the list.
     if (route.pane && !before.pane) {
       paneOpener = active && active !== doc.body ? active : null;
       shell.pane.focus({ preventScroll: true });
     } else if (!route.pane && before.pane) {
       const back = paneOpener?.isConnected ? paneOpener : shell.content;
       paneOpener = null;
-      back.focus({ preventScroll: true });
+      if (!mounted.handle?.focusSelected?.()) back.focus({ preventScroll: true });
     }
   }
 
@@ -404,6 +412,7 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
       usagePop?.close(false);
       leave(mounted);
       leave(paneMounted);
+      store.setPane(null);
       mounted = { key: null, handle: null };
       paneMounted = { key: null, handle: null };
       shell?.toasts.remove();

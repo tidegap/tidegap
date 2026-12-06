@@ -741,7 +741,8 @@ describe("the app", () => {
     win.location.hash = "#/journal/task/seed-done";
     expect(root.querySelector(".content")!.firstElementChild).toBe(list);
     expect(root.querySelector(".app")!.dataset.pane).toBe("task");
-    expect(texts(root.querySelector(".pn")!)).toEqual([BOOT_WORDS.not_built]);
+    // The task pane draws its own frame (task-pane.js; its own tests).
+    expect(root.querySelector(".pn .pnh")).not.toBeNull();
     // Escape closes the pane.
     doc.key("Escape");
     expect(win.location.hash).toBe("#/journal");

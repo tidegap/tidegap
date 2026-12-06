@@ -26,6 +26,25 @@ const TAGS = {
 export const ACT_ICONS = { retry: "retry", reply: "reply", runNow: "play", later: "clock", reschedule: "clock" };
 /** Acts drawn as quiet words beside the main act. */
 const QUIET = new Set(["dismiss", "markRead", "markUnread", "cancel", "show"]);
+/** The posts of a task's acts (the row's and the pane's), by action key: `/api/tasks/<id>/<path>`. */
+export const ACT_POSTS = {
+  runNow: { path: "run-now" },
+  retry: { path: "retry" },
+  dismiss: { path: "read" },
+  markRead: { path: "read" },
+  markUnread: { path: "unread" },
+  cancel: { path: "cancel", body: {} },
+  stopSeries: { path: "cancel", body: { series: true } },
+};
+/** Acts that ask with the danger button (the others ask with the primary one: Run again). */
+export const DANGER_ACTS = new Set(["cancel", "stopSeries"]);
+/** The key actions of keys.js and the action keys they run on a task (the selected row's, the pane's). */
+export const KEY_ACTS = { runNow: ["runNow"], move: ["later", "reschedule"], cancel: ["cancel"], stopSeries: ["stopSeries"], read: ["markRead", "markUnread"], reply: ["reply"], dismiss: ["dismiss"] };
+
+/** The label of an act's action key in the word list (for a refusal's toast). */
+export function actLabel(words, key) {
+  return { later: words.acts.move, reschedule: words.acts.move, stopSeries: words.acts.stopSeries, markRead: words.acts.markRead, markUnread: words.acts.markUnread }[key] ?? words.acts[key] ?? "";
+}
 
 /** A grid band chip from the presenter's `{band, word}`, or nothing. */
 export function bandChip(band) {
@@ -61,21 +80,24 @@ function lead(item, where) {
  * `onAct(act, event)` runs one; a disabled act draws grey with its reason.
  * `quiet`: every act as quiet words (a group head's acts). `off`: the
  * reason no act can work now (the page lost its link): every act is grey,
- * and the reason shows once after them.
+ * and the reason shows once after them. `look(act)`: the pane's buttons,
+ * `{ kind, icon }` in place of the row's (its size is the kit's default).
  */
-export function actButtons(acts = [], onAct, { quiet = false, off = null } = {}) {
+export function actButtons(acts = [], onAct, { quiet = false, off = null, look } = {}) {
+  const size = look ? undefined : "sm";
+  const style = (a) => look?.(a) ?? { kind: quiet || QUIET.has(a.key) ? "quiet" : "secondary", icon: ACT_ICONS[a.key] ?? ACT_ICONS[a.bulk?.act] };
   if (off && acts.some((a) => a.key !== "show")) {
     const id = uid("why");
     const grey = acts.map((a) =>
       a.key === "show"
         ? button({ label: a.label, kind: "quiet", size: "sm", onClick: (e) => onAct(a, e) })
-        : button({ label: a.label, kind: quiet || QUIET.has(a.key) ? "quiet" : "secondary", size: "sm", icon: ACT_ICONS[a.key] ?? ACT_ICONS[a.bulk?.act], attrs: { "aria-disabled": "true", "aria-describedby": id } }),
+        : button({ label: a.label, ...style(a), size, attrs: { "aria-disabled": "true", "aria-describedby": id } }),
     );
     return [...grey, h("span", { class: ["why", "off"], id }, off)];
   }
   return acts.map((a) => {
     if (a.key === "show") return button({ label: a.label, kind: "quiet", size: "sm", onClick: (e) => onAct(a, e) });
-    return actionButton(a.state ?? { allowed: true }, { label: a.label, kind: quiet || QUIET.has(a.key) ? "quiet" : "secondary", size: "sm", icon: ACT_ICONS[a.key] ?? ACT_ICONS[a.bulk?.act], onClick: (_s, e) => onAct(a, e) });
+    return actionButton(a.state ?? { allowed: true }, { label: a.label, ...style(a), size, onClick: (_s, e) => onAct(a, e) });
   });
 }
 

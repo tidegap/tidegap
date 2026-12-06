@@ -20,39 +20,16 @@
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS, fill } from "./boot-words.js";
 import { announce, button, confirmDialog, copyChip, emptyBlock, errorCard, h, icon, loadingBlock, ribbon, tag } from "./kit.js";
-import { BANDS, actButtons, bandChip, itemRow, markSelected } from "./row.js";
+import { ACT_POSTS, BANDS, DANGER_ACTS, KEY_ACTS, actButtons, actLabel, bandChip, itemRow, markSelected } from "./row.js";
 import { openMove } from "./move.js";
 import { openRowMenu } from "./row-menu.js";
 import { routeHash } from "./shell.js";
-import { createUndo } from "./undo.js";
+import { pageUndo } from "./undo.js";
 
 /** Waiting this long after the last key before the filter asks the server. */
 export const FILTER_WAIT_MS = 250;
 /** Folds the person changed, by group id: kept while the page is open (the session). */
 const FOLDS = new Map();
-/** The posts of the row's acts, by action key. */
-const POSTS = {
-  runNow: { path: "run-now" },
-  retry: { path: "retry" },
-  dismiss: { path: "read" },
-  markRead: { path: "read" },
-  markUnread: { path: "unread" },
-  cancel: { path: "cancel", body: {} },
-  stopSeries: { path: "cancel", body: { series: true } },
-};
-/** Acts that ask with the danger button (the others ask with the primary one: Run again). */
-const DANGER = new Set(["cancel", "stopSeries"]);
-/** The key actions of keys.js and the action keys they run on the selected row. */
-const KEY_ACTS = { runNow: ["runNow"], move: ["later", "reschedule"], cancel: ["cancel"], stopSeries: ["stopSeries"], read: ["markRead", "markUnread"], reply: ["reply"], dismiss: ["dismiss"] };
-/**
- * The acts held for their 5 seconds (Cancel and Move), one store for the
- * page: made at the first one, they outlive the Agenda that held them (a
- * held act is sent even after the view left), and the Agenda shown now
- * draws them, undoes them with ⌘Z and reads the list again after each send.
- */
-let undo = null;
-/** The Agenda shown now, as the held acts reach it; null while another view shows. */
-let shown = null;
 /**
  * The page's second clock (after "Retrying in {n} s"): the whole seconds a
  * held row has left, "Undo in 4 s", redrawn once a second while an act is held.
@@ -61,11 +38,6 @@ let heldTicker = null;
 
 /** Where the empty Agenda's buttons and links go. */
 const EMPTY_ROUTES = { new_job: "#/jobs/new", change_region: "#/settings/region", notifications: "#/settings/notifications", extension: "#/settings/extension" };
-
-/** The label of an act's action key in the word list (for a refusal's toast). */
-function actLabel(words, key) {
-  return { later: words.acts.move, reschedule: words.acts.move, stopSeries: words.acts.stopSeries, markRead: words.acts.markRead, markUnread: words.acts.markUnread }[key] ?? words.acts[key] ?? "";
-}
 
 /** Draws the Agenda in `root`; returns the handle the app drives (reload, pill, actions, leave). */
 export function render(root, words, ctx) {
@@ -587,9 +559,13 @@ export function render(root, words, ctx) {
     if (drawWaits) draw();
   }
 
-  /** The page's held acts, when they are this page's (see `undo`). */
+  /**
+   * The acts held for their 5 seconds (Cancel and Move): the page's one
+   * store (undo.js), which the task pane holds its acts in too. The Agenda
+   * draws them, undoes them with ⌘Z and reads the list again after each send.
+   */
   function store() {
-    return undo?.toasts === ctx.toasts ? undo : null;
+    return pageUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body) });
   }
 
   /** True when an act on `item` is held: no second act until it is sent or undone (the row says which, with its count). */
@@ -646,12 +622,12 @@ export function render(root, words, ctx) {
     if (ctx.offline()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
     if (key === "reply") return openTask(item, selectedRow());
     if (key === "later" || key === "reschedule") return move(item, anchor);
-    const req = POSTS[key];
+    const req = ACT_POSTS[key];
     if (!req) return;
     const path = `/api/tasks/${encodeURIComponent(item.task_id)}/${req.path}`;
     // A Cancel the server undoes is held 5 seconds and sent as "only if it still waits".
     if (key === "cancel" && state.undo && !state.confirm) return holdAct(item, { ...state.undo, send: { method: "POST", path, body: { waiting: true } } }, "cancel");
-    if (state.confirm && !(await confirmDialog(state.confirm, { danger: DANGER.has(key) })).go) return refocus(item.task_id);
+    if (state.confirm && !(await confirmDialog(state.confirm, { danger: DANGER_ACTS.has(key) })).go) return refocus(item.task_id);
     await post(item, actLabel(words, key), path, req.body, state);
   }
 
@@ -690,29 +666,26 @@ export function render(root, words, ctx) {
    * server's sentence in a refusal toast; then one refetch.
    */
   function holdAct(item, u, kind) {
-    // One store per toast host (the page has one; a test makes its own).
-    if (undo?.toasts !== ctx.toasts) undo = Object.assign(createUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body), onRestore: () => shown?.reload() }), { toasts: ctx.toasts });
     const label = kind === "cancel" ? words.acts.cancel : words.acts.move;
-    const entry = undo.hold({
-      id: item.task_id,
-      kind,
-      line: u.line,
-      kept: u.kept,
-      send: u.send,
-      // The Agenda shown when it ends, which may be another one than this.
-      onUndo: () => shown?.held(item.task_id, true),
-      onSent: () => shown?.sent(),
-      onRefused: (err) => {
-        ctx.refused(label, err);
-        shown?.held(item.task_id, false);
-        void shown?.reload();
-      },
-    });
-    if (!entry) return;
-    heldState(item.task_id);
-    tick();
-    refocus(item.task_id);
+    // What follows is drawn by whoever watches the store then (`watching`); the refusal's toast is the holder's.
+    const entry = store().hold({ id: item.task_id, kind, line: u.line, kept: u.kept, send: u.send, onRefused: (err) => ctx.refused(label, err) });
+    if (entry) refocus(item.task_id);
   }
+
+  /**
+   * The held acts as they change, held here or in the pane: the row drawn
+   * held or as it was (an undone row takes the focus back, unless the pane
+   * has it); a sent or refused act reads the list again.
+   */
+  const watching = store().watch((e) => {
+    if (left) return;
+    if (e.kind === "restore") return void view.reload();
+    heldState(e.id);
+    if (e.kind === "hold") tick();
+    else if (e.kind === "undo" && !doc.getElementById?.("pane")?.contains(doc.activeElement)) refocus(e.id);
+    else if (e.kind === "sent") view.sent();
+    else if (e.kind === "refused") void view.reload();
+  });
 
   /** Draws the row of `id` as its held act leaves it, or as it was. */
   function heldState(id) {
@@ -803,11 +776,6 @@ export function render(root, words, ctx) {
       const active = doc.activeElement;
       if (!left && (!active || active === doc.body || !doc.body.contains(active))) focusRow(selectedRow() ?? rows()[0]);
     },
-    /** A held act was undone (`back`) or refused: its row as it is now. */
-    held(id, back) {
-      heldState(id);
-      if (back) refocus(id);
-    },
     /** A held act was sent: its write's event is the page's own; the list is read again. */
     sent() {
       own++;
@@ -826,8 +794,6 @@ export function render(root, words, ctx) {
       return { text, show: e.show };
     },
   };
-  shown = view;
-
   return {
     reload: () => view.reload(),
     pill: (n) => view.pill(n),
@@ -854,11 +820,30 @@ export function render(root, words, ctx) {
       reply: () => keyAct("reply"),
       dismiss: () => keyAct("dismiss"),
       // ⌘Z: the last Cancel or Move still held is not sent.
-      undo: () => store()?.undoLast(),
+      undo: () => store().undoLast(),
     },
+    /** The pane shows task `pane.id` (Previous, Next, a reply): its row becomes the selected one; the focus stays where it is. */
+    paneShown(pane) {
+      if (pane?.kind !== "task" || pane.id === selected) return;
+      const el = rows().find((r) => r.getAttribute("data-id") === pane.id);
+      if (!el) return;
+      for (const r of rows()) if (r !== el) markSelected(r, false);
+      selected = pane.id;
+      markSelected(el, true);
+      el.scrollIntoView?.({ block: "nearest" });
+    },
+    /** The pane closed: focus goes to the selected row; false when there is none. */
+    focusSelected() {
+      const el = selectedRow();
+      if (!el) return false;
+      focusRow(el);
+      return true;
+    },
+    /** The pane wrote a change of a task: its event is the page's own; the list is read again. */
+    wrote: () => view.sent(),
     leave() {
       left = true;
-      if (shown === view) shown = null;
+      watching();
       clearTimeout(filterTimer);
       clearTimeout(heldTicker);
       heldTicker = null;

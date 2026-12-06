@@ -9,13 +9,14 @@ let token = null;
 /** The server answered 401: the link is from another run of the page server, or the token was revoked. */
 export class SessionExpired extends Error {}
 
-/** A non-2xx answer: `message` is the server's one-line sentence, `code` and `field` what failed when the route says. */
+/** A non-2xx answer: `message` is the server's one-line sentence, `code` and `field` what failed when the route says, `body` the answer as sent (a view's own words for its refusal). */
 export class ApiError extends Error {
-  constructor(status, message, { code, field } = {}) {
+  constructor(status, message, { code, field, body } = {}) {
     super(message);
     this.status = status;
     this.code = code;
     this.field = field;
+    this.body = body ?? null;
   }
 }
 
@@ -50,7 +51,7 @@ async function answer(res) {
   }
   if (res.ok) return body;
   const sentence = body && typeof body.error === "string" ? body.error : "";
-  throw new ApiError(res.status, sentence, { code: body?.code, field: body?.field });
+  throw new ApiError(res.status, sentence, { code: body?.code, field: body?.field, body });
 }
 
 /** GET a JSON answer. */
