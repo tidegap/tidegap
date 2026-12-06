@@ -165,7 +165,7 @@ export interface Group {
 // ── Cursors and group ids ──────────────────────────────────────────────
 
 /** A position in a group: an offset into an in-memory list, or the last row shown in key order. */
-interface Cursor {
+export interface Cursor {
   /** Offset into an in-memory list (failures, late rows, running rows). */
   m?: number;
   /** The last row shown: its key (ms) and id. */
@@ -175,11 +175,11 @@ interface Cursor {
   id?: string;
 }
 
-function encodeCursor(c: Cursor): string {
+export function encodeCursor(c: Cursor): string {
   return Buffer.from(JSON.stringify(c)).toString("base64url");
 }
 
-function decodeCursor(raw: string | null): Cursor | null | undefined {
+export function decodeCursor(raw: string | null): Cursor | null | undefined {
   if (raw === null || raw === "") return null;
   if (raw.length > 400) return undefined;
   try {
@@ -216,7 +216,7 @@ export function dayKey(fmt: Formatter, ms: number): string {
 }
 
 /** `2026-12-05T21`: the wall-clock hour of `ms`. */
-function hourKey(fmt: Formatter, ms: number): string {
+export function hourKey(fmt: Formatter, ms: number): string {
   return `${dayKey(fmt, ms)}T${fmt.time(ms).slice(0, 2)}`;
 }
 
@@ -261,10 +261,10 @@ export async function agendaForecast(ctx: ApiContext): Promise<AgendaForecast> {
   return { region: region.region, regionSource: region.source, forecast };
 }
 
-const HOUR_MS = 3_600_000;
+export const HOUR_MS = 3_600_000;
 
 /** The band of the forecast hour that holds `ms`, or null outside the forecast. */
-function bandLookup(points: readonly ForecastPoint[]): (ms: number) => Band | null {
+export function bandLookup(points: readonly ForecastPoint[]): (ms: number) => Band | null {
   const byHour = new Map<number, ForecastPoint>();
   for (const p of points) {
     const t = Date.parse(p.t);
@@ -277,7 +277,7 @@ function bandLookup(points: readonly ForecastPoint[]): (ms: number) => Band | nu
 }
 
 /** A sample curve, not a measurement. */
-function isSample(source: string | undefined): boolean {
+export function isSample(source: string | undefined): boolean {
   return source === "mock" || source === "synthetic";
 }
 
@@ -309,17 +309,51 @@ function stripOf(f: AgendaForecast, fmt: Formatter, now: Date) {
   };
 }
 
-/** The cleanest forecast hour of one day still ahead, or the sentence for none. */
-function cleanestOf(points: readonly ForecastPoint[] | null, fmt: Formatter, key: string, now: Date): { text: string; band: Band | null } {
+/**
+ * The cleanest forecast hour of one day still ahead, or the sentence for
+ * none: the Agenda's day header and the Timeline's day line. A day the
+ * forecast covers only in part says where its forecast ends (`cleanest
+ * 03:00 · forecast until 14:00`): its cleanest hour is the cleanest of the
+ * hours forecast, not of the day.
+ */
+export function dayCleanest(points: readonly ForecastPoint[] | null, fmt: Formatter, key: string, now: Date): { text: string; band: Band | null } {
   let best: { at: number; g: number } | null = null;
+  let last = -Infinity;
   for (const p of points ?? []) {
     const at = Date.parse(p.t);
     if (!Number.isFinite(at) || at + HOUR_MS <= now.getTime() || dayKey(fmt, at) !== key) continue;
+    last = Math.max(last, at);
     if (!best || p.g < best.g) best = { at, g: p.g };
   }
   if (!best) return { text: WORDS.agenda.forecastMissing, band: null };
   // The hour under way: "cleanest now", not an hour that began before now.
-  return { text: best.at <= now.getTime() ? "cleanest now" : `cleanest ${fmt.time(best.at)}`, band: bandOf(best.g) };
+  const text = best.at <= now.getTime() ? "cleanest now" : `cleanest ${fmt.time(best.at)}`;
+  // The day goes on after the last hour forecast: the next hour is still this day.
+  const cut = dayKey(fmt, last + HOUR_MS) === key;
+  return { text: cut ? `${text} · forecast until ${fmt.time(last + HOUR_MS)}` : text, band: bandOf(best.g) };
+}
+
+/**
+ * The Timeline's short word in the sidebar: `clean now` while the hour
+ * under way is in a clean run, else the cleanest hour ahead (`cleanest
+ * 03:00` within a day, `cleanest Mon 03:00` beyond); null without a
+ * forecast or on a sample curve (a sample is never shown as a measurement).
+ */
+export function timelineHint(f: AgendaForecast, fmt: Formatter, now: Date): string | null {
+  const points = f.forecast?.points;
+  if (!points || isSample(f.forecast?.source)) return null;
+  const window = nextCleanWindow(points, now);
+  if (window?.now && !window.fallback) return "clean now";
+  const t = now.getTime();
+  let best: { at: number; g: number } | null = null;
+  for (const p of points) {
+    const at = Date.parse(p.t);
+    if (!Number.isFinite(at) || at + HOUR_MS <= t) continue;
+    if (!best || p.g < best.g) best = { at, g: p.g };
+  }
+  if (!best) return null;
+  if (best.at <= t) return "cleanest now";
+  return `cleanest ${best.at - t < 86_400_000 ? fmt.time(best.at) : shortWhen(fmt, best.at)}`;
 }
 
 // ── The waiting index: counts per day and hour without the rows ────────
@@ -330,20 +364,20 @@ function cleanestOf(points: readonly ForecastPoint[] | null, fmt: Formatter, key
  * for a due row ("starts within 5 minutes"); now itself for a row without a
  * planned time ("not planned yet"). Rows sort by key, then task id.
  */
-interface Keyed {
+export interface Keyed {
   r: TaskRecord<unknown>;
   key: number;
 }
 
 /** One hour of the index: its tasks, its first and last key. `soon` and `unplanned` are Today's two hours before the planned ones. */
-interface HourIndex {
+export interface HourIndex {
   key: string;
   count: number;
   startK: number;
   endK: number;
 }
 
-interface DayIndex {
+export interface DayIndex {
   key: string;
   /** When its first and last task run (now for the due and unplanned ones). */
   first: number;
@@ -353,7 +387,7 @@ interface DayIndex {
 }
 
 /** Where the rows the days show come from: in key order, after `cursor`. */
-interface RowSource {
+export interface RowSource {
   after(cursor: { k: number; id: string } | undefined, limit: number): Keyed[];
 }
 
@@ -384,8 +418,38 @@ function mergedSource(a: RowSource, b: RowSource): RowSource {
   return { after: (c, limit) => [...a.after(c, limit), ...b.after(c, limit)].sort(byKey).slice(0, limit) };
 }
 
+/**
+ * The waiting rows placed in memory by their key: the due rows (just
+ * before now, unless planned ahead after all: `Date.parse` decides; the
+ * late ones only with `late`, as the Agenda shows them under Needs you),
+ * and the rows in another form or without a planned time.
+ */
+export function waitingMemory(store: TaskStore, needs: NeedsYouRead, now: Date, late: boolean): Keyed[] {
+  const nowMs = now.getTime();
+  const memory: Keyed[] = [];
+  for (const r of needs.due) {
+    if (!late && needs.causes.has(r.taskId)) continue;
+    const d = dueAt(r);
+    memory.push({ r, key: Number.isFinite(d) && d > nowMs ? d : Math.min(Number.isFinite(d) ? d : nowMs - 1, nowMs - 1) });
+  }
+  for (const r of store.listWaitingOddAfter(now.toISOString())) {
+    const d = dueAt(r);
+    memory.push({ r, key: r.scheduledFor && Number.isFinite(d) ? Math.max(d, nowMs + 1) : nowMs });
+  }
+  return memory;
+}
+
+/** Every waiting row in key order (the ledger's planned rows merged with `memory`), and the count per key without reading the planned rows. */
+export function waitingRows(store: TaskStore, memory: readonly Keyed[], now: Date): { source: RowSource; entries: { key: number; count: number }[] } {
+  const nowIso = now.toISOString();
+  return {
+    source: mergedSource(ledgerSource(store, nowIso, now.getTime()), memorySource(memory)),
+    entries: [...store.countWaitingAfter(nowIso).map((c) => ({ key: Date.parse(c.at), count: c.count })), ...memory.map((e) => ({ key: e.key, count: 1 }))],
+  };
+}
+
 /** The day and hour of a key, and the time it is drawn at. */
-function placeOf(fmt: Formatter, nowMs: number, key: number): { day: string; hour: string; at: number } {
+export function placeOf(fmt: Formatter, nowMs: number, key: number): { day: string; hour: string; at: number } {
   const today = dayKey(fmt, nowMs);
   if (key < nowMs) return { day: today, hour: `${today}Tsoon`, at: nowMs };
   if (key === nowMs) return { day: today, hour: `${today}Tunplanned`, at: nowMs };
@@ -393,7 +457,7 @@ function placeOf(fmt: Formatter, nowMs: number, key: number): { day: string; hou
 }
 
 /** The days of the waiting rows from their keys and counts. */
-function indexDays(entries: readonly { key: number; count: number }[], fmt: Formatter, nowMs: number): Map<string, DayIndex> {
+export function indexDays(entries: readonly { key: number; count: number }[], fmt: Formatter, nowMs: number): Map<string, DayIndex> {
   const days = new Map<string, DayIndex>();
   for (const e of entries) {
     const p = placeOf(fmt, nowMs, e.key);
@@ -655,7 +719,7 @@ function dayGroupKeys(b: Build): { key: string; later: boolean; days: DayIndex[]
 }
 
 /** A cursor id after every task id: the cursor is past each row of its key. */
-const PAST = "￿";
+export const PAST = "￿";
 
 /**
  * Items of one day (or Later, or one hour) after `cursor`, at most `max`,
@@ -742,7 +806,7 @@ function dayGroup(b: Build, g: { key: string; later: boolean; days: DayIndex[] }
   const last = g.days[g.days.length - 1]!.last;
   const head = g.later ? { title: WORDS.agenda.later, date: null, jump: WORDS.agenda.later } : dayTitle(b, first);
   const sub = g.later ? `${countText(count)} · ${dayRange(b.fmt, first, last)}` : head.date ? `${head.date} · ${countText(count)}` : countText(count);
-  const cleanest = g.later ? { text: WORDS.agenda.forecastMissing, band: null } : cleanestOf(b.points, b.fmt, g.days[0]!.key, b.now);
+  const cleanest = g.later ? { text: WORDS.agenda.forecastMissing, band: null } : dayCleanest(b.points, b.fmt, g.days[0]!.key, b.now);
   let sections: Section[] = [];
   if (open) {
     const { items, times, next } = dayItems(b, g.days, g.later ? "later" : "waiting", null, AGENDA.dayItems);
@@ -871,18 +935,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   // Late tasks are waiting tasks: counted once.
   const dense = needs.counts.failed + needs.counts.new_results + runningN + waiting >= AGENDA.denseFrom;
 
-  // The waiting rows not in Needs you, placed in memory by their key: the due rows that are not late
-  // (just before now) or planned ahead after all (`Date.parse` decides), and the rows in another form.
-  const memory: Keyed[] = [];
-  for (const r of needs.due) {
-    if (needs.causes.has(r.taskId)) continue;
-    const d = dueAt(r);
-    memory.push({ r, key: Number.isFinite(d) && d > nowMs ? d : Math.min(Number.isFinite(d) ? d : nowMs - 1, nowMs - 1) });
-  }
-  for (const r of ctx.store.listWaitingOddAfter(nowIso)) {
-    const d = dueAt(r);
-    memory.push({ r, key: r.scheduledFor && Number.isFinite(d) ? Math.max(d, nowMs + 1) : nowMs });
-  }
+  const memory = waitingMemory(ctx.store, needs, now, false);
 
   let source: RowSource;
   let entries: { key: number; count: number }[];
@@ -906,8 +959,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     filteredResults = results.slice(0, AGENDA.filterMax).filter(match);
     if (needs.counts.failed > needs.failures.length) filterCuts.unshift(`the newest ${countText(needs.failures.length)} failures`);
   } else {
-    source = mergedSource(ledgerSource(ctx.store, nowIso, nowMs), memorySource(memory));
-    entries = [...ctx.store.countWaitingAfter(nowIso).map((c) => ({ key: Date.parse(c.at), count: c.count })), ...memory.map((e) => ({ key: e.key, count: 1 }))];
+    ({ source, entries } = waitingRows(ctx.store, memory, now));
   }
   const points = forecast.forecast?.points ?? null;
   const rows: RowContext = {
