@@ -182,6 +182,8 @@ describe("GET /api/view/jobs", () => {
     for (const r of rows(body).filter((x: any) => x.group !== "ended")) {
       expect(Object.keys(r.action_states)).toEqual(expect.arrayContaining([r.state === "paused" || r.state === "paused_itself" ? "resume" : "pause", "run_now"]));
     }
+    // Needs you in the order of the design's lines: failing, paused itself, a secret missing, the Claude limit.
+    expect(body.groups[0].rows.map((r: any) => r.job_id)).toEqual(["cal", "ip", "mail", "sw"]);
     // Sorted by next run inside Planned.
     expect(body.groups[2].rows.map((r: any) => r.job_id)).toEqual(["news", "tag", "night", "launch", "wd"]);
     // One rule: the sidebar count and the Agenda's jobs line say the same number.
@@ -269,6 +271,16 @@ describe("GET /api/view/jobs", () => {
     expect(ids.size).toBe(190);
     expect((await get("&group=planned&cursor=x")).status).toBe(400);
     expect((await get("&group=nope")).status).toBe(400);
+  });
+
+  it("a tie on the next run is broken by the title's code points, then the id, in every locale", async () => {
+    const at = iso(paris("2026-12-06T03:00:00"));
+    for (const [id, title] of [["j3", "apple"], ["j1", "Banana"], ["j2", "Ápfel"], ["j5", "apple"], ["j4", "apple"]] as const) {
+      store.upsert(run(`${id}~1`, id, { scheduledFor: at }));
+      store.insertJob(jobRecord(id, title, { pendingTaskId: `${id}~1` }));
+    }
+    // "B" (U+0042) < "a" (U+0061) < "Á" (U+00C1); a locale order would put the three apples first.
+    expect(rows(await view()).map((r: any) => r.job_id)).toEqual(["j1", "j3", "j4", "j5", "j2"]);
   });
 
   it("the filter keeps look-alike names apart by what each runs and where", async () => {

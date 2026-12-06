@@ -440,11 +440,42 @@ interface Classified {
   f: JobFacts;
   state: JobState;
   group: JobGroup;
-  sortAt: number;
+  key: SortKey;
 }
 
-function byNextRun(a: Classified, b: Classified): number {
-  return a.sortAt - b.sortAt || a.f.job.title.localeCompare(b.f.job.title) || a.f.job.jobId.localeCompare(b.f.job.jobId);
+/**
+ * Where a job sits in its group: under Needs you first by what needs you, in
+ * the order of the design's lines (a failing job, one that paused itself, a
+ * missing secret, the Claude limit, then a template that does not parse);
+ * then by next run, title and id.
+ */
+interface SortKey {
+  rank: number;
+  at: number;
+  title: string;
+  id: string;
+}
+
+const NEED_RANK: Partial<Record<JobState, number>> = { failing: 0, paused_itself: 1, secret_missing: 2, held_by_limit: 3, corrupt: 4 };
+
+/** -1, 0 or 1 by Unicode code point, the same in every locale. */
+function byCodePoint(a: string, b: string): number {
+  if (a === b) return 0;
+  const x = [...a];
+  const y = [...b];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = x[i]!.codePointAt(0)! - y[i]!.codePointAt(0)!;
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return x.length < y.length ? -1 : x.length > y.length ? 1 : 0;
+}
+
+function compareKeys(a: SortKey, b: SortKey): number {
+  return a.rank - b.rank || (a.at === b.at ? 0 : a.at < b.at ? -1 : 1) || byCodePoint(a.title, b.title) || byCodePoint(a.id, b.id);
+}
+
+function byKey(a: Classified, b: Classified): number {
+  return compareKeys(a.key, b.key);
 }
 
 function matcher(query: string): ((f: JobFacts) => boolean) | null {
@@ -484,9 +515,9 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   const nowMs = now.getTime();
   const all = facts.map((f) => {
     const state = jobState(f, nowMs);
-    return { f, state, group: GROUP_OF[state], sortAt: nextRunKey(f) };
+    return { f, state, group: GROUP_OF[state], key: { rank: NEED_RANK[state] ?? 0, at: nextRunKey(f), title: f.job.title, id: f.job.jobId } };
   });
-  all.sort(byNextRun);
+  all.sort(byKey);
   const match = matcher((params.get("q") ?? "").slice(0, JOBS.queryMax));
   const shown = match ? all.filter((c) => match(c.f)) : all;
   const readiness = await readinessOrNone(ctx);
