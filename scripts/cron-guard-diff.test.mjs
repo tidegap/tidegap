@@ -6,26 +6,63 @@
 // fields in odd places, NUL and non-UTF-8 bytes, the 256 KiB read limit cut
 // through an escape) and a seeded random mix of scheduler commands, Tidegap
 // commands, quoting, heredocs, comments, line breaks, unicode and "cron
-// anyway". Runs under /bin/sh and, when present, /bin/dash. The cases in
-// plugin-hooks.test.mjs are compared with the old guard there.
+// anyway", plus random bytes (NUL, 0x80-0xFF, quotes, backslashes, line
+// breaks, heredoc marks, rule words split by a line break or a backslash).
+// Runs under /bin/sh and, when present, /bin/dash, each with the system awk
+// and every other awk found (mawk, gawk, original-awk, busybox, and the
+// paths in TIDEGAP_GUARD_AWKS, colon-separated): the test output names each
+// awk. The cases in plugin-hooks.test.mjs are compared with the old guard there.
 // Run: node --test scripts/cron-guard-diff.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const NEW = join(ROOT, "packages/claude-code-plugin/hooks/cron-guard.sh");
 const OLD = join(ROOT, "scripts/fixtures/cron-guard-0.32.0.sh");
-/** Each shell once: on Linux /bin/sh is dash. */
-const SHELLS = [...new Map(["/bin/sh", "/bin/dash"].filter((s) => existsSync(s)).map((s) => [realpathSync(s), s])).values()];
+/** Each shell once: on Linux /bin/sh is dash; where it is bash 4.4 or later, the old guard warns on a NUL byte (see `same`). */
+const SHELLS = [...new Map(["/bin/sh", "/bin/dash", "/bin/bash"].filter((s) => existsSync(s)).map((s) => [realpathSync(s), s])).values()];
+
+/** The system awk, then every other awk here: each as `awk` first in PATH, so both guards run with it. */
+function awks() {
+  const which = spawnSync("/bin/sh", ["-c", "command -v awk"], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" }).stdout.trim();
+  const seen = new Set([realpathSync(which)]);
+  const out = [{ name: `system awk (${which})`, path: "/usr/bin:/bin", dir: null }];
+  const extra = (process.env.TIDEGAP_GUARD_AWKS ?? "").split(":").filter(Boolean);
+  for (const p of ["/usr/bin/mawk", "/usr/bin/gawk", "/usr/bin/original-awk", "/usr/bin/nawk", "/bin/busybox", "/usr/bin/busybox", ...extra]) {
+    if (!existsSync(p) || seen.has(realpathSync(p))) continue;
+    seen.add(realpathSync(p));
+    const dir = mkdtempSync(join(tmpdir(), "guard-awk-"));
+    symlinkSync(p, join(dir, "awk"));
+    out.push({ name: p, path: `${dir}:/usr/bin:/bin`, dir });
+  }
+  // An awk that fails on the guard's input reader (its program names permission_mode; the parse's does not), with
+  // and without part of an answer printed first: the guard must then answer as 0.32.0 did, through its sed steps.
+  for (const [name, body] of [["exit 2", "exit 2"], ["prints, then exit 2", "printf 'ls'; exit 2"]]) {
+    const dir = mkdtempSync(join(tmpdir(), "guard-awk-"));
+    writeFileSync(join(dir, "awk"), `#!/bin/sh\ncase "$*" in *permission_mode*) ${body} ;; esac\nexec ${which} "$@"\n`);
+    chmodSync(join(dir, "awk"), 0o755);
+    out.push({ name: `awk that fails on the input reader (${name})`, path: `${dir}:/usr/bin:/bin`, dir, version: `${which} for the parse` });
+  }
+  for (const a of out) {
+    if (a.version) continue;
+    // gawk, macOS awk and goawk answer --version; mawk and busybox -W version (busybox: its usage line).
+    const v = (args) => spawnSync("awk", args, { env: { PATH: a.path }, encoding: "utf8" });
+    const r = [["--version"], ["-W", "version"]].map(v).find((x) => x.status === 0 && x.stdout.trim()) ?? v(["--help"]);
+    a.version = `${r.stdout}${r.stderr}`.trim().split("\n")[0];
+  }
+  return out;
+}
+const AWKS = awks();
 
 /** Run one guard; bytes in, bytes out. */
-function runGuard(shell, script, input, env) {
+function runGuard(shell, script, input, env, path = "/usr/bin:/bin") {
   return new Promise((resolve) => {
-    const child = spawn(shell, [script], { env: { PATH: "/usr/bin:/bin", ...env } });
+    const child = spawn(shell, [script], { env: { PATH: path, ...env } });
     const out = [];
     const err = [];
     child.stdout.on("data", (d) => out.push(d));
@@ -75,6 +112,26 @@ function randomCommand(next) {
   const n = 1 + Math.floor(next() * 14);
   for (let i = 0; i < n; i++) parts.push(pick(WORDS), next() < 0.7 ? " " : pick(SEPS));
   return parts.join("");
+}
+
+/** Raw bytes inside the JSON command string, not JSON-escaped: the escape decoding and the parse meet any byte. */
+const BYTES = [
+  "\\", "\\\\", "\\\"", "\"", "'", "\\n", "\n", "\r", "\r\n", "\t", "\\t", "\\r", "\\u00", "\\u0063", "\\u005c", "\\u0022", "\\/", "\\b",
+  "<<EOF", "<<-EOF", "<<'EOF'", "EOF", "#", ";", "&&", "|", "$(", ")", "`", "$'", " ", " ", " ",
+  "cron", "tab", "crontab", "-e", "-l", "launchctl", "load", "systemctl", "--user", "enable", "tidegap", "jobs", "add", "--command",
+  "queue", "--runner", "shell", "sh", "echo", "cron\\\ntab", "cron\\\\\\ntab", "cron\\\"tab", "jo\"a b\"bs", "q\"",
+  "permission_mode", "\"permission_mode\":\"bypassPermissions\"", "\"command\":\"", "bypassPermissions",
+];
+function randomBytes(next) {
+  const parts = [];
+  const n = 1 + Math.floor(next() * 24);
+  for (let i = 0; i < n; i++) {
+    if (next() < 0.25) parts.push(Buffer.from(Array.from({ length: 1 + Math.floor(next() * 4) }, () => Math.floor(next() * 256))));
+    else parts.push(Buffer.from(BYTES[Math.floor(next() * BYTES.length)], "latin1"));
+  }
+  const mode = MODES[Math.floor(next() * MODES.length)];
+  const head = mode === undefined ? '{"tool_input":{"command":"' : `{"permission_mode":"${mode}","tool_input":{"command":"`;
+  return Buffer.concat([Buffer.from(head), ...parts, Buffer.from(next() < 0.85 ? '"}}' : "")]);
 }
 
 /** Hook JSON shapes the guard must read the same way. */
@@ -192,6 +249,7 @@ function corpus() {
     const mode = MODES[Math.floor(next() * MODES.length)];
     for (const input of shapes(cmd, mode, next)) cases.push({ input, env: {} });
   }
+  for (let i = 0; i < 600; i++) cases.push({ input: randomBytes(next), env: {} });
   // The early-exit switch: only exactly "1" turns it off.
   for (const v of ["1", "0", "", " 1", "\\061", "true"]) {
     for (const cmd of ["ls -la", "crontab -e", "echo $X jo\"a b\"bs add --command x", "cron\\\ntab -e"]) cases.push({ input: hookJson(cmd, "default"), env: { TIDEGAP_GUARD_FULL: v } });
@@ -212,28 +270,43 @@ const show = (c) => {
 };
 
 for (const shell of SHELLS) {
-  test(`cron guard: answers every corpus input byte for byte as the 0.32.0 guard (${shell})`, async () => {
-    const cases = corpus();
-    let asks = 0;
-    let bypass = 0;
-    const diffs = [];
-    const same = (a, b) => a.code === b.code && a.signal === b.signal && a.stdout.equals(b.stdout) && a.stderr.equals(b.stderr);
-    await pool(cases, 4, async (c) => {
-      let [a, b] = await Promise.all([runGuard(shell, OLD, c.input, c.env), runGuard(shell, NEW, c.input, c.env)]);
-      // One re-run, one script at a time: under heavy load macOS /bin/dash itself
-      // has crashed once in a subshell (a crash report names dash, not a tool).
-      if (!same(a, b)) [a, b] = [await runGuard(shell, OLD, c.input, c.env), await runGuard(shell, NEW, c.input, c.env)];
-      if (!same(a, b)) {
-        diffs.push(`${show(c)}\n  old: ${a.code} ${JSON.stringify(a.stdout.toString())} ${JSON.stringify(a.stderr.toString())}\n  new: ${b.code} ${JSON.stringify(b.stdout.toString())} ${JSON.stringify(b.stderr.toString())}`);
-      }
-      if (a.stdout.length) asks++;
-      const s = Buffer.isBuffer(c.input) ? c.input.toString("latin1") : c.input;
-      if (/"permission_mode":"bypassPermissions"/.test(s)) bypass++;
+  for (const awk of AWKS) {
+    test(`cron guard: answers every corpus input byte for byte as the 0.32.0 guard (${shell}, ${awk.name}: ${awk.version})`, async () => {
+      console.log(`cron guard differential: ${shell}, ${awk.name}: ${awk.version}`);
+      const cases = corpus();
+      let asks = 0;
+      let bypass = 0;
+      const diffs = [];
+      // bash 4.4 and later warn when a command substitution drops a NUL byte: the old guard read the input into a
+      // variable with them; the new one removes them first (tr), so only the old warning is left out.
+      const quiet = (x) => Buffer.from(x.toString("latin1").replace(/^.*: warning: command substitution: ignored null byte in input\n/gm, ""), "latin1");
+      const same = (a, b) => a.code === b.code && a.signal === b.signal && a.stdout.equals(b.stdout) && quiet(a.stderr).equals(b.stderr);
+      const run = (script, c) => runGuard(shell, script, c.input, c.env, awk.path);
+      const describe = (c, a, b) =>
+        `${show(c)}\n  old: ${a.code} ${a.signal ?? ""} ${JSON.stringify(a.stdout.toString())} ${JSON.stringify(a.stderr.toString())}\n  new: ${b.code} ${b.signal ?? ""} ${JSON.stringify(b.stdout.toString())} ${JSON.stringify(b.stderr.toString())}`;
+      await pool(cases, 4, async (c) => {
+        let [a, b] = await Promise.all([run(OLD, c), run(NEW, c)]);
+        // One re-run, one script at a time: under heavy load macOS /bin/dash itself
+        // has crashed once in a subshell (a crash report names dash, not a tool).
+        // The first difference is printed; a second one fails the test.
+        if (!same(a, b)) {
+          console.log(`cron guard differential: re-run after a difference:\n${describe(c, a, b)}`);
+          [a, b] = [await run(OLD, c), await run(NEW, c)];
+        }
+        if (!same(a, b)) diffs.push(describe(c, a, b));
+        if (a.stdout.length) asks++;
+        const s = Buffer.isBuffer(c.input) ? c.input.toString("latin1") : c.input;
+        if (/"permission_mode":"bypassPermissions"/.test(s)) bypass++;
+      });
+      assert.equal(diffs.length, 0, `${diffs.length} of ${cases.length} differ:\n${diffs.slice(0, 5).join("\n")}`);
+      // The corpus reaches every path: many inputs ask, many are in bypass mode.
+      assert.ok(cases.length > 2000, `${cases.length} cases`);
+      assert.ok(asks > 150, `${asks} asks`);
+      assert.ok(bypass > 100, `${bypass} bypass`);
     });
-    assert.equal(diffs.length, 0, `${diffs.length} of ${cases.length} differ:\n${diffs.slice(0, 5).join("\n")}`);
-    // The corpus reaches every path: many inputs ask, many are in bypass mode.
-    assert.ok(cases.length > 1500, `${cases.length} cases`);
-    assert.ok(asks > 150, `${asks} asks`);
-    assert.ok(bypass > 100, `${bypass} bypass`);
-  });
+  }
 }
+
+test.after(() => {
+  for (const a of AWKS) if (a.dir) rmSync(a.dir, { recursive: true, force: true });
+});
