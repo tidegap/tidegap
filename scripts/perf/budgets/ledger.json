@@ -7,19 +7,19 @@
       "workload": "tick-idle",
       "ledger": "0",
       "metric": "statements",
-      "max": 76
+      "max": 70
     },
     {
       "workload": "tick-idle",
       "ledger": "0",
       "metric": "rows",
-      "max": 391
+      "max": 326
     },
     {
       "workload": "tick-idle",
       "ledger": "0",
       "metric": "ledgerOpens",
-      "max": 6
+      "max": 5
     },
     {
       "workload": "openclaw-sweep",
@@ -43,19 +43,25 @@
       "workload": "tick-idle",
       "ledger": "1k",
       "metric": "statements",
-      "max": 76
+      "max": 70
     },
     {
       "workload": "tick-idle",
       "ledger": "1k",
       "metric": "rows",
-      "max": 691
+      "max": 330
     },
     {
       "workload": "tick-idle",
       "ledger": "1k",
       "metric": "ledgerOpens",
-      "max": 6
+      "max": 5
+    },
+    {
+      "workload": "tick-idle",
+      "ledger": "1k",
+      "metric": "programs",
+      "max": 2
     },
     {
       "workload": "openclaw-sweep",
@@ -67,7 +73,7 @@
       "workload": "openclaw-sweep",
       "ledger": "1k",
       "metric": "rows",
-      "max": 200
+      "max": 0
     },
     {
       "workload": "openclaw-sweep",
@@ -79,19 +85,19 @@
       "workload": "tick-idle",
       "ledger": "20k",
       "metric": "statements",
-      "max": 576
+      "max": 570
     },
     {
       "workload": "tick-idle",
       "ledger": "20k",
       "metric": "rows",
-      "max": 7341
+      "max": 980
     },
     {
       "workload": "tick-idle",
       "ledger": "20k",
       "metric": "ledgerOpens",
-      "max": 6
+      "max": 5
     },
     {
       "workload": "openclaw-sweep",
@@ -103,7 +109,7 @@
       "workload": "openclaw-sweep",
       "ledger": "20k",
       "metric": "rows",
-      "max": 4500
+      "max": 300
     },
     {
       "workload": "openclaw-sweep",

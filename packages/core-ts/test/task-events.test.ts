@@ -258,11 +258,13 @@ describe("task events", () => {
       expect(busyTimeout(st)).toBe(20);
       const lock = holdWriteLock();
       try {
+        // A bound far above the connection's 20 ms, so the test tells the two
+        // waits apart by a wide margin even on a loaded machine.
         const t0 = performance.now();
         expect(() =>
-          st.recordEvent(rec.taskId, { kind: "progress", actor: "tick", details: { line: "b", seq: 2 } }, { busyMs: 100 }),
+          st.recordEvent(rec.taskId, { kind: "progress", actor: "tick", details: { line: "b", seq: 2 } }, { busyMs: 2_000 }),
         ).toThrow();
-        expect(performance.now() - t0).toBeLessThan(90);
+        expect(performance.now() - t0).toBeLessThan(1_000);
         expect(busyTimeout(st)).toBe(20);
       } finally {
         lock.release();

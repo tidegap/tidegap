@@ -84,7 +84,7 @@ export function parseQuotaResetValue(
   label: string,
   value: string,
   marginH: number,
-  defaultTimeZone: string,
+  defaultTimeZone: string | (() => string),
 ): QuotaResetSchedule | undefined {
   const parts = value.trim().split(/\s+/);
   if (parts.length < 2 || parts.length > 3) return undefined;
@@ -94,7 +94,7 @@ export function parseQuotaResetValue(
   const hour = Number(m[1]);
   const minute = Number(m[2]);
   if (hour > 23 || minute > 59) return undefined;
-  const timeZone = parts[2] ?? defaultTimeZone;
+  const timeZone = parts[2] ?? (typeof defaultTimeZone === "function" ? defaultTimeZone() : defaultTimeZone);
   if (!isValidTimeZone(timeZone)) return undefined;
   return { label, weekday, hour, minute, timeZone, marginH };
 }
@@ -102,8 +102,10 @@ export function parseQuotaResetValue(
 /** Parse quota schedules out of already-read KEY=VALUE pairs. */
 export function quotaResetConfigFromValues(
   values: Record<string, string>,
-  defaultTimeZone: string = Intl.DateTimeFormat().resolvedOptions().timeZone,
+  defaultTimeZone?: string,
 ): QuotaResetConfig {
+  // Resolved only when needed: it costs milliseconds.
+  const zone = () => (defaultTimeZone ??= Intl.DateTimeFormat().resolvedOptions().timeZone);
   const out: QuotaResetConfig = {};
   for (const [key, value] of Object.entries(values)) {
     if (!key.startsWith(RESET_PREFIX)) continue;
@@ -116,7 +118,7 @@ export function quotaResetConfigFromValues(
       marginH = Number(rawMargin);
       if (!Number.isFinite(marginH) || marginH < 0 || marginH > MAX_MARGIN_H) continue;
     }
-    const schedule = parseQuotaResetValue(label, value, marginH, defaultTimeZone);
+    const schedule = parseQuotaResetValue(label, value, marginH, zone);
     if (schedule) out[label] = schedule;
   }
   return out;
@@ -324,7 +326,7 @@ export async function replanSweep(
   const messages: string[] = [];
   let rows;
   try {
-    rows = scheduler.listPersistedTasks({ status: "scheduled" }).filter(
+    rows = scheduler.listPersistedTasks({ status: "scheduled", unplanned: true }).filter(
       (t) =>
         t.status === "scheduled" &&
         t.bodyJson !== undefined &&

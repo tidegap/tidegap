@@ -4,9 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TaskStore } from "@tidegap/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runTickOnce } from "../src/commands/tick.js";
+import { RESULT_FILES_SWEPT_META_KEY } from "../src/handoff/results.js";
+import { ATTACH_SWEEP_EVERY_MS, ATTACHMENTS_SWEPT_META_KEY, attachmentSweepDue } from "../src/jobs/attachments.js";
 
 const DAY_MS = 86_400_000;
 
@@ -45,6 +48,16 @@ describe("tick: the attachment sweep", () => {
     });
   }
 
+  /** The ledger's record of the last attachment sweep. */
+  function stamp(): string | undefined {
+    const store = new TaskStore({ dbPath: join(root, "queue.db") });
+    try {
+      return store.getMeta(ATTACHMENTS_SWEPT_META_KEY);
+    } finally {
+      store.close();
+    }
+  }
+
   /** A task folder as the intake writes it, last written `days` ago. */
   function taskFolder(taskId: string, days: number): string {
     const dir = join(root, "attachments", taskId);
@@ -63,6 +76,78 @@ describe("tick: the attachment sweep", () => {
     expect(r.message).toMatch(/^tick: 0 inspected, 0 dispatched, 0 failed/);
     expect(existsSync(old)).toBe(false);
     expect(existsSync(recent)).toBe(true);
+  });
+
+  it("sweeps on the first tick, not again within the hour, and on the first tick an hour or more later", async () => {
+    const t0 = new Date("2026-11-01T09:07:30.000Z");
+    vi.useFakeTimers({ now: t0, toFake: ["Date"] });
+    try {
+      taskFolder("t-1", 31);
+      await tick("");
+      expect(existsSync(join(root, "attachments", "t-1"))).toBe(false);
+      expect(stamp()).toBe(t0.toISOString());
+      // A folder that passed 30 days since: kept until the hour is up.
+      const late = taskFolder("t-2", 31);
+      vi.setSystemTime(t0.getTime() + ATTACH_SWEEP_EVERY_MS - 1);
+      await tick("");
+      expect(existsSync(late)).toBe(true);
+      expect(stamp()).toBe(t0.toISOString());
+      vi.setSystemTime(t0.getTime() + ATTACH_SWEEP_EVERY_MS);
+      await tick("");
+      expect(existsSync(late)).toBe(false);
+      expect(stamp()).toBe(new Date(t0.getTime() + ATTACH_SWEEP_EVERY_MS).toISOString());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the sweeps' meta records do not move the ledger change counter, so an idle tick wakes no change feed", async () => {
+    const t0 = new Date("2026-11-01T09:07:30.000Z");
+    vi.useFakeTimers({ now: t0, toFake: ["Date"] });
+    try {
+      await tick("");
+      const counter = () => {
+        const store = new TaskStore({ dbPath: join(root, "queue.db") });
+        try {
+          return { count: store.ledgerChangeCount(), swept: store.getMeta(RESULT_FILES_SWEPT_META_KEY), stamp: store.getMeta(ATTACHMENTS_SWEPT_META_KEY) };
+        } finally {
+          store.close();
+        }
+      };
+      const before = counter();
+      expect(before.swept).toBe(String(before.count));
+      // An hour later both housekeeping records are written again; the counter stays.
+      vi.setSystemTime(t0.getTime() + ATTACH_SWEEP_EVERY_MS);
+      await tick("");
+      const after = counter();
+      expect(after.stamp).toBe(new Date(t0.getTime() + ATTACH_SWEEP_EVERY_MS).toISOString());
+      expect(after.count).toBe(before.count);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a stamp in the future (the clock went back) or one it cannot read does not hold the sweep", async () => {
+    for (const bad of [new Date(Date.now() + 60_000).toISOString(), "not a time"]) {
+      const store = new TaskStore({ dbPath: join(root, "queue.db") });
+      store.setMeta(ATTACHMENTS_SWEPT_META_KEY, bad);
+      store.close();
+      const old = taskFolder("t-old", 31);
+      await tick("");
+      expect(existsSync(old), bad).toBe(false);
+    }
+  });
+
+  it("attachmentSweepDue at the hour's edges", () => {
+    const now = new Date("2026-11-01T09:07:30.000Z");
+    const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
+    expect(attachmentSweepDue(undefined, now)).toBe(true);
+    expect(attachmentSweepDue(ago(0), now)).toBe(false);
+    expect(attachmentSweepDue(ago(ATTACH_SWEEP_EVERY_MS - 1), now)).toBe(false);
+    expect(attachmentSweepDue(ago(ATTACH_SWEEP_EVERY_MS), now)).toBe(true);
+    expect(attachmentSweepDue(ago(-1), now)).toBe(true);
+    // Another ISO form of the same instant reads the same.
+    expect(attachmentSweepDue("2026-11-01T11:07:30+02:00", now)).toBe(false);
   });
 
   it("a tick with no LLM adapter and no command work sweeps the store too", async () => {

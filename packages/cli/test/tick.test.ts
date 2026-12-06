@@ -250,7 +250,7 @@ describe("the tick lock rule: rows a dead tick left running", () => {
     }
   });
 
-  it("each dispatched event names this process and its start time", async () => {
+  it("each dispatched event names this process and its start time, taken from its time origin, not from ps", async () => {
     // An ollama adapter that cannot connect: the row is dispatched, then fails at once.
     const saved = process.env.OLLAMA_HOST;
     process.env.OLLAMA_HOST = "http://127.0.0.1:9";
@@ -266,11 +266,16 @@ describe("the tick lock rule: rows a dead tick left running", () => {
         deadline: new Date(Date.now() + 3_600_000).toISOString(),
       });
       store.close();
-      await runTickOnce({ db: dbPath, envFile: join(dir, "no-env"), notify: false, exec: ps({ [process.pid]: "Thu Nov  5 10:00:00 2026" }) });
+      const calls: string[][] = [];
+      await runTickOnce({ db: dbPath, envFile: join(dir, "no-env"), notify: false, exec: ps({ [process.pid]: "Thu Nov  5 10:00:00 2026" }, calls) });
+      // The tick asks ps about another tick's pid only, never about its own.
+      expect(calls).toEqual([]);
       const after = new TaskStore({ dbPath });
       try {
         const tick = after.listTaskEvents("due").find((e) => e.kind === "dispatched")!.details.tick as Record<string, unknown>;
-        expect(tick).toMatchObject({ pid: process.pid, started_at: "2026-11-05T10:00:00.000Z" });
+        expect(tick).toMatchObject({ pid: process.pid });
+        expect(tick.started_at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z$/);
+        expect(tick.started_at).toBe(new Date(Math.floor(performance.timeOrigin / 1000) * 1000).toISOString());
         expect(tick.id).toMatch(/^[0-9a-f-]{36}$/);
       } finally {
         after.close();
@@ -372,6 +377,27 @@ describe("missing-provider-key warning", () => {
 
   it("returns [] for a missing/unreadable db", () => {
     expect(missingProviderKeysForPending(join(dir, "nope.db"))).toEqual([]);
+  });
+
+  it("a tick counts the pending providers in SQL once before it dispatches and once for its events, never from full rows", async () => {
+    // An Ollama host no call reaches (nothing is due) takes the tick down its full path.
+    process.env.OLLAMA_HOST = "http://127.0.0.1:9";
+    const counts = vi.spyOn(TaskStore.prototype, "pendingProviderCounts");
+    const list = vi.spyOn(TaskStore.prototype, "list");
+    try {
+      const lookup = { path: join(dir, "empty"), home: join(dir, "home"), platform: "darwin" as const, isExecutable: () => false, loginShell: async () => undefined };
+      const r = await runTickOnce({ db: dbPath, envFile: join(dir, "no-env"), notify: false, claudeLookup: lookup });
+      expect(r.message).toMatch(/^tick: 0 inspected, 0 dispatched, 0 failed/);
+      expect(r.message).toContain("!! WARNING: pending tasks need ANTHROPIC_API_KEY");
+      expect(counts).toHaveBeenCalledTimes(2);
+      // No full-row read of the pending statuses for the count: `scheduled` is read by the re-plan and due sweeps only, `queued` by nothing.
+      const statuses = list.mock.calls.map(([f]) => f?.status).filter((s) => typeof s === "string");
+      expect(statuses.filter((s) => s === "queued")).toEqual([]);
+      expect(statuses.filter((s) => s === "scheduled")).toHaveLength(2);
+    } finally {
+      counts.mockRestore();
+      list.mockRestore();
+    }
   });
 });
 

@@ -607,7 +607,7 @@ export function wakeTasksToCome(store: TaskStore, sessionId: string | undefined,
 }
 
 function openWakeTasks(store: TaskStore, sessionId: string | undefined): TaskRecord<unknown>[] {
-  return store.list({ ...(sessionId === undefined ? {} : { originSessionId: sessionId }), status: OPEN }).filter(isWakeTask);
+  return store.list({ ...(sessionId === undefined ? {} : { originSessionId: sessionId }), status: OPEN, mayWake: true }).filter(isWakeTask);
 }
 
 function wakeTasksAwaitingFile(store: TaskStore, sessionId: string | undefined, now: Date): TaskRecord<unknown>[] {

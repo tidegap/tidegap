@@ -105,18 +105,32 @@ function undoWrite(written: WrittenResultFile): void {
 }
 
 /**
+ * Ledger meta key: the ledger change count after the last sweep that left
+ * nothing to try again. Which rows are due depends only on `tasks` and
+ * `task_events`, and every write to them moves the count, so while it is
+ * unchanged the next sweep would find the same rows and do nothing.
+ */
+export const RESULT_FILES_SWEPT_META_KEY = "result_files_swept_count";
+
+/**
  * Write the result file of every completed task that asked for one and has
- * no `result_file` event, and record that event. Never throws: a sweep must
- * not fail the tick. `ctx` overrides the path rules' reads (tests).
+ * no `result_file` event, and record that event. Skipped while the ledger
+ * change count equals {@link RESULT_FILES_SWEPT_META_KEY}. Never throws: a
+ * sweep must not fail the tick. `ctx` overrides the path rules' reads (tests).
  */
 export function resultFileSweep(store: TaskStore, ctx: Omit<HandoffPathContext, "cwd" | "originCwd"> = {}): ResultFileOutcome[] {
   const out: ResultFileOutcome[] = [];
   let due: TaskRecord<unknown>[] = [];
+  let count: number;
   try {
+    // Read before the rows: a write after it moves the count past what this sweep can account for.
+    count = store.ledgerChangeCount();
+    if (store.getMeta(RESULT_FILES_SWEPT_META_KEY) === String(count)) return out;
     due = store.listResultFilesDue();
   } catch {
     return out;
   }
+  let retry = false;
   for (const record of due) {
     const shape = taskWorkShape(record);
     const path = shape.resultPath;
@@ -134,6 +148,17 @@ export function resultFileSweep(store: TaskStore, ctx: Omit<HandoffPathContext, 
       // A busy ledger: without the event the next sweep tries again, and it
       // would find this file and record it as not written. Remove it first.
       if ("bytes" in res) undoWrite(res);
+      retry = true;
+    }
+  }
+  // Mark the state swept only when nothing waits for a retry and the count
+  // moved by this sweep's own events alone (one per recorded event).
+  if (!retry) {
+    try {
+      const after = store.ledgerChangeCount();
+      if (after === count + out.length) store.setMeta(RESULT_FILES_SWEPT_META_KEY, String(after));
+    } catch {
+      // unwritable meta: the next tick sweeps again
     }
   }
   return out;
