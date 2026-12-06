@@ -13,6 +13,9 @@ import type { TaskStore } from "@tidegap/core";
 /** `ids`: tasks whose state changed; `jobs`: a job row changed (jobs U7). */
 export type TaskChangeListener = (ids: string[], jobs?: boolean) => void;
 
+/** The stored theme changed (`appearance` event); never sent on a ledger commit. */
+export type AppearanceListener = (theme: string) => void;
+
 /** How long before its subscription a client's own read still counts (a page reads and opens the stream together). */
 export const READ_WINDOW_MS = 30_000;
 
@@ -53,6 +56,7 @@ class RecentReads {
 
 export class TaskEvents {
   private readonly listeners = new Set<TaskChangeListener>();
+  private readonly appearanceListeners = new Set<AppearanceListener>();
   private base: Baseline | undefined;
   /**
    * The counters the recent API answers saw: the ledger's, read before the
@@ -78,6 +82,7 @@ export class TaskEvents {
   stop(): void {
     this.started = false;
     this.listeners.clear();
+    this.appearanceListeners.clear();
     this.idle();
     this.reads.clear();
   }
@@ -115,6 +120,17 @@ export class TaskEvents {
       }
     }
     this.reads.note(count, Date.now());
+  }
+
+  /** Listen for theme changes; the ledger poller neither starts nor reads for them. */
+  subscribeAppearance(fn: AppearanceListener): () => void {
+    this.appearanceListeners.add(fn);
+    return () => void this.appearanceListeners.delete(fn);
+  }
+
+  /** Tell every open page and Mac window the stored theme changed. */
+  emitAppearance(theme: string): void {
+    for (const fn of this.appearanceListeners) fn(theme);
   }
 
   /** Push a change the poller cannot see (the server's own write). */

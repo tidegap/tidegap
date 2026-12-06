@@ -72,6 +72,7 @@ import { handleApi, postBodyKind, type ApiContext } from "./api.js";
 import { isJobAuthorRoute, isJobPreviewRoute, isJobWriteRoute, JOB_PREVIEWS_PER_MINUTE, JOB_WRITES_PER_MINUTE } from "./jobs-api.js";
 import { ClientRegistry } from "./clients.js";
 import { DEFAULT_UI_PORT } from "./discovery.js";
+import { Appearance, type Theme } from "./appearance.js";
 import { DispatcherControl, type Spawner } from "./dispatcher.js";
 import { TaskEvents } from "./events.js";
 import { Integrations, type IntegrationsConfig } from "./integrations.js";
@@ -196,7 +197,7 @@ export function defaultAssetDir(): string {
 }
 
 export interface UiServerOptions
-  extends Omit<ApiContext, "store" | "dispatcher" | "integrations"> {
+  extends Omit<ApiContext, "store" | "dispatcher" | "integrations" | "appearance"> {
   token: string;
   /** Settings → Integrations; absent = no `/api/integrations` routes. */
   integrations?: IntegrationsConfig;
@@ -427,6 +428,23 @@ class StaticAssets {
     return bytes;
   }
 
+  /**
+   * `file` (an HTML page) with `data-theme` on its `<html>` tag set to
+   * `theme`, kept as one copy per theme under its own key (for {@link gzip}).
+   */
+  themed(file: string, theme: Theme): { key: string; bytes: Buffer } | undefined {
+    const key = `${file}#${theme}`;
+    let bytes = this.raw.get(key);
+    if (!bytes) {
+      const page = this.get(file)?.toString("utf8");
+      if (page === undefined) return undefined;
+      const set = /(<html\b[^>]*?\sdata-theme=")[^"]*"/;
+      bytes = Buffer.from(set.test(page) ? page.replace(set, `$1${theme}"`) : page.replace(/<html\b/, `<html data-theme="${theme}"`));
+      this.raw.set(key, bytes);
+    }
+    return { key, bytes };
+  }
+
   /** The gzip copy of a text file; undefined for an image (already compressed). */
   gzip(file: string, type: string): Buffer | undefined {
     if (!type.startsWith("text/")) return undefined;
@@ -534,10 +552,16 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
   const statusline = opts.statusline ?? { settingsPath: claudeSettingsPath(), launcher: hookLauncher(launcher) };
   // "Start it with the Mac" installs the same launcher Start it runs, for this ledger.
   const serviceInstall = opts.serviceInstall ?? new ServiceInstaller({ launcher, dbPath: opts.dbPath, ...(opts.now ? { now: opts.now } : {}) });
+  const appearance = new Appearance({
+    ...(opts.region?.configPath ? { configPath: opts.region.configPath } : {}),
+    ...(opts.guard ? { guard: opts.guard } : {}),
+    onChange: (theme) => events.emitAppearance(theme),
+  });
   const readiness = opts.readiness ? cachedReadiness(opts.readiness, store, () => (opts.now?.() ?? new Date()).getTime()) : undefined;
-  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, ...(readiness ? { readiness } : {}) };
+  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, appearance, ...(readiness ? { readiness } : {}) };
   // The start switch is read once: a running server never changes pages.
-  const staticFiles = process.env.TIDEGAP_UI_NEXT === "1" ? UI_NEXT_STATIC_FILES : STATIC_FILES;
+  const next = process.env.TIDEGAP_UI_NEXT === "1";
+  const staticFiles = next ? UI_NEXT_STATIC_FILES : STATIC_FILES;
   const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir(), staticFiles);
   const tokenDigest = digest(opts.token);
   /** Replies per minute, per token (the key is a digest, never the token). */
@@ -573,11 +597,17 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       open = false;
       clearInterval(keepAlive);
       unsubscribe();
+      unsubscribeTheme();
       res.end();
     };
     const unsubscribe = events.subscribe((ids, jobs) => {
       if (!valid()) return end();
       res.write(`event: tasks\ndata: ${JSON.stringify(jobs ? { ids, jobs: true } : { ids })}\n\n`);
+    });
+    // A client that does not know this event ignores it, as the released page, Mac app and extension do.
+    const unsubscribeTheme = events.subscribeAppearance((theme) => {
+      if (!valid()) return end();
+      res.write(`event: appearance\ndata: ${JSON.stringify({ theme })}\n\n`);
     });
     const keepAlive = setInterval(() => (valid() ? res.write(`: keep-alive\n\n`) : end()), 15_000);
     keepAlive.unref();
@@ -665,9 +695,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       const asset = Object.hasOwn(staticFiles, url.pathname) ? staticFiles[url.pathname] : undefined;
       if (!asset) return send(res, 404, "not found", "text/plain; charset=utf-8");
       if (method !== "GET" && method !== "HEAD") return send(res, 405, "method not allowed", "text/plain; charset=utf-8");
-      const bytes = assets.get(asset.file);
+      // The new page paints the stored theme from its first byte.
+      const themed = next && url.pathname === "/" ? assets.themed(asset.file, appearance.theme()) : undefined;
+      const key = themed?.key ?? asset.file;
+      const bytes = themed?.bytes ?? assets.get(asset.file);
       if (!bytes) return send(res, 404, "not found", "text/plain; charset=utf-8");
-      const gzip = acceptsGzip(req.headers["accept-encoding"]) ? assets.gzip(asset.file, asset.type) : undefined;
+      const gzip = acceptsGzip(req.headers["accept-encoding"]) ? assets.gzip(key, asset.type) : undefined;
       if (!gzip) return send(res, 200, bytes, asset.type);
       res.writeHead(200, { ...SECURITY_HEADERS, "content-type": asset.type, "content-encoding": "gzip", vary: "accept-encoding" });
       return void res.end(gzip);

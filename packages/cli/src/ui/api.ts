@@ -71,6 +71,7 @@ import { inspectStatusline, launcherCommand, registerHook, SETTINGS_SHOWN } from
 import { CLIENT_KINDS, ClientRegistryError, cleanClientName, isClientKind, type ClientRegistry } from "./clients.js";
 import { summaryParts, type CleanWindow, type ForecastPoint } from "./summary.js";
 import type { DispatcherControl } from "./dispatcher.js";
+import type { Appearance } from "./appearance.js";
 import type { ServiceInstaller } from "./service-install.js";
 import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./integrations.js";
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
@@ -159,6 +160,8 @@ export interface ApiContext {
   guard?: GuardOptions;
   /** "Start it with the Mac" (`POST /api/service/install`); absent = no such route and no such fix. */
   serviceInstall?: ServiceInstaller;
+  /** The stored theme (`/api/settings/appearance`); absent = no such route. */
+  appearance?: Appearance;
 }
 
 /** The job secret names; throws the `guarded_folder` refusal instead of opening a guarded file. */
@@ -191,7 +194,7 @@ export function postBodyKind(pathname: string): "json" | "none" | undefined {
   }
   if (route[0] === "integrations" && route[1] === "channels") return channelPostBodyKind(route.slice(2));
   if (route.length === 2 && route[0] === "integrations" && route[1] === "digest") return "json";
-  if (route.length === 2 && route[0] === "settings" && (route[1] === "region" || route[1] === "limits")) return "json";
+  if (route.length === 2 && route[0] === "settings" && (route[1] === "region" || route[1] === "limits" || route[1] === "appearance")) return "json";
   if (route.length === 2 && route[0] === "service" && route[1] === "install") return "none";
   if (route[0] === "jobs") return jobsPostBodyKind(route);
   if (route.length !== 3 || route[0] !== "tasks") return undefined;
@@ -1127,6 +1130,9 @@ export async function handleApi(
   if (route.length === 2 && route[0] === "service" && route[1] === "install") {
     if (method !== "POST") return error(405, "method not allowed");
     return ctx.serviceInstall ? ctx.serviceInstall.install() : error(404, "not found");
+  }
+  if (route.length === 2 && route[0] === "settings" && route[1] === "appearance") {
+    return ctx.appearance ? ctx.appearance.handle(method, body, ctx.now?.().getTime()) : error(404, "not found");
   }
   if (route[0] === "settings") return handleSettings(ctx.region, method, route.slice(1), body, ctx.now?.().getTime());
   if (route[0] === "integrations") {
