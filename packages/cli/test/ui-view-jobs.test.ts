@@ -259,17 +259,18 @@ describe("GET /api/view/jobs", () => {
     expect(gets).toBeLessThanOrEqual(190 + 5);
     const page1 = (await get("&group=planned")).body as Record<string, any>;
     expect(page1.rows).toHaveLength(50);
-    expect(page1.more).toEqual({ label: "Show 50 more", cursor: "50" });
-    const last = (await get("&group=planned&cursor=150")).body as Record<string, any>;
-    expect([last.rows.length, last.more]).toEqual([40, null]);
+    expect(page1.more).toMatchObject({ label: "Show 50 more" });
     const ids = new Set<string>();
-    for (let c: string | null = "0"; c !== null; ) {
+    const sizes: number[] = [];
+    for (let c: string | null = ""; c !== null; ) {
       const p = (await get(`&group=planned&cursor=${c}`)).body as Record<string, any>;
       for (const r of p.rows) ids.add(r.job_id);
+      sizes.push(p.rows.length);
       c = p.more?.cursor ?? null;
     }
-    expect(ids.size).toBe(190);
+    expect([ids.size, sizes]).toEqual([190, [50, 50, 50, 40]]);
     expect((await get("&group=planned&cursor=x")).status).toBe(400);
+    expect((await get("&group=planned&cursor=50")).status).toBe(400);
     expect((await get("&group=nope")).status).toBe(400);
   });
 
@@ -281,6 +282,27 @@ describe("GET /api/view/jobs", () => {
     }
     // "B" (U+0042) < "a" (U+0061) < "Á" (U+00C1); a locale order would put the three apples first.
     expect(rows(await view()).map((r: any) => r.job_id)).toEqual(["j1", "j3", "j4", "j5", "j2"]);
+  });
+
+  it("pages by the last row shown: a job that moves between two pages makes no other job skip a page", async () => {
+    for (let i = 0; i < 120; i++) {
+      const id = `j${String(i).padStart(3, "0")}`;
+      store.upsert(run(`${id}~1`, id, { scheduledFor: iso(T0 + (i + 1) * MIN) }));
+      store.insertJob(jobRecord(id, `Job ${i}`, { pendingTaskId: `${id}~1` }));
+    }
+    const first = (await get("&group=planned")).body as Record<string, any>;
+    const shown = new Set<string>(first.rows.map((r: any) => r.job_id));
+    expect(shown.size).toBe(50);
+    // Between two pages the first job of page 1 is planned after every other: the order moves up by one.
+    store.upsert(run("j000~1", "j000", { scheduledFor: iso(T0 + 10 * HOUR) }));
+    const later = new Set<string>();
+    for (let c: string | null = first.more.cursor; c !== null; ) {
+      const p = (await get(`&group=planned&cursor=${c}`)).body as Record<string, any>;
+      for (const r of p.rows) later.add(r.job_id);
+      c = p.more?.cursor ?? null;
+    }
+    // Every job page 1 did not show comes on a later page (an offset of 50 skipped j050).
+    for (let i = 50; i < 120; i++) expect(later.has(`j${String(i).padStart(3, "0")}`), `j${i}`).toBe(true);
   });
 
   it("the filter keeps look-alike names apart by what each runs and where", async () => {

@@ -577,9 +577,26 @@ function rowsOf(b: Build, items: readonly Classified[]): Record<string, unknown>
   });
 }
 
-function decodeOffset(raw: string | null): number | undefined {
-  if (raw === null) return 0;
-  return /^\d{1,6}$/.test(raw) ? Number(raw) : undefined;
+/** A cursor: the sort key of the last row shown, so a page starts after it even when the order changed since. */
+function encodeCursor(k: SortKey): string {
+  const at = Number.isFinite(k.at) ? k.at : k.at > 0 ? "max" : "min";
+  return Buffer.from(JSON.stringify([k.rank, at, k.title, k.id])).toString("base64url");
+}
+
+/** The key in a cursor, null for none, undefined for a cursor that is not one. */
+function decodeCursor(raw: string | null): SortKey | null | undefined {
+  if (raw === null || raw === "") return null;
+  if (raw.length > 2000) return undefined;
+  try {
+    const v = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
+    if (!Array.isArray(v) || v.length !== 4) return undefined;
+    const [rank, at, title, id] = v as unknown[];
+    const ms = at === "max" ? Number.POSITIVE_INFINITY : at === "min" ? Number.NEGATIVE_INFINITY : at;
+    if (!Number.isSafeInteger(rank) || typeof ms !== "number" || Number.isNaN(ms) || typeof title !== "string" || typeof id !== "string") return undefined;
+    return { rank: rank as number, at: ms, title, id };
+  } catch {
+    return undefined;
+  }
 }
 
 /** The groups the list draws: paused and ended share one group unless the list is dense. */
@@ -600,27 +617,28 @@ const GROUP_TITLE: Readonly<Record<string, string>> = {
   paused_and_ended: WORDS.jobs.pausedAndEnded,
 };
 
-/** One page of a group's rows from `offset`, and the cursor of the next page. */
-function page(b: Build, id: string, offset: number): { rows: Record<string, unknown>[]; more: { label: string; cursor: string } | null } {
-  const members = b.shown.filter(inGroup(id));
-  const slice = members.slice(offset, offset + JOBS.page);
-  const rest = members.length - offset - slice.length;
-  return { rows: rowsOf(b, slice), more: rest > 0 ? { label: `Show ${countText(Math.min(rest, JOBS.page))} more`, cursor: String(offset + slice.length) } : null };
+/** One page of a group's rows after `after` (the key of the last row shown), and the cursor of the next page. */
+function page(b: Build, id: string, after: SortKey | null): { rows: Record<string, unknown>[]; more: { label: string; cursor: string } | null } {
+  const members = b.shown.filter(inGroup(id)).filter((c) => !after || compareKeys(c.key, after) > 0);
+  const slice = members.slice(0, JOBS.page);
+  const rest = members.length - slice.length;
+  const last = slice[slice.length - 1];
+  return { rows: rowsOf(b, slice), more: rest > 0 && last ? { label: `Show ${countText(Math.min(rest, JOBS.page))} more`, cursor: encodeCursor(last.key) } : null };
 }
 
 /**
- * `GET /api/view/jobs[?tz=&q=&state=]`: the Jobs list; `?group=<id>[&cursor=<n>]`
- * one page of a group. `state` keeps one group (the dense list's state buttons).
+ * `GET /api/view/jobs[?tz=&q=&state=]`: the Jobs list; `?group=<id>[&cursor=<c>]`
+ * one page of a group, after the row the cursor names (the Agenda's paging, #364). `state` keeps one group (the dense list's state buttons).
  */
 export async function jobsView(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
   const groupParam = params.get("group");
   if (groupParam !== null && !GROUP_RE.test(groupParam)) return { status: 400, body: { error: "unknown group" } };
   const stateParam = params.get("state");
   if (stateParam !== null && stateParam !== "all" && !GROUP_ORDER.includes(stateParam as JobGroup)) return { status: 400, body: { error: "unknown state" } };
-  const offset = decodeOffset(params.get("cursor"));
-  if (offset === undefined) return { status: 400, body: { error: "bad cursor" } };
+  const cursor = decodeCursor(params.get("cursor"));
+  if (cursor === undefined) return { status: 400, body: { error: "bad cursor" } };
   const b = await build(ctx, params);
-  if (groupParam !== null) return { status: 200, body: { version: b.version, tz: b.fmt.zone, group: groupParam, ...page(b, groupParam, offset) } };
+  if (groupParam !== null) return { status: 200, body: { version: b.version, tz: b.fmt.zone, group: groupParam, ...page(b, groupParam, cursor) } };
 
   const total = jobsTotal(b.all.map((c) => c.f.job));
   const needYou = b.all.filter((c) => c.group === "needs_you").length;
@@ -633,7 +651,7 @@ export async function jobsView(ctx: ApiContext, params: URLSearchParams): Promis
       const count = b.shown.filter(inGroup(id)).length;
       // Dense: only Needs you opens by itself (or the group a state button picked); else every group with rows.
       const open = count > 0 && (!b.dense || id === "needs_you" || selected !== null || b.match);
-      const body = open ? page(b, id, 0) : { rows: [], more: null };
+      const body = open ? page(b, id, null) : { rows: [], more: null };
       return {
         id,
         title: GROUP_TITLE[id],
