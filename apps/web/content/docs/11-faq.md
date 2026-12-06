@@ -23,7 +23,7 @@ Since 0.29.0, the Claude Code plugin runs in CLI mode. Each `/tidegap` command r
 ### Can I still use the MCP tools in Claude Code?
 
 <!-- source: packages/claude-code-plugin/README.md ("MCP server (opt-in)"), packages/mcp-server/README.md -->
-Yes. Install the server, then register it as one `node` process, with no `npx`:
+Yes, but we recommend the plugin and the CLI. Each `/tidegap` command runs the CLI once, and no server process stays running per session, so it uses less memory. The MCP server is a full product for hosts that cannot run shell commands, such as Claude Desktop. If you want the MCP tools in Claude Code anyway, for example because the Bash tool's sandbox cannot write `~/.tidegap`, install the server, then register it as one `node` process, with no `npx`:
 
 ```bash
 npm install -g @tidegap/mcp
