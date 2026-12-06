@@ -85,7 +85,9 @@ The ledger keeps every task, so the full list grows without end. The `tidegap qu
 
 `tidegap queue list --all` and `check_queue_status` with `all: true` list every task. `tidegap queue show <task-id>` and `check_queue_status` with a `task_id` find any task, however old. `tidegap queue list --json` always lists every task: its size and memory grow with the ledger.
 
-A command such as `queue add` or `jobs add` prints no warning when a US region uses mock data because `TIDEGAP_EIA_API_KEY` is not set (see [Environment](#env)); its receipt still says `mock`. Set `TIDEGAP_VERBOSE=1` to see the line. The tick, the page server and the MCP server print it once per process in their logs.
+A command such as `queue add` or `jobs add` prints no warning when a US region uses mock data because `TIDEGAP_EIA_API_KEY` is not set (see [Environment](#env)); its receipt still says `mock`. Set `TIDEGAP_VERBOSE=1` to see the line. The tick prints it in its log once per UTC day and region: on its first tick of the day, and again after a region change. The page server and the MCP server print it once per process in their logs.
+
+The tick and the Telegram listener keep their logs in `~/.tidegap/logs` (`tick.log`, `ui-tick.log`, `channels.log`) under 5 MiB: when one passes it, the process that writes it copies it to the same name with `.1` added (`tick.log.1`, replacing an older `.1`) and empties the log. Only these default files rotate: output you send to a terminal, a pipe or a file of your own never does. A line that another process writes to the same log in the instant between the copy and the emptying can be lost.
 
 ### MCP tools in the CLI {#cli-mcp-map}
 

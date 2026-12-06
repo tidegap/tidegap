@@ -27,6 +27,7 @@ import { channelSender, registryDeps } from "./emit.js";
 import { channelSecretsPath } from "./secrets.js";
 import { ChannelListener, type ListenerOptions } from "./serve.js";
 import { installLogStamps, removeLogStamps } from "../log-stamp.js";
+import { rotateOwnLog } from "../logs/rotate.js";
 import { liveEnvRegion, regionGetter } from "../region.js";
 
 export interface RunListenerOptions {
@@ -45,6 +46,8 @@ export interface RunListenerOptions {
   readiness?: ListenerOptions["readiness"];
   sleep?: ListenerOptions["sleep"];
 }
+
+const CHANNELS_LOGS = ["channels.log"] as const;
 
 /** Run the listener; returns the process exit code. Without `once` it stamps each line it writes with the UTC time. */
 export async function runListener(opts: RunListenerOptions = {}): Promise<number> {
@@ -88,7 +91,15 @@ async function listen(opts: RunListenerOptions): Promise<number> {
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
   try {
-    const client = new TelegramClient({ token: env.token, baseUrl: env.apiBase, fetch: opts.fetch });
+    // Each Bot API call (one long poll per cycle, and each send) first rotates the log, between this process's writes.
+    const client = new TelegramClient({
+      token: env.token,
+      baseUrl: env.apiBase,
+      fetch: (input, init) => {
+        rotateOwnLog(CHANNELS_LOGS);
+        return (opts.fetch ?? globalThis.fetch)(input, init);
+      },
+    });
     const files = attachmentsRoot(dbPath);
     const listener = new ChannelListener({
       store,

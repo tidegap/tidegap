@@ -1,13 +1,13 @@
 {
   "area": "logs",
-  "note": "What an idle tick writes to its log: the second tick of a UTC day with a paired Telegram chat in the keyless EIA region, run as the LaunchAgent or the systemd timer runs it, so each line carries its time stamp (176 B: the tick line and the EIA line). Started at the value of main after 0.30.0 (plus 3 %); the EIA-line PR lowers it.",
+  "note": "What an idle tick writes to its log: the second tick of a UTC day with a paired Telegram chat in the keyless EIA region, run as the LaunchAgent or the systemd timer runs it, so each line carries its time stamp (67 B: the tick line only; the EIA line is printed by the first tick of the UTC day, 176 B on 0.30.0, where every tick printed it). Measured 67 B, plus 3 %.",
   "baseline": "0.30.0",
   "budgets": [
     {
       "workload": "tick-idle-channel",
       "ledger": "1k",
       "metric": "logBytes",
-      "max": 181
+      "max": 69
     },
     {
       "workload": "tick-idle-channel",

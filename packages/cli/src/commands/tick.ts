@@ -35,6 +35,7 @@ import {
   osNotifyCommand,
   parseKeyValues,
   prepareTick,
+  regionDataSource,
   sweepJobs,
   runnersFromSnapshot,
   Scheduler,
@@ -50,6 +51,7 @@ import {
   type SleepReading,
   type CleanWindowEvent,
   type GridFeed,
+  type GridFeedCredentials,
   type LockedTick,
   type TickAdapters,
   type TickDetails,
@@ -57,6 +59,7 @@ import {
   type TickResultEntry,
   type TickRunnersSnapshot,
 } from "@tidegap/core";
+import { EIA_NO_KEY_WARNING } from "@tidegap/core/grid";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -91,6 +94,7 @@ import { tryFileLock, type FileLock } from "../atomic-file.js";
 import { installLogStamps, removeLogStamps } from "../log-stamp.js";
 import { noticeSweep, wakeSweep } from "../handoff/notices.js";
 import { resultFileSweep } from "../handoff/results.js";
+import { rotateOwnLog } from "../logs/rotate.js";
 
 export interface TickCommandOptions {
   db?: string;
@@ -227,6 +231,63 @@ function osToast(event: ChannelEvent, opts: TickCommandOptions): void {
     });
   } catch {
     // ignore: a notification never changes the tick outcome
+  }
+}
+
+/** Meta: `<UTC date>|<region>` of the tick's last "no EIA API key" line. */
+export const EIA_NOTICE_META_KEY = "eia_notice_day";
+
+interface TickFeed {
+  feed: GridFeed;
+  /** The day to record; null: an EIA forecast had the key, so forget the day (a key removed later the same day prints the line again). */
+  eiaNoticeDay: () => string | null | undefined;
+}
+
+/**
+ * The tick's grid feed (R11). The core prints the "no EIA API key" line
+ * once per process; the tick prints it itself, at the first keyless EIA
+ * forecast of the tick, unless meta {@link EIA_NOTICE_META_KEY} already
+ * names today's UTC date and the tick's region. So a tick prints it at least
+ * once per UTC day and region, a `--daemon` too, and again on the next tick
+ * when the key was not recorded.
+ */
+function tickFeed(credentials: GridFeedCredentials, dbPath: string, region: string): TickFeed {
+  const inner = buildDefaultGridFeed(credentials, { quiet: true });
+  let checked = false;
+  let keyed = false;
+  let printed: string | undefined;
+  const feed: GridFeed = {
+    source: inner.source,
+    async fetchForecast(zone, hours) {
+      const forecast = await inner.fetchForecast(zone, hours);
+      const eiaZone = regionDataSource(zone).id === "watttime-eia";
+      if (eiaZone && credentials.eiaApiKey) keyed = true;
+      // The same case in which the core prints the line.
+      if (!checked && forecast.source === "mock" && !credentials.eiaApiKey && eiaZone) {
+        checked = true;
+        const day = `${new Date().toISOString().slice(0, 10)}|${region}`;
+        if (readMeta(dbPath, EIA_NOTICE_META_KEY) !== day) {
+          // eslint-disable-next-line no-console
+          console.warn(EIA_NO_KEY_WARNING);
+          printed = day;
+        }
+      }
+      return forecast;
+    },
+  };
+  return { feed, eiaNoticeDay: () => printed ?? (keyed ? null : undefined) };
+}
+
+/** A meta value, or undefined when the ledger cannot be read. */
+function readMeta(dbPath: string, key: string): string | undefined {
+  let store: TaskStore | undefined;
+  try {
+    store = new TaskStore({ dbPath });
+    return store.getMeta(key);
+  } catch {
+    return undefined;
+  } finally {
+    store?.close();
   }
 }
 
@@ -499,8 +560,12 @@ function recordTickEvidence(dbPath: string, snapshot: TickRunnersSnapshot, by: T
  *   they are;
  * - the attachment store: a run's files go 30 days after their folder was
  *   last written; at most once an hour, so a folder goes up to an hour late.
+ *
+ * First it records the day of an EIA line this tick printed
+ * ({@link EIA_NOTICE_META_KEY}); unwritten, the next tick prints it again.
+ * A tick whose EIA forecast had the key forgets the day.
  */
-function sweepHousekeeping(dbPath: string): void {
+function sweepHousekeeping(dbPath: string, eiaNoticeDay?: string | null): void {
   if (dbPath === ":memory:") return;
   let store: TaskStore | undefined;
   try {
@@ -509,6 +574,14 @@ function sweepHousekeeping(dbPath: string): void {
     // unreadable ledger: the tick reports it; the file sweeps below still run
   }
   try {
+    if (store && eiaNoticeDay !== undefined) {
+      try {
+        if (eiaNoticeDay !== null) store.setMeta(EIA_NOTICE_META_KEY, eiaNoticeDay);
+        else if (store.getMeta(EIA_NOTICE_META_KEY) !== undefined) store.deleteMeta(EIA_NOTICE_META_KEY);
+      } catch {
+        // the next tick prints the line again
+      }
+    }
     if (store) resultFileSweep(store);
     if (isDefaultLedger(dbPath)) {
       try {
@@ -785,7 +858,7 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
   const sleepNow = opts.sleepNow !== undefined ? opts.sleepNow : readSleep();
   recordTickEvidence(dbPath, runners, opts.startedBy ?? tickStartedBy(process.env, opts.daemon), sleepNow);
   const region = currentRegion({ flag: opts.region, env: env.defaultRegion, configPath: opts.budgetConfig }).region;
-  const feed = buildDefaultGridFeed(env.grid);
+  const { feed, eiaNoticeDay } = tickFeed(env.grid, dbPath, region);
   const emit = (results: readonly TickResultEntry[]) =>
     emitTickEvents({
       dbPath,
@@ -806,7 +879,7 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
         ? `; pending tasks need ${missing.join(" / ")} — set them in ~/.config/tidegap/env`
         : "";
     const warnings = await emit([]);
-    sweepHousekeeping(dbPath);
+    sweepHousekeeping(dbPath, eiaNoticeDay());
     return {
       exitCode: 0,
       message:
@@ -870,7 +943,7 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
     const sleepAfter = opts.sleepNow !== undefined || Date.now() - tickStart < 60_000 ? sleepNow : readSleep();
     const postTick = (await sweepJobs(scheduler, new Date(), { sleepNow: sleepAfter })).messages;
     const channelWarnings = await emit(result.results);
-    sweepHousekeeping(dbPath);
+    sweepHousekeeping(dbPath, eiaNoticeDay());
     let msg = `tick: ${result.inspected} inspected, ${result.dispatched} dispatched, ${result.failed} failed`;
     if (result.deferred > 0) {
       const first = Math.min(
@@ -906,6 +979,8 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
     scheduler.shutdown();
   }
 }
+
+const TICK_LOGS = ["tick.log", "ui-tick.log"] as const;
 
 export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
   if (opts.daemon) {
@@ -948,6 +1023,7 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
     process.on("SIGTERM", onSignal);
     try {
       while (!stop.signal.aborted) {
+        rotateOwnLog(TICK_LOGS);
         const result = await runTickOnce({ ...opts, signal: stop.signal });
         // eslint-disable-next-line no-console
         console.log(result.message);
@@ -962,6 +1038,7 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
   }
   // Kept until the process exits, so an error the CLI prints after a throw is stamped too.
   if (stampsOnceLog(process.env, process.stdout.isTTY)) installLogStamps();
+  rotateOwnLog(TICK_LOGS);
   const result = await runTickOnce(opts);
   // eslint-disable-next-line no-console
   console.log(result.message);

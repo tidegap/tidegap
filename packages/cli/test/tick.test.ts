@@ -12,8 +12,10 @@ import {
   TaskStore,
 } from "@tidegap/core";
 import * as childProcess from "node:child_process";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { EIA_NO_KEY_WARNING } from "@tidegap/core/grid";
 import {
+  EIA_NOTICE_META_KEY,
   missingProviderKeysForPending,
   processStartedAt,
   runTickOnce,
@@ -760,5 +762,149 @@ describe("tick runner snapshot", () => {
       },
     });
     expect(snapshot()).toMatchObject({ providers: ["anthropic", "claude-code", "command"], claude_lookup: "done" });
+  });
+});
+
+describe("the EIA line: once per UTC day and region (R11)", () => {
+  let dir: string;
+  let dbPath: string;
+  const saved = process.env.TIDEGAP_EIA_API_KEY;
+  let warn: MockInstance<typeof console.warn>;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-tick-eia-"));
+    dbPath = join(dir, "queue.db");
+    delete process.env.TIDEGAP_EIA_API_KEY;
+    const store = new TaskStore({ dbPath });
+    // A ready chat that subscribes to clean_window: each tick asks the region's feed.
+    store.insertChannel({ id: "telegram-7", kind: "telegram", enabled: true, events: ["clean_window"], config: { chat_id: 7 }, createdAt: new Date().toISOString() });
+    store.close();
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    warn.mockRestore();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    if (saved !== undefined) process.env.TIDEGAP_EIA_API_KEY = saved;
+    else delete process.env.TIDEGAP_EIA_API_KEY;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const tick = (region = "US-MIDA-PJM", envFile = join(dir, "no-env")) =>
+    runTickOnce({ db: dbPath, region, envFile, budgetConfig: join(dir, "no-config"), notify: false, channelSend: async () => {} });
+  const lines = () => warn.mock.calls.filter((c) => c[0] === EIA_NO_KEY_WARNING).length;
+  const meta = () => {
+    const store = new TaskStore({ dbPath });
+    try {
+      return { day: store.getMeta(EIA_NOTICE_META_KEY), changes: store.ledgerChangeCount() };
+    } finally {
+      store.close();
+    }
+  };
+  /** Fake Date only, on a UTC quarter-hour midpoint (time-of-day lesson): the async tick still runs. */
+  const at = (iso: string) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(iso));
+  };
+
+  it("AE6: the first tick of a UTC day prints the line, the other ticks of that day do not; a tick after midnight prints it again", async () => {
+    at("2026-12-05T23:37:30Z");
+    await tick();
+    expect(lines()).toBe(1);
+    expect(meta().day).toBe("2026-12-05|US-MIDA-PJM");
+    for (let i = 0; i < 5; i++) await tick();
+    vi.setSystemTime(new Date("2026-12-05T23:52:30Z"));
+    await tick();
+    expect(lines()).toBe(1);
+    vi.setSystemTime(new Date("2026-12-06T00:07:30Z"));
+    await tick();
+    expect(lines()).toBe(2);
+    expect(meta().day).toBe("2026-12-06|US-MIDA-PJM");
+    await tick();
+    expect(lines()).toBe(2);
+  });
+
+  it("a region change prints the line again, and so does the change back", async () => {
+    at("2026-12-05T11:07:30Z");
+    await tick("US-MIDA-PJM");
+    await tick("US-MIDA-PJM");
+    expect(lines()).toBe(1);
+    await tick("US-CAL-CISO");
+    expect(lines()).toBe(2);
+    expect(meta().day).toBe("2026-12-05|US-CAL-CISO");
+    await tick("US-MIDA-PJM");
+    expect(lines()).toBe(3);
+  });
+
+  it("a tick whose meta write fails prints the line again on the next tick: never fewer than once a day", async () => {
+    at("2026-12-05T11:07:30Z");
+    const setMeta = TaskStore.prototype.setMeta;
+    const spy = vi.spyOn(TaskStore.prototype, "setMeta").mockImplementation(function (this: TaskStore, key: string, value: string) {
+      if (key === EIA_NOTICE_META_KEY) throw new Error("disk I/O error");
+      return setMeta.call(this, key, value);
+    });
+    await tick();
+    await tick();
+    expect(lines()).toBe(2);
+    expect(meta().day).toBeUndefined();
+    spy.mockRestore();
+    await tick();
+    await tick();
+    expect(lines()).toBe(3);
+  });
+
+  it("the meta write moves no ledger change counter", async () => {
+    at("2026-12-05T11:07:30Z");
+    await tick();
+    const store = new TaskStore({ dbPath });
+    const before = store.ledgerChangeCount();
+    store.setMeta(EIA_NOTICE_META_KEY, "2026-12-04|US-MIDA-PJM");
+    expect(store.ledgerChangeCount()).toBe(before);
+    store.close();
+    await tick();
+    expect(lines()).toBe(2);
+    expect(meta()).toEqual({ day: "2026-12-05|US-MIDA-PJM", changes: before });
+  });
+
+  it("a clock set back a day prints the line again: the rule is the same day, never an earlier one", async () => {
+    at("2026-12-06T11:07:30Z");
+    await tick();
+    vi.setSystemTime(new Date("2026-12-05T11:07:30Z"));
+    await tick();
+    expect(lines()).toBe(2);
+    expect(meta().day).toBe("2026-12-05|US-MIDA-PJM");
+  });
+
+  it("a key removed again the same day: the next keyless tick prints the line", async () => {
+    at("2026-12-05T11:07:30Z");
+    await tick();
+    vi.stubGlobal("fetch", async () => new Response("unavailable", { status: 503 }));
+    try {
+      const envFile = join(dir, "env");
+      writeFileSync(envFile, "TIDEGAP_EIA_API_KEY=test-key\n");
+      await tick("US-MIDA-PJM", envFile);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(meta().day).toBeUndefined();
+    await tick();
+    expect(lines()).toBe(2);
+  });
+
+  it("with an EIA key, or in a region the EIA does not serve, the line never appears and nothing is recorded", async () => {
+    at("2026-12-05T11:07:30Z");
+    vi.stubGlobal("fetch", async () => new Response("unavailable", { status: 503 }));
+    try {
+      const envFile = join(dir, "env");
+      writeFileSync(envFile, "TIDEGAP_EIA_API_KEY=test-key\n");
+      await tick("US-MIDA-PJM", envFile);
+      delete process.env.TIDEGAP_EIA_API_KEY;
+      await tick("FR");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(lines()).toBe(0);
+    expect(meta().day).toBeUndefined();
   });
 });

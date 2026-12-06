@@ -7,7 +7,7 @@
  * (`pnpm build` first) in temp homes, with the service tools shimmed.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -314,6 +314,32 @@ describe("a routed argv behaves as the program's command", () => {
       }
       expect(got.entry).toEqual(got.program);
       expect(got.entry).toMatchObject({ exit: { code: 0, signal: null }, reply: expect.stringMatching(/^Tidegap commands:/) });
+    });
+
+    it("stdout and stderr appended to the default channels.log above 5 MiB: both ways rotate it to .1 before the first Bot API call", async () => {
+      const got: Record<string, unknown> = {};
+      const old = Buffer.alloc(5 * 1024 * 1024 + 1, "x");
+      for (const w of Object.keys(WAYS) as Way[]) {
+        const { h, db, tg, env } = await pairedHome(w);
+        const log = join(h, ".tidegap", "logs", "channels.log");
+        mkdirSync(dirname(log), { recursive: true });
+        writeFileSync(log, old, { mode: 0o600 });
+        // As launchd and systemd open it: append.
+        const fd = openSync(log, "a");
+        const child = spawn(process.execPath, WAYS[w](["channels", "serve", "--once", "--db", db]), { env, cwd: env.HOME, stdio: ["ignore", fd, fd] });
+        closeSync(fd);
+        const exit = await new Promise((res) => child.on("exit", (code, signal) => res({ code, signal })));
+        got[w] = {
+          exit,
+          rotated: readFileSync(`${log}.1`).equals(old),
+          log: normalize(readFileSync(log, "utf8"), h),
+          files: readdirSync(dirname(log)).sort(),
+          reply: tg.sent(PAIRED).at(-1)?.slice(0, 40),
+          ledger: ledgerWrites(db, h),
+        };
+      }
+      expect(got.entry).toEqual(got.program);
+      expect(got.entry).toMatchObject({ exit: { code: 0, signal: null }, rotated: true, files: ["channels.log", "channels.log.1"], reply: expect.stringMatching(/^Tidegap commands:/) });
     });
 
     it("the unit's `channels serve --db <path>`: the same output and ledger writes, and SIGTERM stops it", async () => {
