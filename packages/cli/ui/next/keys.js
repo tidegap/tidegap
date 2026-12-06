@@ -83,45 +83,22 @@ export function bindKeys(doc, { shell, view }) {
   return () => doc.removeEventListener("keydown", onKey);
 }
 
-/** The keys of the shortcuts dialog, in its two columns, each with the word it carries. */
-const MOVE_AROUND = [
-  [["j", "k"], "rows"],
-  [["↵"], "open"],
-  [["1", "–", "4"], "views"],
-  [["/"], "search"],
-  [["."], "menu"],
-  [["?"], "list"],
-];
-const SELECTED = [
-  [["n"], "runNow"],
-  [["m"], "move"],
-  [["c"], "cancel"],
-  [["u"], "read"],
-  [["R"], "reply"],
-  [["⌘Z"], "undo"],
-];
-
-function keyLine([keys, word], words) {
+/** One line of the shortcuts dialog from the server's parts: a key cap, or the words between keys. */
+function keyLine(parts) {
   return h(
     "li",
     {},
-    keys.map((k) => (k === "–" ? k : kbd(k))),
-    " ",
-    words[word],
+    parts.map((p) => (p.key !== undefined ? kbd(p.key) : p.text)),
   );
 }
 
-/** The shortcuts dialog's content, from the word list. */
+/** The shortcuts dialog's content, from the word list: its two columns of lines, each in the server's parts. */
 export function shortcutsContent(words, { onClose, titleId }) {
   const w = words.shortcuts;
+  const column = (title, lines) => h("div", {}, h("h4", {}, title), h("ul", { class: "keys" }, lines.map(keyLine)));
   return [
     h("h3", { id: titleId }, w.title),
-    h(
-      "div",
-      { class: "kcols" },
-      h("div", {}, h("h4", {}, w.moveAround), h("ul", { class: "keys" }, MOVE_AROUND.map((l) => keyLine(l, w)))),
-      h("div", {}, h("h4", {}, w.selectedTask), h("ul", { class: "keys" }, SELECTED.map((l) => keyLine(l, w)))),
-    ),
+    h("div", { class: "kcols" }, column(w.moveAround, w.lines.moveAround), column(w.selectedTask, w.lines.selectedTask)),
     h("p", { class: "hint" }, w.footer),
     h("div", { class: "dft" }, button({ label: words.acts.close, size: "lg", onClick: onClose })),
   ];

@@ -426,7 +426,10 @@ function trapTab(root, e) {
 /**
  * Where a popover of `size` goes next to `anchor` (both rects) inside
  * `viewport`: under the anchor, left edges aligned; above it when it does not
- * fit under; right edges aligned when it does not fit to the right.
+ * fit under; right edges aligned when it does not fit to the right. When it
+ * fits neither under nor above, it is moved up until its foot is inside the
+ * viewport (`side` "over": it covers the anchor); a popover taller than the
+ * viewport starts at its top and scrolls inside (the CSS caps its height).
  */
 export function placePopover(anchor, size, viewport, gap = 4, margin = 8) {
   let left = anchor.left;
@@ -434,9 +437,14 @@ export function placePopover(anchor, size, viewport, gap = 4, margin = 8) {
   left = Math.max(margin, Math.min(left, viewport.width - margin - size.width));
   let top = anchor.bottom + gap;
   let side = "below";
-  if (top + size.height > viewport.height - margin && anchor.top - gap - size.height >= margin) {
-    top = anchor.top - gap - size.height;
-    side = "above";
+  if (top + size.height > viewport.height - margin) {
+    if (anchor.top - gap - size.height >= margin) {
+      top = anchor.top - gap - size.height;
+      side = "above";
+    } else {
+      top = viewport.height - margin - size.height;
+      side = "over";
+    }
   }
   return { top: Math.max(margin, top), left, side };
 }
@@ -456,8 +464,20 @@ export function openPopover(anchor, content, { label, role = "dialog", onClose }
   const onOutside = (e) => {
     if (!pop.contains(e.target) && !anchor.contains(e.target)) handle.close(false);
   };
+  const view = doc.defaultView ?? globalThis;
   const handle = {
     element: pop,
+    /** Places it again at its anchor: after its content changed size (a loaded menu, the next face of Move). */
+    place() {
+      const at = placePopover(anchor.getBoundingClientRect(), { width: pop.offsetWidth, height: pop.offsetHeight }, { width: view.innerWidth, height: view.innerHeight });
+      pop.style.top = `${at.top}px`;
+      pop.style.left = `${at.left}px`;
+      pop.setAttribute("data-side", at.side);
+    },
+    /** True until it closes. */
+    get open() {
+      return openPop === handle;
+    },
     close(returnFocus = true) {
       if (openPop !== handle) return;
       openPop = null;
@@ -476,11 +496,7 @@ export function openPopover(anchor, content, { label, role = "dialog", onClose }
     } else if (e.key === "Tab") trapTab(pop, e);
   });
   doc.body.append(pop);
-  const view = doc.defaultView ?? globalThis;
-  const at = placePopover(anchor.getBoundingClientRect(), { width: pop.offsetWidth, height: pop.offsetHeight }, { width: view.innerWidth, height: view.innerHeight });
-  pop.style.top = `${at.top}px`;
-  pop.style.left = `${at.left}px`;
-  pop.setAttribute("data-side", at.side);
+  handle.place();
   anchor.setAttribute("aria-haspopup", role === "dialog" ? "dialog" : "menu");
   anchor.setAttribute("aria-expanded", "true");
   doc.addEventListener("pointerdown", onOutside, true);
@@ -692,7 +708,7 @@ export function toastHost(host, { max = 3, now = () => Date.now() } = {}) {
       element: el,
       undo: Boolean(undo),
       dismiss() {
-        clearInterval(ticker);
+        clearTimeout(ticker);
         clearTimeout(timer);
         el.remove();
         if (live.includes(handle)) live.splice(live.indexOf(handle), 1);
@@ -702,24 +718,29 @@ export function toastHost(host, { max = 3, now = () => Date.now() } = {}) {
     if (undo) {
       const total = undo.total ?? 5000;
       const deadline = undo.deadline ?? now() + total;
+      const rest = Math.max(0, deadline - now());
       // The count and the line are for the eye; the toast's words say it once.
       const left = h("span", { class: "left", "aria-hidden": "true" });
+      // The bar runs down in one CSS animation from where it stands now; no timer draws it.
       const bar = h("i", { class: "bar", "aria-hidden": "true" });
-      const tick = () => {
-        const rest = Math.max(0, deadline - now());
-        const words = undo.left?.replace("{n}", String(Math.ceil(rest / 1000)));
-        if (words !== undefined && words !== left.textContent) left.replaceChildren(document.createTextNode(words));
-        bar.style.width = `${(rest / total) * 100}%`;
-        if (rest === 0) {
-          handle.dismiss();
-          undo.onExpire?.();
-        }
+      bar.style.width = `${(rest / total) * 100}%`;
+      bar.style.animationDuration = `${rest}ms`;
+      const count = () => {
+        const ms = Math.max(0, deadline - now());
+        left.replaceChildren(document.createTextNode(undo.left.replace("{n}", String(Math.ceil(ms / 1000)))));
+        // The next whole second, once a second: the count changes no more often than that.
+        if (ms > 0) ticker = setTimeout(count, ms % 1000 || 1000);
       };
       acts.append(h("button", { type: "button", onclick: () => (handle.dismiss(), undo.onUndo?.()) }, undo.label));
-      if (undo.left) acts.append(left);
+      if (undo.left) {
+        acts.append(left);
+        count();
+      }
       el.append(acts, bar);
-      tick();
-      ticker = setInterval(tick, 200);
+      timer = setTimeout(() => {
+        handle.dismiss();
+        undo.onExpire?.();
+      }, rest);
     } else if (action) {
       acts.append(h("button", { type: "button", onclick: () => (handle.dismiss(), action.onClick?.()) }, action.label));
       el.append(acts);

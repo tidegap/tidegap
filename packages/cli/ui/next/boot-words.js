@@ -4,7 +4,9 @@
 // server's word list or a view answer. `not_built` marks a view whose screen
 // is not built yet; it goes when the last view is built. `{n}` is a number
 // the page fills in (a countdown); `{action}` and `{reason}` are the button's
-// label and the server's sentence of a refusal. `views` are the names of the
+// label and the server's sentence of a refusal; `{time}` the
+// time of the last answer the server sent (its `as_of`), shown while the
+// page has lost its link. `views` are the names of the
 // frame's routes: the view's title shows before the word list has loaded.
 
 export const BOOT_WORDS = Object.freeze({
@@ -26,6 +28,8 @@ export const BOOT_WORDS = Object.freeze({
   retry: "Retry",
   disconnected: "Disconnected, retrying…",
   disconnected_body: "The page lost its link to Tidegap. Tasks still run in the background. Changes are off until it is back.",
+  disconnected_body_at: "The page lost its link to Tidegap at {time}. Tasks still run in the background. Changes are off until it is back.",
+  as_of: "As of {time}",
   retrying_in: "Retrying in {n} s",
   retrying_now: "Retrying now…",
   offline_reason: "Offline: no change can be sent",

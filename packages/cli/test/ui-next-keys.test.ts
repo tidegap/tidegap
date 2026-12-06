@@ -125,9 +125,13 @@ describe("the shortcuts dialog", () => {
     const t = texts(box);
     const s = WORDS.shortcuts;
     expect(t[0]).toBe(s.title);
-    expect(t).toEqual(expect.arrayContaining([s.moveAround, s.selectedTask, s.rows, s.open, s.views, s.search, s.menu, s.list, s.runNow, s.move, s.cancel, s.read, s.reply, s.undo, s.footer, WORDS.acts.close]));
+    expect(t).toEqual(expect.arrayContaining([s.moveAround, s.selectedTask, s.footer, WORDS.acts.close]));
+    // Each line is the server's parts in order: key caps as caps, words as words.
+    const lines = box.querySelectorAll("ul.keys li");
+    const want = [...s.lines.moveAround, ...s.lines.selectedTask];
+    expect(lines.map((li) => li.childNodes.map((n) => ((n as FakeEl).tagName === "kbd" ? { key: n.textContent } : { text: n.textContent })))).toEqual(want);
     const kbds = box.querySelectorAll("kbd").map((k) => k.textContent);
-    expect(kbds).toEqual(["j", "k", "↵", "1", "4", "/", ".", "?", "n", "m", "c", "u", "R", "⌘Z"]);
+    expect(kbds).toEqual(["j", "k", "↵", "Esc", "1", "4", "/", "f", ".", "?", "n", "m", "c", "⇧C", "u", "⌫", "R", "⌘↵", "⌘Z"]);
     box.querySelector(".dft button")!.click();
     expect(onClose).toHaveBeenCalledOnce();
   });

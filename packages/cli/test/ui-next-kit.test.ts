@@ -384,6 +384,15 @@ describe("placePopover", () => {
   it("aligns right edges near the right edge of the window", () => {
     expect(kit.placePopover({ top: 100, bottom: 128, left: 1200, right: 1260 }, size, view).left).toBe(960);
   });
+
+  it("fits neither under nor above (Move at 900×430): moved up until its foot is inside the window", () => {
+    const small = { width: 900, height: 430 };
+    const move = { width: 330, height: 330 };
+    // The `later` mockup's row: 283 px from the top of a 430 px window.
+    expect(kit.placePopover({ top: 270, bottom: 296, left: 560, right: 660 }, move, small)).toEqual({ top: 92, left: 560, side: "over" });
+    // Taller than the window: it starts at the top margin (and scrolls inside).
+    expect(kit.placePopover({ top: 270, bottom: 296, left: 560, right: 660 }, { width: 330, height: 600 }, small).top).toBe(8);
+  });
 });
 
 describe("popovers and menus", () => {
@@ -644,8 +653,10 @@ describe("toasts", () => {
     // The count is for the eye: a screen reader would hear it five times a second.
     expect([left.getAttribute("aria-hidden"), bar.getAttribute("aria-hidden")]).toEqual(["true", "true"]);
     expect(left.textContent).toBe("5 s");
-    expect(bar.style.width).toBe("100%");
+    // One CSS animation runs the bar down over the time left; no timer redraws it.
+    expect([bar.style.width, bar.style.animationDuration]).toEqual(["100%", "5000ms"]);
     vi.advanceTimersByTime(1_200);
+    expect(bar.style.width).toBe("100%");
     expect(left.textContent).toBe("4 s");
     vi.advanceTimersByTime(4_000);
     expect(onExpire).toHaveBeenCalledOnce();

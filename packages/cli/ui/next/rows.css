@@ -1,1 +1,152 @@
-/* Stub: filled by its screen. */
+/* Rows of a task list (row.js) and the row menu (row-menu.js). The row
+   itself is the kit's (components.css); this file lays out what a row ends
+   with in each list, and the parts the kit does not draw. Tokens only. */
+
+/* A slot that only holds rows: it takes no box of its own. */
+.slot,
+.rows {
+  display: contents;
+}
+
+.row[tabindex] {
+  cursor: default;
+}
+
+.row .mt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* In a day: the meta at rest; the acts when the row is hovered, selected or holds focus. */
+.re {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.re > .ac,
+.row .rm > .more {
+  display: none;
+}
+
+.row:hover .re > .ac,
+.row.sel .re > .ac,
+.row:focus-within .re > .ac {
+  display: flex;
+}
+
+.row:hover .re > .rm,
+.row.sel .re > .rm,
+.row:focus-within .re > .rm {
+  display: none;
+}
+
+/* Running: the meta, then Cancel as a word. */
+.rm > .ac {
+  gap: var(--sp-1);
+}
+
+.row:hover .rm > .more,
+.row.sel .rm > .more,
+.row:focus-within .rm > .more {
+  display: grid;
+}
+
+/* A disabled act's reason sits under its button, at the row's right edge. */
+.ac > .dw {
+  align-items: flex-end;
+}
+
+/* The note under a row menu: why the task lacks some acts. */
+.mnote {
+  margin: var(--sp-1) var(--sp-2) var(--sp-15);
+  padding-top: var(--sp-15);
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-small);
+  color: var(--fg-3);
+  line-height: 1.4;
+}
+
+/* A touch screen has no hover: the acts and ⋯ show on every row. */
+@media (hover: none) {
+  .re > .ac,
+  .row .rm > .more {
+    display: flex;
+  }
+
+  .re > .rm {
+    display: none;
+  }
+}
+
+/* Narrow: the title wraps, the line and the acts go under it. */
+@media (max-width: 719.98px) {
+  .row,
+  .row.two {
+    grid-template-columns: var(--ic) minmax(0, 1fr);
+    row-gap: var(--sp-1);
+    align-items: start;
+  }
+
+  .row > .tm:empty,
+  .need .row > .tm {
+    display: none;
+  }
+
+  .row > .tm:not(:empty) {
+    grid-column: 1;
+  }
+
+  .row .tt {
+    white-space: normal;
+    flex-wrap: wrap;
+  }
+
+  .row > :last-child {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+
+  .re > .ac,
+  .row .rm > .more {
+    display: flex;
+  }
+
+  .re > .rm {
+    display: none;
+  }
+}
+
+/* A long time ("yesterday 15:40") breaks inside its column of a two-line row. */
+.row.two > .tm {
+  white-space: normal;
+}
+
+/* A sticky day head covers the top of the list: a row moved into view by j/k stops under it, not behind it. */
+.row {
+  scroll-margin-top: var(--row-h);
+}
+
+/* A held Cancel or Move (mockup `toasts`): dim, its tag, and "Undo in 4 s" where its acts were. */
+.row.held > .ac,
+.row.held > .re,
+.row.held > .rm:not(.hc) {
+  display: none;
+}
+
+/* The group head's title: a heading, drawn as the head's words. */
+.ghh {
+  display: contents;
+}
+
+/* Every act grey while the link is lost: the reason once, on its own line under them, at the right edge (mockup `not-ready`). */
+.ac:has(> .why.off) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.ac > .why.off {
+  order: 1;
+  flex-basis: 100%;
+  text-align: right;
+}

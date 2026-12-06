@@ -41,11 +41,10 @@ import {
 } from "@tidegap/core";
 
 import { taskProviderModel, taskSummary } from "../../commands/queue.js";
-import type { ApiContext, ApiResponse } from "../api.js";
+import { cachedForecast, type ApiContext, type ApiResponse } from "../api.js";
 import { taskActionStates, type ActionState, type Send, type Undo } from "./actions.js";
 import { dueAt, readinessOrNone, serviceOff } from "./needs-you.js";
 import { clipEnd } from "./rows.js";
-import { forecastPoints } from "./task.js";
 import { bandOf, formatterFor, gramsText, WORDS, type Formatter } from "./words.js";
 
 const MIN = 60_000;
@@ -55,6 +54,10 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 /** A start the scheduler gives at least two hours of window (core `startFields`). */
 const NOT_BEFORE_SPAN = 2 * HOUR;
+/** Pick a time offers its times this far apart (the mockups' 07:30, 09:00), plus the first values when they fall between. */
+const PICK_STEP_MIN = 30;
+/** Pick a time offers this many days from today, or fewer when a repeating task's next run comes first. */
+const PICK_DAYS = 14;
 
 /** Preset words in the design's order. */
 const PRESET_LABELS: Readonly<Record<PostponePreset, string>> = {
@@ -127,46 +130,62 @@ function bandOfWindow(points: readonly { t: string; g: number }[], w: Window, no
   return { hours, g: Math.min(...picked.band.map((e) => e.carbonIntensityGCo2PerKwh)) };
 }
 
-/** What the preview and the toast say of a window: the hour or the hours it runs at, with the band. */
+/** The forecast a Move reads: its hours, and whether they come from the sample curve. */
+interface Forecast {
+  points: { t: string; g: number }[];
+  sample: boolean;
+}
+
+/** The forecast of `region`, or none when the feed fails (the presets then wait for it). */
+async function forecastOf(ctx: ApiContext, region: string): Promise<Forecast> {
+  try {
+    const f = await cachedForecast(ctx, region, 72);
+    return { points: f.points, sample: f.source === "mock" || f.source === "synthetic" };
+  } catch {
+    return { points: [], sample: false };
+  }
+}
+
+/**
+ * What the preview and the toast say of a window: the hour or the hours it
+ * runs at (`runs`), with the band, and the grams only when the forecast has
+ * a number for them (`grams`): never from the sample curve, never from a
+ * value the feed did not give, so no "0 g/kWh" a grid never had.
+ */
 interface RunWords {
+  /** The whole sentence: `runs`, then ` · ` with the band's word and `grams`. */
   line: string;
+  /** The hours alone: "Runs Sun 6 Dec at 03:00". */
+  runs: string;
+  /** "31 g/kWh", or null without a measured or forecast value. */
+  grams: string | null;
+  /** The sample curve's sentence when the hours come from it, else null. */
+  sample: string | null;
   toast: string;
   band: { band: string; word: string } | null;
   /** The first and the last hour it may start at (ISO), or null before the forecast reaches it. */
   hours: [string, string] | null;
 }
 
-function runWords(fmt: Formatter, band: { hours: number[]; g: number } | null, w: Window, nowMs: number): RunWords {
+function runWords(fmt: Formatter, band: { hours: number[]; g: number } | null, w: Window, nowMs: number, sample: boolean): RunWords {
   if (!band) {
     const from = w.from !== undefined && w.from > nowMs ? w.from : nowMs;
-    return {
-      line: `Runs from ${fmt.date(from)} ${fmt.time(from)}; the hour is set once the forecast reaches that day.`,
-      toast: `Moved to ${fmt.date(from)}.`,
-      band: null,
-      hours: null,
-    };
+    const runs = `Runs from ${fmt.date(from)} ${fmt.time(from)}; the hour is set once the forecast reaches that day.`;
+    return { line: runs, runs, grams: null, sample: null, toast: `Moved to ${fmt.date(from)}.`, band: null, hours: null };
   }
   const first = band.hours[0]!;
   const last = band.hours[band.hours.length - 1]!;
   const hours: [string, string] = [new Date(first).toISOString(), new Date(last).toISOString()];
   const b = bandOf(band.g);
-  const grid = ` · ${b.word} ${Math.round(band.g)} g/kWh`;
-  if (last <= nowMs + MIN) return { line: `Runs within 5 minutes${grid}`, toast: "Moved · runs within 5 minutes.", band: b, hours };
-  if (first === last) return { line: `Runs ${fmt.date(first)} at ${fmt.time(first)}${grid}`, toast: `Moved to ${fmt.date(first)} · runs ${fmt.time(first)}.`, band: b, hours };
+  // The sample curve is no measurement, and a value the feed left out (or clamped to 0) is none: the band's word only.
+  const grams = !sample && Number.isFinite(band.g) && band.g > 0 ? `${Math.round(band.g)} g/kWh` : null;
+  const words = (runs: string, toast: string): RunWords => ({ line: `${runs} · ${b.word}${grams ? ` ${grams}` : ""}`, runs, grams, sample: sample ? WORDS.move.sample : null, toast, band: b, hours });
+  if (last <= nowMs + MIN) return words("Runs within 5 minutes", "Moved · runs within 5 minutes.");
+  if (first === last) return words(`Runs ${fmt.date(first)} at ${fmt.time(first)}`, `Moved to ${fmt.date(first)} · runs ${fmt.time(first)}.`);
   if (fmt.date(first) === fmt.date(last)) {
-    return {
-      line: `Runs ${fmt.date(first)} between ${fmt.time(first)} and ${fmt.time(last)}${grid}`,
-      toast: `Moved to ${fmt.date(first)} · runs ${fmt.time(first)} to ${fmt.time(last)}.`,
-      band: b,
-      hours,
-    };
+    return words(`Runs ${fmt.date(first)} between ${fmt.time(first)} and ${fmt.time(last)}`, `Moved to ${fmt.date(first)} · runs ${fmt.time(first)} to ${fmt.time(last)}.`);
   }
-  return {
-    line: `Runs between ${fmt.date(first)} ${fmt.time(first)} and ${fmt.date(last)} ${fmt.time(last)}${grid}`,
-    toast: `Moved to ${fmt.date(first)} · runs from ${fmt.time(first)}.`,
-    band: b,
-    hours,
-  };
+  return words(`Runs between ${fmt.date(first)} ${fmt.time(first)} and ${fmt.date(last)} ${fmt.time(last)}`, `Moved to ${fmt.date(first)} · runs from ${fmt.time(first)}.`);
 }
 
 /** The deadline a start gives: the task's own, raised to two hours past the start. */
@@ -213,6 +232,8 @@ interface Ready {
   fmt: Formatter;
   nowMs: number;
   points: { t: string; g: number }[];
+  /** The points are the sample curve's. */
+  sample: boolean;
 }
 
 /** The presets, each with its start, the hour it would run, its band and what it sends. */
@@ -221,7 +242,7 @@ async function presetsOf(ctx: ApiContext, m: Ready): Promise<Record<string, unkn
   const now = new Date(nowMs);
   const reset = await resolveLimitReset(r, now, ctx.limitReset, ctx.store).catch(() => null);
   const budget = budgetOf(r);
-  const off = (o: PostponeOption, reason: string) => ({ preset: o.preset, label: PRESET_LABELS[o.preset], time: null, line: null, band: null, hours: null, state: { allowed: false, reason } satisfies ActionState });
+  const off = (o: PostponeOption, reason: string) => ({ preset: o.preset, label: PRESET_LABELS[o.preset], time: null, line: null, runs: null, grams: null, sample: null, band: null, hours: null, state: { allowed: false, reason } satisfies ActionState });
   // After the Claude limit resets: never applicable to a task that does not run on Claude.
   const options = postponeOptions(r, now, reset).filter((o) => o.preset !== "after_limit_reset" || CLAUDE_RUNNERS.has(taskProvider(r) ?? ""));
   return options.map((o) => {
@@ -239,13 +260,16 @@ async function presetsOf(ctx: ApiContext, m: Ready): Promise<Record<string, unkn
     if (past) return off(o, past);
     const band = bandOfWindow(m.points, w, nowMs, budget);
     if (band === "over") return off(o, overBudget(budget!));
-    const words = runWords(fmt, band, w, nowMs);
+    const words = runWords(fmt, band, w, nowMs, m.sample);
     const send: Send = { method: "POST", path: `/api/tasks/${encodeURIComponent(r.taskId)}/postpone`, body: { preset: o.preset } };
     return {
       preset: o.preset,
       label,
       time: fmt.when(o.not_before),
       line: words.line,
+      runs: words.runs,
+      grams: words.grams,
+      sample: words.sample,
       band: words.band,
       hours: words.hours,
       state: { allowed: true } satisfies ActionState,
@@ -260,13 +284,57 @@ function inputsOf(fmt: Formatter, ms: number): { day: string; time: string } {
   return { day, time: fmt.time(ms) };
 }
 
-/** Pick a time: its three ways, their hints, the fields and their first values. */
+/** `HH:MM` of `minutes` after midnight. */
+function clock(minutes: number): string {
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+}
+
+/**
+ * The days Pick a time offers, each `{value: "YYYY-MM-DD", label}` in the
+ * answer's zone: Today, Tomorrow, then `Mon 7 Dec`, for PICK_DAYS days, or
+ * up to the day of a repeating task's next run (it cannot move past it); a
+ * first value later than that (a far deadline) stays offered.
+ */
+function dayChoices(m: Ready, keep: string[]): { value: string; label: string }[] {
+  const { fmt, nowMs, r } = m;
+  const today = inputsOf(fmt, nowMs).day;
+  const [y, mo, d] = today.split("-").map(Number) as [number, number, number];
+  const period = r.jobId ? undefined : REPEAT_PERIOD[r.repeat ?? ""];
+  const current = Date.parse(r.deadline ?? "");
+  let last = inputsOf(fmt, localToUtcMs(y, mo - 1, d + PICK_DAYS - 1, 12, 0, fmt.zone)).day;
+  if (period && Number.isFinite(current)) {
+    const nextRun = inputsOf(fmt, current + period.ms - MIN).day;
+    if (nextRun < last) last = nextRun;
+  }
+  for (const k of keep) if (k > last) last = k;
+  const out: { value: string; label: string }[] = [];
+  for (let i = 0; i < 400; i++) {
+    const noon = localToUtcMs(y, mo - 1, d + i, 12, 0, fmt.zone);
+    const value = inputsOf(fmt, noon).day;
+    if (value > last) break;
+    out.push({ value, label: i === 0 ? WORDS.agenda.today : i === 1 ? WORDS.agenda.tomorrow : fmt.date(noon) });
+  }
+  return out;
+}
+
+/** The times Pick a time offers: every PICK_STEP_MIN minutes from 00:00, with the first values that fall between, in order. */
+function timeChoices(keep: string[]): { value: string; label: string }[] {
+  const all = new Set<string>();
+  for (let t = 0; t < 24 * 60; t += PICK_STEP_MIN) all.add(clock(t));
+  for (const k of keep) all.add(k);
+  return [...all].sort().map((value) => ({ value, label: value }));
+}
+
+/** Pick a time: its three ways, their hints, the fields, the days and times to choose from, and the first values. */
 function pickOf(m: Ready): Record<string, unknown> {
   const { fmt, nowMs, r } = m;
   const due = dueAt(r);
   const base = Number.isFinite(due) && due > nowMs ? due + HOUR : nowMs + HOUR;
-  const first = inputsOf(fmt, Math.ceil(base / (5 * MIN)) * 5 * MIN);
+  const step = PICK_STEP_MIN * MIN;
+  const first = inputsOf(fmt, Math.ceil(base / step) * step);
   const deadline = Date.parse(r.deadline ?? "");
+  // "Cleanest before" starts at the current deadline when it is ahead.
+  const finishBy = Number.isFinite(deadline) && deadline > nowMs ? inputsOf(fmt, deadline) : first;
   return {
     label: WORDS.move.pickTime,
     modes: [
@@ -275,13 +343,10 @@ function pickOf(m: Ready): Record<string, unknown> {
       { mode: "before", label: WORDS.move.cleanestBefore, hint: WORDS.move.cleanestBeforeHint, fields: ["day", "time"] },
     ],
     fields: { day: WORDS.move.day, time: WORDS.move.time, finish_by: WORDS.move.finishBy },
-    values: {
-      day: first.day,
-      time: first.time,
-      min_day: inputsOf(fmt, nowMs).day,
-      // "Cleanest before" starts at the current deadline when it is ahead.
-      finish_by: Number.isFinite(deadline) && deadline > nowMs ? inputsOf(fmt, deadline) : first,
-    },
+    values: { day: first.day, time: first.time, finish_by: finishBy },
+    choices: { days: dayChoices(m, [first.day, finishBy.day]), times: timeChoices([first.time, finishBy.time]) },
+    head: WORDS.move.pickTimeHead,
+    hint: WORDS.move.pickTimeHint,
     cancel: WORDS.acts.cancel,
     go: WORDS.move.go,
   };
@@ -291,7 +356,7 @@ const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 type Preview =
-  | { ok: true; line: string; band: { band: string; word: string } | null; hours: [string, string] | null; send: Send; toast: string }
+  | ({ ok: true; send: Send } & RunWords)
   | { ok: false; field: "day" | "time"; error: string };
 
 /**
@@ -322,9 +387,13 @@ function previewOf(m: Ready, mode: string, dayRaw: string, timeRaw: string): Pre
   if (mode === "exact") {
     const when = `${fmt.date(at)} at ${fmt.time(at)}`;
     const past = Number.isFinite(current) && at > current ? `; its deadline moves to this time` : "";
+    const line = `Runs ${when}${past}. No carbon choice.`;
     return {
       ok: true,
-      line: `Runs ${when}${past}. No carbon choice.`,
+      line,
+      runs: line,
+      grams: null,
+      sample: null,
       band: null,
       hours: [new Date(at).toISOString(), new Date(at).toISOString()],
       send: { method: "POST", path, body: { at: new Date(at).toISOString() } },
@@ -337,9 +406,9 @@ function previewOf(m: Ready, mode: string, dayRaw: string, timeRaw: string): Pre
   const budget = budgetOf(r);
   const band = bandOfWindow(m.points, w, nowMs, budget);
   if (band === "over") return { ok: false, field: mode === "day" ? "day" : "time", error: overBudget(budget!) };
-  const words = runWords(fmt, band, w, nowMs);
+  const words = runWords(fmt, band, w, nowMs, m.sample);
   const body = mode === "day" ? { day_start: new Date(start).toISOString(), day_end: new Date(end).toISOString() } : { deadline: new Date(at).toISOString() };
-  return { ok: true, line: words.line, band: words.band, hours: words.hours, send: { method: "POST", path, body }, toast: words.toast };
+  return { ok: true, ...words, send: { method: "POST", path, body } };
 }
 
 /** `GET /api/view/move/<id>[?mode=&day=&time=]`. */
@@ -357,15 +426,16 @@ export async function moveView(ctx: ApiContext, params: URLSearchParams, id: str
   if (!state.allowed) return { status: 200, body: { ...head, state, presets: [], pick: null, note: null } };
   const mode = params.get("mode");
   // An exact time reads no forecast.
-  const m: Ready = { r, title, fmt, nowMs: now.getTime(), points: mode === "exact" ? [] : await forecastPoints(ctx, r.region) };
+  const forecast = mode === "exact" ? { points: [], sample: false } : await forecastOf(ctx, r.region);
+  const m: Ready = { r, title, fmt, nowMs: now.getTime(), ...forecast };
   if (mode !== null) {
     if (mode !== "exact" && mode !== "day" && mode !== "before") return { status: 400, body: { error: "mode must be exact, day or before" } };
     const p = previewOf(m, mode, params.get("day") ?? "", params.get("time") ?? "");
     return {
       status: 200,
       body: p.ok
-        ? { ...head, mode, line: p.line, band: p.band, hours: p.hours, error: null, go: { allowed: true }, undo: moveUndo(title, p.toast, p.send) }
-        : { ...head, mode, line: null, band: null, hours: null, error: { field: p.field, text: p.error }, go: { allowed: false, reason: MOVE_WORDS.needsLater } },
+        ? { ...head, mode, line: p.line, runs: p.runs, grams: p.grams, sample: p.sample, band: p.band, hours: p.hours, error: null, go: { allowed: true }, undo: moveUndo(title, p.toast, p.send) }
+        : { ...head, mode, line: null, runs: null, grams: null, sample: null, band: null, hours: null, error: { field: p.field, text: p.error }, go: { allowed: false, reason: MOVE_WORDS.needsLater } },
     };
   }
   return { status: 200, body: { ...head, state, presets: await presetsOf(ctx, m), pick: pickOf(m), note: WORDS.move.note } };

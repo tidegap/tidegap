@@ -160,7 +160,10 @@ describe("GET /api/view/move/<id>", () => {
       ["day", "Cleanest that day", ["day"]],
       ["before", "Cleanest before", ["day", "time"]],
     ]);
-    expect(pick.values).toMatchObject({ day: "2026-12-05", time: "12:40", min_day: "2026-12-05" });
+    // The first time is an hour after now, on the 30-minute step the times are offered at.
+    expect(pick.values).toMatchObject({ day: "2026-12-05", time: "13:00" });
+    expect(pick.head).toBe("Pick a time");
+    expect(pick.hint).toBe("exact or cleanest");
 
     const exact = await view("t", "&mode=exact&day=2026-12-06&time=03:00");
     expect(exact.line).toBe("Runs Sun 6 Dec at 03:00. No carbon choice.");
@@ -171,7 +174,9 @@ describe("GET /api/view/move/<id>", () => {
     const day = await view("t", "&mode=day&day=2026-12-06");
     // One hour, or the first and the last of the hours as clean as the cleanest (the write picks one of them).
     // The day's hours only: never the next day's 00:00.
-    expect(day.line).toMatch(/^Runs (Sun 6 Dec at \d\d:\d\d|Sun 6 Dec between \d\d:\d\d and \d\d:\d\d) · (very clean|clean|average|dirty|very dirty) \d+ g\/kWh$/);
+    // The mock feed is the sample curve: the band's word, no number, and the sample's sentence.
+    expect(day.line).toMatch(/^Runs (Sun 6 Dec at \d\d:\d\d|Sun 6 Dec between \d\d:\d\d and \d\d:\d\d) · (very clean|clean|average|dirty|very dirty)$/);
+    expect([day.line.startsWith(day.runs), day.grams, day.sample]).toEqual([true, null, "Sample curve: synthetic, not a measurement."]);
     expect(day.undo.send.body).toEqual({ day_start: iso(paris("2026-12-06T00:00:00")), day_end: iso(paris("2026-12-06T23:59:00")) });
     within(await send(day.undo.send), day.hours);
     expect(store.get("t")!.scheduledFor! < iso(paris("2026-12-07T00:00:00"))).toBe(true);
@@ -213,7 +218,9 @@ describe("GET /api/view/move/<id>", () => {
     // Only the mock curve's cleanest night hours are under this limit; today's hours before 20:00 are all over it.
     store.upsert(row("t", { carbonBudgetG: 0.0001 }));
     const b = await view("t");
-    expect(preset(b, "tonight").line).toMatch(/ · very clean 0 g\/kWh$/);
+    // The mock curve's night hours are clamped to 0: never printed as "0 g/kWh".
+    expect(preset(b, "tonight").line).toMatch(/ · very clean$/);
+    expect(preset(b, "tonight").grams).toBeNull();
     const before = await view("t", "&mode=before&day=2026-12-05&time=20:00");
     expect(before.error).toEqual({ field: "time", text: "No hour then keeps this task under its carbon limit of 0.0 g CO₂e." });
     expect(before.go.allowed).toBe(false);
@@ -243,5 +250,65 @@ describe("GET /api/view/move/<id>", () => {
     expect(run.state).toEqual({ allowed: false, reason: "Run now and Move are off while a task runs." });
     expect(run.presets).toEqual([]);
     expect((await get("nope")).status).toBe(404);
+  });
+  it("Pick a time offers days and times ready to draw: Today, Tomorrow, then dates; 24-hour times every 30 minutes", async () => {
+    store.upsert(row("t", { deadline: iso(paris("2026-12-05T23:59:00")) }));
+    const pick = (await view("t")).pick;
+    expect(pick.choices.days.slice(0, 3)).toEqual([
+      { value: "2026-12-05", label: "Today" },
+      { value: "2026-12-06", label: "Tomorrow" },
+      { value: "2026-12-07", label: "Mon 7 Dec" },
+    ]);
+    expect(pick.choices.days).toHaveLength(14);
+    expect(pick.choices.days.at(-1)).toEqual({ value: "2026-12-18", label: "Fri 18 Dec" });
+    const times = pick.choices.times.map((t: any) => t.value);
+    expect(times.slice(0, 3)).toEqual(["00:00", "00:30", "01:00"]);
+    // The deadline's 23:59 is a first value off the step: it is offered, in its place.
+    expect(times.slice(-2)).toEqual(["23:30", "23:59"]);
+    expect(pick.choices.times.every((t: any) => t.value === t.label)).toBe(true);
+    expect(pick.values.finish_by).toEqual({ day: "2026-12-05", time: "23:59" });
+    // Every first value is one of the choices.
+    for (const v of [pick.values.day, pick.values.finish_by.day]) expect(pick.choices.days.map((d: any) => d.value)).toContain(v);
+    for (const v of [pick.values.time, pick.values.finish_by.time]) expect(times).toContain(v);
+  });
+
+  it("Pick a time's days stop at a repeating task's next run, and keep a far deadline's day", async () => {
+    store.upsert(row("t", { deadline: iso(paris("2026-12-05T23:59:00")), repeat: "daily", seriesId: "s1" }));
+    expect((await view("t")).pick.choices.days.map((d: any) => d.label)).toEqual(["Today", "Tomorrow"]);
+    store.upsert(row("t", { deadline: iso(paris("2026-12-30T10:00:00")) }));
+    const days = (await view("t")).pick.choices.days;
+    expect(days.at(-1)).toEqual({ value: "2026-12-30", label: "Wed 30 Dec" });
+  });
+
+  it("the presets' note comes with the presets only, never with a picked time's preview", async () => {
+    store.upsert(row("t"));
+    expect((await view("t")).note).toBe("These choices never move a task earlier. You can undo a move for 5 seconds.");
+    for (const q of ["&mode=exact&day=2026-12-06&time=03:00", "&mode=day&day=2026-12-06", "&mode=before&day=2026-12-06&time=09:00"]) expect((await view("t", q)).note).toBeUndefined();
+  });
+
+  it("a live forecast: the grams of the hour it runs at; a value the feed left out is never printed as 0", async () => {
+    // A measured feed (not the sample curve): 40 g/kWh at 10:00 UTC each day, more after it; with `gap`, that hour of 6 Dec is missing.
+    const live = (gap: boolean): ApiContext["feed"] => ({
+      // Two names: the page server caches a forecast by its feed's source.
+      source: gap ? "electricityMaps" : "entsoe",
+      async fetchForecast(region: string, hours: number) {
+        const start = Math.floor(now / HOUR) * HOUR;
+        const entries = Array.from({ length: hours }, (_, i) => {
+          const g = gap && i === 24 ? (null as unknown as number) : 40 + (i % 24) * 10;
+          return { datetime: iso(start + i * HOUR), carbonIntensityGCo2PerKwh: g, band: "clean" as const };
+        });
+        return { region, source: gap ? ("electricityMaps" as const) : ("entsoe" as const), generatedAt: iso(now), kind: "forecast" as const, entries };
+      },
+    });
+    ctx = { ...ctx, feed: live(false) };
+    store.upsert(row("t"));
+    const day = await view("t", "&mode=day&day=2026-12-06");
+    expect([day.grams, day.sample]).toEqual(["40 g/kWh", null]);
+    expect(day.line).toBe(`${day.runs} · very clean 40 g/kWh`);
+    // A missing hour (null from the feed) reads as the cleanest by the picker; its number is not printed.
+    ctx = { ...ctx, feed: live(true) };
+    const gap = await view("t", "&mode=day&day=2026-12-06");
+    expect(gap.grams).toBeNull();
+    expect(gap.line).not.toMatch(/g\/kWh/);
   });
 });

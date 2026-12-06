@@ -1,1 +1,327 @@
-/* Stub: filled by its screen. */
+/* The Agenda (agenda.js): the grid strip, the day jumps, the groups and
+   their heads, the more lines, the jobs line and the empty state. Tokens
+   only; rows are rows.css and the kit's. */
+
+/* The list reaches 8 px past the column's edge, as the design draws it. */
+.ag-l {
+  margin: 0 calc(-1 * var(--sp-2));
+}
+
+.strip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-25);
+  margin: 0 0 var(--sp-2);
+  padding: var(--sp-15) var(--sp-25);
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.strip > .i {
+  color: var(--fg-3);
+  flex: none;
+}
+
+.strip b {
+  font-weight: 600;
+}
+
+.strip .ribbon {
+  flex: 1;
+  max-width: var(--ribbon-w);
+  min-width: var(--sp-7);
+  overflow: visible;
+}
+
+.strip .ribbon > i:first-child {
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+}
+
+.strip .ribbon > i:last-of-type {
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+.strip .nw {
+  position: absolute;
+  top: calc(-1 * var(--sp-1));
+  bottom: calc(-1 * var(--sp-1));
+  width: var(--ring);
+  background: var(--accent);
+  border-radius: 1px;
+}
+
+.strip .smp {
+  color: var(--fg-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.strip a,
+.jl a,
+.ef a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.strip a:hover,
+.jl a:hover,
+.ef a:hover {
+  text-decoration: underline;
+}
+
+/* The filter field in the view's head. */
+.agf {
+  display: flex;
+  align-items: center;
+  position: relative;
+  width: var(--filter-w);
+}
+
+.agf > .i {
+  position: absolute;
+  left: var(--sp-25);
+  color: var(--fg-3);
+  pointer-events: none;
+}
+
+.agf > .inp {
+  padding-left: calc(var(--sp-25) + var(--ic-s) + var(--sp-2));
+}
+
+/* Day jumps (a dense Agenda). */
+.jumps {
+  display: flex;
+  gap: var(--sp-15);
+  align-items: center;
+  margin: 0 0 var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.jumps > .tag {
+  border: 0;
+  font: inherit;
+  font-size: var(--fs-small);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.jumps > .tag:hover {
+  background: var(--surface-2);
+}
+
+/* Groups. */
+.grp {
+  display: block;
+}
+
+.grp.need {
+  padding: var(--sp-05) 0 var(--sp-1);
+}
+
+.gh .gt {
+  font-weight: 600;
+}
+
+/* A group that folds: its head is one button (the chevron, the title, the count). */
+.gh.fh {
+  padding: 0;
+  background: var(--surface);
+}
+
+.gtg {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 100%;
+  padding: 0 var(--sp-2);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--r-ctl);
+}
+
+.gtg > .i {
+  color: var(--fg-3);
+}
+
+.gh.fh > .m {
+  padding-right: var(--sp-2);
+}
+
+.gh.fh > .btn {
+  margin-right: var(--sp-2);
+}
+
+.gh.cl {
+  color: var(--fg-2);
+  border-radius: var(--r-ctl);
+}
+
+.gh.cl:hover {
+  background: var(--surface-2);
+}
+
+/* Day heads stay at the top while their rows scroll under them. */
+.gh.stk {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.gh.stk:not(.cl) {
+  box-shadow: 0 1px 0 var(--line);
+}
+
+/* More lines: under the rows, aligned with the titles. */
+.hh.mo {
+  padding-left: calc(var(--sp-2) + var(--ic) + var(--sp-25) + var(--time-col) + var(--sp-25) - var(--sp-2));
+}
+
+.hh.mo > .btn {
+  color: var(--accent);
+}
+
+.hh.nt {
+  color: var(--fg-3);
+  font-weight: 400;
+}
+
+.hh.agl {
+  color: var(--fg-3);
+  font-weight: 400;
+  padding: 0 0 var(--sp-1);
+}
+
+.jl {
+  margin-top: var(--sp-1);
+  padding-left: var(--sp-35);
+  font-weight: 400;
+  color: var(--fg-2);
+}
+
+.jl > .i {
+  color: var(--fg-3);
+}
+
+/* The empty Agenda: what Tidegap does, and three first acts. */
+.empty .sa {
+  margin-top: var(--sp-2);
+}
+
+.empty .hint {
+  display: block;
+  color: var(--fg-3);
+  font-size: var(--fs-label);
+}
+
+.empty .ef {
+  margin-top: var(--sp-4);
+}
+
+@media (max-width: 719.98px) {
+  .strip,
+  .jumps {
+    display: none;
+  }
+
+  .agf {
+    width: 100%;
+  }
+
+  .hh.mo {
+    padding-left: calc(var(--ic) + var(--sp-25));
+  }
+}
+
+.empty .sa > .btn.qt {
+  padding-left: 0;
+}
+
+/* Move (move.js): the presets with their times, then Pick a time. */
+.pop.mv {
+  width: var(--move-w);
+}
+
+/* The title on one line, cut at its end as the mockup's `Move "Classify the 40 open issues…"`. */
+.pop.mv .mh {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* "Connect it" after its grey preset, under the reason: a control of its own, never inside the item. */
+.pop.mv .mia {
+  display: block;
+  margin: calc(-1 * var(--sp-1)) 0 var(--sp-1) calc(var(--mi-icon) + 2 * var(--sp-2));
+  font-size: var(--fs-small);
+}
+
+.mvf.one {
+  grid-template-columns: 1fr;
+}
+
+.pop.mv:has(.mvk) {
+  width: var(--pick-w);
+}
+
+.pop.mv .mi > .r .chip {
+  margin-left: var(--sp-1);
+}
+
+.pop.mv .lnk,
+.mi .lnk {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mvn {
+  margin: 0;
+  padding: var(--sp-15) var(--sp-2) var(--sp-1);
+}
+
+.mvk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-25);
+  padding: var(--sp-15) var(--sp-2);
+}
+
+.mvh {
+  display: flex;
+  gap: var(--sp-15);
+  align-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--fg-3);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mvk .hint {
+  margin: 0;
+}
+
+.mvp .call {
+  font-size: var(--fs-label);
+}
+
+.mvb {
+  display: flex;
+  gap: var(--sp-2);
+  justify-content: flex-end;
+  align-items: center;
+}

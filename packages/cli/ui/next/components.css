@@ -424,7 +424,7 @@ code,
 }
 
 .row.sel,
-.row[aria-selected=true] {
+.row[aria-current=true] {
   background: var(--accent-soft);
 }
 
@@ -811,6 +811,9 @@ select.inp {
   padding: var(--gap-label);
   width: var(--pop-w);
   max-width: calc(100vw - 2 * var(--sp-2));
+  /* Never past the window's foot: placePopover moves it up; taller than the window, it scrolls inside. */
+  max-height: calc(100vh - 2 * var(--sp-2));
+  overflow-y: auto;
   z-index: 20;
 }
 
@@ -1011,6 +1014,19 @@ select.inp {
   bottom: 0;
   height: var(--halo);
   background: var(--toast-acc);
+}
+
+/* The undo bar runs down to nothing over the time left (kit.js sets the duration). */
+@media (prefers-reduced-motion: no-preference) {
+  .toast .bar {
+    animation: undo-bar linear forwards;
+  }
+}
+
+@keyframes undo-bar {
+  to {
+    width: 0;
+  }
 }
 
 /* Focus inside a toast is drawn in its act colour: the accent fails on the inverse surface. */

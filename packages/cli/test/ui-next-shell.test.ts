@@ -37,6 +37,7 @@ const STATUS_RUN = {
   line: "Checked 2 min ago",
   banner: null,
   dialog: { title: "Will tasks run? Yes.", line: "Last check 2 minutes ago; the next in 3 minutes.", problems: [], notes: [], details_title: "Details", details: [{ label: "Checks", value: "every 5 minutes" }] },
+  can_open_settings: true,
   install: null,
 };
 const STATUS_OFF = {
@@ -115,6 +116,11 @@ describe("routes", () => {
       expect(shell.routeHash(shell.parseRoute(hash))).toBe(hash);
     }
     expect(shell.mainKey(shell.parseRoute("#/agenda/task/a"))).toBe("#/agenda");
+    // A pane's group stays with the pane: the view under it is the same view.
+    const withGroup = shell.parseRoute("#/agenda/task/a?group=day%3A2026-12-05");
+    expect(withGroup.pane).toEqual({ kind: "task", id: "a", group: "day:2026-12-05" });
+    expect(shell.mainKey(withGroup)).toBe("#/agenda");
+    expect(shell.routeHash(withGroup)).toBe("#/agenda/task/a?group=day%3A2026-12-05");
   });
 });
 
@@ -486,6 +492,13 @@ describe("the window", () => {
     expect(settings.hidden).toBe(true);
     s.setSettings(true);
     expect(settings.hidden).toBe(false);
+    // "As of 14:31" stands in for the view's line while the link is lost.
+    s.setHeader({ sub: "23 waiting" });
+    s.setAsOf(fill(BOOT_WORDS.as_of, { time: "14:31" }));
+    expect(root.querySelector(".vh .asof")!.textContent).toBe("As of 14:31");
+    expect(root.querySelectorAll(".vh .sub")[0]!.hidden).toBe(true);
+    s.setAsOf(null);
+    expect(root.querySelectorAll(".vh .sub")[0]!.hidden).toBe(false);
     s.setCounts(NEEDS);
     // Each count is named for a screen reader by the word list: "4 Needs you", "2 New results".
     expect(texts(nav.querySelector("a[href=#/agenda] .n")!)).toEqual(["4", WORDS.agenda.needsYou]);
@@ -553,6 +566,32 @@ describe("the window", () => {
 describe("status and the Claude limit", () => {
   const onFix = vi.fn();
   const words = WORDS;
+
+  it("each readiness problem takes its own tone; the banner the first problem's", () => {
+    const two = {
+      ...STATUS_OFF,
+      dialog: {
+        ...STATUS_OFF.dialog,
+        problems: [
+          { ...STATUS_OFF.dialog.problems[0]!, tone: "danger" },
+          { code: "no_runner", tone: "warn", text: "1 Gemini task cannot start: there is no Gemini key.", hint: "Add the key.", fixes: [] },
+        ],
+      },
+    };
+    const box = new FakeEl("div");
+    box.append(...status.readinessContent(two, { words, offline: false, onFix, onClose: vi.fn(), titleId: "t" }).flat().filter(Boolean));
+    expect(box.querySelector(".probs")!.children.map((c) => c.getAttribute("class"))).toEqual(["call f", "call w"]);
+    const amber = { ...STATUS_OFF, tone: "attention", dialog: { ...STATUS_OFF.dialog, problems: [two.dialog.problems[1]] } };
+    expect(status.statusBanner(amber, { offline: false, onFix, onWhy: vi.fn() }).classList.contains("d")).toBe(false);
+    expect(status.statusBanner(two, { offline: false, onFix, onWhy: vi.fn() }).classList.contains("d")).toBe(true);
+  });
+
+  it("the narrow Claude pill draws the server's short label; the lost link says when, from the last answer's time", () => {
+    const pill = status.usagePill({ control: { ...USAGE.control, short: "Claude 72%" } }, { onOpen: vi.fn() });
+    expect(texts(pill)).toEqual(["Claude 72%"]);
+    expect(texts(status.offlineBanner(words, { asOf: "14:31", onRetry: vi.fn() }))).toContain(fill(BOOT_WORDS.disconnected_body_at, { time: "14:31" }));
+    expect(texts(status.offlineBanner(words, { asOf: null, onRetry: vi.fn() }))).toContain(BOOT_WORDS.disconnected_body);
+  });
 
   it("draws each status state in its tone, with Start it only when the server offers it now", () => {
     const run = status.statusSidebar(STATUS_RUN, { connection: "live", words, onOpen: vi.fn(), onFix });
@@ -820,7 +859,7 @@ describe("the app", () => {
     expect(root.dataset.state).toBe("view");
   });
 
-  it("Cancel it… asks the server's question first, then cancels; Keep sends nothing; a refusal shows the server's reason", async () => {
+  it("Cancel it… asks the question the fix carries, then cancels; Keep sends nothing; not allowed is grey with its reason", async () => {
     const LONG = {
       ...STATUS_OFF,
       state: "may_not_run",
@@ -843,8 +882,9 @@ describe("the app", () => {
       },
     };
     const confirm = { title: "Cancel this task?", body: "It stops now.", keep: "Keep", go: "Yes, cancel" };
-    let cancel: Record<string, unknown> = { allowed: true, confirm };
-    const srv = fakeServer({ ...views(), status: LONG }, {}, { "/api/tasks/t%201?states=1": () => new Response(JSON.stringify({ id: "t 1", action_states: { cancel } }), { status: 200 }) });
+    const withFix = (fix: Record<string, unknown>) => ({ ...LONG, dialog: { ...LONG.dialog, problems: [{ ...LONG.dialog.problems[0]!, fixes: [LONG.dialog.problems[0]!.fixes[0]!, { kind: "cancel_task", label: "Cancel it…", task_id: "t 1", ...fix }] }] } });
+    const answers: Record<string, unknown> = { ...views(), status: withFix({ state: { allowed: true }, confirm }) };
+    const srv = fakeServer(answers);
     const root = await startApp();
     const press = async () => {
       root.querySelector(".sbf .stb")!.click();
@@ -859,17 +899,22 @@ describe("the app", () => {
     expect(texts(ask)).toEqual([confirm.title, confirm.body, confirm.keep, confirm.go]);
     ask.querySelectorAll("button")[1]!.click();
     await flush();
-    expect(srv.calls).toEqual(["GET /api/tasks/t%201", "POST /api/tasks/t%201/cancel", "GET /api/view/status", "GET /api/view/needs-you"]);
+    // The fix carries the question: nothing is fetched before it is asked.
+    expect(srv.calls).toEqual(["POST /api/tasks/t%201/cancel", "GET /api/view/status", "GET /api/view/needs-you"]);
     await press();
     ask = doc.body.querySelector("[role=alertdialog]")!;
     ask.querySelectorAll("button")[0]!.click();
     await flush();
     expect(srv.calls.filter((c) => c.startsWith("POST"))).toEqual([]);
-    cancel = { allowed: false, reason: "It finished meanwhile." };
+    answers.status = withFix({ state: { allowed: false, reason: "It finished meanwhile." } });
+    await running.store.refetch(["status"]);
     await press();
     expect(doc.body.querySelector("[role=alertdialog]")).toBeNull();
     expect(srv.calls.filter((c) => c.startsWith("POST"))).toEqual([]);
-    expect(root.querySelector(".toast")!.textContent).toBe("Cancel it… failed: It finished meanwhile. Nothing changed.");
+    // Not allowed now: the fix is grey with the server's reason under it, and pressing it does nothing.
+    const grey = doc.body.querySelectorAll(".dlg .probs button").find((b: FakeEl) => texts(b)[0] === "Cancel it…")!;
+    expect(grey.getAttribute("aria-disabled")).toBe("true");
+    expect(texts(grey.parentNode!)).toContain("It finished meanwhile.");
   });
 
   it("while a dialog is open the page's keys wait; ? still closes the shortcuts dialog", async () => {
