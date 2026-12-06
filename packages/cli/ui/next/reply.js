@@ -4,13 +4,22 @@
 // its key, ⌘↵. Its state is the server's `reply` action state: not allowed,
 // the field and Send are grey with the reason. What the person typed is kept
 // per task while the page is open, across other tasks and every read of the
-// pane, in memory only: never in storage a later session could read. A reply
-// the server refuses keeps its text.
+// pane, in memory only: never in storage a later session could read, so a
+// reload drops it (by design: the page keeps nothing a later session could
+// read). A reply the server refuses keeps its text. One send per task at a
+// time, across panes: the field is read-only while it is on its way.
 
 import { actionButton, h, kbd, textarea } from "./kit.js";
 
 /** What the person typed, by task id: this page's memory only. */
 const DRAFTS = new Map();
+/** The tasks whose reply is on its way: a second Send (⌘↵ held, the pane left and opened again) waits for it. */
+const SENDING = new Set();
+
+/** True when the person typed a reply to `taskId` that is not sent yet: its box opens with it. */
+export function hasDraft(taskId) {
+  return DRAFTS.has(taskId);
+}
 
 /**
  * The box of `reply` ({placeholder, note, send, key, state}) for task
@@ -40,13 +49,23 @@ export function replyBox(reply, { taskId, onSend }) {
 
   /** Sends what is typed, once at a time; the server's refusal leaves the text as it was. */
   async function sendNow() {
-    if (busy || !current.state.allowed) return;
-    busy = true;
-    element.setAttribute("aria-busy", "true");
+    if (busy || SENDING.has(taskId) || !current.state.allowed) return;
     const text = field.value;
-    const took = await onSend(text);
-    busy = false;
-    element.removeAttribute("aria-busy");
+    // Nothing typed: nothing to send; the focus stays in the field.
+    if (!text.trim()) return field.focus();
+    busy = true;
+    SENDING.add(taskId);
+    field.readOnly = true;
+    element.setAttribute("aria-busy", "true");
+    let took = false;
+    try {
+      took = await onSend(text);
+    } finally {
+      busy = false;
+      SENDING.delete(taskId);
+      field.readOnly = false;
+      element.removeAttribute("aria-busy");
+    }
     if (!took) return;
     // Taken: this text is the new task's prompt now.
     if (DRAFTS.get(taskId) === text) DRAFTS.delete(taskId);

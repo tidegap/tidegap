@@ -109,7 +109,16 @@ export interface Row {
 }
 
 export type Section =
-  | { id: "failure"; title: null; sentence: string; help: string | null; copy: { lead: string; value: string } | null; tried: string | null }
+  | {
+      id: "failure";
+      title: null;
+      sentence: string;
+      help: string | null;
+      copy: { lead: string; value: string } | null;
+      tried: string | null;
+      /** What Tidegap did, then what helps, as the callout's second line. */
+      body: string | null;
+    }
   | { id: "attempts"; title: string; lines: string[] }
   | ({ id: "error"; title: string; folded: true } & TextBlock)
   | ({ id: "result" | "output" | "summary"; title: string } & TextBlock)
@@ -854,7 +863,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
       const f = classifyFailure(r.error, provider, states.retry?.allowed === true);
       // A job's run takes its time limit from the job, not from Settings.
       const help = f.kind === "time_limit" && r.jobId ? "Raise the time limit in the job's form, or ask for less in one run." : f.help;
-      return { id: "failure", title: null, sentence: f.sentence, help, copy: f.copy, tried: attempts.tried };
+      return { id: "failure", title: null, sentence: f.sentence, help, copy: f.copy, tried: attempts.tried, body: [attempts.tried, help].filter(Boolean).join(" ") || null };
     });
     if (attempts.lines.length > 1) out.add(WORDS.pane.attempts, () => ({ id: "attempts", title: WORDS.pane.attempts, lines: attempts.lines }));
     if (r.error) out.add(WORDS.pane.providerMessage, () => ({ id: "error", title: WORDS.pane.providerMessage, folded: true, ...text("error", r.error!) }));

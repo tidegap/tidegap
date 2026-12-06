@@ -1,8 +1,9 @@
 // The attachments of a finished run (design.md "Task pane"; mockup
-// `task-completed`): one row per file, its name and size as the server gives
-// them, and its acts by their server states (Open, Save; in a Mac window that
-// cannot save yet, Save grey with "Saving works in the browser" and Open in
-// browser). A file that cannot be opened (expired, not attached) shows the
+// `task-completed`): one row per file, its name, kind and size as the server
+// gives them, and its acts by their server states (Open for an image, Save;
+// in a Mac window that cannot save yet, Save grey with "Saving works in the
+// browser"). A download is saved under the server's `save_name`, never a
+// name with folder parts. A file that cannot be opened (expired, not attached) shows the
 // server's line and no act. A file is read through its API route with the
 // page token in the request's header, never in an address, and handed to the
 // browser as a `blob:` address of this page.
@@ -13,7 +14,7 @@ import { actionButton, h, icon } from "./kit.js";
 /** How long a file's `blob:` address lives after it was handed to the browser. */
 const BLOB_MS = 60_000;
 /** The look of each act of a file, by its key. */
-const LOOK = { save_file: { icon: "dl" }, open_in_browser: { kind: "quiet", icon: "ext" } };
+const LOOK = { save_file: { icon: "dl" } };
 
 /** Reads the file at `path` with the page's bearer header; a refusal throws the server's sentence. */
 async function fileOf(path) {
@@ -28,13 +29,17 @@ async function fileOf(path) {
  */
 async function openFile(path) {
   const tab = globalThis.open("about:blank");
+  // The file's tab gets no handle on this page.
+  if (tab) tab.opener = null;
+  let url = null;
   try {
-    const url = URL.createObjectURL(await fileOf(path));
+    url = URL.createObjectURL(await fileOf(path));
     if (tab) tab.location.href = url;
-    setTimeout(() => URL.revokeObjectURL(url), BLOB_MS);
   } catch (err) {
     tab?.close();
     throw err;
+  } finally {
+    if (url) setTimeout(() => URL.revokeObjectURL(url), BLOB_MS);
   }
 }
 
@@ -57,7 +62,7 @@ export function attachmentsSection(section, { refused, offline }) {
     if (!act.state.allowed) return;
     if (offline?.()) return;
     try {
-      if (act.key === "save_file") await saveFile(item.path, item.name);
+      if (act.key === "save_file") await saveFile(item.path, item.save_name || item.name);
       else await openFile(item.path);
     } catch (err) {
       refused(act.label, err);

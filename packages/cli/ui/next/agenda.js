@@ -24,6 +24,7 @@ import { ACT_POSTS, BANDS, DANGER_ACTS, KEY_ACTS, actButtons, actLabel, bandChip
 import { openMove } from "./move.js";
 import { openRowMenu } from "./row-menu.js";
 import { routeHash } from "./shell.js";
+import { openReplyOn } from "./task-pane.js";
 import { pageUndo } from "./undo.js";
 
 /** Waiting this long after the last key before the filter asks the server. */
@@ -620,7 +621,11 @@ export function render(root, words, ctx) {
     if (heldNow(item)) return;
     if (!state.allowed) return ctx.toasts?.show({ text: state.reason });
     if (ctx.offline()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
-    if (key === "reply") return openTask(item, selectedRow());
+    // The pane opens with its reply box focused (design scenario 5).
+    if (key === "reply") {
+      openReplyOn(item.task_id);
+      return openTask(item, selectedRow());
+    }
     if (key === "later" || key === "reschedule") return move(item, anchor);
     const req = ACT_POSTS[key];
     if (!req) return;

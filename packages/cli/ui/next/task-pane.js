@@ -30,7 +30,7 @@ import { attachmentsSection } from "./attachments.js";
 import { BOOT_WORDS, fill } from "./boot-words.js";
 import { announce, button, callout, confirmDialog, errorCard, h, icon, keyValues, loadingBlock, tag } from "./kit.js";
 import { openMove, taskView } from "./move.js";
-import { replyBox } from "./reply.js";
+import { hasDraft, replyBox } from "./reply.js";
 import { openRowMenu } from "./row-menu.js";
 import { ACT_ICONS, ACT_POSTS, DANGER_ACTS, KEY_ACTS, actButtons, actLabel, bandChip, moreButton } from "./row.js";
 import { routeHash } from "./shell.js";
@@ -42,6 +42,25 @@ const FOLDS = new Map();
 let fullWidth = false;
 /** The pane's Previous or Next was pressed: the next pane gives the focus back to that button. */
 let navFocus = null;
+/**
+ * The tasks whose reply box is open: opened by Reply (the pane's act, `R`,
+ * or the row's Reply), it stays open for that task while the page is open,
+ * as its draft does (reply.js). Closed, the pane shows the Reply act only
+ * (mockup `task-completed`); open, the box at the end of the conversation
+ * (mockup `task-reply`).
+ */
+const REPLY_OPEN = new Set();
+/** The task whose next pane opens with its reply box focused (the row's Reply). */
+let replyOnOpen = null;
+
+/** The row's Reply: the pane of `id`, about to open, opens its reply box with the focus in it. */
+export function openReplyOn(id) {
+  REPLY_OPEN.add(id);
+  replyOnOpen = id;
+}
+
+/** The focusable things of the pane's body, for putting the focus back after a redraw. */
+const FOCUSABLE = ["button", "summary", "[href]", "textarea", "input", "[tabindex]"].join();
 
 /** The pane's look of an act beyond the row's icons (row.js): the kit button kind, and the icons of the pane's own acts. */
 const LOOK = {
@@ -80,9 +99,9 @@ export function render(root, words, ctx) {
   let left = false;
   let loading = null;
   let again = false;
-  /** The page's own writes on this task since it was read: their events are not news. */
-  let own = 0;
-  /** Sections read in full with `?full=`, by their `full` key. */
+  /** Copy chips drawn, for their ids. */
+  let chips = 0;
+  /** Sections read in full with `?full=`, by their `full` key, with the cut text each extends. */
   const fulls = new Map();
   /** The progress lines drawn, kept while "3 new lines" waits to be pressed. */
   let progress = null;
@@ -92,8 +111,12 @@ export function render(root, words, ctx) {
   let opening = true;
   /** The heading takes the focus at the first draw of an answer. */
   let needFocus = true;
+  /** Until when a feed event of this task is this page's own write, already read (5 s after the write). */
+  let ownUntil = 0;
 
-  const back = marked(button({ label: words.nav[ctx.route?.view] ?? words.nav.agenda, kind: "quiet", icon: "left", onClick: close }), "pbk");
+  const backLabel = words.nav[ctx.route?.view] ?? words.nav.agenda;
+  const back = marked(button({ label: backLabel, kind: "quiet", icon: "left", onClick: close }), "pbk");
+  if (words.pane.backTo) back.setAttribute("aria-label", fill(words.pane.backTo, { view: backLabel }));
   const where = h("span", { class: "ppos" });
   const prev = button({ label: words.pane.previous, kind: "quiet", size: "sm", icon: "up", onClick: () => step("previous") });
   const next = button({ label: words.pane.next, kind: "quiet", size: "sm", icon: "down", onClick: () => step("next") });
@@ -103,6 +126,9 @@ export function render(root, words, ctx) {
   const bar = h("div", { class: "pnh" }, back, nav, h("span", { class: "sp" }), wide, closeButton);
   const body = h("div", { class: "pnb" });
   root.replaceChildren(bar, body);
+  // The pane is a region named by its task's heading.
+  root.setAttribute("role", "region");
+  root.setAttribute("aria-labelledby", "pane-title");
   setWide(fullWidth);
 
   const undo = pageUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body) });
@@ -150,7 +176,7 @@ export function render(root, words, ctx) {
     opening = false;
     if (next.marked_read) {
       // Opening marked it read: its event is this page's own, here and in the list, whose row stays where it is.
-      own++;
+      ownWrite();
       ctx.opened?.();
     }
     answer = next;
@@ -163,6 +189,7 @@ export function render(root, words, ctx) {
   function draw() {
     if (left) return;
     const top = body.scrollTop ?? 0;
+    const kept = focusOf(doc.activeElement);
     drawBar();
     if (missing) body.replaceChildren(missingEl(missing));
     else if (failure) body.replaceChildren(failedEl());
@@ -172,7 +199,33 @@ export function render(root, words, ctx) {
     if (needFocus && (answer || missing || failure)) {
       needFocus = false;
       focusFirst();
+      if (replyOnOpen === id && answer) {
+        replyOnOpen = null;
+        reply?.focus();
+      }
+    } else if (kept) refocus(kept);
+  }
+
+  /** Where the focus is in the pane's body, so a redraw (an act, a refetch, a feed event) puts it back; null outside the body. */
+  function focusOf(el) {
+    if (!el || !body.contains(el)) return null;
+    if (reply?.element.contains(el)) return { reply: el, start: el.selectionStart, end: el.selectionEnd };
+    const all = [...body.querySelectorAll(FOCUSABLE)];
+    return { section: el.closest?.("[data-section]")?.getAttribute("data-section") ?? null, text: el.textContent, index: all.indexOf(el) };
+  }
+
+  /** The focus back on the same control: the reply field with its caret, else the same words in the same section, else the same place, else the heading. */
+  function refocus(kept) {
+    if (kept.reply) {
+      if (!kept.reply.isConnected) return;
+      kept.reply.focus({ preventScroll: true });
+      if (typeof kept.start === "number") kept.reply.setSelectionRange?.(kept.start, kept.end);
+      return;
     }
+    const all = [...body.querySelectorAll(FOCUSABLE)];
+    const same = all.find((x) => x.textContent === kept.text && (x.closest?.("[data-section]")?.getAttribute("data-section") ?? null) === kept.section);
+    const to = same ?? all[kept.index] ?? body.querySelector("h2");
+    to?.focus({ preventScroll: true });
   }
 
   /** The first draw of a pane: focus on its heading, or on the Previous or Next just pressed; never taken from a list row (j and k). */
@@ -180,7 +233,11 @@ export function render(root, words, ctx) {
     const active = doc.activeElement;
     const pressed = navFocus === "previous" ? prev : navFocus === "next" ? next : null;
     navFocus = null;
-    if (pressed && pressed.getAttribute("aria-disabled") !== "true") return pressed.focus({ preventScroll: true });
+    if (pressed && pressed.getAttribute("aria-disabled") !== "true") {
+      // The focus stays on Previous or Next: the new task's title is said.
+      if (answer) announce(answer.head.title);
+      return pressed.focus({ preventScroll: true });
+    }
     if (!active || active === root || active === doc.body || !doc.body.contains(active) || root.contains(active)) body.querySelector("h2")?.focus({ preventScroll: true });
   }
 
@@ -226,11 +283,17 @@ export function render(root, words, ctx) {
     const state = tag(a.head.state, look.tone);
     if (look.spin) state.prepend(h("span", { class: "spin" }));
     if (look.icon) state.prepend(icon(look.icon, "s"));
-    const title = h("h2", { tabindex: "-1", class: held?.kind === "cancel" && "del" }, a.head.title);
-    const meta = h("div", { class: "meta" }, state, a.head.line ? h("span", {}, a.head.line) : null, bandChip(a.head.band));
+    const title = h("h2", { tabindex: "-1", id: "pane-title", class: held?.kind === "cancel" && "del" }, a.head.title);
+    const meta = h("div", { class: "meta" }, state, headParts(a.head));
     const lead = a.sections.filter((s) => LEAD.has(s.id));
     const rest = a.sections.filter((s) => !LEAD.has(s.id));
     return [title, meta, ...lead.map((s) => sectionEl(s, a)), a.action_note ? callout({ body: a.action_note }) : null, actsEl(a, held), ...rest.map((s) => sectionEl(s, a))].filter(Boolean);
+  }
+
+  /** The head's line as the server gives it in parts: words, the band of the hour, the receipt's mark. */
+  function headParts(head) {
+    const parts = head.parts ?? (head.line ? [{ text: head.line }] : []);
+    return parts.map((p) => (p.band ? bandChip(p.band) : p.mark ? h("span", { class: ["rmk", p.mark.tone] }, p.mark.text) : h("span", { class: "hp" }, p.text)));
   }
 
   /** The acts row: the server's acts with the ⋯ menu, the lines of allowed acts that say what they do now; or, while an act is held, its words and count. */
@@ -263,7 +326,9 @@ export function render(root, words, ctx) {
   }
 
   function sec(s, ...content) {
-    return h("section", { class: "sec", "data-section": s.id }, s.title ? h("h3", {}, s.title) : null, content);
+    const head = s.title ? h("h3", {}, s.title) : null;
+    const copyIt = s.copy ? marked(button({ label: s.copy.label, kind: "quiet", size: "sm", icon: "copy", onClick: () => void onAct(s.copy) }), "pcs") : null;
+    return h("section", { class: "sec", "data-section": s.id }, copyIt ? h("div", { class: "sh" }, head, copyIt) : head, content);
   }
 
   /** A fold: open or closed as the person left it this session, else as the section starts. */
@@ -275,27 +340,37 @@ export function render(root, words, ctx) {
 
   /** A text of the task as text: the server's cut with its "Show all N lines", or the full text once read. */
   function textBlock(block, mono) {
-    const full = block.more ? fulls.get(block.more.full) : null;
+    const cached = block.more ? fulls.get(block.more.full) : null;
+    // A full text read for an earlier answer (a retry failed again with another message) is not this one's.
+    const full = cached && cached.of === block.text ? cached.value : null;
     const shown = full ?? block;
-    const el = h("div", { class: mono ? "code" : "res" }, shown.text);
+    const el = h("div", { class: mono ? "code" : "res", tabindex: full ? "-1" : null }, shown.text);
     if (full) return [el, full.more ? h("p", { class: "hint" }, full.more.label) : null];
-    const more = block.more ? marked(button({ label: block.more.label, kind: "quiet", size: "sm", onClick: () => void expand(block.more.full) }), "pmo") : null;
+    const more = block.more ? marked(button({ label: block.more.label, kind: "quiet", size: "sm", onClick: () => void expand(block) }), "pmo") : null;
     return [el, more];
   }
 
-  /** "Show all N lines": the rest read with `?full=`; the reading place stays. */
-  async function expand(key) {
+  /** "Show all N lines": the rest read with `?full=`; the reading place stays and the focus goes to the text that grew. */
+  async function expand(block) {
     try {
-      await fullOf(key);
+      await fullOf(block.more.full, block.text);
     } catch (err) {
+      if (left) return;
       return ctx.refused(words.acts.showMore, err);
     }
+    if (left) return;
     draw();
+    const grown = [...body.querySelectorAll(".res[tabindex], .code[tabindex]")].find((el) => el.textContent?.startsWith(block.text));
+    grown?.focus({ preventScroll: true });
   }
 
-  async function fullOf(key) {
-    if (!fulls.has(key)) fulls.set(key, await taskView(ctx.api, "task", id, { full: key }));
-    return fulls.get(key);
+  /** The whole text of a section cut short, read once for the cut `of` it extends. */
+  async function fullOf(key, of) {
+    const cached = fulls.get(key);
+    if (cached && cached.of === of) return cached.value;
+    const value = await taskView(ctx.api, "task", id, { full: key });
+    fulls.set(key, { of, value });
+    return value;
   }
 
   function sectionEl(s, a) {
@@ -305,7 +380,7 @@ export function render(root, words, ctx) {
           "div",
           { class: ["call", "f", "pfl"] },
           h("b", {}, s.sentence),
-          [s.tried, s.help].filter(Boolean).join(" ") || null,
+          s.body ?? null,
           s.copy ? h("div", { class: "pcp" }, s.copy.lead ? h("span", {}, s.copy.lead) : null, chipOf(s.copy.value, s.copy.value)) : null,
         );
       case "attempts":
@@ -320,6 +395,7 @@ export function render(root, words, ctx) {
       case "prompt":
         return sec(s, textBlock(s, MONO.has(s.id)));
       case "summary_missing":
+      case "unreadable":
         return sec(s, h("p", { class: "hint" }, s.text));
       case "why":
         return callout({ tone: "accent", body: s.text });
@@ -330,32 +406,28 @@ export function render(root, words, ctx) {
       case "progress":
         return progressEl(s);
       case "command":
-        return sec(s, h("div", { class: "code" }, s.command, h("br"), h("span", { class: "d" }, s.folder)));
+      {
+        // The command and its folder in one box (mockup `task-failed-command`); a long command shows the server's cut.
+        const [code, more] = textBlock({ text: s.command, more: s.more ?? null }, true);
+        code.append(h("br"), h("span", { class: "d" }, s.folder));
+        return sec(s, code, more);
+      }
       case "schedule":
         return sec(s, keyValues(rowsOf(s.rows)));
       case "conversation":
         return conversationEl(s, a);
       case "from":
-        return fold(
-          "from",
-          s.title,
-          [
-            h("p", { class: "pln" }, s.line),
-            s.copy ? h("div", { class: "pcp" }, chipOf(s.copy.text, s.copy.value)) : null,
-            s.hint ? h("p", { class: "hint" }, s.hint) : null,
-            s.acts.length ? h("div", { class: "acts" }, actButtons(s.acts, (act) => void onAct(act), { look: () => ({ kind: "quiet" }) })) : null,
-          ],
-          true,
+        return sec(
+          s,
+          h("p", { class: "pln" }, s.line),
+          s.copy ? h("div", { class: "pcp" }, chipOf(s.copy.text, s.copy.value)) : null,
+          s.hint ? h("p", { class: "hint" }, s.hint) : null,
+          s.acts.length ? h("div", { class: "acts" }, actButtons(s.acts, (act) => void onAct(act), { look: () => ({ kind: "quiet" }) })) : null,
         );
       case "attachments":
         return attachmentsSection(s, { refused: ctx.refused, offline: ctx.offline });
       case "receipt":
-        return fold(
-          "receipt",
-          s.title,
-          [h("p", { class: "pln" }, s.text, " · ", h("span", { class: ["rmk", s.mark.tone] }, s.mark.text)), fold("numbers", s.numbers_label, keyValues(rowsOf(s.numbers)), false)],
-          true,
-        );
+        return sec(s, h("p", { class: "pln" }, s.text, " · ", h("span", { class: ["rmk", s.mark.tone] }, s.mark.text)), fold("numbers", s.numbers_label, keyValues(rowsOf(s.numbers)), false));
       case "details":
         return fold("details", s.title, keyValues(rowsOf(s.rows)), false);
       default:
@@ -374,7 +446,10 @@ export function render(root, words, ctx) {
 
   /** A copy chip that shows `text` and copies `value` (the resume command's chip shows its start). */
   function chipOf(text, value) {
-    return h("span", { class: "cpy" }, h("span", {}, text), h("button", { type: "button", onclick: () => void copy(value, words.acts.copy) }, icon("copy", "s"), words.acts.copy));
+    const shown = h("span", {}, text);
+    const id = `cpy-${++chips}`;
+    shown.setAttribute("id", id);
+    return h("span", { class: "cpy" }, shown, h("button", { type: "button", "aria-describedby": id, onclick: () => void copy(value, words.acts.copy) }, icon("copy", "s"), words.acts.copy));
   }
 
   async function copy(text, label) {
@@ -383,7 +458,7 @@ export function render(root, words, ctx) {
     } catch (err) {
       return ctx.refused(label, err);
     }
-    announce(BOOT_WORDS.copied);
+    // The toast is said in the page's live region: no second announcement.
     ctx.toasts?.show({ text: BOOT_WORDS.copied });
   }
 
@@ -402,8 +477,8 @@ export function render(root, words, ctx) {
     const turns = s.turns.map((t) => h("div", { class: ["turn", t.role] }, h("span", { class: "who" }, t.who), h("div", {}, textBlock(t, false))));
     const earlier = s.earlier ? button({ label: s.earlier.label, kind: "quiet", size: "sm", onClick: () => void onAct(s.earlier) }) : null;
     let box = null;
-    if (s.reply) {
-      if (!reply) reply = replyBox(s.reply, { taskId: id, onSend: sendReply });
+    if (s.reply && (REPLY_OPEN.has(id) || hasDraft(id))) {
+      if (!reply) reply = replyBox(s.reply, { taskId: id, onSend: (text) => sendReply(text, s.reply.sent) });
       else reply.update(s.reply);
       box = reply.element;
     } else reply = null;
@@ -411,7 +486,7 @@ export function render(root, words, ctx) {
   }
 
   /** Sends the reply; the server's 201 is the new task, which the pane opens. A refusal keeps the text (reply.js). */
-  async function sendReply(text) {
+  async function sendReply(text, sent) {
     if (ctx.offline?.()) {
       ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
       return false;
@@ -424,7 +499,9 @@ export function render(root, words, ctx) {
       return false;
     }
     ctx.wrote?.();
-    if (child?.task_id) ctx.go(routeHash({ view: ctx.route?.view ?? "agenda", pane: { kind: "task", id: child.task_id } }));
+    if (sent) ctx.toasts?.show({ text: sent });
+    // The new task opens here, unless the person moved on meanwhile.
+    if (!left && child?.task_id) ctx.go(routeHash({ view: ctx.route?.view ?? "agenda", pane: { kind: "task", id: child.task_id } }));
     return true;
   }
 
@@ -443,7 +520,7 @@ export function render(root, words, ctx) {
     if (heldNow()) return;
     if (!state.allowed) return ctx.toasts?.show({ text: state.reason });
     if (ctx.offline?.()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
-    if (act.key === "reply") return reply?.focus();
+    if (act.key === "reply") return openReply();
     if (act.key === "later" || act.key === "reschedule") return move(anchor);
     if (act.key === "run_job_now") return post(act.label, `/api/jobs/${encodeURIComponent(act.job_id)}/run-now`);
     const req = ACT_POSTS[act.key];
@@ -455,11 +532,23 @@ export function render(root, words, ctx) {
     await post(act.label || actLabel(words, act.key), path, req.body);
   }
 
+  /** Reply: the box at the end of the conversation opens (it stays open for this task) with the focus in it. */
+  function openReply() {
+    REPLY_OPEN.add(id);
+    if (!reply) draw();
+    reply?.focus();
+  }
+
+  /** A write of this page on this task: its feed event within 5 s is not news (the task is read after the write anyway). */
+  function ownWrite() {
+    ownUntil = Date.now() + 5000;
+  }
+
   /** Sends one write; the task is read again and the list hears it as the page's own. */
   async function post(label, path, payload) {
     try {
       await ctx.api.post(path, payload);
-      own++;
+      ownWrite();
       ctx.wrote?.();
     } catch (err) {
       ctx.refused(label, err);
@@ -470,8 +559,9 @@ export function render(root, words, ctx) {
   async function copySection(act) {
     let text;
     try {
-      text = act.full ? (await fullOf(act.section)).text : sectionText(act.section);
+      text = act.full ? (await fullOf(act.section, sectionText(act.section))).text : sectionText(act.section);
     } catch (err) {
+      if (left) return;
       return ctx.refused(act.label, err);
     }
     if (text !== undefined) await copy(text, act.label);
@@ -500,7 +590,7 @@ export function render(root, words, ctx) {
   const watching = undo.watch((e) => {
     if (left || (e.id !== id && e.kind !== "restore")) return;
     if (e.kind === "sent") {
-      own++;
+      ownWrite();
       return void load();
     }
     if (e.kind === "refused" || e.kind === "restore") return void load();
@@ -571,8 +661,8 @@ export function render(root, words, ctx) {
     changed(ids) {
       if (left) return;
       if (ids && !ids.includes(id)) return;
-      if (ids && own > 0) {
-        own--;
+      if (ids && Date.now() < ownUntil) {
+        ownUntil = 0;
         return;
       }
       void load();
@@ -587,11 +677,19 @@ export function render(root, words, ctx) {
       send: () => reply?.sendIfFocused(),
       undo: () => undo.undoLast(),
     },
+    /** The link was lost or is back: the acts draw grey with the reason, or as they are. */
+    offline() {
+      if (answer && !missing && !failure) draw();
+    },
     leave() {
       left = true;
+      navFocus = null;
+      if (replyOnOpen === id) replyOnOpen = null;
       watching();
       clearTimeout(heldTimer);
       setWide(false);
+      root.removeAttribute("role");
+      root.removeAttribute("aria-labelledby");
     },
   };
 }

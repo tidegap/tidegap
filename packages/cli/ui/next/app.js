@@ -395,6 +395,7 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     if (offline() !== wasOffline) {
       wasOffline = offline();
       mounted.handle?.offline?.();
+      paneMounted.handle?.offline?.();
     }
     if (offline() && !countdown) countdown = setInterval(drawStatus, 1000);
     if (!offline() && countdown) {

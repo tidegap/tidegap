@@ -44,6 +44,7 @@ function waitingAnswer(over: Any = {}): Any {
       state: "Waiting",
       title: "Translate the guide <b>into Polish</b>",
       line: "runs today 15:00 · must finish by today 23:59",
+      parts: [{ text: "runs today 15:00" }, { band: { band: "very_clean", word: "very clean" } }, { text: "must finish by today 23:59" }],
       band: { band: "very_clean", word: "very clean" },
       position: { text: "2 of 14 today", previous: "t-prev", next: "t-next" },
       unread: false,
@@ -52,15 +53,20 @@ function waitingAnswer(over: Any = {}): Any {
       { key: "runNow", label: "Run now", state: ALLOWED },
       { key: "later", label: "Move…", state: ALLOWED },
       { key: "cancel", label: "Cancel task", state: CANCEL_UNDO },
-      { key: "copy", label: "Copy prompt", state: ALLOWED, section: "prompt", full: true },
     ],
     action_states: { runNow: ALLOWED, later: ALLOWED, reschedule: ALLOWED, cancel: CANCEL_UNDO },
     action_note: null,
     marked_read: false,
     sections: [
       { id: "why", title: null, text: "Why 15:00: it is the cleanest hour from now before the deadline, 34 g/kWh, 58% less than now." },
+      {
+        id: "prompt",
+        title: "Prompt",
+        text: "Translate docs/onboarding.md.\nSee https://example.com/x and <script>x</script>",
+        more: { label: "Show all 38 lines", hidden: 36, full: "prompt" },
+        copy: { key: "copy", label: "Copy", state: ALLOWED, section: "prompt", full: true },
+      },
       { id: "schedule", title: "Schedule", rows: [{ label: "Runs", value: "today 15:00" }, { label: "Grid", value: "France (FR)" }] },
-      { id: "prompt", title: "Prompt", text: "Translate docs/onboarding.md.\nSee https://example.com/x and <script>x</script>", more: { label: "Show all 38 lines", hidden: 36, full: "prompt" } },
       { id: "from", title: "From", line: "A Claude Code session in site, today 13:40", hint: "Back to the session that queued this task: run this in a terminal.", copy: { text: "claude --resume 11111111", value: "cd site && claude --resume 11111111-2222-4333-8444-555555555555" }, acts: [] },
       { id: "history", title: "History", lines: ["today 13:40 · Queued from a terminal"] },
       { id: "details", title: "Details", folded: true, rows: [{ label: "Task", value: "t-wait", copy: true }] },
@@ -90,7 +96,7 @@ function completedAnswer(over: Any = {}): Any {
         title: "Conversation · 1 turn",
         turns: [{ who: "You", role: "user", text: "Draft release notes.", more: null }],
         more: null,
-        reply: { placeholder: "Reply to continue…", note: "Same model, with this conversation. Starts within 5 minutes.", send: "Send", key: "⌘↵", state: ALLOWED },
+        reply: { placeholder: "Reply to continue…", note: "Same model, with this conversation. Starts within 5 minutes.", send: "Send", key: "⌘↵", state: ALLOWED, sent: "Reply queued · starts within 5 minutes." },
         note: null,
         earlier: null,
       },
@@ -98,8 +104,8 @@ function completedAnswer(over: Any = {}): Any {
         id: "attachments",
         title: "Attachments",
         items: [
-          { name: "chart.png", size: "84 KB", image: true, path: "/api/tasks/t-done/attachments/1", line: null, acts: [{ key: "open_file", label: "Open", state: ALLOWED }, { key: "save_file", label: "Save", state: ALLOWED }] },
-          { name: "old.pdf", size: "2 KB", image: false, path: null, line: "Expired: files are kept 7 days", acts: [] },
+          { name: "chart.png", save_name: "chart.png", size: "PNG · 84 KB", image: true, path: "/api/tasks/t-done/attachments/1", line: null, acts: [{ key: "open_file", label: "Open", state: ALLOWED }, { key: "save_file", label: "Save", state: ALLOWED }] },
+          { name: "old.pdf", save_name: "old.pdf", size: "PDF · 2 KB", image: false, path: null, line: "Expired: files are kept 7 days", acts: [] },
         ],
       },
       { id: "receipt", title: "Carbon receipt", text: "Ran 10:12 in France (FR) at 31 g/kWh · 0.4 g CO₂e", mark: { text: "signed ✓", tone: "ok" }, numbers_label: "Show numbers", numbers: [{ label: "Region", value: "France (FR)" }] },
@@ -125,9 +131,9 @@ function commandAnswer(): Any {
     action_states: { retry, markRead: ALLOWED },
     action_note: "A command task runs at the time it was given. It cannot be moved, run early or replied to.",
     sections: [
-      { id: "failure", title: null, sentence: "The command stopped with exit code 2.", help: "Its last line: “index: no such file”", copy: null, tried: null },
+      { id: "failure", title: null, sentence: "The command stopped with exit code 2.", help: "Its last line: “index: no such file”", copy: null, tried: null, body: "Its last line: “index: no such file”" },
       { id: "output", title: "Output", text: "index: no such file", more: null },
-      { id: "command", title: "Command", command: "make index", folder: "~/projects/site" },
+      { id: "command", title: "Command", command: "make index", more: null, folder: "~/projects/site" },
     ],
   };
 }
@@ -197,10 +203,16 @@ describe("the pane draws the answer", () => {
     const { root } = setup();
     await flush();
     expect(root.querySelector("h2")!.textContent).toBe("Translate the guide <b>into Polish</b>");
-    expect(texts(root.querySelector(".meta")!)).toEqual(["Waiting", "runs today 15:00 · must finish by today 23:59", "very clean"]);
+    // The head's parts in the server's order: when, the band of the hour, the deadline.
+    expect(texts(root.querySelector(".meta")!)).toEqual(["Waiting", "runs today 15:00", "very clean", "must finish by today 23:59"]);
     expect(root.querySelector(".ppos")!.textContent).toBe("2 of 14 today");
-    expect(root.querySelectorAll(".pnb .acts .btn").map((b) => b.textContent)).toEqual(["Run now", "Move…", "Cancel task", "Copy prompt"]);
-    expect(root.querySelectorAll(".pnb [data-section]").map((s) => s.getAttribute("data-section"))).toEqual(["schedule", "prompt", "from", "history", "details"]);
+    expect(root.querySelectorAll(".pnb .acts .btn").map((b) => b.textContent)).toEqual(["Run now", "Move…", "Cancel task"]);
+    expect(root.querySelectorAll(".pnb [data-section]").map((s) => s.getAttribute("data-section"))).toEqual(["prompt", "schedule", "from", "history", "details"]);
+    // The prompt's Copy sits at its section (mockup `task-scheduled`).
+    expect(root.querySelector("[data-section=prompt] .sh .pcs")!.textContent).toBe("Copy");
+    // The pane is a region named by its heading.
+    expect(root.getAttribute("role")).toBe("region");
+    expect(root.getAttribute("aria-labelledby")).toBe(root.querySelector("h2")!.getAttribute("id"));
     expect(texts(root.querySelector(".call.a")!)).toEqual(["Why 15:00: it is the cleanest hour from now before the deadline, 34 g/kWh, 58% less than now."]);
   });
 
@@ -287,7 +299,7 @@ describe("long text and Copy", () => {
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     const { root, gets } = setup({ fulls: { prompt: { text: "the whole prompt", more: null } } });
     await flush();
-    buttonNamed(root, "Copy prompt").click();
+    root.querySelector("[data-section=prompt] .pcs")!.click();
     await flush();
     expect(gets.at(-1)).toBe("/api/view/task/t-wait?full=prompt");
     expect(writeText).toHaveBeenLastCalledWith("the whole prompt");
@@ -399,7 +411,12 @@ describe("the reply", () => {
   it("keeps its draft per task across panes and reads, in memory only; ⌘↵ sends it and the new task opens", async () => {
     const first = setup({ id: "t-done", group: null, answers: [completedAnswer()], post: async () => ({ task_id: "t-child" }) });
     await flush();
+    // Closed until Reply (mockup `task-completed`); Reply opens it with the focus in it (mockup `task-reply`).
+    expect(first.root.querySelector(".reply")).toBeNull();
+    buttonNamed(first.root, "Reply").click();
+    await flush();
     const field = first.root.querySelector(".reply textarea")!;
+    expect(doc.activeElement).toBe(field);
     expect(field.getAttribute("placeholder")).toBe("Reply to continue…");
     expect(texts(first.root.querySelector(".reply .ft")!)[0]).toBe("Same model, with this conversation. Starts within 5 minutes.");
     field.value = "First, in a short box.";
@@ -416,13 +433,15 @@ describe("the reply", () => {
     again.handle.actions.send();
     await flush();
     expect(again.posts).toEqual([["/api/tasks/t-done/reply", { text: "First, in a short box." }]]);
+    expect(again.toasts.at(-1).text).toBe("Reply queued · starts within 5 minutes.");
     expect(win.location.hash).toBe("#/agenda/task/t-child");
     expect(replyMod.replyBox(completedAnswer().sections[1].reply, { taskId: "t-done", onSend: async () => true }).element.querySelector("textarea")!.value).toBe("");
   });
 
   it("a refused reply keeps its text and says the server's sentence", async () => {
-    const { root, refused } = setup({ id: "t-done", group: null, answers: [completedAnswer()], post: async () => Promise.reject(new api.ApiError(429, "Wait 20 seconds and try again.")) });
+    const { root, refused, handle } = setup({ id: "t-done", group: null, answers: [completedAnswer()], post: async () => Promise.reject(new api.ApiError(429, "Wait 20 seconds and try again.")) });
     await flush();
+    handle.actions.reply();
     const field = root.querySelector(".reply textarea")!;
     field.value = "Again please";
     field.fire("input");
@@ -435,8 +454,9 @@ describe("the reply", () => {
   it("is grey with the server's reason where Reply is not allowed; absent, the server's note says why", async () => {
     const grey = completedAnswer();
     grey.sections[1] = { ...grey.sections[1], reply: { ...grey.sections[1].reply, state: { allowed: false, reason: "Offline: no change can be sent" } } };
-    const { root } = setup({ id: "t-done", group: null, answers: [grey] });
+    const { root, handle } = setup({ id: "t-done", group: null, answers: [grey] });
     await flush();
+    handle.actions.reply();
     expect(root.querySelector(".reply textarea")!.hasAttribute("disabled")).toBe(true);
     expect(root.querySelector(".reply .why")!.textContent).toBe("Offline: no change can be sent");
     const none = completedAnswer();
@@ -445,6 +465,97 @@ describe("the reply", () => {
     await flush();
     expect(other.root.querySelector(".reply")).toBeNull();
     expect(texts(other.root.querySelector("[data-section=conversation]")!)).toContain("A failed task cannot be replied to.");
+  });
+
+  it("⌘↵ held down sends once; offline, Send is refused with the frame's reason and the text stays", async () => {
+    let answer: (v: Any) => void = () => {};
+    const { root, handle, posts, ctx, toasts } = setup({ id: "t-once", group: null, answers: [completedAnswer({ task_id: "t-once" })], post: () => new Promise((r) => (answer = r)) });
+    await flush();
+    handle.actions.reply();
+    const field = root.querySelector(".reply textarea")!;
+    field.value = "Only once";
+    field.fire("input");
+    field.focus();
+    handle.actions.send();
+    handle.actions.send();
+    await flush();
+    expect(posts).toHaveLength(1);
+    // While it is on its way the field cannot change.
+    expect((field as Any).readOnly).toBe(true);
+    answer({});
+    await flush();
+    expect((field as Any).readOnly).toBe(false);
+    field.value = "Offline text";
+    field.fire("input");
+    ctx.offline = () => true;
+    handle.actions.send();
+    await flush();
+    expect(posts).toHaveLength(1);
+    expect(toasts.at(-1).text).toBe(BOOT_WORDS.offline_reason);
+    expect(root.querySelector(".reply textarea")!.value).toBe("Offline text");
+  });
+
+  it("a reply taken after the person moved on does not pull them back to the new task", async () => {
+    let answer: (v: Any) => void = () => {};
+    win.location.hash = "#/agenda/task/t-next";
+    const { root, handle } = setup({ id: "t-late", group: null, answers: [completedAnswer({ task_id: "t-late" })], post: () => new Promise((r) => (answer = r)) });
+    await flush();
+    handle.actions.reply();
+    const field = root.querySelector(".reply textarea")!;
+    field.value = "Later";
+    field.fire("input");
+    field.focus();
+    handle.actions.send();
+    handle.leave();
+    answer({ task_id: "t-child-2" });
+    await flush();
+    expect(win.location.hash).toBe("#/agenda/task/t-next");
+  });
+
+  it("a feed read while typing keeps the focus and the caret in the reply field", async () => {
+    const { root, handle } = setup({ id: "t-type", group: null, answers: [completedAnswer({ task_id: "t-type" })] });
+    await flush();
+    handle.actions.reply();
+    const field = root.querySelector(".reply textarea")! as Any;
+    field.value = "Half a sente";
+    field.fire("input");
+    field.focus();
+    field.selectionStart = field.selectionEnd = 4;
+    handle.changed(["t-type"]);
+    handle.changed(["t-type"]);
+    await flush();
+    expect(doc.activeElement).toBe(root.querySelector(".reply textarea"));
+    expect([field.selectionStart, field.selectionEnd]).toEqual([4, 4]);
+  });
+});
+
+describe("focus after a redraw", () => {
+  it("an act or a refetch puts the focus back on the same control, not on the page", async () => {
+    const { root, handle } = setup();
+    await flush();
+    buttonNamed(root, "Move…").focus();
+    handle.changed(["t-wait"]);
+    await flush();
+    expect(doc.activeElement).toBe(buttonNamed(root, "Move…"));
+  });
+
+  it("a full text read for an earlier answer is not drawn over a newer one", async () => {
+    const second = waitingAnswer();
+    second.sections = second.sections.map((x: Any) => (x.id === "prompt" ? { ...x, text: "A new prompt start" } : x));
+    const { root, handle } = setup({ answers: [waitingAnswer(), second], fulls: { prompt: { text: "Translate docs/onboarding.md.\nall of it", more: null } } });
+    await flush();
+    buttonNamed(root, "Show all 38 lines").click();
+    await flush();
+    expect(root.querySelector("[data-section=prompt] .res")!.textContent).toBe("Translate docs/onboarding.md.\nall of it");
+    handle.changed(null);
+    await flush();
+    expect(root.querySelector("[data-section=prompt] .res")!.textContent).toBe("A new prompt start");
+  });
+
+  it("a section the server could not read is its sentence, as text", async () => {
+    const { root } = setup({ answers: [waitingAnswer({ sections: [{ id: "unreadable", title: "Prompt", text: "Tidegap could not read this part of the task. The rest of it is shown." }] })] });
+    await flush();
+    expect(texts(root.querySelector("[data-section=unreadable]")!)).toEqual(["Prompt", "Tidegap could not read this part of the task. The rest of it is shown."]);
   });
 });
 
@@ -456,7 +567,7 @@ describe("attachments", () => {
     const { root } = setup({ id: "t-done", group: null, answers: [completedAnswer()] });
     await flush();
     const rows = root.querySelectorAll(".att");
-    expect(texts(rows[0]!)).toEqual(["chart.png", "84 KB", "Open", "Save"]);
+    expect(texts(rows[0]!)).toEqual(["chart.png", "PNG · 84 KB", "Open", "Save"]);
     expect(texts(rows[1]!)).toEqual(["old.pdf", "Expired: files are kept 7 days"]);
     expect(rows[1]!.querySelectorAll("button")).toHaveLength(0);
     buttonNamed(rows[0]!, "Save").click();
@@ -466,14 +577,32 @@ describe("attachments", () => {
     expect(init.headers.authorization).toBe("Bearer tok");
   });
 
-  it("Save grey in a Mac window that cannot save, with the reason and Open in browser", () => {
+  it("Save grey in a Mac window that cannot save, with the reason", () => {
     const section = {
       id: "attachments",
-      title: "Attachments",
-      items: [{ name: "a.csv", size: "1 KB", image: false, path: "/api/tasks/t/attachments/1", line: null, acts: [{ key: "open_file", label: "Open", state: ALLOWED }, { key: "save_file", label: "Save", state: { allowed: false, reason: "Saving works in the browser" } }, { key: "open_in_browser", label: "Open in browser", state: ALLOWED }] }],
+      title: "Attachments · 1",
+      items: [{ name: "a.png", save_name: "a.png", size: "PNG · 1 KB", image: true, path: "/api/tasks/t/attachments/1", line: null, acts: [{ key: "open_file", label: "Open", state: ALLOWED }, { key: "save_file", label: "Save", state: { allowed: false, reason: "Saving works in the browser" } }] }],
     };
     const el = attachments.attachmentsSection(section, { refused: () => {}, offline: () => false });
-    expect(texts(el)).toEqual(["Attachments", "a.csv", "1 KB", "Open", "Save", "Saving works in the browser", "Open in browser"]);
+    expect(texts(el)).toEqual(["Attachments · 1", "a.png", "PNG · 1 KB", "Open", "Save", "Saving works in the browser"]);
+  });
+
+  it("a download is saved under the server's save name, never the shown name with folder parts", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Blob(["x"]), { status: 200 })));
+    const made: Any[] = [];
+    const created = vi.spyOn(doc, "createElement");
+    const section = {
+      id: "attachments",
+      title: "Attachments · 1",
+      items: [{ name: "../../x.csv", save_name: "_.._x.csv", size: "CSV · 1 B", image: false, path: "/api/tasks/t/attachments/1", line: null, acts: [{ key: "save_file", label: "Save", state: ALLOWED }] }],
+    };
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:x", revokeObjectURL: () => {} });
+    const el = attachments.attachmentsSection(section, { refused: () => {}, offline: () => false });
+    buttonNamed(el, "Save").click();
+    await flush();
+    for (const r of created.mock.results) if ((r.value as Any)?.tagName === "a") made.push(r.value);
+    expect(made.at(-1).getAttribute("download")).toBe("_.._x.csv");
+    created.mockRestore();
   });
 });
 

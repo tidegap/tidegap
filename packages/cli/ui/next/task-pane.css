@@ -43,6 +43,13 @@
   align-items: center;
 }
 
+/* The head's parts: a dot between two runs of words; none before the band or the mark. */
+.meta .hp ~ .hp::before {
+  content: "·";
+  margin-right: var(--sp-2);
+  color: var(--fg-3);
+}
+
 .meta .tag .spin {
   width: var(--ic-s);
   height: var(--ic-s);
@@ -79,6 +86,19 @@
   font-weight: 600;
   color: var(--fg-3);
   margin: 0 0 var(--sp-15);
+}
+
+/* A section heading with its Copy at the right (the prompt of a waiting task). */
+.pnb .sec > .sh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-15);
+}
+
+.pnb .sec > .sh h3 {
+  margin: 0;
 }
 
 .pnb .fold > summary {
