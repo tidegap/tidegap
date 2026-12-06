@@ -14,7 +14,7 @@ import { mockGridFeed, Scheduler, TaskStore, type GridFeed } from "@tidegap/core
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
-import { isJobPreviewRoute } from "../src/ui/jobs-api.js";
+import { isJobFormCheckRoute, isJobPreviewRoute } from "../src/ui/jobs-api.js";
 import { jobRecord } from "./fixtures/view-jobs.js";
 
 const T0 = Date.parse("2026-12-05T11:40:00+01:00");
@@ -191,11 +191,12 @@ describe("the job form's view and check", () => {
     expect((await check(prompt)).zone.label).toMatch(/^Paris \((CET|GMT\+1)\)( · this (Mac|computer))?$/);
   });
 
-  it("the check counts in the job preview limit", () => {
-    expect(isJobPreviewRoute("POST", ["view", "job-form", "check"])).toBe(true);
+  it("the check has its own limit, apart from the job previews", () => {
+    expect(isJobFormCheckRoute("POST", ["view", "job-form", "check"])).toBe(true);
+    expect(isJobPreviewRoute("POST", ["view", "job-form", "check"])).toBe(false);
     expect(isJobPreviewRoute("POST", ["jobs", "preview"])).toBe(true);
-    expect(isJobPreviewRoute("GET", ["view", "job-form", "check"])).toBe(false);
-    expect(isJobPreviewRoute("POST", ["view", "job-form"])).toBe(false);
+    expect(isJobFormCheckRoute("GET", ["view", "job-form", "check"])).toBe(false);
+    expect(isJobFormCheckRoute("POST", ["view", "job-form"])).toBe(false);
   });
 
   it("the read side: a new form with templates, an ended job read-only with Remove, a removed one, a reader", async () => {

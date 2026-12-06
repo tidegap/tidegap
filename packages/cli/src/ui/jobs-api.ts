@@ -853,15 +853,23 @@ export const JOB_WRITES_PER_MINUTE = 60;
  */
 export const JOB_PREVIEWS_PER_MINUTE = 20;
 
-/**
- * `POST /api/jobs/preview`, and the job form's check (`POST
- * /api/view/job-form/check`), which plans the first run from the same
- * forecast; `route` is the path after `/api`.
- */
+/** `POST /api/jobs/preview`; `route` is the path after `/api`. */
 export function isJobPreviewRoute(method: string, route: readonly string[]): boolean {
-  if (method !== "POST" || route.length < 2) return false;
-  if (route.length === 2) return route[0] === "jobs" && route[1] === "preview";
-  return route.length === 3 && route[0] === "view" && route[1] === "job-form" && route[2] === "check";
+  return method === "POST" && route.length === 2 && route[0] === "jobs" && route[1] === "preview";
+}
+
+/**
+ * Most job form checks (`POST /api/view/job-form/check`) one token may make
+ * in a minute, apart from the previews: the form checks a field when it is
+ * left and the schedule while it is typed, debounced, so a person filling it
+ * in sends a few a second at most. The check plans the first run from the
+ * forecast the server caches.
+ */
+export const JOB_FORM_CHECKS_PER_MINUTE = 120;
+
+/** `POST /api/view/job-form/check`, the job form's check; page and `macos` tokens only. `route` is the path after `/api`. */
+export function isJobFormCheckRoute(method: string, route: readonly string[]): boolean {
+  return method === "POST" && route.length === 3 && route[0] === "view" && route[1] === "job-form" && route[2] === "check";
 }
 
 /** The routes under `/api/jobs` that only the page and a `macos` token may call (KTD13). */
