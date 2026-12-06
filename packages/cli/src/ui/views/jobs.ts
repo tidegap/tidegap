@@ -72,18 +72,30 @@ function folderName(cwd: string | undefined): string | null {
   return cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || null;
 }
 
+/** A program that runs the script after it: the script, not it, says what the job runs. */
+const INTERPRETER = /^(?:(?:ba|z|da|k|c|tc|fi)?sh|python[0-9.]*|node|deno|bun|ruby|perl|php|osascript|env)$/;
+
+/** The file name of the program a command line runs (`triage.sh` of `bash ~/bin/triage.sh --all`), or undefined. */
+function programOf(command: string): string | undefined {
+  for (const word of command.trim().split(/\s+/)) {
+    if (!/^[A-Za-z0-9_./~-]+$/.test(word) || word.startsWith("-")) return undefined;
+    const name = word.split("/").pop();
+    if (!name || !INTERPRETER.test(name)) return name || undefined;
+  }
+  return undefined;
+}
+
 /**
  * What the job runs and where: "Claude Code · work-inbox", "Anthropic ·
  * haiku-4-5", "Command · triage.sh". A command shows only its program's
- * file name when the first word is a plain path; never the line, which may
- * hold a secret.
+ * file name when its words are plain paths, the script's after an
+ * interpreter (`bash`, `python3`), else its folder; never the line, which
+ * may hold a secret.
  */
 export function runsText(job: JobRecord): string {
   const t = job.template;
   if (t.runner === "command") {
-    const first = t.command.trim().split(/\s+/)[0] ?? "";
-    const program = /^[A-Za-z0-9_./~-]+$/.test(first) ? first.split("/").pop() : undefined;
-    const where = program || folderName(t.cwd);
+    const where = programOf(t.command) || folderName(t.cwd);
     return where ? `Command · ${plainText(where)}` : "Command";
   }
   const runner = RUNNER_NAMES[t.provider] ?? t.provider;

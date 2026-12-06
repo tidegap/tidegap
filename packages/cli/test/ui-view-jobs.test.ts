@@ -305,6 +305,19 @@ describe("GET /api/view/jobs", () => {
     for (let i = 50; i < 120; i++) expect(later.has(`j${String(i).padStart(3, "0")}`), `j${i}`).toBe(true);
   });
 
+  it("a command job shows the script an interpreter runs, never the interpreter", async () => {
+    const commands: Array<[string, string, string | undefined]> = [
+      ["sh1", "bash ~/bin/sync.sh --all", undefined],
+      ["py1", "/usr/bin/env python3 scripts/report.py", undefined],
+      ["py2", "python3 -m tool.main", "/home/u/tools"],
+      ["sh2", "bash -c 'curl x'", undefined],
+      ["df1", "df -h", undefined],
+    ];
+    for (const [id, command, cwd] of commands) store.insertJob(jobRecord(id, id, { template: { runner: "command", command, secrets: [], ...(cwd ? { cwd } : {}) } }));
+    const body = await view();
+    expect(commands.map(([id]) => row(body, id).runs)).toEqual(["Command · sync.sh", "Command · report.py", "Command · tools", "Command", "Command · df"]);
+  });
+
   it("the filter keeps look-alike names apart by what each runs and where", async () => {
     store.insertJob(jobRecord("a", "Inbox summary", { template: { runner: "prompt", prompt: "p", provider: "claude-code", tools: "none", cwd: "/home/u/work-inbox" } }));
     store.insertJob(jobRecord("b", "Inbox summary", { template: { runner: "prompt", prompt: "p", provider: "claude-code", tools: "none", cwd: "/home/u/home-inbox" } }));
