@@ -225,6 +225,39 @@ describe("the pane draws the answer", () => {
     expect(prompt.children).toHaveLength(0);
   });
 
+  it("hostile task text reaches the DOM as text only: no element, no link, no source, no handler made from it", async () => {
+    const huge = "x".repeat(2_000_000);
+    const hostile = ["<img src=x onerror=alert(1)>", "javascript:alert(1)", "abc\u202Eexe.fdp", huge].join("\n");
+    const answer = completedAnswer({
+      head: { state: "Completed", title: "<img src=x onerror=alert(1)>", line: "javascript:alert(1)", parts: [{ text: "javascript:alert(1)" }], band: null, position: null, unread: false },
+    });
+    answer.sections[0] = { id: "result", title: "Result", text: hostile, more: null };
+    answer.sections[2] = { ...answer.sections[2], items: [{ name: "../../x\u0007.png", save_name: "_.._x.png", size: "PNG · 1 B", image: true, path: "/api/tasks/t-done/attachments/1", line: null, acts: [] }] };
+    const { root } = setup({ id: "t-done", group: null, answers: [answer] });
+    await flush();
+    const walk = (el: FakeEl): FakeEl[] => [el, ...el.children.flatMap(walk)];
+    const all = walk(root.querySelector(".pnb")!);
+    expect(all.filter((e) => ["img", "script", "a", "iframe", "object", "embed"].includes(e.tagName))).toEqual([]);
+    for (const e of all) for (const k of e.attrs.keys()) expect(/^(href|src|srcdoc|action|formaction)$|^on/.test(k), `${e.tagName} ${k}`).toBe(false);
+    expect(root.querySelector("[data-section=result] .res")!.textContent).toBe(hostile);
+    expect(root.querySelector("[data-section=result] .res")!.children).toHaveLength(0);
+    expect(root.querySelector("h2")!.textContent).toBe("<img src=x onerror=alert(1)>");
+  });
+
+  it("no address in the pane's modules is built from task content: the one href is the file's blob address", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join, dirname } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const dir = join(dirname(fileURLToPath(import.meta.url)), "../ui/next");
+    const hits = ["task-pane.js", "reply.js", "attachments.js"].flatMap((f) =>
+      readFileSync(join(dir, f), "utf8")
+        .split("\n")
+        .filter((l) => /\b(href|src|srcdoc|action|formaction)\b\s*(:|=(?!=))|setAttribute\(\s*"(href|src)/.test(l))
+        .map((l) => `${f}: ${l.trim()}`),
+    );
+    expect(hits).toEqual(["attachments.js: if (tab) tab.location.href = url;", "attachments.js: const a = h(\"a\", { href: url, download: name, hidden: true });"]);
+  });
+
   it("opens the task once with open=1 and the list it came from; a later read does not open it again", async () => {
     const { handle, gets } = setup();
     await flush();

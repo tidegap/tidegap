@@ -113,6 +113,9 @@ export function render(root, words, ctx) {
   let needFocus = true;
   /** Until when a feed event of this task is this page's own write, already read (5 s after the write). */
   let ownUntil = 0;
+  /** A popover of the pane is open (Move, the ⋯ menu): a redraw waits until it closes, so its anchor stays where the focus goes back to. */
+  let popovers = 0;
+  let drawLater = false;
 
   const backLabel = words.nav[ctx.route?.view] ?? words.nav.agenda;
   const back = marked(button({ label: backLabel, kind: "quiet", icon: "left", onClick: close }), "pbk");
@@ -191,6 +194,10 @@ export function render(root, words, ctx) {
   // ── drawing ────────────────────────────────────────────────────────────
   function draw() {
     if (left) return;
+    if (popovers > 0 && answer) {
+      drawLater = true;
+      return;
+    }
     const top = body.scrollTop ?? 0;
     const kept = focusOf(doc.activeElement);
     drawBar();
@@ -604,14 +611,28 @@ export function render(root, words, ctx) {
   /** Move at the pane's Move button: the row's popover; a choice is held 5 seconds. */
   async function move(anchor) {
     const at = anchor ?? body.querySelector(".acts .btn") ?? body;
-    await openMove(at, id, { api: ctx.api, refused: ctx.refused, words, label: words.acts.move }, { onChoose: (choice) => hold(choice, "move"), onAct: () => {}, onClose: () => {} });
+    popovers++;
+    // Every way the popover ends (a choice, Escape, a failed read) calls its onClose once.
+    await openMove(at, id, { api: ctx.api, refused: ctx.refused, words, label: words.acts.move }, { onChoose: (choice) => hold(choice, "move"), onAct: () => {}, onClose: popoverClosed });
   }
 
   function openMenu(anchor) {
     if (!answer) return;
     if (ctx.offline?.()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
     if (heldNow()) return;
-    void openRowMenu(anchor, { task_id: id, title: answer.head.title, action_note: answer.action_note }, { api: ctx.api, refused: ctx.refused, words }, { run: menuAct, onClose: () => {} });
+    popovers++;
+    void openRowMenu(anchor, { task_id: id, title: answer.head.title, action_note: answer.action_note }, { api: ctx.api, refused: ctx.refused, words }, { run: menuAct, onClose: popoverClosed });
+  }
+
+  /** A popover closed (once per opening): the redraw it held waits for the focus to come back to its anchor, then runs. */
+  function popoverClosed() {
+    if (popovers === 0) return;
+    popovers--;
+    queueMicrotask(() => {
+      if (popovers > 0 || !drawLater) return;
+      drawLater = false;
+      draw();
+    });
   }
 
   async function menuAct(entry) {
