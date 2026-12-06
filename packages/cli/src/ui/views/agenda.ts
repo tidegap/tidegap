@@ -30,7 +30,6 @@ import {
   failedGroups,
   failedMoreLine,
   lateGroups,
-  notReadyLine,
   plural,
   readNeedsYou,
   serviceOff,
@@ -146,7 +145,7 @@ export interface Group {
   count: number;
   /** `cleanest 15:00` with its band, or `forecast not available yet` without one; null where it does not apply. */
   cleanest: { text: string; band: Band | null } | null;
-  /** The sentence of the problem that stops tasks (Needs you only), or null. */
+  /** Null in every group: the banner above the Agenda says what stops tasks. Kept so the shape does not change. */
   line: string | null;
   folded: boolean;
   /** What opens a folded group. */
@@ -583,7 +582,8 @@ function needsYouGroup(b: Build): Group {
     sub: countText(count),
     count,
     cleanest: null,
-    line: notReadyLine(needs.readiness, needs.holding, fmt, now),
+    // The banner above the Agenda already says what stops tasks: no second line here.
+    line: null,
     folded: false,
     expand: null,
     acts,
@@ -989,7 +989,7 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
   // Open by day offset: Today and Tomorrow (Today only when dense), never a later day in their place.
   const days = keys.map((k) => dayGroup(b, k, !k.later && fmt.dayOffset(k.days[0]!.first) < openN, projections));
 
-  const groups: Group[] = [...(needsYou.count > 0 || needsYou.line ? [needsYou] : []), ...(running ? [running] : []), ...days.map(({ jump: _jump, ...g }) => g)];
+  const groups: Group[] = [...(needsYou.count > 0 ? [needsYou] : []), ...(running ? [running] : []), ...days.map(({ jump: _jump, ...g }) => g)];
   const jumps = dense
     ? [
         ...(needsYou.count > 0 ? [{ group: "needs_you", label: WORDS.agenda.needsYou, count: needsYou.count }] : []),

@@ -16,7 +16,7 @@ import { envFilePath } from "../../commands/env-file.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { DispatcherState } from "../dispatcher.js";
 import { INSTALL_COMMAND } from "../service-install.js";
-import { heldFor, holdingTask, NO_RUNNER, plural, problemText, readinessOrNone, RUNNER_MISSING, RUNNER_NAMES, type HoldingTask } from "./needs-you.js";
+import { heldFor, holdingTask, plural, problemText, readinessOrNone, RUNNER_NAMES, type HoldingTask } from "./needs-you.js";
 import { durationText, formatterFor, machine, type Formatter } from "./words.js";
 import { cancelConfirm, type ActionState, type Confirm } from "./actions.js";
 
@@ -58,6 +58,11 @@ const TITLES: Readonly<Record<StatusState, string>> = {
 
 /** Problems that mean the background service does not run (as opposed to one that ran late). */
 const SERVICE_DOWN: ReadonlySet<string> = new Set(TICKER_CODES.filter((c) => c !== "daemon_stale"));
+
+/** `danger` when nothing starts until the problem is fixed (the background service is off); `warn` when it stops some tasks, or may. */
+function problemTone(code: string): ProblemTone {
+  return SERVICE_DOWN.has(code) ? "danger" : "warn";
+}
 const PENDING = ["queued", "scheduled", "submitted"] as const;
 const TICK_ONCE = "tidegap tick --once";
 
@@ -97,13 +102,7 @@ interface Facts {
 
 const installChip: Fix = { kind: "copy", label: "Copy", lead: `To start it with the ${machine()}, run this once in a terminal:`, value: INSTALL_COMMAND };
 
-/** The question before "Cancel it…" stops the task that holds the due ones (it is running). */
-function holdingCancelConfirm(f: Facts): Confirm {
-  if (f.holding) return cancelConfirm(f.holding.title, { status: "running" }, f.fmt);
-  return { title: "Cancel this task?", body: "Its run is stopped, and it does not run again.", keep: "Keep", go: "Yes, cancel" };
-}
-
-/** The dialog's sentence, hint and fixes for one problem. A problem that stops every task is `danger`, one that stops some is `warn`. */
+/** The dialog's sentence, tone, hint and fixes for one problem. */
 function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
   const where = machine();
   const buttons = (...fixes: (Fix | null)[]) => fixes.filter((x): x is Fix => x !== null);
@@ -112,7 +111,7 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
     case "daemon_not_loaded":
       return {
         code: p.code,
-        tone: "danger",
+        tone: problemTone(p.code),
         text:
           p.code === "no_daemon"
             ? `Tidegap's background service is not running on this ${where}.`
@@ -129,18 +128,18 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
           : "It is set up but has not checked since."
         : `Start it with the ${where} sets it up again.`;
       const chip: Fix = loaded ? { kind: "copy", label: "Copy", lead: "To see why, run this in a terminal:", value: TICK_ONCE } : installChip;
-      return { code: p.code, tone: "warn", text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true), hint, fixes: buttons(f.start, loaded ? null : f.install, chip) };
+      return { code: p.code, tone: problemTone(p.code), text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true), hint, fixes: buttons(f.start, loaded ? null : f.install, chip) };
     }
     case "long_run":
       return {
         code: p.code,
-        tone: "warn",
+        tone: problemTone(p.code),
         text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
         hint: null,
         fixes: p.task_id
           ? [
               { kind: "open_task", label: "Open task", task_id: p.task_id },
-              { kind: "cancel_task", label: "Cancel it…", task_id: p.task_id, confirm: holdingCancelConfirm(f) },
+              { kind: "cancel_task", label: "Cancel it…", task_id: p.task_id, confirm: cancelConfirm(f.holding?.title ?? null, { status: "running", jobId: f.holding?.row.jobId, repeat: f.holding?.row.repeat }) },
             ]
           : [],
       };
@@ -150,7 +149,7 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
       if (provider === "command") {
         return {
           code: p.code,
-          tone: "warn",
+          tone: problemTone(p.code),
           text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
           hint: `Start the background service with the ${where}; command tasks start at their hour after that.`,
           fixes: buttons(f.install, installChip),
@@ -158,7 +157,7 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
       }
       return {
         code: p.code,
-        tone: "warn",
+        tone: problemTone(p.code),
         text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
         hint: `${keyHint ?? "Set it up in Tidegap's key file"}; they start at their hour after that.`,
         fixes: [{ kind: "copy", label: "Copy path", value: keyFile() }],
@@ -167,12 +166,11 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
   }
 }
 
-/** The state the first problem puts tasks in. */
+/** Tasks will not run only while a problem stops every task (a `danger` one); a problem that stops some, or may, is "may not run". */
 function stateOf(readiness: Readiness | undefined): StatusState {
   if (!readiness) return "unknown";
-  const first = readiness.problems[0];
-  if (!first) return "run";
-  return first.code === "daemon_stale" || first.code === "long_run" ? "may_not_run" : "will_not_run";
+  if (readiness.problems.length === 0) return "run";
+  return readiness.problems.some((p) => problemTone(p.code) === "danger") ? "will_not_run" : "may_not_run";
 }
 
 /** The sidebar status's second line. */
@@ -207,11 +205,6 @@ function bannerTitle(p: ReadinessProblem, text: string, f: Facts): string {
     case "long_run": {
       const ran = f.holding ? heldFor(f.holding, f.nowMs, true) : null;
       return f.holding ? `Tasks may not run: “${f.holding.title}” ${ran ? `has run for ${ran}` : "is running"}.` : `Tasks may not run: ${text}`;
-    }
-    case "no_runner": {
-      const name = RUNNER_NAMES[p.provider ?? ""] ?? p.provider ?? "Some";
-      const why = RUNNER_MISSING[p.provider ?? ""] ?? NO_RUNNER;
-      return `Tasks will not run: ${plural(p.tasks ?? 0, `${name} task cannot`, `${name} tasks cannot`)} start because ${why}.`;
     }
     default:
       return text;

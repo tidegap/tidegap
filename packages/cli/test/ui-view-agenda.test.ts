@@ -351,7 +351,10 @@ describe("GET /api/view/agenda", () => {
   it("the background service off: the header says none can start", async () => {
     ctx.readiness = async () => assessReadiness({ daemon: "not_installed", lastTickAt: null, runners: null, pendingByProvider: {}, now: new Date(now) });
     store.upsert(row("a", { scheduledFor: iso(paris("2026-12-05T15:00:00")) }));
-    expect((await view()).sub).toBe("1 waiting · none can start");
+    const body = await view();
+    expect(body.sub).toBe("1 waiting · none can start");
+    // The status banner says it; Needs you does not repeat it, and with nothing else in it is not drawn.
+    expect(group(body, "needs_you")).toBeUndefined();
   });
 
   it("tasks without a planned time are 'not planned yet', in Today, and their bucket pages", async () => {

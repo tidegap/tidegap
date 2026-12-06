@@ -171,11 +171,11 @@ describe("the status view", () => {
     expect(v.dialog.problems[0].fixes[1].value).toBe("tidegap tick --once");
   });
 
-  it("a missing Gemini key: the sentence, the key and the file to copy", async () => {
+  it("a missing Gemini key stops only those tasks: may not run (amber), the sentence, the key and the file to copy", async () => {
     for (let i = 0; i < 3; i++) store.upsert(row(`g${i}`));
     readiness = assess({ runners: { providers: ["anthropic"], unknown: [], source: "snapshot" }, pendingByProvider: { gemini: 3 } });
     const v = await view();
-    expect(v).toMatchObject({ state: "will_not_run", line: "3 Gemini tasks cannot start" });
+    expect(v).toMatchObject({ state: "may_not_run", tone: "attention", title: "Tasks may not run", line: "3 Gemini tasks cannot start" });
     expect(v.dialog.problems).toEqual([
       {
         code: "no_runner",
@@ -185,7 +185,19 @@ describe("the status view", () => {
         fixes: [{ kind: "copy", label: "Copy path", value: expect.stringMatching(/\.config\/tidegap\/env$/) }],
       },
     ]);
-    expect(v.banner).toMatchObject({ title: "Tasks will not run: 3 Gemini tasks cannot start because there is no Gemini key.", fixes: [] });
+    expect(v.banner).toMatchObject({ title: "3 Gemini tasks cannot start: there is no Gemini key.", fixes: [] });
+  });
+
+  it("Cancel it… on a long run asks the task's own Cancel question: a series goes on, a job makes its next run", async () => {
+    for (const [id, extra, title, after] of [
+      ["series", { repeat: "daily", seriesId: "s" }, "Cancel this task?", " Its series goes on: the next run is planned as usual."],
+      ["run", { jobId: "job-1" }, "Cancel this run?", " The job makes its next run by itself."],
+    ] as const) {
+      store.upsert(row(id, { status: "running", title: "Nightly report", ...extra }));
+      readiness = assess({ oldestRun: { taskId: id, startedAt: iso(T0 - 95 * MIN) } });
+      const fix = (await view()).dialog.problems[0].fixes.find((f: { kind: string }) => f.kind === "cancel_task");
+      expect(fix.confirm).toEqual({ title, body: `“Nightly report” is running now. Its run is stopped and does not start again.${after}`, keep: "Keep", go: "Yes, cancel" });
+    }
   });
 
   it("a long run holds the due tasks: its title, Open task and Cancel it", async () => {
@@ -207,7 +219,7 @@ describe("the status view", () => {
           task_id: "long",
           confirm: {
             title: "Cancel this task?",
-            body: "“Refactor the date helpers” is running now. Its run is stopped, and it does not run again.",
+            body: "“Refactor the date helpers” is running now. Its run is stopped and does not start again.",
             keep: "Keep",
             go: "Yes, cancel",
           },
@@ -222,6 +234,8 @@ describe("the status view", () => {
     readiness = assess({ daemon: "not_installed", lastTickAt: null, runners: { providers: [], unknown: [], source: "probe" }, pendingByProvider: { gemini: 2 } });
     const v = await view();
     expect(v.dialog.line).toBe("2 problems stop 2 waiting tasks. Fix them in this order.");
+    // One problem that stops every task makes the whole status red.
+    expect([v.state, v.tone, v.title]).toEqual(["will_not_run", "warn", "Tasks will not run"]);
     expect(v.dialog.problems.map((p: { code: string; tone: string }) => [p.code, p.tone])).toEqual([
       ["no_daemon", "danger"],
       ["no_runner", "warn"],
