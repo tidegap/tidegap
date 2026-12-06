@@ -149,7 +149,14 @@ export const WORDS = {
     tomorrowMorning: "Tomorrow morning",
     afterLimitReset: "After the Claude limit resets",
     pickTime: "Pick a time…",
+    /** The picker's own head: the face the person is on, not an item that opens it. */
+    pickTimeHead: "Pick a time",
+    /** Beside "Pick a time…" in the presets. */
+    pickTimeHint: "exact or cleanest",
+    /** Said of the presets only: a picked exact time can be earlier. */
     note: "These choices never move a task earlier. You can undo a move for 5 seconds.",
+    /** Under a preview read from the sample curve, which carries no measured number. */
+    sample: "Sample curve: synthetic, not a measurement.",
     exact: "Exact",
     cleanestThatDay: "Cleanest that day",
     cleanestBefore: "Cleanest before",
@@ -199,6 +206,17 @@ export const WORDS = {
         keyLine("{⌘Z} undo the last Cancel or Move"),
       ],
     },
+  },
+  /**
+   * A Cancel or Move held for its 5 seconds (mockup `toasts`): the row's tag
+   * and its count, and the count beside the toast's Undo. The page puts the
+   * whole seconds left in for `{n}`.
+   */
+  held: {
+    cancelling: "Cancelling…",
+    moving: "Moving…",
+    undoIn: "Undo in {n} s",
+    left: "{n} s",
   },
   /**
    * The "3 new events · Show" pill: `one` for 1 event, `many` with the number
