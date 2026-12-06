@@ -603,6 +603,67 @@ describe("the Journal's reads", () => {
     }
   });
 
+  it("each filter pages through the per-status merge in one order: ties within and across statuses, no gap, no repeat", () => {
+    // Five rows per status at one canonical time, ids interleaved across the statuses, and two more times.
+    const tie = iso(NOW - 120_000);
+    let k = 0;
+    for (const at of [tie, iso(NOW - 60_000), iso(NOW - 180_000)]) {
+      for (let i = 0; i < 15; i++) {
+        const status = FINISHED[i % 3]!;
+        store.upsert({
+          taskId: `tie${String(k++).padStart(3, "0")}`,
+          status,
+          enqueuedAt: iso(NOW - 3_600_000),
+          region: "FR",
+          completedAt: at,
+          title: `t ${i % 2 ? "inbox" : "x"}`,
+          bodyJson: JSON.stringify({ provider: i % 2 ? "anthropic" : "openai", prompt: "p" }),
+          ...(i % 4 === 0 ? { jobId: "job-a" } : {}),
+          ...(status === "completed" && i % 2 === 0 ? { readAt: iso(NOW) } : {}),
+        });
+      }
+    }
+    const order = (rows: readonly TaskRecord<unknown>[]) =>
+      [...rows].sort((a, b) => Date.parse(b.completedAt!) - Date.parse(a.completedAt!) || (a.taskId < b.taskId ? 1 : -1)).map((r) => r.taskId);
+    const canonical = (r: TaskRecord<unknown>) => typeof r.completedAt === "string" && Number.isFinite(Date.parse(r.completedAt)) && new Date(Date.parse(r.completedAt)).toISOString() === r.completedAt;
+    const filters: Filter[] = [{}, { statuses: ["completed", "cancelled"] }, { newResults: true }, { jobId: "job-a" }, { provider: "openai" }, { text: { query: "inbox", jobIds: [], pass: "any" } }];
+    for (const f of filters) {
+      const want = order(reference(f).filter(canonical));
+      expect(want.length, JSON.stringify(f)).toBeGreaterThan(3);
+      for (const size of [1, 2, 4, 1000]) {
+        const paged: string[] = [];
+        let before: { at: string; id: string } | undefined;
+        for (let guard = 0; guard < 1000; guard++) {
+          const page = listFinishedPage(store, f, { limit: size, ...(before ? { before } : {}) });
+          expect(page.length).toBeLessThanOrEqual(size);
+          paged.push(...page.map((r) => r.taskId));
+          if (page.length < size) break;
+          before = { at: page[page.length - 1]!.completedAt!, id: page[page.length - 1]!.taskId };
+        }
+        expect(paged, `${JSON.stringify(f)} ${size}`).toEqual(want);
+      }
+    }
+  });
+
+  it("countFinished counts matches only when asked, and each span on its own, for a filter too", () => {
+    const from = iso(NOW - 3_600_000);
+    const to = iso(NOW + 61_000);
+    for (const f of [{}, { statuses: ["failed"] }, { newResults: true }, { provider: "openai" }, { text: { query: "inbox", jobIds: [], pass: "any" } }] as Filter[]) {
+      const page = listFinishedPage(store, f, { limit: 100_000 });
+      const inSpan = (sp: { from?: string; to?: string }) => page.filter((r) => (sp.from === undefined || r.completedAt! >= sp.from) && (sp.to === undefined || r.completedAt! < sp.to)).length;
+      const spans = [{ from }, { to }, { from, to }, {}];
+      const without = countFinished(store, f, { from, to, matches: false, spans });
+      expect(without.matches, JSON.stringify(f)).toBe(0);
+      expect(without.spans, JSON.stringify(f)).toEqual(spans.map(inSpan));
+      const asked = countFinished(store, f, { from, to, spans });
+      expect(asked.matches, JSON.stringify(f)).toBe(inSpan({ from, to }));
+      expect(asked.spans).toEqual(without.spans);
+      // The totals are the whole Journal's, whatever the filter.
+      expect([asked.total, asked.newResults]).toEqual([store.list({ status: FINISHED }).length, store.countUnread({ status: "completed" })]);
+      expect(countFinished(store, f, { matches: false })).toMatchObject({ matches: 0, spans: [] });
+    }
+  });
+
   it("date bounds keep exactly the rows Date.parse places in them, in every zone; counts and spans agree", () => {
     const from = iso(NOW - 3_600_000);
     const to = iso(NOW + 61_000);

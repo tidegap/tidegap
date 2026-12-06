@@ -225,6 +225,92 @@ describe("GET /api/view/timeline", () => {
     expect(await hint()).toBeNull();
   });
 
+  it("the status, the Agenda and the Timeline opened together read the forecast once: the sidebar word reads none of its own", async () => {
+    const live = liveFeed(() => now, shape);
+    let reads = 0;
+    ctx.feed = {
+      source: live.source,
+      fetchForecast: async (region, hours) => {
+        reads++;
+        return live.fetchForecast(region, hours);
+      },
+    };
+    const [status, agenda, timeline] = await Promise.all([view("", "/api/view/status"), view("", "/api/view/agenda"), view()]);
+    expect(reads).toBe(1);
+    expect(status.timeline_hint).toBe("cleanest 03:00");
+    expect(timeline.chart.days[0].cleanest).toBe("cleanest 03:00");
+    expect(agenda.sub).toBe("Nothing waiting");
+    // The next status poll within the hour reads none.
+    await view("", "/api/view/status");
+    expect(reads).toBe(1);
+  });
+
+  it("a late task is in the list under no marker; only a task that starts within 5 minutes makes the hollow one", async () => {
+    ctx.feed = liveFeed(() => now, shape);
+    store.upsert(row("late", { scheduledFor: iso(paris("2026-12-05T08:40:00")) }));
+    const alone = await view();
+    expect(alone.chart.markers).toEqual([]);
+    expect(alone.list.items.map((i: any) => [i.task_id, i.marker, i.line])).toEqual([["late", null, "Not started at its time."]]);
+    expect(alone.list.count).toBe(1);
+
+    store.upsert(row("due", { scheduledFor: iso(T0 - MIN) }));
+    const both = await view();
+    expect(both.chart.markers.map((m: any) => [m.count, m.hollow, m.aria])).toEqual([[1, true, "1 task starts within 5 minutes"]]);
+    const byId = new Map((both.list.items as any[]).map((i) => [i.task_id, i]));
+    expect(byId.get("late").marker).toBeNull();
+    expect([byId.get("due").marker, byId.get("due").line]).toEqual([both.chart.markers[0].id, "starts within 5 minutes"]);
+    // The markers and the late rows add up to the list's count.
+    expect(both.chart.markers.reduce((n: number, m: any) => n + m.count, 0) + 1).toBe(both.list.count);
+  });
+
+  it("tasks in a provider batch count as waiting, as the Agenda counts them, with a line for them under the list", async () => {
+    store.upsert(row("one", { scheduledFor: iso(T0 + 3 * HOUR) }));
+    store.upsert(row("b1", { status: "submitted", batchId: "batch-1", scheduledFor: iso(T0 - HOUR) }));
+    let body = await view();
+    expect([body.list.count, body.list.count_text, body.list.batch_line]).toEqual([2, "2", "1 more is in a provider batch, without a run time."]);
+    expect(body.list.items.map((i: any) => i.task_id)).toEqual(["one"]);
+    store.upsert(row("b2", { status: "submitted", batchId: "batch-1", scheduledFor: iso(T0 - HOUR) }));
+    body = await view();
+    expect([body.list.count, body.list.batch_line]).toEqual([3, "2 more are in a provider batch, without a run time."]);
+    const agenda = await view("", "/api/view/agenda");
+    expect(agenda.sub).toMatch(/^3 waiting/);
+    store.upsert({ ...row("b1"), status: "completed", completedAt: iso(T0) });
+    store.upsert({ ...row("b2"), status: "completed", completedAt: iso(T0) });
+    expect((await view()).list.batch_line).toBeNull();
+  });
+
+  it("each line says why its hour was picked: a job's window, a time you picked, the earliest start, none for a one-off command", async () => {
+    ctx.feed = liveFeed(() => now, shape);
+    const command = JSON.stringify({ type: "provider_call", provider: "command", command: "echo hi" });
+    store.upsert(row("picked", { scheduledFor: iso(paris("2026-12-05T18:00:00")), notBefore: iso(paris("2026-12-05T18:00:00")) }));
+    store.upsert(row("cmd", { scheduledFor: iso(paris("2026-12-05T20:00:00")), bodyJson: command }));
+    store.upsert(row("run", { jobId: "job-1", scheduledFor: iso(paris("2026-12-06T07:00:00")), notBefore: iso(paris("2026-12-06T06:00:00")), deadline: iso(paris("2026-12-06T09:00:00")) }));
+    store.upsert(row("from", { scheduledFor: iso(paris("2026-12-06T10:00:00")), notBefore: iso(paris("2026-12-06T09:00:00")), deadline: iso(paris("2026-12-07T08:00:00")) }));
+    const body = await view();
+    expect(body.list.items.map((i: any) => [i.time, i.task_id, i.line])).toEqual([
+      ["18:00", "picked", "you picked this exact time"],
+      ["20:00", "cmd", null],
+      ["Sun 07:00", "run", "cleanest hour in its window 06:00–09:00"],
+      ["Sun 10:00", "from", "cleanest hour from Sun 09:00 before Mon 08:00"],
+    ]);
+  });
+
+  it("midnights and noons fall by the calendar of the answer's zone, also 45 minutes off the hour (Asia/Kathmandu)", async () => {
+    ctx.feed = liveFeed(() => now, shape);
+    const res = await handleApi(ctx, "GET", "/api/view/timeline", new URLSearchParams("tz=Asia/Kathmandu"));
+    expect(res.status).toBe(200);
+    const chart = (res.body as Record<string, any>).chart;
+    // The feed starts at the hour under way (10:00 UTC) and covers 72 hours; Kathmandu is UTC+05:45.
+    const t0 = Math.floor(T0 / HOUR) * HOUR;
+    const x = (ms: number) => Math.round(((ms - t0) / (72 * HOUR)) * 10_000) / 10_000;
+    const midnights = ["2026-12-06", "2026-12-07", "2026-12-08"].map((d) => Date.parse(`${d}T00:00:00+05:45`));
+    expect(chart.now.label).toBe("Now 16:25");
+    expect(chart.days.map((d: any) => [d.label, d.x])).toEqual(midnights.map((m, i) => [["Sun 6 Dec", "Mon 7 Dec", "Tue 8 Dec"][i], x(m)]));
+    expect(chart.ticks.filter((t: any) => t.label === "00:00").map((t: any) => t.x)).toEqual(midnights.map(x));
+    expect(chart.ticks.filter((t: any) => t.label === "12:00").map((t: any) => t.x)).toEqual(["2026-12-06", "2026-12-07", "2026-12-08"].map((d) => x(Date.parse(`${d}T12:00:00+05:45`))));
+    expect(chart.ticks[0].label).toBe("17:00");
+  });
+
   it("a day the forecast covers in part says where its forecast ends, in the Agenda's day header and the Timeline's day line alike", async () => {
     // 30 hours from 11:00: Sunday is forecast until 17:00.
     ctx.feed = liveFeed(() => now, shape, 30);
