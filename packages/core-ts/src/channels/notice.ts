@@ -100,16 +100,18 @@ const CONTROL_SPACE = /[\t\v\f\r\u0085]/g;
 const INVISIBLE = /(?![\u200C\u200D])[\p{Cc}\p{Cf}\u115F\u1160\u2800\u3164\uFFA0]/gu;
 /** ZWNJ and ZWJ: Persian and Indic words and emoji sequences need one between two characters, nowhere else. */
 const JOINERS = /[\u200C\u200D]+/g;
+// Characters above U+00FF in a regex or String.raw are written as \u escapes: esbuild escapes the rest, and one such
+// character makes V8 keep a whole bundle's source two-byte (the CLI build fails on one).
 /** Leading pictographs, but not the list marks ✔ and ▪ (pictographs too) before a space. */
-const LEADING_PICTOGRAPHS = /^(?:(?![✔▪]\uFE0F?(?:\s|$))[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}⃣︎️\u200C\u200D]|\s)+/u;
+const LEADING_PICTOGRAPHS = /^(?:(?![\u2714\u25AA]\uFE0F?(?:\s|$))[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u20E3\uFE0E\uFE0F\u200C\u200D]|\s)+/u;
 const FENCE = /^\s*(```|~~~)/;
 const RULE = /^\s*([-*_]\s*){3,}$/;
 const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 const HEADING = /^\s*#{1,6}(\s+|$)/;
 /** A list mark at a line start: a dash, a bullet glyph (an emoji form too) or a number with `.` or `)`. */
-const LIST_MARK = /^\s*(?:[-*+•–●■▪◦‣✓✔]\uFE0F?|\d{1,3}[.)])(?:\s+|$)/u;
+const LIST_MARK = /^\s*(?:[-*+\u2022\u2013\u25CF\u25A0\u25AA\u25E6\u2023\u2713\u2714]\uFE0F?|\d{1,3}[.)])(?:\s+|$)/u;
 // A hyphen or a period after the word needs a space after it: `OK-ish` and `Attention-grabbing` are words, not a status.
-const STATUS_WORD = /^\[?(ok|attention)\]?(?:\s*[:—–]|\s*[-.](?=\s|$)|\s*$)\s*/i;
+const STATUS_WORD = /^\[?(ok|attention)\]?(?:\s*[:\u2014\u2013]|\s*[-.](?=\s|$)|\s*$)\s*/i;
 /** Before an abbreviation: the line start or a character that is no letter or digit. */
 const WORD_EDGE = String.raw`(?:^|[^\p{L}\p{N}])`;
 /**
@@ -119,10 +121,10 @@ const WORD_EDGE = String.raw`(?:^|[^\p{L}\p{N}])`;
  */
 const SENTENCE_END = new RegExp(
   [
-    String.raw`(?<=[.!?…])`,
-    String.raw`(?<!${WORD_EDGE}(?:[Ee]\.g|[Ii]\.e|[Vv]s|Dr|[Тт]\.\s?е|[Нн]апр)\.)(?!(?<=${WORD_EDGE}[Тт]\.)\s+[ед]\.)`,
-    String.raw`(?!(?<=${WORD_EDGE}No\.)\s+\p{N})(?!(?<=${WORD_EDGE}(?:[Ee]tc|[Тт]\.\s?д)\.)\s+(?![\s\p{Lu}]))`,
-    String.raw`\s+|(?<=[。！？])`,
+    String.raw`(?<=[.!?\u2026])`,
+    String.raw`(?<!${WORD_EDGE}(?:[Ee]\.g|[Ii]\.e|[Vv]s|Dr|[\u0422\u0442]\.\s?\u0435|[\u041D\u043D]\u0430\u043F\u0440)\.)(?!(?<=${WORD_EDGE}[\u0422\u0442]\.)\s+[\u0435\u0434]\.)`,
+    String.raw`(?!(?<=${WORD_EDGE}No\.)\s+\p{N})(?!(?<=${WORD_EDGE}(?:[Ee]tc|[\u0422\u0442]\.\s?\u0434)\.)\s+(?![\s\p{Lu}]))`,
+    String.raw`\s+|(?<=[\u3002\uFF01\uFF1F])`,
   ].join(""),
   "u",
 );

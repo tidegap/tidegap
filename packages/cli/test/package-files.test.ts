@@ -70,6 +70,15 @@ describe("published files", () => {
     expect(new Set(stamps).size).toBe(1);
   });
 
+  it("the entry and the bundles hold no code unit above U+00FF, so V8 keeps their source one byte per character", () => {
+    // One such character makes the whole source two-byte: about 0.9 MB more heap per CLI process (scripts/bundle.mjs fails the build on one).
+    const wide = ["dist/index.js", ...BUNDLES].flatMap((b) => {
+      const m = /[^\0-\xff]/.exec(readFileSync(join(cliRoot, b), "utf8"));
+      return m ? [`${b}: U+${m[0].charCodeAt(0).toString(16)} at ${m.index}`] : [];
+    });
+    expect(wide).toEqual([]);
+  });
+
   for (const b of BUNDLES) {
     it(`${b} reads no tsc file of the program at run time`, () => {
       // Its relative imports: the core's own providers file, by URL (see scripts/bundle.mjs); for the program the entries' bundles; for the page server the program's bundle ("Start it with the Mac").

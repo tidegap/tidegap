@@ -100,6 +100,8 @@ for (const file of BUNDLES) {
     minifyWhitespace: true,
     minifySyntax: true,
     keepNames: true,
+    // Strings and templates as `\u` escapes (esbuild's default, stated): see the Latin-1 check below.
+    charset: "ascii",
     external: [...CORE_RUNTIME_IMPORTS, "better-sqlite3"],
     banner: { js: BANNER },
     plugins: [entriesAtRunTime(dirname(out)), keepModuleUrls(dirname(out))],
@@ -118,6 +120,10 @@ for (const input of [...inputs].sort()) hash.update(`${posix(relative(cliDist, i
 const stamp = hash.digest("hex").slice(0, 16);
 for (const { out, text } of outputs) {
   if (text.split(STAMP).length !== 2) throw new Error(`bundle: ${out} must carry the stamp once`);
+  // One code unit above U+00FF makes V8 keep the whole source two-byte: about 0.9 MB more per process. esbuild
+  // escapes strings and templates, not regex literals or String.raw: write those characters as \u escapes.
+  const wide = /[^\0-\xff]/.exec(text);
+  if (wide) throw new Error(`bundle: ${out} holds U+${wide[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")} near ${JSON.stringify(text.slice(Math.max(0, wide.index - 60), wide.index + 20))}; write it as a \\u escape`);
   writeFileSync(out, text.replace(STAMP, stamp));
   rmSync(`${out}.map`, { force: true });
 }
