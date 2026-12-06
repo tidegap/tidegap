@@ -234,8 +234,8 @@ export const FORECAST_CACHE_MS = 10 * 60_000;
 /**
  * The forecast cache, one per page server (keyed by its ledger store, which
  * lives as long as the server; each request gets its own context object, so
- * the context is no key), by region, hour count and the forecast hour it
- * was read in.
+ * the context is no key), by region, hour count, the forecast hour it was
+ * read in and the feed's source.
  */
 const forecastCache = new WeakMap<object, Map<string, { at: number; body: unknown }>>();
 
@@ -879,7 +879,8 @@ export async function cachedForecast(ctx: ApiContext, region: string, hours: num
   const now = (ctx.now?.() ?? new Date()).getTime();
   let cache = forecastCache.get(ctx.store);
   if (!cache) forecastCache.set(ctx.store, (cache = new Map()));
-  const key = `${region}|${hours}|${Math.floor(now / 3_600_000)}`;
+  // The feed's source too: a grid key written after the start rebuilds the feed, and its next answer is not the old one.
+  const key = `${region}|${hours}|${Math.floor(now / 3_600_000)}|${ctx.feed.source}`;
   const hit = cache.get(key);
   if (hit && now - hit.at < FORECAST_CACHE_MS) return hit.body as ForecastBody;
   const f = await ctx.feed.fetchForecast(region, hours);
