@@ -84,3 +84,107 @@ describe("listUnreadFailures", () => {
     expect(store.listUnreadFailures().length).toBe(store.countUnread({ status: "failed" }));
   });
 });
+
+describe("the Agenda's reads", () => {
+  let dir: string;
+  let store: TaskStore;
+  const NOW = Date.UTC(2026, 11, 5, 10, 40);
+  const iso = (ms: number) => new Date(ms).toISOString();
+  // Planned times around now: none, odd forms, ties, past and future.
+  const TIMES: (string | undefined)[] = [
+    undefined,
+    iso(NOW - 3_600_000),
+    iso(NOW),
+    iso(NOW + 30_000),
+    iso(NOW + 3_600_000),
+    iso(NOW + 3_600_000),
+    iso(NOW + 86_400_000),
+    "2026-12-05T12:40:00+01:00",
+    "2026-12-06T09:00:00",
+    "not a time",
+  ];
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-view-reads-agenda-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    for (let i = 0; i < 120; i++) {
+      const status = STATUSES[i % STATUSES.length]!;
+      const finished = status === "completed" || status === "failed" || status === "cancelled";
+      store.upsert({
+        taskId: `t-${String(i).padStart(3, "0")}`,
+        status,
+        enqueuedAt: iso(Date.UTC(2026, 11, 1) + Math.floor(i / 3) * 60_000),
+        region: "FR",
+        title: `title ${i}`,
+        scheduledFor: TIMES[i % TIMES.length],
+        // Every fourth finish ties with the one before; some have none.
+        completedAt: finished && i % 13 !== 0 ? iso(Date.UTC(2026, 11, 2) + Math.floor(i / 4) * 60_000) : undefined,
+        readAt: finished && i % 5 === 0 ? iso(Date.UTC(2026, 11, 3)) : undefined,
+      });
+    }
+  });
+  afterEach(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const ids = (rows: TaskRecord<unknown>[]) => rows.map((r) => r.taskId).sort();
+
+  it("listWaitingAfter and the due read hold every waiting row exactly once", () => {
+    const after = iso(NOW);
+    const due = store.list({ status: ["queued", "scheduled"], scheduledBy: after });
+    const rest = store.listWaitingAfter(after, { limit: 1000 });
+    const all = store.list({ status: ["queued", "scheduled"] });
+    expect([...ids(due), ...ids(rest)].sort()).toEqual(ids(all));
+    expect(new Set([...ids(due), ...ids(rest)]).size).toBe(all.length);
+    // A row the due read leaves out has no time or a time after now.
+    for (const r of rest) expect(r.scheduledFor === undefined || !(Date.parse(r.scheduledFor) <= NOW)).toBe(true);
+  });
+
+  it("pages listWaitingAfter by cursor without a gap or a repeat, ties included", () => {
+    const after = iso(NOW);
+    const whole = store.listWaitingAfter(after, { limit: 1000 });
+    const paged: TaskRecord<unknown>[] = [];
+    let cursor: { at: string; id: string } | undefined;
+    for (;;) {
+      const page = store.listWaitingAfter(after, { limit: 3, ...(cursor ? { cursor } : {}) });
+      paged.push(...page);
+      if (page.length < 3) break;
+      const last = page[page.length - 1]!;
+      cursor = { at: last.scheduledFor ?? "", id: last.taskId };
+    }
+    expect(paged.map((r) => r.taskId)).toEqual(whole.map((r) => r.taskId));
+  });
+
+  it("countWaitingAfter counts what listWaitingAfter holds, per planned time", () => {
+    const after = iso(NOW);
+    const rows = store.listWaitingAfter(after, { limit: 1000 });
+    const expected = new Map<string | null, number>();
+    for (const r of rows) expected.set(r.scheduledFor ?? null, (expected.get(r.scheduledFor ?? null) ?? 0) + 1);
+    const counted = new Map(store.countWaitingAfter(after).map((c) => [c.at, c.count]));
+    expect(counted).toEqual(expected);
+  });
+
+  it("listUnreadCompleted pages the unread completed rows newest first without a gap", () => {
+    const full = store.list({ status: "completed", unread: true });
+    const paged: TaskRecord<unknown>[] = [];
+    let before: { at: string; id: string } | undefined;
+    for (;;) {
+      const page = store.listUnreadCompleted({ limit: 2, ...(before ? { before } : {}) });
+      paged.push(...page);
+      if (page.length < 2) break;
+      const last = page[page.length - 1]!;
+      before = { at: last.completedAt ?? "", id: last.taskId };
+    }
+    expect(ids(paged)).toEqual(ids(full));
+    expect(paged.length).toBe(store.countUnread({ status: "completed" }));
+    const finish = paged.map((r) => r.completedAt ?? "");
+    expect(finish).toEqual([...finish].sort().reverse());
+  });
+
+  it("getMany returns the rows get returns, in the order asked, unknown ids left out", () => {
+    const want = ["t-007", "missing", "t-001", "t-007", "t-100"];
+    expect(store.getMany(want)).toEqual(["t-007", "t-001", "t-100"].map((id) => store.get(id)));
+    expect(store.getMany([])).toEqual([]);
+  });
+});

@@ -204,6 +204,7 @@ export function postBodyKind(pathname: string): "json" | "none" | undefined {
   if (route.length === 2 && route[0] === "integrations" && route[1] === "digest") return "json";
   if (route.length === 2 && route[0] === "settings" && (route[1] === "region" || route[1] === "limits" || route[1] === "appearance")) return "json";
   if (route.length === 2 && route[0] === "service" && route[1] === "install") return "none";
+  if (route.length === 2 && route[0] === "view" && route[1] === "bulk") return "json";
   if (route[0] === "jobs") return jobsPostBodyKind(route);
   if (route.length !== 3 || route[0] !== "tasks") return undefined;
   if (route[2] === "cancel" || route[2] === "reschedule" || route[2] === "reply" || route[2] === "postpone") return "json";
@@ -233,7 +234,7 @@ export const FORECAST_CACHE_MS = 10 * 60_000;
 const forecastCache = new WeakMap<ApiContext, Map<string, { at: number; body: unknown }>>();
 
 /** The region this request uses, and where it came from (a fixed `defaultRegion` reports `flag`). */
-function regionNow(ctx: ApiContext): Pick<RegionResolution, "region" | "source"> {
+export function regionNow(ctx: ApiContext): Pick<RegionResolution, "region" | "source"> {
   return ctx.region ? currentRegion(ctx.region) : { region: ctx.defaultRegion, source: "flag" };
 }
 
@@ -856,7 +857,7 @@ function setRead(ctx: ApiContext, taskId: string, read: boolean): ApiResponse {
   return { status: 204, changedIds: [taskId] };
 }
 
-interface ForecastBody {
+export interface ForecastBody {
   region: string;
   source: string;
   generated_at: string;
@@ -867,7 +868,7 @@ interface ForecastBody {
  * One forecast per region and hour count, reused for FORECAST_CACHE_MS by
  * `/api/forecast` and `/api/summary` alike. Throws when the feed fails.
  */
-async function cachedForecast(ctx: ApiContext, region: string, hours: number): Promise<ForecastBody> {
+export async function cachedForecast(ctx: ApiContext, region: string, hours: number): Promise<ForecastBody> {
   const now = (ctx.now?.() ?? new Date()).getTime();
   let cache = forecastCache.get(ctx);
   if (!cache) forecastCache.set(ctx, (cache = new Map()));
@@ -1134,7 +1135,7 @@ export async function handleApi(
     }
     return clientsRevoke(ctx, id);
   }
-  if (route[0] === "view") return handleView(ctx, method, route.slice(1), params);
+  if (route[0] === "view") return handleView(ctx, method, route.slice(1), params, body);
   if (route.length === 2 && route[0] === "service" && route[1] === "install") {
     if (method !== "POST") return error(405, "method not allowed");
     return ctx.serviceInstall ? ctx.serviceInstall.install() : error(404, "not found");

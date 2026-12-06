@@ -1452,6 +1452,91 @@ export class TaskStore {
   }
 
   /**
+   * The waiting rows (`queued`, `scheduled`) that the due read
+   * `list({ status, scheduledBy: after })` leaves out: no planned time, or
+   * one certainly after `after`. The two reads together hold every waiting
+   * row once (redesign KTD5: the Agenda's days). Ordered by the stored
+   * planned time (none first), then the task id; `cursor` starts after one
+   * row of that order (`at` is its planned time, `''` for none).
+   */
+  listWaitingAfter(after: string, opts: { cursor?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
+    const params: unknown[] = [after];
+    let page = "";
+    if (opts.cursor) {
+      page = ` AND (COALESCE(scheduled_for, '') > ? OR (COALESCE(scheduled_for, '') = ? AND task_id > ?))`;
+      params.push(opts.cursor.at, opts.cursor.at, opts.cursor.id);
+    }
+    params.push(Math.max(0, Math.floor(opts.limit)));
+    return this.db
+      .prepare(
+        `SELECT * FROM tasks
+          WHERE status IN ('queued', 'scheduled') AND (scheduled_for IS NULL OR ${isoBeyondSql("scheduled_for", 1)})${page}
+          ORDER BY COALESCE(scheduled_for, '') ASC, task_id ASC LIMIT ?`,
+      )
+      .all(...params)
+      .map(rowToRecord);
+  }
+
+  /**
+   * How many rows {@link listWaitingAfter} holds without a cursor or a
+   * limit, per stored planned time (`null` for none), in one statement: the
+   * Agenda counts its days and hours from it without reading the rows.
+   */
+  countWaitingAfter(after: string): { at: string | null; count: number }[] {
+    return this.db
+      .prepare(
+        `SELECT scheduled_for AS at, COUNT(*) AS n FROM tasks
+          WHERE status IN ('queued', 'scheduled') AND (scheduled_for IS NULL OR ${isoBeyondSql("scheduled_for", 1)})
+          GROUP BY scheduled_for`,
+      )
+      .all(after)
+      .map((r) => ({ at: (r.at as string | null) ?? null, count: Number(r.n) }));
+  }
+
+  /**
+   * Unread completed tasks, the newest finish first (then the task id,
+   * descending; a row without a finish time last), at most `limit`;
+   * `before` starts after one row of that order (`at` is its finish time,
+   * `''` for none). The count of all of them is `countUnread({ status: "completed" })`.
+   */
+  listUnreadCompleted(opts: { before?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
+    const params: unknown[] = [];
+    let page = "";
+    if (opts.before) {
+      page = ` AND (COALESCE(completed_at, '') < ? OR (COALESCE(completed_at, '') = ? AND task_id < ?))`;
+      params.push(opts.before.at, opts.before.at, opts.before.id);
+    }
+    params.push(Math.max(0, Math.floor(opts.limit)));
+    return this.db
+      .prepare(
+        `SELECT * FROM tasks WHERE status = 'completed' AND read_at IS NULL${page}
+          ORDER BY COALESCE(completed_at, '') DESC, task_id DESC LIMIT ?`,
+      )
+      .all(...params)
+      .map(rowToRecord);
+  }
+
+  /** The ids of {@link listUnreadCompleted}'s first `limit` rows, without the rows. */
+  unreadCompletedIds(limit: number): string[] {
+    return this.db
+      .prepare(`SELECT task_id FROM tasks WHERE status = 'completed' AND read_at IS NULL ORDER BY COALESCE(completed_at, '') DESC, task_id DESC LIMIT ?`)
+      .all(Math.max(0, Math.floor(limit)))
+      .map((r) => r.task_id as string);
+  }
+
+  /** The tasks of `ids` that exist, in one statement, in the order of `ids`. */
+  getMany(ids: readonly string[]): TaskRecord<unknown>[] {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return [];
+    const byId = new Map<string, TaskRecord<unknown>>();
+    for (const row of this.db.prepare(`SELECT * FROM tasks WHERE task_id IN (${unique.map(() => "?").join(", ")})`).all(...unique)) {
+      const r = rowToRecord(row);
+      byId.set(r.taskId, r);
+    }
+    return unique.flatMap((id) => byId.get(id) ?? []);
+  }
+
+  /**
    * The ledger's change counter (as {@link ledgerChangeCount}, 0 before the
    * first write) and the values of `keys`, in one statement, so they come
    * from one snapshot of the file: a key without a row is absent.
