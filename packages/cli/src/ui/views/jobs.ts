@@ -502,6 +502,7 @@ function rowsOf(b: Build, items: readonly Classified[]): Record<string, unknown>
       group,
       runs: runsText(job),
       schedule: scheduleText(job, b.fmt, nowMs),
+      schedule_short: scheduleText(job, b.fmt, nowMs, true),
       badge: runsLeftText(job),
       about: aboutLine(f, state, w),
       line: problemLine(f, state, w),

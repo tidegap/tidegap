@@ -146,6 +146,10 @@ describe("GET /api/view/jobs", () => {
     const line = (id: string) => row(body, id).line?.text;
     expect(line("cal")).toBe("2 runs in a row failed: “calsync: token expired”. One more failure pauses the job.");
     expect(row(body, "cal").about).toBe("Every weekday, 05:00–07:00 · Command");
+    // One word list: the dense Repeats column says "Weekdays" where the sentence says "Every weekday".
+    expect([row(body, "cal").schedule, row(body, "cal").schedule_short]).toEqual(["Every weekday, 05:00–07:00", "Weekdays, 05:00–07:00"]);
+    expect([row(body, "wd").schedule, row(body, "wd").schedule_short]).toEqual(["Every Mon and Thu, 00:00–08:00", "Every Mon and Thu, 00:00–08:00"]);
+    expect([row(body, "disk").schedule, row(body, "disk").schedule_short]).toEqual(["Every 6 hours", "Every 6 hours"]);
     expect(line("ip")).toBe("Paused itself after 3 failed runs in a row: Claude Code is not signed in on this Mac.");
     expect(row(body, "ip").action_states).toMatchObject({ resume: { allowed: true }, run_now: { allowed: false, reason: "Resume it first" } });
     expect(row(body, "mail").line).toEqual({ text: "MAIL_PASSWORD is not set, so its runs fail. Set it in a terminal:", tone: "danger", copy: "tidegap jobs secrets set MAIL_PASSWORD" });

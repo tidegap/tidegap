@@ -241,10 +241,23 @@ function zoneNote(job: Pick<JobRecord, "timeZone">, fmt: Formatter, nowMs: numbe
   return ` ${name(job.timeZone, "short") ?? job.timeZone}`;
 }
 
-/** "Every weekday, 05:00–07:00", "Every Mon and Thu", "Every 6 hours"; the job's zone after the times when it is not the caller's. */
-export function scheduleText(job: Pick<JobRecord, "cadence" | "window" | "timeZone">, fmt: Formatter, nowMs: number): string {
+/**
+ * The Repeats words: "Every weekday, 05:00–07:00", "Every Mon and Thu",
+ * "Every 6 hours"; the job's zone after the times when it is not the
+ * caller's. `short` is the dense list's column ("Weekdays, 05:00–07:00").
+ */
+export function scheduleText(job: Pick<JobRecord, "cadence" | "window" | "timeZone">, fmt: Formatter, nowMs: number, short = false): string {
   const c = job.cadence;
-  const days = c.kind === "daily" ? "Every day" : c.kind === "weekdays" ? "Every weekday" : c.kind === "weekly" ? `Every ${dayList(c.days)}` : `Every ${c.every} hours`;
+  const days =
+    c.kind === "daily"
+      ? "Every day"
+      : c.kind === "weekdays"
+        ? short
+          ? "Weekdays"
+          : "Every weekday"
+        : c.kind === "weekly"
+          ? `Every ${dayList(c.days)}`
+          : `Every ${c.every} hours`;
   return job.window ? `${days}, ${job.window.start}–${job.window.end}${zoneNote(job, fmt, nowMs)}` : days;
 }
 
