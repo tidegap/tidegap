@@ -56,9 +56,24 @@
 
 .strip .smp {
   color: var(--fg-3);
+}
+
+/* In a narrow column the words give way, cut at their end; the Timeline link stays whole. */
+.strip > span:not(.sp) {
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+}
+
+.strip > a {
+  flex: none;
+}
+
+/* Beside a pane the list starts with its groups (mockup `task-scheduled`). */
+@media (min-width: 720px) {
+  .app[data-pane] .strip {
+    display: none;
+  }
 }
 
 .strip a,

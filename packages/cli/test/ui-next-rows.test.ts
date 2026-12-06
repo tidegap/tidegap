@@ -263,7 +263,7 @@ describe("the row menu", () => {
 describe("style sheets", () => {
   it("agenda.css and rows.css name tokens, never colours or lengths", () => {
     for (const name of ["agenda.css", "rows.css"]) {
-      const css = readFileSync(join(next, name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^@media[^{]*\{/gm, "");
+      const css = readFileSync(join(next, name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*@(media|container)[^{]*\{/gm, "");
       expect([name, css.match(/#[0-9a-f]{3,8}\b|\b(rgba?|hsla?)\(/gi) ?? []]).toEqual([name, []]);
       expect([name, (css.match(/(?<![\w-])-?\d*\.?\d+(px|em|rem)\b/g) ?? []).filter((v) => !/^-?1px$/.test(v))]).toEqual([name, []]);
       expect(css).not.toMatch(/data-theme|prefers-color-scheme/);

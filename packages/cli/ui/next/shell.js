@@ -143,10 +143,11 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
     if (name !== "settings") links[name] = navLink({ href, icon: NAV_ICONS[name], label: nav[name] });
     tabs[name] = h("a", { href, class: "tab" }, icon(NAV_ICONS[name]), h("span", {}, nav[name]));
   }
-  for (const name of VIEWS.slice(0, 4)) rail[name] = h("a", { href: `#/${name}` }, icon(NAV_ICONS[name]), h("span", {}, nav[name]));
+  for (const name of VIEWS) rail[name] = h("a", { href: `#/${name}` }, icon(NAV_ICONS[name]), h("span", {}, nav[name]));
   const settings = navLink({ href: "#/settings", icon: NAV_ICONS.settings, label: nav.settings });
   settings.hidden = true;
   tabs.settings.hidden = true;
+  rail.settings.hidden = true;
   const shortcuts = h("button", { type: "button", class: "nav", "aria-keyshortcuts": "?", onclick: () => onShortcuts() }, icon("key"), h("span", { class: "nl" }, nav.shortcuts), kbd("?"));
   const statusSlot = h("div", { class: "slot" });
   const usageSlot = h("div", { class: "slot" });
@@ -190,7 +191,9 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
     VIEWS.slice(0, 4).map((n) => links[n]),
     h("div", { class: "sbf" }, statusSlot, usageSlot, settings, shortcuts),
   );
-  const railEl = h("nav", { class: "rail", "aria-label": nav.app }, VIEWS.slice(0, 4).map((n) => rail[n]));
+  // The rail (mockup `task-scheduled`): the brand mark, the views, then at its foot the status as a dot and Settings.
+  const railStatus = h("span", { class: "rst" });
+  const railEl = h("nav", { class: "rail", "aria-label": nav.app }, h("span", { class: "gm" }, brandMark()), VIEWS.slice(0, 4).map((n) => rail[n]), h("span", { class: "sp" }), railStatus, rail.settings);
   const main = h(
     "main",
     { class: "main" },
@@ -223,6 +226,7 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
     usageSlot,
     topStatus,
     topUsage,
+    railStatus,
     notices,
     pill,
     searchInputs: [sideSearch, topSearch].map((l) => l.querySelector("input")),
@@ -271,6 +275,7 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
     setSettings(visible) {
       settings.hidden = !visible;
       tabs.settings.hidden = !visible;
+      rail.settings.hidden = !visible;
     },
   };
 }

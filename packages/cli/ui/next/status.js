@@ -212,6 +212,12 @@ export function statusPill(status, { onOpen }) {
   return h("button", { type: "button", class: "pl", onclick: onOpen }, statusDot(status.title, DOT_TONES[status.tone]));
 }
 
+/** The rail's status: the dot alone, named by the status title; it opens the same panel. */
+export function statusRailDot(status, { onOpen }) {
+  if (!status) return null;
+  return h("button", { type: "button", class: "pl", title: status.title, "aria-label": status.title, onclick: onOpen }, statusDot("", DOT_TONES[status.tone]));
+}
+
 export function usagePill(usage, { onOpen }) {
   const c = usage?.control;
   if (!c) return null;

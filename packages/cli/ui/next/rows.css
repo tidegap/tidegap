@@ -150,3 +150,44 @@
   flex-basis: 100%;
   text-align: right;
 }
+
+/* Beside a pane, and in a list column under 640 px wide without one (a
+   window under about 850 px): one line per row, the mark, the time and the
+   title (mockup `task-scheduled`); its acts are in the pane, its menu and
+   the keys. A held act keeps its tag and "Undo in 4 s". The column is the
+   `list` container (shell.css). */
+@media (min-width: 720px) {
+  .app[data-pane] > .main .row.two {
+    min-height: var(--row-h);
+    align-items: center;
+    padding: var(--sp-1) var(--sp-2);
+  }
+
+  .app[data-pane] > .main .row.two > :is(.si, .tm) {
+    margin-top: 0;
+    white-space: nowrap;
+  }
+
+  .app[data-pane] > .main .row > :nth-child(4):not(.hc),
+  .app[data-pane] > .main .row :is(.pv, .tt > :not(.x, .hld, .sr)) {
+    display: none;
+  }
+
+  @container list (max-width: 639.98px) {
+    .row.two {
+      min-height: var(--row-h);
+      align-items: center;
+      padding: var(--sp-1) var(--sp-2);
+    }
+
+    .row.two > :is(.si, .tm) {
+      margin-top: 0;
+      white-space: nowrap;
+    }
+
+    .row > :nth-child(4):not(.hc),
+    .row :is(.pv, .tt > :not(.x, .hld, .sr)) {
+      display: none;
+    }
+  }
+}

@@ -22,7 +22,7 @@ import { applyTheme, button, confirmDialog, focusables, h, openDialog, openPopov
 import * as settings from "./settings.js";
 import { bootFrame, buildShell, expiredPage, mainKey, parseRoute, routeHash, VIEWS } from "./shell.js";
 import { createState } from "./state.js";
-import { FIX_POSTS, offlineBanner, readinessContent, refreshBanner, statusBanner, statusPill, statusSidebar, usagePanel, usagePill, usageSidebar } from "./status.js";
+import { FIX_POSTS, offlineBanner, readinessContent, refreshBanner, statusBanner, statusPill, statusRailDot, statusSidebar, usagePanel, usagePill, usageSidebar } from "./status.js";
 import * as taskPane from "./task-pane.js";
 import * as timeline from "./timeline.js";
 
@@ -379,6 +379,7 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     const usageKey = JSON.stringify(usage?.control ?? null);
     swap(shell.usageSlot, [usageSidebar(usage, { onOpen: openUsage })], usageKey);
     swap(shell.topStatus, [statusPill(status, { onOpen: openReadiness })], JSON.stringify([status?.title, status?.tone]));
+    swap(shell.railStatus, [statusRailDot(status, { onOpen: openReadiness })], JSON.stringify([status?.title, status?.tone]));
     swap(shell.topUsage, [usagePill(usage, { onOpen: openUsage })], JSON.stringify([usageKey, usage?.control?.short]));
     swap(
       shell.notices,

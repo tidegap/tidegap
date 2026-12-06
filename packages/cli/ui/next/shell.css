@@ -219,9 +219,34 @@ button.nav > kbd {
   padding: 0 var(--sp-5) var(--sp-5);
 }
 
-/* A window too short for the header and the banners scrolls the column; nothing spills over the bottom bar. */
+/* A window too short for the header and the banners scrolls the column; nothing spills over the bottom bar.
+   The column is the `list` container: its rows follow its width, not the window's (rows.css). */
 .app > .main {
   overflow-y: auto;
+  container: list / inline-size;
+}
+
+/* The rail's foot: the status as a dot (it opens the readiness dialog), then Settings. */
+.rail > .gm {
+  display: flex;
+  margin: 0 0 var(--sp-2);
+}
+
+.rail > .rst:empty {
+  display: none;
+}
+
+.rail > .rst > .pl {
+  display: grid;
+  place-items: center;
+  width: var(--rail-item);
+  padding: var(--sp-15) 0;
+  border-radius: var(--r-seg);
+}
+
+.rail > .rst .sdot::before {
+  width: var(--dot);
+  height: var(--dot);
 }
 
 .content:focus,
