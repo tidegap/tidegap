@@ -164,6 +164,8 @@ describe("GET /api/view/jobs", () => {
     // One shape for every line, the readiness problems' (`text`, `tone`, `hint`, `copy`).
     for (const r of rows(body)) if (r.line) expect(Object.keys(r.line).sort()).toEqual(["copy", "hint", "text", "tone"]);
     expect(line("cal")).toBe("2 runs in a row failed: “calsync: token expired”. One more failure pauses the job.");
+    // A failing job's line is red, as the mockup draws it.
+    expect(row(body, "cal").line.tone).toBe("danger");
     expect(row(body, "cal").about).toBe("Every weekday, 05:00–07:00 · Command");
     // One word list: the dense Repeats column says "Weekdays" where the sentence says "Every weekday".
     expect([row(body, "cal").schedule, row(body, "cal").schedule_short]).toEqual(["Every weekday, 05:00–07:00", "Weekdays, 05:00–07:00"]);
@@ -190,7 +192,27 @@ describe("GET /api/view/jobs", () => {
     expect(row(body, "bk").next.text).toBe("none while paused");
     expect(line("promo")).toBe("Ended 30 Nov: its runs are done. An ended job can only be removed; its 12 runs stay in the Journal.");
     expect(Object.keys(row(body, "promo").action_states)).toEqual(["remove"]);
-    expect(row(body, "wd").run_now_toast).toBe("“Weekly digest” runs once more within 5 minutes. Its planned run Mon 03:00 stays.");
+    // An ended job has no "0 runs left" badge: its line says it ended.
+    expect(row(body, "promo").badge).toBeNull();
+    // The one-line row's time column (66 px, "Sun 03:00" at most): the server's short words for every state.
+    expect(Object.fromEntries(rows(body).map((r: any) => [r.job_id, r.next.short]))).toEqual({
+      cal: "Mon",
+      ip: "paused",
+      mail: "Mon 06:30",
+      sw: "held",
+      disk: "running",
+      tag: "retry",
+      news: "waiting",
+      launch: "Sun 05:00",
+      night: "Sun 02:00",
+      wd: "Mon 03:00",
+      bk: "paused",
+      promo: "ended",
+    });
+    for (const r of rows(body)) expect(r.next.short.length).toBeLessThanOrEqual(9);
+    // A list under 30 jobs draws every act: no one-act field.
+    expect(rows(body).every((r: any) => r.act === null)).toBe(true);
+    expect(row(body, "wd").run_now_toast).toEqual({ text: "“Weekly digest” runs once more within 5 minutes. Its planned run Mon 03:00 stays.", fix: null });
     // Fixed button places: Pause or Resume and Run now on every open job.
     for (const r of rows(body).filter((x: any) => x.group !== "ended")) {
       expect(Object.keys(r.action_states)).toEqual(expect.arrayContaining([r.state === "paused" || r.state === "paused_itself" ? "resume" : "pause", "run_now"]));
@@ -271,6 +293,8 @@ describe("GET /api/view/jobs", () => {
       "A command, then a short summary · every day, 00:00–06:00",
     ]);
     expect(body.empty.ask).toBe("Or ask your agent: “check my mail every weekday morning”.");
+    // Each template says what it runs, for its icon.
+    expect(body.empty.templates.map((t: any) => t.kind)).toEqual(["prompt", "command"]);
     const reader = await view("", { ...ctx, canAuthorJobs: false });
     expect([reader.new_job, reader.empty.new_job, reader.empty.templates]).toEqual([null, null, []]);
   });
@@ -299,11 +323,14 @@ describe("GET /api/view/jobs", () => {
     const planned = body.groups.find((g: any) => g.id === "planned");
     expect([planned.open, planned.rows.length, planned.expand]).toEqual([false, 0, { label: "Show 190", group: "planned" }]);
     expect(body.groups.find((g: any) => g.id === "needs_you").rows).toHaveLength(5);
+    // A dense row draws one act (mockup `jobs-many`): Resume on a job that paused itself, Run now on a planned one.
+    expect(new Set(body.groups.find((g: any) => g.id === "needs_you").rows.map((r: any) => r.act))).toEqual(new Set(["resume"]));
     // The live runs of 190 jobs once, then the last runs of the 5 shown rows: no read per hidden row.
     expect(reads.gets).toBeLessThanOrEqual(190 + 5);
     const page1 = (await get("&group=planned")).body as Record<string, any>;
     expect(page1.rows).toHaveLength(50);
     expect(page1.more).toMatchObject({ label: "Show 50 more" });
+    expect(new Set(page1.rows.map((r: any) => r.act))).toEqual(new Set(["run_now"]));
     const ids = new Set<string>();
     const sizes: number[] = [];
     for (let c: string | null = ""; c !== null; ) {
@@ -546,6 +573,48 @@ describe("GET /api/view/jobs", () => {
     const off = { ...ctx, readiness: async () => assessReadiness({ daemon: "not_installed", lastTickAt: null, runners: null, pendingByProvider: {}, now: new Date(now) }) };
     const body = await view("", off);
     expect(row(body, "news").line).toMatchObject({ text: "Waiting to run: tasks cannot run now.", hint: "It runs once they can, before 16:00." });
+    // A late run is due: Run now waits for it, so no toast.
+    expect(row(body, "news").run_now_toast).toBeNull();
+    store.upsert(run("wd~2", "wd", { scheduledFor: iso(paris("2026-12-07T03:00:00")) }));
+    store.insertJob(jobRecord("wd", "Weekly digest", { pendingTaskId: "wd~2" }));
+    const said = "“Weekly digest” will run once more, but tasks cannot run: the background service is off.";
+    // A server that cannot start the service offers no fix; one that can offers the status's Start it, in its state.
+    expect(row(await view("", off), "wd").run_now_toast).toEqual({ text: said, fix: null });
+    const starter = (alive: boolean) => ({ ...off, dispatcher: { state: () => ({ ui_child: { alive } }) } as unknown as ApiContext["dispatcher"] });
+    expect(row(await view("", starter(false)), "wd").run_now_toast).toEqual({ text: said, fix: { kind: "start", label: "Start it", state: { allowed: true } } });
+    expect(row(await view("", starter(true)), "wd").run_now_toast.fix.state).toEqual({ allowed: false, reason: "Started from this page; it runs now." });
+  });
+
+  it("a window the forecast does not cover yet has no picked hour: core's placeholder time is not shown as one", async () => {
+    // Core stores a new occurrence at its earliest start plus a minute, with no estimate, until the forecast covers it.
+    store.upsert(run("cal~2", "cal", { notBefore: iso(paris("2026-12-07T05:00:00")), scheduledFor: iso(paris("2026-12-07T05:01:00")), deadline: iso(paris("2026-12-07T07:00:00")) }));
+    store.insertJob(jobRecord("cal", "Sync calendar", { cadence: { kind: "weekdays" }, window: { start: "05:00", end: "07:00" }, pendingTaskId: "cal~2" }));
+    // Once planned, the hour has an estimate: it is shown.
+    store.upsert(run("wd~2", "wd", { notBefore: iso(paris("2026-12-07T00:00:00")), scheduledFor: iso(paris("2026-12-07T03:00:00")), estimatedCarbonGCo2: 0.2, deadline: iso(paris("2026-12-07T08:00:00")) }));
+    store.insertJob(jobRecord("wd", "Weekly digest", { cadence: { kind: "weekly", days: ["mon", "thu"] }, pendingTaskId: "wd~2" }));
+    const body = await view();
+    expect(row(body, "cal").next).toMatchObject({ text: "Mon, 05:00–07:00", sub: "hour picked when the forecast covers it", band: null, short: "Mon" });
+    expect(row(body, "wd").next).toMatchObject({ text: "Mon 03:00", sub: null, short: "Mon 03:00" });
+    // Run now's toast names the run as the cell does.
+    expect(row(body, "cal").run_now_toast.text).toBe("“Sync calendar” runs once more within 5 minutes. Its planned run Mon 05:00 stays.");
+    const pane = (await handleApi(ctx, "GET", "/api/view/job/cal", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+    expect(pane.runs.live).toMatchObject({ text: "Mon, 05:00–07:00", sub: "hour picked when the forecast covers it" });
+  });
+
+  it("after Run now the planned run stays the next run, as the toast says, and Run now waits for the extra run", async () => {
+    store.upsert(run("wd~2", "wd", { scheduledFor: iso(paris("2026-12-07T03:00:00")) }));
+    store.upsert(run("wd~2x", "wd", { scheduledFor: iso(now), expedited: true } as never));
+    store.insertJob(jobRecord("wd", "Weekly digest", { cadence: { kind: "weekly", days: ["mon", "thu"] }, pendingTaskId: "wd~2", extraTaskId: "wd~2x" }));
+    const body = await view();
+    expect(row(body, "wd")).toMatchObject({ state: "planned", group: "planned", next: { text: "Mon 03:00", short: "Mon 03:00" } });
+    expect(row(body, "wd").action_states.run_now).toEqual({ allowed: false, reason: "A run already starts at 11:40, within 5 minutes." });
+    const pane = (await handleApi(ctx, "GET", "/api/view/job/wd", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+    expect(pane.runs.live).toMatchObject({ task_id: "wd~2", label: "Planned", text: "Mon 03:00" });
+    // Once the extra run runs, the job is running.
+    store.upsert(run("wd~2x", "wd", { status: "running", scheduledFor: iso(now) }));
+    const after = await view();
+    expect(row(after, "wd")).toMatchObject({ state: "running", group: "running", next: { short: "running" } });
+    expect(row(after, "wd").action_states.run_now).toEqual({ allowed: false, reason: "A run is running now" });
   });
 });
 

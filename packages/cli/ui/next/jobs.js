@@ -41,6 +41,8 @@ const OPENED = new Map();
 /** Where each job act posts: `/api/jobs/<id>/<path>`. */
 export const JOB_POSTS = { pause: "pause", resume: "resume", run_now: "run-now", remove: "remove" };
 /** The icon of each job act (the pane's buttons, the row menu). */
+/** A template's icon by what it runs. */
+const KIND_ICONS = { prompt: "spark", command: "term" };
 export const JOB_ICONS = { pause: "pause", resume: "play", run_now: "play", edit: "file", remove: "x" };
 /** The state act of a row, the first of these the row has: its first fixed place. */
 const STATE_ACTS = ["pause", "resume", "remove"];
@@ -120,8 +122,15 @@ export async function jobAct(ctx, job, key, state, { asking } = {}) {
     ctx.refused(jobActLabel(ctx.words, key), err);
     return false;
   }
-  if (key === "run_now" && job.run_now_toast) ctx.toasts?.show({ text: job.run_now_toast });
+  if (key === "run_now" && job.run_now_toast) ctx.toasts?.show(runNowToast(ctx, job.run_now_toast));
   return true;
+}
+
+/** Run now's toast: the server's words, and its fix (the status's Start it) as the toast's button; a fix not allowed says its reason. */
+function runNowToast(ctx, { text, fix }) {
+  if (!fix) return { text };
+  const onClick = () => (fix.state?.allowed === false ? ctx.toasts?.show({ text: fix.state.reason }) : ctx.runFix?.(fix));
+  return { text, action: { label: fix.label, onClick } };
 }
 
 /** The items of a job's menu: Open (when `onOpen`), then each act the server gives a state for, in its order; a grey item keeps its reason. */
@@ -406,7 +415,12 @@ export function render(root, words, ctx) {
     const lead = h("span", { class: ["si", mark?.tone] }, mark?.spin ? spinner() : mark?.icon ? icon(mark.icon, "s") : null);
     const title = h("div", { class: "tt" }, h("span", { class: "x" }, r.title), r.badge ? tag(r.badge, "warn") : null, dense && r.runs ? h("span", { class: "jru" }, r.runs) : null);
     const job = h("div", { class: "mid" }, title, dense ? null : [r.about ? h("div", { class: "t2" }, r.about) : null, problemLine(r.line, words)]);
-    const next = dense && r.short ? h("span", { class: "jc", "data-tone": r.line?.tone }, r.short) : h("span", { class: "jc" }, h("span", { class: "jnx" }, h("span", { class: "jnt" }, r.next.text), bandChip(r.next.band)), r.next.sub && !dense ? h("small", {}, r.next.sub) : null);
+    // A one-line row (beside the pane, a narrow column) draws the server's short words in the 66 px time column instead.
+    const short = h("span", { class: "jns" }, r.next.short);
+    const next =
+      dense && r.short
+        ? h("span", { class: "jc", "data-tone": r.line?.tone }, h("span", { class: "jnx" }, h("span", { class: "jnt" }, r.short)), short)
+        : h("span", { class: "jc" }, h("span", { class: "jnx" }, h("span", { class: "jnt" }, r.next.text), bandChip(r.next.band)), short, r.next.sub && !dense ? h("small", {}, r.next.sub) : null);
     const el = h(
       "div",
       { class: ["row", "jr"], role: "listitem", tabindex: "-1", "data-id": r.job_id, "data-state": r.state },
@@ -443,7 +457,8 @@ export function render(root, words, ctx) {
       if (off) return h("span", { class: "jpl" }, button({ label, size: "sm", attrs: { "aria-disabled": "true" } }));
       return h("span", { class: "jpl" }, actionButton(states[key], { label, size: "sm", onClick: () => void act(r, key, states[key]) }));
     };
-    const places = [put(STATE_ACTS.find((k) => states[k]) ?? null), put(states.run_now ? "run_now" : null)];
+    // A dense row draws the one act the server names (mockup `jobs-many`); the rest are in its menu.
+    const places = r.act ? [put(r.act)] : [put(STATE_ACTS.find((k) => states[k]) ?? null), put(states.run_now ? "run_now" : null)];
     return h("span", { class: "jac" }, places, moreButton(words.shortcuts.menu, (anchor) => openMenuFor(r, anchor)), off ? h("span", { class: ["why", "off"] }, off) : null);
   }
 
@@ -526,7 +541,9 @@ export function render(root, words, ctx) {
       h(
         "div",
         { class: "jtp" },
-        e.templates.map((t) => h("button", { type: "button", class: "jtl", onclick: () => ctx.go(formHash({ template: t.id })) }, h("b", {}, t.title), h("span", {}, t.line))),
+        e.templates.map((t) =>
+          h("button", { type: "button", class: "jtl", onclick: () => ctx.go(formHash({ template: t.id })) }, KIND_ICONS[t.kind] ? icon(KIND_ICONS[t.kind], "s") : null, h("b", {}, t.title), h("span", {}, t.line)),
+        ),
       ),
       e.ask ? h("p", { class: "hint" }, e.ask) : null,
     );

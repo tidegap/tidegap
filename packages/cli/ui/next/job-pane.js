@@ -166,7 +166,8 @@ export function render(root, words, ctx) {
     else if (state && mark?.icon) state.prepend(icon(mark.icon, "s"));
     return [
       h("h2", { tabindex: "-1", id: "pane-title" }, a.title),
-      h("div", { class: "meta" }, state, a.guarantee ? h("span", { class: "hp" }, a.guarantee) : null),
+      // The schedule and what runs (mockup `job-history`); the guarantee sentence when the server gives no line.
+      h("div", { class: "meta" }, state, a.summary || a.guarantee ? h("span", { class: "hp" }, a.summary ?? a.guarantee) : null),
       problemLine(a.line, words),
       actsEl(a),
       runsEl(a.runs),
@@ -218,7 +219,7 @@ export function render(root, words, ctx) {
     return h(
       "section",
       { class: ["sec", "jrn"], "data-section": "runs" },
-      h("h3", {}, runs.title),
+      h("h3", {}, runs.title, runs.total ? h("span", { class: "jrt" }, runs.total) : null),
       list,
       runs.empty && !items.length ? h("p", { class: "hint" }, runs.empty) : null,
       more?.cursor ? h("div", { class: "jmo" }, button({ label: more.label, size: "sm", onClick: (e) => void showOlder(more, e.currentTarget) }), more.line ? h("span", { class: "hint" }, more.line) : null) : null,

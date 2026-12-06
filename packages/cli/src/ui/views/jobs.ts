@@ -14,7 +14,7 @@
  * carries it.
  */
 
-import { firstErrorLine, getMany, JOB_AUTO_PAUSE_FAILURES, jobAutoPauseReason, type JobRecord, jobRunTotals, jobWakeSession, listTaskEventsOf, runOutcome, runPreview, type TaskRecord, type TaskStore } from "@tidegap/core";
+import { firstErrorLine, getMany, JOB_AUTO_PAUSE_FAILURES, jobAutoPauseReason, type JobRecord, jobRunTotals, jobWakeSession, listTaskEventsOf, type Readiness, runOutcome, runPreview, type TaskRecord, type TaskStore } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams, type JobsContext, type JobView } from "../jobs-api.js";
@@ -163,6 +163,8 @@ export interface WordsInput {
   runs?: number;
   /** The refusal of a guarded secrets file. */
   secretsGuarded?: string | null;
+  /** The status's Start it, when this server can start the background service. */
+  startFix?: StartFix | null;
 }
 
 /** The row's problem or state line with its fix (design "Jobs" lines), or null when the job is fine. */
@@ -212,7 +214,7 @@ export function problemLine(f: JobFacts, state: JobState, w: WordsInput): Line |
       const cause = causeOf(w.last);
       const head = n === 1 ? "The last run failed" : `${countText(n)} runs in a row failed`;
       const tail = left === 1 ? "One more failure pauses the job." : left > 1 ? `${left} more failures in a row pause the job.` : null;
-      return line(`${head}${cause ? `: ${quote(cause)}` : ""}.`, "warn", tail);
+      return line(`${head}${cause ? `: ${quote(cause)}` : ""}.`, "danger", tail);
     }
     case "late": {
       // Past its deadline the run is late, in the Agenda's words ("Late 3 h", from when it was due); before it, it still runs in time.
@@ -279,40 +281,42 @@ export interface NextCell {
   /** A second line ("30 min", "hour picked when the forecast covers it"). */
   sub: string | null;
   band: Band | null;
+  /** The words of a one-line row's 66 px time column: "02:00", "Mon", "running", "paused". */
+  short: string;
 }
 
 /** The Next run cell (design "Next/last"). `band` gives the forecast band of a planned hour. */
 export function nextCell(f: JobFacts, state: JobState, w: WordsInput & { store: TaskStore; band: (ms: number) => Band | null }): NextCell {
   const { job, next } = f;
   const { fmt } = w;
-  const cell = (text: string, sub: string | null = null, band: Band | null = null): NextCell => ({ text, sub, band });
+  const cell = (short: string, text: string, sub: string | null = null, band: Band | null = null): NextCell => ({ text, sub, band, short });
   switch (state) {
     case "corrupt":
     case "removed":
-      return cell("none");
+      return cell("none", "none");
     case "ended":
-      return cell("ended");
+      return cell("ended", "ended");
     case "paused":
     case "paused_itself":
-      return cell("none while paused");
+      return cell("paused", "none while paused");
     case "held_by_limit":
-      return cell(`after ${fmt.when(f.deferredUntil!)}`);
+      return cell("held", `after ${fmt.when(f.deferredUntil!)}`);
     case "late":
-      return cell("next chance");
+      return cell("waiting", "next chance");
     case "running": {
-      if (next!.status === "submitted") return cell("in a provider batch", next!.deadline ? `by ${shortWhen(fmt, Date.parse(next!.deadline))}` : null);
+      if (next!.status === "submitted") return cell("in a batch", "in a provider batch", next!.deadline ? `by ${shortWhen(fmt, Date.parse(next!.deadline))}` : null);
       const since = startedAt(w.store, next!);
-      return since ? cell(`running since ${fmt.time(since)}`, durationText(w.nowMs - Date.parse(since))) : cell("running now");
+      return since ? cell("running", `running since ${fmt.time(since)}`, durationText(w.nowMs - Date.parse(since))) : cell("running", "running now");
     }
     case "retry_planned": {
       const at = next!.scheduledFor ?? next!.notBefore;
-      return cell(at ? `retry ${shortWhen(fmt, Date.parse(at))}` : "retry");
+      return cell("retry", at ? `retry ${shortWhen(fmt, Date.parse(at))}` : "retry");
     }
     default: {
-      if (!next) return cell("not planned yet");
+      if (!next) return cell("none", "not planned yet");
       const up = upcoming(f, fmt, w.nowMs);
-      if (!up) return cell("not planned yet", PICKED);
-      return cell(up.text, up.planned === null ? PICKED : null, up.planned === null ? null : w.band(up.planned));
+      if (!up) return cell("none", "not planned yet", PICKED);
+      return cell(up.short, up.text, up.planned === null ? PICKED : null, up.planned === null ? null : w.band(up.planned));
     }
   }
 }
@@ -329,25 +333,49 @@ const PICKED = "hour picked when the forecast covers it";
  * say "now until 06:00", the end's day when it is not today; else
  * "by Mon 23:59". Null without a waiting run or a time.
  */
-function upcoming(f: JobFacts, fmt: Formatter, nowMs: number): { text: string; line: string; planned: number | null; inside: boolean } | null {
+function upcoming(f: JobFacts, fmt: Formatter, nowMs: number): { text: string; line: string; short: string; planned: number | null; inside: boolean } | null {
   const { job, next } = f;
   if (!next) return null;
-  const say = (text: string, line = text, inside = false) => ({ text, line, planned: null, inside });
-  const planned = Date.parse(next.scheduledFor ?? "");
-  if (Number.isFinite(planned)) return { text: shortWhen(fmt, planned), line: shortWhen(fmt, planned), planned, inside: false };
+  const say = (text: string, short: string, line = text, inside = false) => ({ text, line, short, planned: null, inside });
+  const planned = pickedHour(next);
+  if (Number.isFinite(planned)) return { text: shortWhen(fmt, planned), line: shortWhen(fmt, planned), short: oneLineWhen(fmt, planned), planned, inside: false };
   const deadline = Date.parse(next.deadline ?? "");
-  if (job.cadence.kind === "hours" && Number.isFinite(deadline)) return say(`~${shortWhen(fmt, deadline)}`);
+  if (job.cadence.kind === "hours" && Number.isFinite(deadline)) return say(`~${shortWhen(fmt, deadline)}`, oneLineWhen(fmt, deadline));
   const earliest = Date.parse(next.notBefore ?? next.enqueuedAt);
   if (job.window && Number.isFinite(earliest)) {
     const local = new Formatter(zoneOf(job.timeZone), new Date(nowMs));
     if (earliest <= nowMs && Number.isFinite(deadline) && nowMs < deadline) {
       const until = `now until ${local.when(deadline)}${zoneNote(job, fmt, deadline)}`;
-      return say(until, until, true);
+      return say(until, "now", until, true);
     }
     const note = zoneNote(job, fmt, earliest);
-    return say(`${local.day(earliest)}, ${job.window.start}–${job.window.end}${note}`, `${local.when(earliest)}${note}`);
+    return say(`${local.day(earliest)}, ${job.window.start}–${job.window.end}${note}`, oneLineWhen(local, earliest, true), `${local.when(earliest)}${note}`);
   }
-  return Number.isFinite(deadline) ? say(`by ${shortWhen(fmt, deadline)}`) : null;
+  return Number.isFinite(deadline) ? say(`by ${shortWhen(fmt, deadline)}`, oneLineWhen(fmt, deadline, true)) : null;
+}
+
+/**
+ * A waiting run's planned hour, or NaN while it waits for the forecast:
+ * core plans a new occurrence at its earliest start plus a minute with no
+ * estimate ("unplanned") until the forecast covers its window.
+ */
+function pickedHour(r: TaskRecord<unknown>): number {
+  if (r.notBefore !== undefined && r.estimatedCarbonGCo2 === undefined && r.scheduledFor !== r.notBefore) return Number.NaN;
+  return Date.parse(r.scheduledFor ?? "");
+}
+
+/**
+ * A time in a one-line row's 66 px column (design.md "Sizes": it holds "Sun
+ * 03:00"): `15:00` today, `Sun 08:00` within the week, `Mon 14` beyond;
+ * `dayOnly` gives the day alone (`today`, `Mon`) for a run whose hour is not
+ * picked yet.
+ */
+function oneLineWhen(fmt: Formatter, ms: number, dayOnly = false): string {
+  const offset = fmt.dayOffset(ms);
+  const [weekday, day] = fmt.date(ms).split(" ");
+  if (offset === 0) return dayOnly ? "today" : fmt.time(ms);
+  if (offset > 0 && offset < 7) return dayOnly ? weekday! : `${weekday} ${fmt.time(ms)}`;
+  return `${weekday} ${day}`;
 }
 
 /** The Last run cell: "ok today 05:02 · 2.1 g", "failed today 05:12", or "no runs yet". */
@@ -401,13 +429,49 @@ export function statusLine(f: JobFacts, state: JobState, w: WordsInput & { start
   }
 }
 
-/** The toast after Run now (design toasts), or null when Run now is not allowed. */
-export function runNowToast(f: JobFacts, states: ActionStates, w: WordsInput): string | null {
+/** The status's Start it (`kind: "start"`), with the status's state. */
+export interface StartFix {
+  kind: "start";
+  label: string;
+  state: { allowed: boolean; reason?: string };
+}
+
+/** The status's Start it, the same fix and state the status answers, or null when this server cannot start the background service. */
+export function startFixOf(ctx: Pick<ApiContext, "dispatcher">, readiness: Readiness | undefined): StartFix | null {
+  if (!ctx.dispatcher) return null;
+  const child = ctx.dispatcher.state(readiness?.ticker)?.ui_child;
+  return { kind: "start", label: "Start it", state: child?.alive ? { allowed: false, reason: "Started from this page; it runs now." } : { allowed: true } };
+}
+
+/**
+ * The toast after Run now (design toasts) `{text, fix}`, or null when Run
+ * now is not allowed. With the background service off it says the run will
+ * wait and `fix` is the status's Start it (null when this server cannot
+ * start it); the planned run it names is the one the Next run cell shows.
+ */
+export function runNowToast(f: JobFacts, states: ActionStates, w: WordsInput): { text: string; fix: StartFix | null } | null {
   if (states.run_now?.allowed !== true) return null;
-  if (w.serviceOff) return `“${plainText(f.job.title)}” will run once more, but tasks cannot run: the background service is off.`;
-  const planned = f.live.find((r) => r.taskId === f.job.pendingTaskId && (r.status === "scheduled" || r.status === "queued"));
-  const at = planned ? Date.parse(planned.scheduledFor ?? "") : NaN;
-  return `“${plainText(f.job.title)}” runs once more within 5 minutes.${Number.isFinite(at) ? ` Its planned run ${shortWhen(w.fmt, at)} stays.` : ""}`;
+  const title = plainText(f.job.title);
+  if (w.serviceOff) return { text: `“${title}” will run once more, but tasks cannot run: the background service is off.`, fix: w.startFix ?? null };
+  const planned = f.next && f.next.taskId === f.job.pendingTaskId && (f.next.status === "scheduled" || f.next.status === "queued") ? upcoming(f, w.fmt, w.nowMs) : null;
+  return { text: `“${title}” runs once more within 5 minutes.${planned && !planned.inside ? ` Its planned run ${planned.line} stays.` : ""}`, fix: null };
+}
+
+/**
+ * The one act a dense row shows (mockup `jobs-many`): Resume on a paused
+ * job, Remove on an ended or broken one, Pause on a job that needs you or
+ * runs, else Run now; every act is still in the row's menu.
+ */
+function denseAct(state: JobState, states: ActionStates): string | null {
+  const key =
+    state === "paused" || state === "paused_itself"
+      ? "resume"
+      : state === "ended" || state === "corrupt"
+        ? "remove"
+        : GROUP_OF[state] === "needs_you" || state === "running"
+          ? "pause"
+          : "run_now";
+  return key in states ? key : null;
 }
 
 /** The job action states for this caller by the rule's facts; `withRemove` false leaves Remove (and its count) out. */
@@ -500,6 +564,7 @@ interface Build {
   match: boolean;
   dense: boolean;
   serviceOff: boolean;
+  startFix: StartFix | null;
   secrets: SecretNames;
   band: (ms: number) => Band | null;
   canAuthor: boolean;
@@ -533,6 +598,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     match: match !== null,
     dense: all.length >= JOBS.denseFrom,
     serviceOff: serviceOff(readiness),
+    startFix: serviceOff(readiness) ? startFixOf(ctx, readiness) : null,
     secrets,
     band: await bandLookup(ctx),
     canAuthor: ctx.canAuthorJobs !== false,
@@ -557,6 +623,7 @@ function rowsOf(b: Build, items: readonly Classified[]): Record<string, unknown>
       last: last && runOutcome(last) ? last : undefined,
       runs,
       secretsGuarded: b.secrets.guarded,
+      startFix: b.startFix,
     };
     const states = actionStatesOf(f, store, b.canAuthor, w, state === "ended" || state === "corrupt");
     return {
@@ -567,13 +634,15 @@ function rowsOf(b: Build, items: readonly Classified[]): Record<string, unknown>
       runs: runsText(job),
       schedule: scheduleText(job, b.fmt, nowMs),
       schedule_short: scheduleText(job, b.fmt, nowMs, true),
-      badge: runsLeftText(job),
+      // An ended job's "0 runs left" says what its line says.
+      badge: state === "ended" ? null : runsLeftText(job),
       about: aboutLine(f, state, w),
       line: problemLine(f, state, w),
       short: shortState(state, job),
       next: nextCell(f, state, { ...w, store, band: b.band }),
       last: lastCell(w.last, b.fmt),
       action_states: states,
+      act: b.dense ? denseAct(state, states) : null,
       run_now_toast: runNowToast(f, states, w),
     };
   });
@@ -704,7 +773,7 @@ export async function jobsView(ctx: ApiContext, params: URLSearchParams): Promis
               title: "No jobs yet.",
               text: "A job runs a prompt or a command again and again, every day or week, each time at the cleanest hour of its window.",
               new_job: b.canAuthor ? WORDS.acts.newJob : null,
-              templates: b.canAuthor ? JOB_TEMPLATES.map(({ id, title, line }) => ({ id, title, line })) : [],
+              templates: b.canAuthor ? JOB_TEMPLATES.map(({ id, title, line, fields }) => ({ id, title, line, kind: fields.runner })) : [],
               ask: JOB_TEMPLATES_ASK,
             }
           : null,

@@ -38,10 +38,11 @@ function row(id: string, title: string, extra: Any = {}): Any {
     about: "Every day, 06:00–09:00",
     line: null,
     short: null,
-    next: { text: "Sun 07:00", sub: null, band: { band: "very_clean", word: "very clean" } },
+    next: { text: "Sun 07:00", sub: null, band: { band: "very_clean", word: "very clean" }, short: "Sun 07:00" },
     last: { text: "no runs yet", tone: "muted" },
     action_states: { edit: { allowed: true }, pause: { allowed: true }, run_now: { allowed: true } },
-    run_now_toast: `“${title}” runs once more within 5 minutes. Its planned run Sun 07:00 stays.`,
+    act: null,
+    run_now_toast: { text: `“${title}” runs once more within 5 minutes. Its planned run Sun 07:00 stays.`, fix: null },
     ...extra,
   };
 }
@@ -49,12 +50,12 @@ function row(id: string, title: string, extra: Any = {}): Any {
 const FAILING = row("job-cal", "Calendar sync", {
   state: "failing",
   group: "needs_you",
-  line: { text: "2 runs in a row failed: “token expired”.", tone: "warn", hint: "One more failure pauses the job.", copy: null },
+  line: { text: "2 runs in a row failed: “token expired”.", tone: "danger", hint: "One more failure pauses the job.", copy: null },
   last: { text: "failed today 02:41", tone: "danger" },
 });
 const DIGEST = row("job-digest", "Grid digest", { action_states: { edit: { allowed: true }, pause: { allowed: true }, run_now: { allowed: false, reason: "A run already starts at 11:40, within 5 minutes." } }, run_now_toast: null });
 const INBOX = row("job-inbox", "Inbox summary");
-const ENDED = row("job-rel", "Release notes", { state: "ended", group: "ended", badge: "0 runs left", action_states: { remove: { allowed: true, confirm: REMOVE_ASK } }, run_now_toast: null });
+const ENDED = row("job-rel", "Release notes", { state: "ended", group: "ended", badge: null, action_states: { remove: { allowed: true, confirm: REMOVE_ASK } }, run_now_toast: null });
 const PAUSED = row("job-week", "Weekly report", {
   state: "paused",
   group: "paused",
@@ -148,9 +149,12 @@ describe("the Jobs list draws the answer", () => {
     expect(rowIds(root)).toEqual(["job-cal", "job-digest", "job-inbox", "job-rel", "job-week"]);
     // The problem line in its tone, with what helps after it.
     const cal = rowOf(root, "job-cal");
-    expect(cal.querySelector(".jln")!.getAttribute("data-tone")).toBe("warn");
+    expect(cal.querySelector(".jln")!.getAttribute("data-tone")).toBe("danger");
     expect(texts(cal.querySelector(".jln")!)).toEqual(["2 runs in a row failed: “token expired”.", "One more failure pauses the job."]);
-    expect(texts(rowOf(root, "job-rel").querySelector(".tt")!)).toEqual(["Release notes", "0 runs left"]);
+    expect(texts(rowOf(root, "job-rel").querySelector(".tt")!)).toEqual(["Release notes"]);
+    // The one-line row's short words are drawn beside the full ones; CSS shows one or the other.
+    expect(rowOf(root, "job-inbox").querySelector(".jns")!.textContent).toBe("Sun 07:00");
+    expect(rowOf(root, "job-inbox").querySelector(".jnt")!.textContent).toBe("Sun 07:00");
   });
 
   it("keeps the acts in fixed places: the state act, Run now, ⋯; an empty place stays", async () => {
@@ -168,7 +172,7 @@ describe("the Jobs list draws the answer", () => {
   });
 
   it("draws the dense list exactly when the answer says so: the filter across, the state buttons, closed groups", async () => {
-    const dense = list([group("needs_you", "Needs you", [FAILING]), group("planned", "Planned", [], { count: 171, open: false, expand: { label: "Show 171", group: "planned" } })], {
+    const dense = list([group("needs_you", "Needs you", [{ ...FAILING, act: "pause" }]), group("planned", "Planned", [], { count: 171, open: false, expand: { label: "Show 171", group: "planned" } })], {
       dense: true,
       columns: ["Job", "Repeats", "Next run", "Last run"],
       filter: { query: "", open: true, placeholder: "Filter jobs", line: null },
@@ -190,6 +194,8 @@ describe("the Jobs list draws the answer", () => {
     // A dense row is one line: its runs beside the title, its state word in place of the next run.
     const cal = rowOf(root, "job-cal");
     expect(cal.querySelector(".jru")!.textContent).toBe("Claude Code · site");
+    // One act, the one the server names (mockup `jobs-many`), then ⋯.
+    expect(cal.querySelectorAll(".jpl").map((p) => p.querySelector(".btn")?.textContent ?? null)).toEqual(["Pause"]);
     expect(cal.querySelector(".jln")).toBeNull();
     // The closed group opens on its head with its first page, then pages with the server's cursor.
     expect(groupOf(root, "planned").querySelectorAll(".jr").length).toBe(0);
@@ -219,7 +225,7 @@ describe("the Jobs list draws the answer", () => {
     const empty = list([], {
       sub: "No jobs yet",
       filter: null,
-      empty: { title: "No jobs yet.", text: "A job runs a prompt…", new_job: "New job", templates: [{ id: "inbox-summary", title: "Morning inbox summary", line: "A prompt to Claude Code" }], ask: "Or ask your agent." },
+      empty: { title: "No jobs yet.", text: "A job runs a prompt…", new_job: "New job", templates: [{ id: "inbox-summary", title: "Morning inbox summary", line: "A prompt to Claude Code", kind: "prompt" }], ask: "Or ask your agent." },
     });
     const { root, header } = setup({ answers: [empty] });
     await flush();
@@ -227,6 +233,8 @@ describe("the Jobs list draws the answer", () => {
     expect(root.querySelector("h2")!.textContent).toBe("No jobs yet.");
     buttonNamed(root, "New job").click();
     expect(win.location.hash).toBe("#/jobs/new");
+    // The template's icon says what it runs.
+    expect(root.querySelector(".jtl .i")!.classList.contains("i-spark")).toBe(true);
     root.querySelector(".jtl")!.click();
     expect(win.location.hash).toBe("#/jobs/new?template=inbox-summary");
   });
@@ -262,7 +270,7 @@ describe("acts on a row", () => {
     await flush();
     buttonNamed(rowOf(root, "job-inbox"), "Run now").click();
     await flush();
-    expect(toasts.map((t) => t.text)).toEqual([INBOX.run_now_toast]);
+    expect(toasts).toEqual([{ text: INBOX.run_now_toast.text }]);
 
     const err = Object.assign(new Error("A run is running now."), { status: 409 });
     const refusing = setup({ post: async () => Promise.reject(err) });
@@ -271,6 +279,20 @@ describe("acts on a row", () => {
     await flush();
     expect(refusing.refused).toEqual([["Run now", "A run is running now."]]);
     expect(refusing.toasts).toEqual([]);
+  });
+
+  it("with the service off Run now's toast carries the status's Start it, which runs that fix", async () => {
+    const fix = { kind: "start", label: "Start it", state: { allowed: true } };
+    const off = row("job-inbox", "Inbox summary", { run_now_toast: { text: "“Inbox summary” will run once more, but tasks cannot run: the background service is off.", fix } });
+    const { root, toasts, ctx } = setup({ answers: [list([group("planned", "Planned", [off])])] });
+    const fixes: Any[] = [];
+    ctx.runFix = (f: Any) => fixes.push(f);
+    await flush();
+    buttonNamed(rowOf(root, "job-inbox"), "Run now").click();
+    await flush();
+    expect(toasts.map((t) => [t.text, t.action?.label])).toEqual([[off.run_now_toast.text, "Start it"]]);
+    toasts[0].action.onClick();
+    expect(fixes).toEqual([fix]);
   });
 
   it("a grey act sends nothing; a grey item of the menu says its reason", async () => {
@@ -383,6 +405,7 @@ function paneAnswer(extra: Any = {}): Any {
     group: "needs_you",
     line: FAILING.line,
     guarantee: "Runs every weekday between 05:00 and 07:00, at the cleanest hour.",
+    summary: "Every weekday, 05:00–07:00, at the cleanest hour · A command",
     facts: [
       { label: "Repeats", value: "Every weekday, 05:00–07:00" },
       { label: "Folder", value: "~/projects/site" },
@@ -393,6 +416,7 @@ function paneAnswer(extra: Any = {}): Any {
     run_now_toast: null,
     runs: {
       title: "Runs · 22",
+      total: "4.2 g CO₂e in all",
       count: 22,
       live: { task_id: "job-cal~23", label: "Planned", text: "Mon 06:00", sub: null, band: { band: "very_clean", word: "very clean" } },
       empty: null,
@@ -448,10 +472,10 @@ describe("the job pane", () => {
     const { root } = paneSetup();
     await flush();
     expect(root.querySelector("h2")!.textContent).toBe("Calendar sync");
-    expect(texts(root.querySelector(".meta")!)).toEqual([WORDS.jobs.needsYou, "Runs every weekday between 05:00 and 07:00, at the cleanest hour."]);
+    expect(texts(root.querySelector(".meta")!)).toEqual([WORDS.jobs.needsYou, "Every weekday, 05:00–07:00, at the cleanest hour · A command"]);
     expect(root.querySelectorAll(".jpa .btn").map((b) => b.textContent)).toEqual(["Run now", "Pause", "Edit"]);
     expect(root.querySelector(".jpa .why")!.textContent).toBe("A run is running now");
-    expect(root.querySelector(".jrn h3")!.textContent).toBe("Runs · 22");
+    expect(texts(root.querySelector(".jrn h3")!)).toEqual(["Runs · 22", "4.2 g CO₂e in all"]);
     expect(root.querySelectorAll(".jrr").map((r) => r.getAttribute("data-id"))).toEqual(["job-cal~23", "job-cal~22"]);
     expect(texts(root.querySelectorAll(".jrr")[1]!)).toEqual(["today 02:41", "failed", "token expired", "retry planned 05:42"]);
     expect(root.querySelector("[data-section=details]")!.getAttribute("open")).toBeNull();

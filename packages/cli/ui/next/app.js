@@ -115,6 +115,7 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     },
     setHeader: (parts) => shell?.setHeader(parts),
     refetch: (names) => store.refetch(names),
+    runFix: (fix) => runFix(fix),
   };
 
   // ── fixes from the status ──────────────────────────────────────────────
