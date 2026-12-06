@@ -144,6 +144,9 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     await p.evaluate((x) => (location.hash = `#/journal/task/${encodeURIComponent(x)}`), id);
     await waitFor(async () => ((await hashId(p)) === id && (await p.$("#pane .reply textarea")) ? true : null), 5_000, 50);
     expect((await p.inputValue("#pane .reply textarea")) === "A draft that waits.", "the draft was lost");
+    // The server's toast for a taken reply (its words depend on whether tasks can run now).
+    const sent = (await (await api(`/api/view/task/${encodeURIComponent(id)}`)).json()).sections.find((x) => x.id === "conversation")?.reply?.sent;
+    expect(Boolean(sent), "the server sent no toast words for the reply");
     await p.focus("#pane .reply textarea");
     await p.keyboard.press("ControlOrMeta+Enter");
     const child = await waitFor(async () => {
@@ -152,8 +155,8 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     }, 10_000, 100);
     expect(Boolean(child), "the new task did not open");
     await paneDrawn(p);
-    const toast = await waitFor(() => p.evaluate(() => document.body.innerText.includes("Reply queued · starts within 5 minutes.")), 3_000, 50);
-    expect(toast, "no toast for the queued reply");
+    const toast = await waitFor(() => p.evaluate((t) => [...document.querySelectorAll(".toast")].some((x) => x.textContent === t), sent), 3_000, 50);
+    expect(toast, `no toast for the queued reply; toasts: ${JSON.stringify(await p.evaluate(() => [...document.querySelectorAll(".toast")].map((t) => t.textContent)))}`);
     const task = await (await api(`/api/tasks/${encodeURIComponent(child)}`)).json();
     expect(task.parent_task_id === id, `the opened task is no reply: ${task.parent_task_id}`);
     await p.close();
