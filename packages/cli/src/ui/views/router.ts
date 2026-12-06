@@ -25,6 +25,7 @@ import { moveView } from "./move.js";
 import { needsYouView } from "./needs-you.js";
 import { statusView } from "./status.js";
 import { taskView } from "./task.js";
+import { timelineView } from "./timeline.js";
 import { usageView } from "./usage.js";
 import { asOfLabel, formatterFor, WORDS, WORDS_VERSION } from "./words.js";
 
@@ -45,6 +46,7 @@ const VIEWS: Readonly<Record<string, View>> = {
   usage: { answer: usageView },
   agenda: { answer: agendaView },
   journal: { answer: journalView },
+  timeline: { answer: timelineView },
   bulk: { method: "POST", answer: (ctx, _params, body) => bulkAct(ctx, body) },
   task: { byId: true, answer: (ctx, params, _body, id) => taskView(ctx, params, id) },
   move: { byId: true, answer: (ctx, params, _body, id) => moveView(ctx, params, id) },
