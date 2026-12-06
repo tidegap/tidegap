@@ -884,12 +884,12 @@ describe("the app", () => {
 
     it("browser Back: the form's route comes back and the form asks; Discard follows the browser, Keep stays", async () => {
       formServer();
-      const replaced: string[] = [];
-      const history = { replaceState: (_s: unknown, _t: string, h: string) => (replaced.push(h), (win.location._hash = h)) };
+      const pushed: string[] = [];
+      const history = { pushState: (_s: unknown, _t: string, h: string) => (pushed.push(h), (win.location._hash = h)) };
       const root = await startApp("#/jobs/new", { history });
       await typeTitle(root);
       win.location.hash = "#/agenda";
-      expect(replaced).toEqual(["#/jobs/new"]);
+      expect(pushed).toEqual(["#/jobs/new"]);
       await answer(DISCARD.keep);
       expect([win.location.hash, root.dataset.view, root.querySelector("[data-k=title]")!.value]).toEqual(["#/jobs/new", "jobs", "x"]);
       win.location.hash = "#/agenda";

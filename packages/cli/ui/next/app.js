@@ -338,10 +338,11 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     const hash = win.location.hash;
     const through = passing === hash;
     passing = null;
-    // Browser Back/Forward or a typed address left a guarded view: its route comes back, then the view is asked.
+    // Browser Back/Forward or a typed address left a guarded view: its route comes back as a new entry (the one left keeps its
+    // address, so a second Back reaches it), then the view is asked.
     if (shell && !through && guarded(hash)) {
       const kept = routeHash(route);
-      if (win.history?.replaceState) win.history.replaceState(null, "", kept);
+      if (win.history?.pushState) win.history.pushState(null, "", kept);
       else {
         passing = kept;
         win.location.hash = kept;

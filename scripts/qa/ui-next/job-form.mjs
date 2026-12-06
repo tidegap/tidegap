@@ -216,7 +216,10 @@ export default async function jobForm({ step, newPage, link, base, token, pageEr
 
   await step("N6.11", "every way out of a changed form asks once: a view key, a nav link, browser Back; closing the tab is held only while changed", async () => {
     const p = await newPage();
+    // The entry before the form is a view of the same page (the first entry may be the address with the token).
     await open(p, "#/agenda");
+    await p.evaluate(() => (location.hash = "#/journal"));
+    await p.waitForSelector("#content");
     await p.evaluate(() => (location.hash = "#/jobs/new"));
     await formDrawn(p);
     await answered(p);
@@ -225,7 +228,8 @@ export default async function jobForm({ step, newPage, link, base, token, pageEr
     await p.fill(control("title"), "QA every way out");
     expect(await held(), "a changed form does not hold the tab");
     const keepAfter = async (how, label) => {
-      await p.waitForSelector(".scrim", { timeout: 10_000 });
+      const asked = await p.waitForSelector(".scrim", { timeout: 10_000 }).catch(() => null);
+      expect(Boolean(asked), `${how}: no question; hash ${await p.evaluate(() => location.hash)}, focus ${await p.evaluate(() => document.activeElement?.tagName)}`);
       expect((await p.$$(".scrim")).length === 1, `${how}: more than one question`);
       await p.click(`.scrim .btn >> text=${label}`);
       await waitFor(async () => !(await p.$(".scrim")), 10_000, 100);
@@ -243,7 +247,9 @@ export default async function jobForm({ step, newPage, link, base, token, pageEr
     expect((await p.inputValue(control("title"))) === "QA every way out", "Keep lost the title");
     await p.goBack();
     await keepAfter("browser Back", "Discard");
-    expect((await hashStarting(p, "#/agenda")) === "#/agenda", "Discard after Back did not go back");
+    expect((await hashStarting(p, "#/journal")) === "#/journal", "Discard after Back did not go back");
+    // The address changes before its hashchange mounts the next view: wait for the view itself.
+    await p.waitForSelector('[data-view="journal"]', { timeout: 10_000 });
     expect(!(await held()), "the tab is still held after Discard");
     await p.close();
   });
