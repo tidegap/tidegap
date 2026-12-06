@@ -13,7 +13,8 @@
  * before any cached or narrowed path; the last cases pin that.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -309,6 +310,94 @@ describe.each(LEDGERS)("byte-identical answers on a %i-task ledger", (n) => {
     expect(rowsOld).toBeGreaterThan(15_000);
     expect(rowsNew).toBeLessThanOrEqual(open + recent);
   }, 120_000);
+});
+
+/**
+ * The released 0.32.0 answers, as a digest and a length per request (redesign
+ * KTD6): the old routes answer a caller that does not ask for the new fields
+ * byte for byte as 0.32.0 did, and `/api/summary` keeps its 0.32.0 fields in
+ * their order, with the new ones after them. `TIDEGAP_RECORD_GOLDEN=1`
+ * rewrites the files; they were recorded on the 0.32.0 code.
+ */
+const GOLDEN_DIR = join(import.meta.dirname, "fixtures", "api-golden-0.32.0");
+/** Keys `/api/summary` gained after 0.32.0; a client that knows none of them sees the 0.32.0 answer. */
+const SUMMARY_NEW_KEYS = ["needs_you", "badge", "tooltip"];
+
+const GOLDEN_REQUESTS: readonly string[] = [
+  "/api/summary",
+  `/api/summary?since=${encodeURIComponent(new Date(NOW - 3_600_000).toISOString())}`,
+  `/api/summary?since=${encodeURIComponent(new Date(NOW - 30 * 86_400_000).toISOString())}`,
+  "/api/summary?since=1970-01-01T00%3A00%3A00.000Z",
+  "/api/tasks",
+  "/api/tasks?status=queued,scheduled,running,submitted",
+  "/api/tasks?status=completed,failed,cancelled&limit=1000",
+  "/api/tasks?status=completed&limit=5",
+  "/api/tasks?unread=1",
+  "/api/tasks?kind=quota_reset",
+  "/api/tasks?series=w",
+  "/api/tasks/t-00004",
+  "/api/tasks/t-00005",
+  "/api/tasks/t-00008",
+  "/api/tasks/w~0",
+  "/api/tasks/nope",
+  "/api/series/w",
+  "/api/jobs",
+  "/api/jobs?status=active,paused,removed,ended",
+  "/api/jobs/job-0",
+  "/api/status",
+];
+
+function digestOf(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/** The 0.32.0 part of an answer: `/api/summary` without the keys added later. */
+function releasedPart(path: string, body: unknown): string {
+  if (!path.startsWith("/api/summary") || !body || typeof body !== "object") return JSON.stringify(body);
+  const rest = { ...(body as Record<string, unknown>) };
+  for (const key of SUMMARY_NEW_KEYS) delete rest[key];
+  return JSON.stringify(rest);
+}
+
+describe.each(LEDGERS)("the 0.32.0 answers on a %i-task ledger", (n) => {
+  let dir: string;
+  let store: TaskStore;
+  let ctx: ApiContext;
+  const zone = process.env.TZ;
+
+  beforeAll(() => {
+    // `later_options` follow the local zone: the answers were recorded in UTC.
+    process.env.TZ = "UTC";
+    dir = mkdtempSync(join(tmpdir(), "tidegap-api-golden-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    seed(store, n);
+    // A fixed path: `/api/status` names it, and no answer may carry the temp dir.
+    // The forecast at the seed's "now", so the clean window does not follow the wall clock.
+    ctx = { ...context(store, ":memory:"), feed: mockGridFeed(() => new Date(NOW)), jobSecretNames: () => [] };
+  }, 120_000);
+  afterAll(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("every old route answers as 0.32.0 did, without the new parameters", async () => {
+    const file = join(GOLDEN_DIR, `ledger-${n}.json`);
+    const got: Record<string, { status: number; bytes: number; sha256: string }> = {};
+    for (const request of GOLDEN_REQUESTS) {
+      const url = new URL(request, "http://x");
+      const res = await handleApi(ctx, "GET", url.pathname, url.searchParams);
+      const text = releasedPart(url.pathname, res.body);
+      got[request] = { status: res.status, bytes: Buffer.byteLength(text), sha256: digestOf(text) };
+    }
+    if (process.env.TIDEGAP_RECORD_GOLDEN === "1") {
+      mkdirSync(GOLDEN_DIR, { recursive: true });
+      writeFileSync(file, `${JSON.stringify(got, null, 2)}\n`);
+    }
+    const golden = JSON.parse(readFileSync(file, "utf8")) as typeof got;
+    for (const request of GOLDEN_REQUESTS) expect([request, got[request]]).toEqual([request, golden[request]]);
+  }, 300_000);
 });
 
 describe("access: every short-cut path checks the token first", () => {
