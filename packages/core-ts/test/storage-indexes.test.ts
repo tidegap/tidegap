@@ -65,6 +65,7 @@ const NEW_INDEXES = {
   tasks_status_read_idx: ["status", "read_at"],
   tasks_status_completed_idx: ["status", "completed_at"],
   tasks_job_status_idx: ["job_id", "status"],
+  tasks_job_completed_idx: ["job_id", "completed_at", "task_id"],
 };
 
 const STATUSES: TaskStatus[] = ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"];
@@ -143,8 +144,8 @@ describe("read indexes on a 0.29.1 ledger", () => {
     for (const [name, cols] of Object.entries(NEW_INDEXES)) expect(indexColumns(dbPath, name)).toEqual(cols);
     expect(migrated.tasks).toBe(before.tasks);
     expect(migrated.events).toBe(before.events);
-    // The four indexes and the change counter's nine triggers.
-    expect(migrated.schemaRows).toBe(before.schemaRows + 4 + 9);
+    // The five indexes and the change counter's nine triggers.
+    expect(migrated.schemaRows).toBe(before.schemaRows + 5 + 9);
 
     new TaskStore({ dbPath }).close();
     expect(snapshot(dbPath)).toEqual(migrated);
@@ -190,7 +191,7 @@ describe("read indexes on a 0.29.1 ledger", () => {
     store.close();
   });
 
-  it("a fresh ledger gets the same four indexes", () => {
+  it("a fresh ledger gets the same five indexes", () => {
     new TaskStore({ dbPath }).close();
     for (const [name, cols] of Object.entries(NEW_INDEXES)) expect(indexColumns(dbPath, name)).toEqual(cols);
   });
@@ -275,13 +276,20 @@ describe("hot statements use the read indexes", () => {
         "tasks_status_enqueued_idx",
       ],
       ["newest cutoff", () => store.newestCutoff(["completed"], 20), /^SELECT enqueued_at FROM tasks/, "tasks_status_enqueued_idx"],
+      ["a job's newest runs", () => store.listJobRuns("job-0000000a", { limit: 20 }), /ORDER BY completed_at DESC/, "tasks_job_completed_idx"],
+      [
+        "a job's older runs",
+        () => store.listJobRuns("job-0000000a", { before: { at: "2026-11-01T00:30:00.000Z", id: "t030" }, limit: 20 }),
+        /ORDER BY completed_at DESC/,
+        "tasks_job_completed_idx",
+      ],
     ];
     for (const [label, run, match, index] of cases) {
       const plan = planOf(rec, run, match);
       expect(plan, label).toContain(index);
       expect(plan, label).not.toMatch(/\bSCAN (tasks|t)\b(?! USING COVERING)/);
       // The (status, enqueued_at) index gives the order: no sort of the status set.
-      if (index === "tasks_status_enqueued_idx") expect(plan, label).not.toContain("TEMP B-TREE");
+      if (index === "tasks_status_enqueued_idx" || index === "tasks_job_completed_idx") expect(plan, label).not.toContain("TEMP B-TREE");
     }
     store.close();
   });

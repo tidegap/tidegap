@@ -316,9 +316,10 @@ function ensureColumns(db: SqliteDatabase): void {
   addColumn("job_id", "TEXT");
   // Every index on an added column, in one call. Additive: older readers
   // ignore the ones they do not know; the Python core creates the same set.
-  // `tasks_session_notice_idx` serves `listSessionNotices` (KTD9). The last
+  // `tasks_session_notice_idx` serves `listSessionNotices` (KTD9). The next
   // three serve the unread query, the reads of tasks finished since a time,
-  // and the live-job reads (the one-run-per-job CAS among them).
+  // and the live-job reads (the one-run-per-job CAS among them); the last
+  // one the pages of a job's finished runs in their order (`listJobRuns`).
   db.exec(
     `CREATE INDEX IF NOT EXISTS tasks_parent_idx ON tasks(parent_task_id);
      CREATE INDEX IF NOT EXISTS tasks_series_idx ON tasks(series_id);
@@ -326,7 +327,8 @@ function ensureColumns(db: SqliteDatabase): void {
      CREATE INDEX IF NOT EXISTS tasks_job_idx ON tasks(job_id);
      CREATE INDEX IF NOT EXISTS tasks_status_read_idx ON tasks(status, read_at);
      CREATE INDEX IF NOT EXISTS tasks_status_completed_idx ON tasks(status, completed_at);
-     CREATE INDEX IF NOT EXISTS tasks_job_status_idx ON tasks(job_id, status);`,
+     CREATE INDEX IF NOT EXISTS tasks_job_status_idx ON tasks(job_id, status);
+     CREATE INDEX IF NOT EXISTS tasks_job_completed_idx ON tasks(job_id, completed_at, task_id);`,
   );
 }
 
@@ -1593,27 +1595,33 @@ export class TaskStore {
   }
 
   /**
-   * A job's finished runs (completed, failed, cancelled), the newest enqueue
-   * first (then the task id, descending), at most `limit`; `before` starts
-   * after one row of that order (`at` is its enqueue time).
+   * A job's runs that finished (completed, failed, cancelled): one row per
+   * occurrence, its retries left out (the caller reads those by id),
+   * the newest finish first (then the task id, descending), at most
+   * `limit`; `before` starts after one row of that order (`at` is its
+   * finish time). Read in index order (`tasks_job_completed_idx`): a page
+   * reads its own rows, not every run of the job.
    */
   listJobRuns(jobId: string, opts: { before?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
-    const { page, params } = jobRunsPage(jobId, opts.before);
-    params.push(Math.max(0, Math.floor(opts.limit)));
+    const { page, params } = jobRunsPage(opts.before);
     return this.db
-      .prepare(`SELECT * FROM tasks WHERE ${JOB_RUNS_WHERE}${page} ORDER BY enqueued_at DESC, task_id DESC LIMIT ?`)
-      .all(...params)
+      .prepare(`SELECT * FROM tasks WHERE ${JOB_RUNS_WHERE} AND NOT ${RETRY_ID_SQL}${page} ORDER BY completed_at DESC, task_id DESC LIMIT ?`)
+      .all(jobId, ...params, Math.max(0, Math.floor(opts.limit)))
       .map(rowToRecord);
   }
 
   /**
-   * How many finished runs {@link listJobRuns} holds (after `before` when
-   * given), and their grams of CO₂e in all: per run its receipt's actual
-   * grams, else its estimate, when that is a number; one statement.
+   * How many runs {@link listJobRuns} holds (after `before` when given),
+   * the one count of a job's runs every view says, and the grams of CO₂e
+   * of every attempt in that span, retries included: per attempt its
+   * receipt's actual grams, else its estimate, when that is a number; one
+   * statement.
    */
   jobRunTotals(jobId: string, opts: { before?: { at: string; id: string } } = {}): { count: number; grams: number } {
-    const { page, params } = jobRunsPage(jobId, opts.before);
-    const row = this.db.prepare(`SELECT COUNT(*) AS n, TOTAL(${RECEIPT_GRAMS_SQL}) AS g FROM tasks WHERE ${JOB_RUNS_WHERE}${page}`).get(...params);
+    const { page, params } = jobRunsPage(opts.before);
+    const row = this.db
+      .prepare(`SELECT TOTAL(NOT ${RETRY_ID_SQL}) AS n, TOTAL(${RECEIPT_GRAMS_SQL}) AS g FROM tasks WHERE ${JOB_RUNS_WHERE}${page}`)
+      .get(jobId, ...params);
     return { count: Number(row?.n ?? 0), grams: Number(row?.g ?? 0) };
   }
 
@@ -2143,13 +2151,23 @@ const JOBS_MAY_NEED_YOU_SQL = `CASE
     OR EXISTS (SELECT 1 FROM task_events e WHERE e.task_id IN (jobs.pending_task_id, jobs.extra_task_id) AND e.kind = 'deferred')
   ))`;
 
-/** A job's finished runs: what the job pane lists and counts. */
-const JOB_RUNS_WHERE = "job_id = ? AND status IN ('completed', 'failed', 'cancelled')";
+/**
+ * A job's finished attempts: what the job pane lists, counts and adds up.
+ * Both cores write the finish time with the finished status, so every such
+ * row has one, and the order by it loses no row.
+ */
+const JOB_RUNS_WHERE = "job_id = ? AND status IN ('completed', 'failed', 'cancelled') AND completed_at IS NOT NULL";
 
-/** The page condition after one run of {@link JOB_RUNS_WHERE}'s order (enqueue time, then task id, both descending). */
-function jobRunsPage(jobId: string, before: { at: string; id: string } | undefined): { page: string; params: unknown[] } {
-  if (!before) return { page: "", params: [jobId] };
-  return { page: " AND (enqueued_at < ? OR (enqueued_at = ? AND task_id < ?))", params: [jobId, before.at, before.at, before.id] };
+/**
+ * A retry's id: `<job>~<seq>r`, `...r2`, `...xr` (core's occurrence ids).
+ * A job id is `job-` and hex digits, so an `r` after the `~` marks a retry.
+ */
+const RETRY_ID_SQL = "task_id GLOB '*~*r*'";
+
+/** The page condition after one run of {@link TaskStore.listJobRuns}'s order (finish time, then task id, both descending). */
+function jobRunsPage(before: { at: string; id: string } | undefined): { page: string; params: unknown[] } {
+  if (!before) return { page: "", params: [] };
+  return { page: " AND (completed_at, task_id) < (?, ?)", params: [before.at, before.id] };
 }
 
 /**
