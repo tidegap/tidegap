@@ -405,6 +405,14 @@ describe("GET /api/view/agenda", () => {
     ]);
   });
 
+  it("the answer and a group page end with their time in the caller's zone (As of)", async () => {
+    store.upsert(row("w1", { scheduledFor: iso(paris("2026-12-05T15:00:00")) }));
+    for (const [query, want] of [["tz=Europe/Paris", "11:40"], ["tz=Asia/Kolkata", "16:10"], ["tz=Europe/Paris&group=day:2026-12-05", "11:40"]] as const) {
+      const body = (await handleApi(ctx, "GET", "/api/view/agenda", new URLSearchParams(query))).body as Record<string, unknown>;
+      expect([query, Object.keys(body).at(-1), body.as_of]).toEqual([query, "as_of", want]);
+    }
+  });
+
   it("a bucket in a half-hour zone names its real time", async () => {
     for (let i = 0; i < 3; i++) store.upsert(row(`k${i}`, { scheduledFor: "2026-12-05T20:30:00.000Z" }));
     const body = (await handleApi(ctx, "GET", "/api/view/agenda", new URLSearchParams("tz=Asia/Kolkata"))).body as any;
