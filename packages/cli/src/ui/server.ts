@@ -69,7 +69,7 @@ import { actionScheduler } from "../commands/queue.js";
 import { attachmentPath, attachmentsRoot } from "../jobs/attachments.js";
 import { regionGetter } from "../region.js";
 import { handleApi, postBodyKind, type ApiContext, type ReadinessRead } from "./api.js";
-import { isJobAuthorRoute, isJobPreviewRoute, isJobWriteRoute, JOB_PREVIEWS_PER_MINUTE, JOB_WRITES_PER_MINUTE } from "./jobs-api.js";
+import { isJobAuthorRoute, isJobFormCheckRoute, isJobPreviewRoute, isJobWriteRoute, JOB_FORM_CHECKS_PER_MINUTE, JOB_PREVIEWS_PER_MINUTE, JOB_WRITES_PER_MINUTE } from "./jobs-api.js";
 import { ClientRegistry } from "./clients.js";
 import { DEFAULT_UI_PORT } from "./discovery.js";
 import { Appearance, type Theme } from "./appearance.js";
@@ -598,6 +598,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
   const jobLimiter = new SlidingWindowLimiter(JOB_WRITES_PER_MINUTE, 60_000);
   /** Job previews per minute, per token: each one reads a live forecast. */
   const previewLimiter = new SlidingWindowLimiter(JOB_PREVIEWS_PER_MINUTE, 60_000);
+  /** Job form checks per minute, per token: sized for typing, apart from the previews. */
+  const checkLimiter = new SlidingWindowLimiter(JOB_FORM_CHECKS_PER_MINUTE, 60_000);
 
   /** The bearer's scope: the per-run page token, a registry client token, or none. */
   const scope = (bearer: string | undefined): "page" | "client" | undefined => {
@@ -663,7 +665,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
         const client = who === "client" ? clients.verify(bearer!) : undefined;
         const pageOrMac = who === "page" || (origin !== "extension" && client?.kind === "macos");
         const segments = apiSegments(url.pathname);
-        const jobAuthor = isJobAuthorRoute(method, segments);
+        const jobAuthor = isJobAuthorRoute(method, segments) || isJobFormCheckRoute(method, segments);
         const pageOrMacOnly =
           isSettingsRoute(url.pathname) ||
           isTaskReplyRoute(method, url.pathname) ||
@@ -679,9 +681,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
           ? replyLimiter
           : isJobPreviewRoute(method, segments)
             ? previewLimiter
-            : isJobWriteRoute(method, segments)
-              ? jobLimiter
-              : undefined;
+            : isJobFormCheckRoute(method, segments)
+              ? checkLimiter
+              : isJobWriteRoute(method, segments)
+                ? jobLimiter
+                : undefined;
         if (limiter) {
           const wait = limiter.check(digest(bearer!).toString("hex"));
           if (wait !== undefined) {

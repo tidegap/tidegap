@@ -28,6 +28,10 @@ import {
 import { taskSummary } from "../../commands/queue.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { CleanWindow } from "../summary.js";
+import { dueAt, jobsNeedYouCount } from "./job-rules.js";
+
+/** The due rule lives with the jobs rule, which reads no other view module; its readers import it from here. */
+export { dueAt };
 import { countText, durationText, formatterFor, machine, type Formatter } from "./words.js";
 
 /** Seconds between two checks when the readiness does not say: the background service's interval. */
@@ -55,13 +59,6 @@ export interface HoldingTask {
   since: string | null;
   /** Its row, for its Cancel question. */
   row: TaskRecord<unknown>;
-}
-
-/** When a pending row becomes due: its planned time, or its earliest start when later; NaN without a planned time. */
-export function dueAt(row: TaskRecord<unknown>): number {
-  const planned = Date.parse(row.scheduledFor ?? "");
-  const earliest = Date.parse(row.notBefore ?? "");
-  return earliest > planned ? earliest : planned;
 }
 
 /** True when the readiness says the background service does not run. */
@@ -378,7 +375,8 @@ export function failedMoreLine(more: number): string | null {
  * `GET /api/view/needs-you`: the counts and their groups, failures merged by
  * cause and late tasks by cause, at the ledger change count `version`. The
  * groups hold the newest {@link NEEDS_YOU_FAILED_MAX} unread failures;
- * `failed_more` counts the rest.
+ * `failed_more` counts the rest. `jobs_need_you` is the count beside Jobs
+ * in the sidebar: the jobs the Jobs list puts under Needs you.
  */
 export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
   const now = ctx.now?.() ?? new Date();
@@ -397,6 +395,7 @@ export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Pr
       failed_more: more,
       failed_more_line: failedMoreLine(more),
       late_groups: lateGroups(read.due, read.causes, read.holding, fmt, now),
+      jobs_need_you: jobsNeedYouCount(ctx, now),
     },
   };
 }

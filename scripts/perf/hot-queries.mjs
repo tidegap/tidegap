@@ -19,6 +19,7 @@ export const HOT_QUERIES = [
   { id: "unread", match: /\bread_at IS NULL\b/i, why: "unread finished tasks (session start)" },
   { id: "result-files-due", match: /json_type\(\s*(?:\w+\.)?body_json/i, why: "due result files (the tick and the waiter check)" },
   { id: "session-notices", match: /\bFROM tasks t\b[\s\S]*\borigin_session_id\b/i, why: "session notices (every prompt with a marker, the tick)" },
+  { id: "job-runs-page", match: /\bjob_id = \?[^;]*ORDER BY completed_at DESC, task_id DESC\b/i, noSort: true, why: "one page of a job's finished runs (the job pane)" },
   { id: "job-tasks", match: /\bFROM tasks WHERE\b[^;]*\bjob_id = \?/i, why: "a job's occurrences (the job sweep, twice per tick per job)" },
   { id: "newest-status", match: /^SELECT \* FROM tasks WHERE status = \? ORDER BY enqueued_at\b/i, noSort: true, why: "rows of one status in enqueue order (pending providers, newest finished)" },
   { id: "status-list", match: /^SELECT \* FROM tasks WHERE status (?:=|IN)\b/i, why: "rows of one status set" },

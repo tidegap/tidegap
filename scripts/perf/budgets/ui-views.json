@@ -1,7 +1,7 @@
 {
   "area": "ui-views",
-  "note": "The new page's view answers (the redesign), one request each on 0, 1,000 and 20,000 tasks, read cold, so each includes the readiness read (the harness runs no background service, so the status view also reads the waiting and job counts of its banner). Counts exact, row and answer bytes plus 3 % (the answers carry relative times). The needs-you view groups only the newest 100 unread failures (the 20,000-task ledger has 160) and counts all of them with one count; it reads only the waiting rows planned by now (the late rule's rows: 2,170 -> 1,120 rows at 20,000 tasks). The Agenda view reads the due rows of the late rule (shared with needs-you), one count per planned time of the other waiting rows (1,050 at 20,000 tasks, counted, not read), the newest 100 unread failures, the ids of the newest 200 unread results for its group act, the waiting rows no current writer makes (no planned time, another time form: none in the seed), the pending run of each active job for the jobs line (50 at 20,000 tasks), and only the rows it shows: 1,479 rows in 33 statements at 20,000 tasks. It runs on the shot clock (Sat 5 Dec 2026 11:40 Paris) with the seeded ledger's times moved to it, so its days, hours, forecast and answer bytes are the same at any hour of the run: its budgets are the measured values, without margin. The usage view is held to what it reads with limit reads off: the change counter only. The words view, whose answer does not touch the ledger, has no workload. The task pane view (the newest completed task, on the shot clock) reads its row, its events, its job, its stored receipt for the verifier's mark, plus the readiness of a cold request (its pending counts are the rows that grow: 124 -> 1,124 from 1,000 to 20,000 tasks, as the status view's); counts exact, row and answer bytes plus 3 %. Since PR7 the Agenda rows carry no menu (the pane view answers it with `menu=1` when it opens); Needs you's cut lines, the waiting rows' `cleanest hour before …` line and a failed job run's grey Retry with its reason add agendaBytes 11,884 -> 12,251 at 1,000 tasks and 16,964 -> 17,760 at 20,000 (+3.1 % and +4.7 %, measured); its reads are unchanged.",
-  "baseline": "main after PR7 of the redesign",
+  "note": "The new page's view answers (the redesign), one request each on 0, 1,000 and 20,000 tasks, read cold, so each includes the readiness read (the harness runs no background service, so the status view also reads the waiting and job counts of its banner). Counts exact, row and answer bytes plus 3 % (the answers carry relative times). The needs-you view groups only the newest 100 unread failures (the 20,000-task ledger has 160) and counts all of them with one count; it reads only the waiting rows planned by now (the late rule's rows: 2,170 -> 1,120 rows at 20,000 tasks). The Agenda view reads the due rows of the late rule (shared with needs-you), one count per planned time of the other waiting rows (1,050 at 20,000 tasks, counted, not read), the newest 100 unread failures, the ids of the newest 200 unread results for its group act, the waiting rows no current writer makes (no planned time, another time form: none in the seed), the pending run of each active job for the jobs line (50 at 20,000 tasks), and only the rows it shows: 1,479 rows in 33 statements at 20,000 tasks. It runs on the shot clock (Sat 5 Dec 2026 11:40 Paris) with the seeded ledger's times moved to it, so its days, hours, forecast and answer bytes are the same at any hour of the run: its budgets are the measured values, without margin. The usage view is held to what it reads with limit reads off: the change counter only. The words view, whose answer does not touch the ledger, has no workload. The task pane view (the newest completed task, on the shot clock) reads its row, its events, its job, its stored receipt for the verifier's mark, plus the readiness of a cold request (its pending counts are the rows that grow: 124 -> 1,124 from 1,000 to 20,000 tasks, as the status view's); counts exact, row and answer bytes plus 3 %. Since PR7 the Agenda rows carry no menu (the pane view answers it with `menu=1` when it opens); Needs you's cut lines, the waiting rows' `cleanest hour before …` line and a failed job run's grey Retry with its reason add agendaBytes 11,884 -> 12,251 at 1,000 tasks and 16,964 -> 17,760 at 20,000 (+3.1 % and +4.7 %, measured); its reads are unchanged. The needs-you view also counts the jobs beside Jobs (jobs_need_you, one rule with the Jobs list, PR9) from one read of the jobs that may need you: +1 statement and no row while every job is healthy, at 0, 1,000 and 20,000 tasks (20,000: 23 statements, 1,120 rows). The Jobs list reads the jobs, their live runs in one read, the deferral events of runs that start later in one read, and the last runs of the rows it shows (50 jobs at 20,000 tasks: 19 statements, the readiness read included). The job pane reads one job, its live and last run, a page of 20 finished runs, their retries, and one count with the grams; its workload opens a job with 214 finished runs and 21 retries that `seedPaneJob` adds to that workload's own copy of each ledger (no other workload's counts change: compared before and after), so its own reads are the same at every size: 25 statements, the readiness read included. Both on the shot clock; their budgets are the measured values. The Agenda's jobs line reuses the pending runs the Agenda read: its reads are unchanged. PR9 review fixes: the job pane lists one row per run (an occurrence; its retries are its note, read by id for the failed runs of the page) in the order of its finish, through `tasks_job_completed_idx` with a keyset cursor: no sort of every run. Its workload adds a second job with 5,000 runs and 500 retries (`jobBig…`: the newest page reads one page of rows plus the counts, 12 statements and 34 rows at every ledger, measured). Remove asks with the pane's count of runs (one more statement and row: jobStatements 25 -> 26, jobRows 99 -> 101 at 0 tasks); the page now takes 20 runs plus their retries instead of 20 attempts (jobRowBytes 10,900 -> 11,128 at 0 tasks), measured. The Jobs list answers `none_line` (jobsBytes +17, `\"none_line\":null`). The Jobs workload also asks `/api/jobs?states=1` (`jobRoute…`): the live runs, Claude-limit events, last runs and run starts of all its jobs are read at once; Remove's two counts stay one read each per job (20,000 tasks, 51 jobs: 353 statements, against 252 for `/api/jobs` without `states=1` in `ui-app-poll`), measured.",
+  "baseline": "main after PR9 of the redesign",
   "budgets": [
     {
       "workload": "ui-view-status",
@@ -79,7 +79,7 @@
       "workload": "ui-view-needs-you",
       "ledger": "0",
       "metric": "needsYouStatements",
-      "max": 22
+      "max": 23
     },
     {
       "workload": "ui-view-needs-you",
@@ -91,19 +91,19 @@
       "workload": "ui-view-needs-you",
       "ledger": "0",
       "metric": "needsYouRowBytes",
-      "max": 726
+      "max": 704
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "0",
       "metric": "needsYouBytes",
-      "max": 239
+      "max": 250
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "1k",
       "metric": "needsYouStatements",
-      "max": 22
+      "max": 23
     },
     {
       "workload": "ui-view-needs-you",
@@ -115,19 +115,19 @@
       "workload": "ui-view-needs-you",
       "ledger": "1k",
       "metric": "needsYouRowBytes",
-      "max": 18528
+      "max": 17988
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "1k",
       "metric": "needsYouBytes",
-      "max": 244
+      "max": 254
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "20k",
       "metric": "needsYouStatements",
-      "max": 22
+      "max": 23
     },
     {
       "workload": "ui-view-needs-you",
@@ -139,13 +139,13 @@
       "workload": "ui-view-needs-you",
       "ledger": "20k",
       "metric": "needsYouRowBytes",
-      "max": 379123
+      "max": 368080
     },
     {
       "workload": "ui-view-needs-you",
       "ledger": "20k",
       "metric": "needsYouBytes",
-      "max": 247
+      "max": 257
     },
     {
       "workload": "ui-view-agenda",
@@ -218,6 +218,294 @@
       "ledger": "20k",
       "metric": "agendaBytes",
       "max": 17760
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "0",
+      "metric": "jobsStatements",
+      "max": 18
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "0",
+      "metric": "jobsRows",
+      "max": 65
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "0",
+      "metric": "jobsRowBytes",
+      "max": 688
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "0",
+      "metric": "jobsBytes",
+      "max": 819
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "0",
+      "metric": "jobRouteStatements",
+      "max": 2
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "0",
+      "metric": "jobRouteRows",
+      "max": 0
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "0",
+      "metric": "jobRouteRowBytes",
+      "max": 0
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "0",
+      "metric": "jobRouteBytes",
+      "max": 947
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "1k",
+      "metric": "jobsStatements",
+      "max": 18
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "1k",
+      "metric": "jobsRows",
+      "max": 118
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "1k",
+      "metric": "jobsRowBytes",
+      "max": 17973
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "1k",
+      "metric": "jobsBytes",
+      "max": 823
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "1k",
+      "metric": "jobRouteStatements",
+      "max": 2
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "1k",
+      "metric": "jobRouteRows",
+      "max": 1
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "1k",
+      "metric": "jobRouteRowBytes",
+      "max": 8
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "1k",
+      "metric": "jobRouteBytes",
+      "max": 947
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "20k",
+      "metric": "jobsStatements",
+      "max": 19
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "20k",
+      "metric": "jobsRows",
+      "max": 1218
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "20k",
+      "metric": "jobsRowBytes",
+      "max": 406997
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "20k",
+      "metric": "jobsBytes",
+      "max": 917
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "20k",
+      "metric": "jobRouteStatements",
+      "max": 353
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "20k",
+      "metric": "jobRouteRows",
+      "max": 651
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "20k",
+      "metric": "jobRouteRowBytes",
+      "max": 464422
+    },
+    {
+      "workload": "ui-view-jobs",
+      "ledger": "20k",
+      "metric": "jobRouteBytes",
+      "max": 105390
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "0",
+      "metric": "jobStatements",
+      "max": 26
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "0",
+      "metric": "jobRows",
+      "max": 101
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "0",
+      "metric": "jobRowBytes",
+      "max": 11128
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "0",
+      "metric": "jobBytes",
+      "max": 4365
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "0",
+      "metric": "jobBigStatements",
+      "max": 12
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "0",
+      "metric": "jobBigRows",
+      "max": 34
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "0",
+      "metric": "jobBigRowBytes",
+      "max": 10237
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "0",
+      "metric": "jobBigBytes",
+      "max": 4509
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "1k",
+      "metric": "jobStatements",
+      "max": 26
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "1k",
+      "metric": "jobRows",
+      "max": 151
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "1k",
+      "metric": "jobRowBytes",
+      "max": 28373
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "1k",
+      "metric": "jobBytes",
+      "max": 4365
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "1k",
+      "metric": "jobBigStatements",
+      "max": 12
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "1k",
+      "metric": "jobBigRows",
+      "max": 34
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "1k",
+      "metric": "jobBigRowBytes",
+      "max": 10237
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "1k",
+      "metric": "jobBigBytes",
+      "max": 4509
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "20k",
+      "metric": "jobStatements",
+      "max": 26
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "20k",
+      "metric": "jobRows",
+      "max": 1151
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "20k",
+      "metric": "jobRowBytes",
+      "max": 378465
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "20k",
+      "metric": "jobBytes",
+      "max": 4366
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "20k",
+      "metric": "jobBigStatements",
+      "max": 12
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "20k",
+      "metric": "jobBigRows",
+      "max": 34
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "20k",
+      "metric": "jobBigRowBytes",
+      "max": 10238
+    },
+    {
+      "workload": "ui-view-job",
+      "ledger": "20k",
+      "metric": "jobBigBytes",
+      "max": 4510
     },
     {
       "workload": "ui-view-usage",

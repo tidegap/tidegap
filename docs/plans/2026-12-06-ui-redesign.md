@@ -994,6 +994,8 @@ Waits on: PR8, PR9 (needed to start). Separate PR: KD3.
 
 Waits on: PR9 (needed to start). Separate PR: KD3 (stream C).
 
+The Mac window's "N jobs need you" subtitle reads `jobs_need_you` of `GET /api/view/needs-you` (PR9: the Jobs list's rule, the sidebar's count); `/api/summary` does not carry it.
+
 ### U36. Mac menu bar title and tooltip
 
 - **Goal:** the menu bar shows what needs the person (R20).

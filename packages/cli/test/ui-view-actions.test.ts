@@ -359,8 +359,19 @@ describe("job action states", () => {
   const states = (job: JobRecord, extra: Partial<Parameters<typeof jobActionStates>[1]> = {}) =>
     jobActionStates(job, { store, canAuthor: true, missingSecrets: [], deferredUntil: null, now: NOW, fmt, ...extra });
 
+  // A finished run has its finish time, as both cores write it.
   const run = (id: string, status: TaskStatus, scheduledFor?: string) =>
-    store.upsert({ taskId: id, status, enqueuedAt: "2026-12-04T10:00:00.000Z", region: "FR", title: "run", jobId: "job-1", bodyJson: body("claude-code"), scheduledFor });
+    store.upsert({
+      taskId: id,
+      status,
+      enqueuedAt: "2026-12-04T10:00:00.000Z",
+      ...(["completed", "failed", "cancelled"].includes(status) ? { completedAt: "2026-12-04T10:05:00.000Z" } : {}),
+      region: "FR",
+      title: "run",
+      jobId: "job-1",
+      bodyJson: body("claude-code"),
+      scheduledFor,
+    });
 
   it("an active job with a planned run: every action; Remove asks first with its counts", () => {
     run("job-1~1", "completed");
@@ -476,11 +487,16 @@ describe("states=1 on the task and job routes", () => {
   it("jobs: action_states after the old fields of the list and the detail, for this caller", async () => {
     const plain = await get("/api/jobs", "");
     const states = await get("/api/jobs", "states=1");
-    expect(JSON.stringify(states.jobs.map((j: Record<string, unknown>) => without(j, ["action_states"])))).toBe(JSON.stringify(plain.jobs));
+    // Only the keys states=1 adds, in this order, after the old ones: `action_states`, then the Jobs list's `group` and `status_line` (U24).
+    const added = ["action_states", "group", "status_line"];
+    states.jobs.forEach((j: Record<string, unknown>, i: number) => expect(Object.keys(j)).toEqual([...Object.keys(plain.jobs[i]), ...added]));
+    expect(JSON.stringify(states.jobs.map((j: Record<string, unknown>) => without(j, added)))).toBe(JSON.stringify(plain.jobs));
     expect(states.jobs[0].action_states).toMatchObject({ edit: { allowed: true }, pause: { allowed: true }, run_now: { allowed: true }, remove: { allowed: true } });
     const ext = await get("/api/jobs/job-1", "states=1", { ...ctx, canAuthorJobs: false });
     expect(Object.keys(ext.action_states)).toEqual(["pause", "run_now"]);
-    expect(JSON.stringify(without(ext, ["action_states"]))).toBe(JSON.stringify(await get("/api/jobs/job-1", "", { ...ctx, canAuthorJobs: false })));
+    const extPlain = await get("/api/jobs/job-1", "", { ...ctx, canAuthorJobs: false });
+    expect(Object.keys(ext)).toEqual([...Object.keys(extPlain), ...added]);
+    expect(JSON.stringify(without(ext, added))).toBe(JSON.stringify(extPlain));
   });
 
   it("every reason, note and confirmation holds no word R29 bans", async () => {

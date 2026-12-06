@@ -1091,7 +1091,8 @@ async def _ensure_task_visibility_columns(conn: aiosqlite.Connection) -> None:
     ``repeat``, ``origin_session_id``, ``not_before`` and ``job_id``, and ``read_at``,
     then the ``tasks_parent_idx``, ``tasks_series_idx``, ``tasks_job_idx``,
     ``tasks_session_notice_idx``, ``tasks_status_read_idx``,
-    ``tasks_status_completed_idx`` and ``tasks_job_status_idx`` indexes.
+    ``tasks_status_completed_idx``, ``tasks_job_status_idx`` and
+    ``tasks_job_completed_idx`` indexes.
     When THIS call adds ``read_at`` it also
     backfills ``read_at = completed_at`` on finished rows, so tasks that
     finished before read markers existed do not flood the inbox. Mirrors
@@ -1138,6 +1139,12 @@ async def _ensure_task_visibility_columns(conn: aiosqlite.Connection) -> None:
     )
     await conn.execute(
         "CREATE INDEX IF NOT EXISTS tasks_job_status_idx ON tasks(job_id, status)"
+    )
+    # The index of the TS job pane's pages of finished runs (``listJobRuns``);
+    # this port has no such query, the index keeps the two schemas equal.
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS tasks_job_completed_idx "
+        "ON tasks(job_id, completed_at, task_id)"
     )
     await conn.commit()
 

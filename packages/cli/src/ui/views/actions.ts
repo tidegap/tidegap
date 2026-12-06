@@ -22,8 +22,7 @@ import {
 } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import { jobViewFor, type JobsContext, type JobView } from "../jobs-api.js";
-import { countText, formatterFor, machine, type Formatter } from "./words.js";
+import { countText, machine, plainText, type Formatter } from "./words.js";
 
 /** The words of a question asked before the action; `keep` is the way back. */
 export interface Confirm {
@@ -310,13 +309,14 @@ function removeConfirm(job: JobRecord, store: TaskStore): Confirm {
   const byStatus = store.countByStatus({ jobId: job.jobId });
   const waitingN = (byStatus.queued ?? 0) + (byStatus.scheduled ?? 0);
   const runningN = (byStatus.running ?? 0) + (byStatus.submitted ?? 0);
-  const finished = (byStatus.completed ?? 0) + (byStatus.failed ?? 0);
+  // The job pane's count: one per occurrence, its retries in it.
+  const finished = store.jobRunTotals(job.jobId).count;
   const waiting =
     waitingN === 0 ? (runningN === 0 ? "Nothing waits to run." : "") : waitingN === 1 ? "Its waiting run is cancelled." : `Its ${countText(waitingN)} waiting runs are cancelled.`;
   const running = runningN === 0 ? "" : runningN === 1 ? "Its run that is running now is not stopped; it finishes." : `Its ${countText(runningN)} runs that are running now are not stopped; they finish.`;
   const kept = finished === 0 ? "" : finished === 1 ? "Its finished run stays in the Journal." : `Its ${countText(finished)} finished runs stay in the Journal.`;
   const body = [waiting, running, kept, "This cannot be undone."].filter(Boolean).join(" ");
-  return { title: `Remove the job “${job.title}”?`, body, keep: KEEP, go: "Remove job" };
+  return { title: `Remove the job “${plainText(job.title)}”?`, body, keep: KEEP, go: "Remove job" };
 }
 
 /**
@@ -346,38 +346,4 @@ export function jobActionStates(job: JobRecord, input: JobStateInput): ActionSta
   }
   if (input.canAuthor && job.status !== "removed") states.remove = { allowed: true, confirm: removeConfirm(job, input.store) };
   return states;
-}
-
-/**
- * `states=1` on `GET /api/jobs` and `/api/jobs/<id>`: the job answer plus
- * `action_states` after its fields; undefined without it, so the answer
- * stays as before. The page server hands this to the jobs routes.
- */
-export function jobStatesFor(ctx: JobsContext, params: URLSearchParams): ((job: JobRecord, view: JobView) => JobView) | undefined {
-  if (params.get("states") !== "1") return undefined;
-  const now = ctx.now?.() ?? new Date();
-  const fmt = formatterFor(params, now);
-  return (job, view) => ({ ...view, action_states: jobStatesOf(ctx, job, view, now, fmt) });
-}
-
-/** A job's action states from its answer: its missing secrets and its Claude-limit wait. */
-function jobStatesOf(ctx: JobsContext, job: JobRecord, view: JobView, now: Date, fmt: Formatter): ActionStates {
-  const next = view.next_run as { deferred_until?: string | null } | null;
-  return jobActionStates(job, {
-    store: ctx.store,
-    canAuthor: ctx.canAuthorJobs !== false,
-    missingSecrets: view.missing_secrets as string[],
-    deferredUntil: next?.deferred_until ?? null,
-    now,
-    fmt,
-  });
-}
-
-/**
- * "Run the job now" of a failed job run, in the task pane and the row menu:
- * the Jobs view's own state for the job (one rule), or undefined when the
- * job has no Run now (it ended, or its template does not parse).
- */
-export function jobRunNowState(ctx: JobsContext, job: JobRecord, now: Date, fmt: Formatter): ActionState | undefined {
-  return jobStatesOf(ctx, job, jobViewFor(ctx, job), now, fmt).run_now;
 }

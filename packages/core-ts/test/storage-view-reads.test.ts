@@ -11,9 +11,9 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { displayTitle, TaskStore } from "../src/index.js";
+import { DEFAULT_JOB_CAPS, displayTitle, TaskStore } from "../src/index.js";
 import { inZone, times, ZONES } from "./fixtures/time-forms.js";
-import type { TaskRecord, TaskStatus } from "../src/index.js";
+import type { JobRecord, TaskRecord, TaskStatus } from "../src/index.js";
 
 const STATUSES: TaskStatus[] = ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"];
 const ERRORS = [undefined, "", "boom", "first line\nsecond line", "  \n  spaced"];
@@ -215,6 +215,113 @@ describe("the Agenda's reads", () => {
 });
 
 /**
+ * The job pane's reads: a job's finished runs, paged newest first, their
+ * count and their grams in all, against the full read of the job's rows and
+ * the grams `runView` reads from each receipt (camelCase, snake_case, both,
+ * null, a string, none).
+ */
+describe("the job pane's reads", () => {
+  let dir: string;
+  let store: TaskStore;
+  const RECEIPTS: (Record<string, unknown> | undefined)[] = [
+    undefined,
+    { estimatedCarbonGCo2: 1.25 },
+    { estimatedCarbonGCo2: 2, actualCarbonGCo2: 0.5 },
+    { estimated_carbon_g_co2: 3.5 },
+    { estimated_carbon_g_co2: 1, actual_carbon_g_co2: 4 },
+    { estimatedCarbonGCo2: 2, actualCarbonGCo2: null, actual_carbon_g_co2: 7 },
+    { estimatedCarbonGCo2: 2, actualCarbonGCo2: "9" },
+    { estimatedCarbonGCo2: "x" },
+    { actualCarbonGCo2: 1.5, actual_carbon_g_co2: 99 },
+    {},
+  ];
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-view-reads-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    for (let i = 0; i < 90; i++) {
+      const status = STATUSES[i % STATUSES.length]!;
+      const finished = status === "completed" || status === "failed" || status === "cancelled";
+      store.upsert({
+        // Every eighth row is a retry (an attempt of a run, not a run).
+        taskId: i % 8 === 7 ? `job-a~${String(i - 1).padStart(3, "0")}r` : `job-a~${String(i).padStart(3, "0")}`,
+        status,
+        enqueuedAt: new Date(Date.UTC(2026, 11, 1) + i * 60_000).toISOString(),
+        // Finished in another order than enqueued (37 is prime to 90), every third finish tied with two others.
+        ...(finished ? { completedAt: new Date(Date.UTC(2026, 11, 2) + Math.floor(((i * 37) % 90) / 3) * 60_000).toISOString() } : {}),
+        region: "FR",
+        jobId: i % 10 === 9 ? "job-b" : "job-a",
+        receipt: RECEIPTS[i % RECEIPTS.length] as never,
+      });
+    }
+  });
+  afterEach(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Every finished attempt of a job, newest finish first (then the id, descending). */
+  const attempts = (jobId: string) =>
+    store
+      .list({ jobId, status: ["completed", "failed", "cancelled"] })
+      .sort((a, b) => (a.completedAt === b.completedAt ? (a.taskId < b.taskId ? 1 : -1) : a.completedAt! < b.completedAt! ? 1 : -1));
+  /** Its runs: the attempts that are not retries. */
+  const finished = (jobId: string) => attempts(jobId).filter((r) => !/~\d+x?r\d*$/.test(r.taskId));
+  const after = (rows: TaskRecord<unknown>[], at: TaskRecord<unknown>) =>
+    rows.filter((r) => r.completedAt! < at.completedAt! || (r.completedAt === at.completedAt && r.taskId < at.taskId));
+  const gramsOf = (r: TaskRecord<unknown>) => {
+    const g = r.receipt?.actualCarbonGCo2 ?? r.receipt?.estimatedCarbonGCo2;
+    return typeof g === "number" && Number.isFinite(g) ? g : 0;
+  };
+
+  it("pages a job's runs, retries left out, newest finish first by cursor, ties included, without a gap or a repeat", () => {
+    const all = finished("job-a");
+    expect(all.length).toBeGreaterThan(30);
+    expect(attempts("job-a").length).toBeGreaterThan(all.length);
+    for (const limit of [1, 4, 20]) {
+      const seen: string[] = [];
+      let before: { at: string; id: string } | undefined;
+      for (;;) {
+        const page = store.listJobRuns("job-a", { before, limit });
+        seen.push(...page.map((r) => r.taskId));
+        if (page.length < limit) break;
+        const last = page[page.length - 1]!;
+        before = { at: last.completedAt!, id: last.taskId };
+      }
+      expect(seen).toEqual(all.map((r) => r.taskId));
+    }
+    expect(store.listJobRuns("job-a", { limit: 3 })).toEqual(all.slice(0, 3));
+  });
+
+  it("listTaskEventsOf returns each task's events of the kinds asked, as listTaskEvents orders them", () => {
+    const ids = ["job-a~000", "job-a~001", "job-a~002", "job-a~003"];
+    for (const [i, id] of ids.entries()) {
+      for (let k = 0; k <= i; k++) store.recordEvent(id, { kind: k % 2 === 0 ? "deferred" : "dispatched", details: { retry_at: `2026-12-0${k + 1}T00:00:00.000Z` } });
+    }
+    const kinds = ["deferred", "dispatched"] as const;
+    const got = store.listTaskEventsOf([...ids, "missing", "job-a~000"], kinds);
+    for (const id of ids) expect(got.get(id) ?? []).toEqual(store.listTaskEvents(id).filter((e) => (kinds as readonly string[]).includes(e.kind)));
+    expect(got.has("missing")).toBe(false);
+    expect(store.listTaskEventsOf([], kinds).size).toBe(0);
+  });
+
+  it("counts the runs (retries left out) and sums the grams of every attempt as the full read does, after a cursor too", () => {
+    for (const jobId of ["job-a", "job-b", "job-none"]) {
+      const all = finished(jobId);
+      const totals = store.jobRunTotals(jobId);
+      expect(totals.count).toBe(all.length);
+      expect(totals.grams).toBeCloseTo(attempts(jobId).reduce((n, r) => n + gramsOf(r), 0), 9);
+      if (all.length < 5) continue;
+      const at = all[4]!;
+      const rest = all.slice(5);
+      const later = store.jobRunTotals(jobId, { before: { at: at.completedAt!, id: at.taskId } });
+      expect(later.count).toBe(rest.length);
+      expect(later.grams).toBeCloseTo(after(attempts(jobId), at).reduce((n, r) => n + gramsOf(r), 0), 9);
+    }
+  });
+});
+
+/**
  * The Agenda's waiting reads on every stored time form (the tick's corpus):
  * the due read and the two waiting reads hold every waiting row once, in
  * every zone `Date.parse` may read a time without an offset in; the paged
@@ -276,5 +383,96 @@ describe("the Agenda's waiting reads on every stored time form", () => {
       }
       expect(paged, String(size)).toEqual(whole.map((r) => r.taskId));
     }
+  });
+});
+
+describe("listJobsThatMayNeedYou", () => {
+  let dir: string;
+  let store: TaskStore;
+  const T = Date.UTC(2026, 11, 5, 10);
+
+  function job(jobId: string, extra: Partial<JobRecord> = {}): JobRecord {
+    return {
+      jobId,
+      title: jobId,
+      status: "active",
+      cadence: { kind: "daily" },
+      timeZone: "Europe/Paris",
+      template: { runner: "prompt", prompt: "p", provider: "claude-code", tools: "none" },
+      caps: { ...DEFAULT_JOB_CAPS },
+      notify: "every_run",
+      createdAt: new Date(T).toISOString(),
+      updatedAt: new Date(T).toISOString(),
+      revision: 1,
+      nextSeq: 2,
+      consecutiveFailures: 0,
+      retryUsed: 0,
+      ...extra,
+    };
+  }
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-view-reads-jobs-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+  });
+
+  afterEach(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("returns every job the page's Needs you rule can name and no healthy one", () => {
+    const command = (secrets: string[]) => ({ runner: "command" as const, command: "run.sh", secrets });
+    const jobs: [JobRecord, boolean][] = [
+      [job("healthy"), false],
+      [job("healthy-command", { template: command([]) }), false],
+      [job("secrets", { template: command(["API_TOKEN"]) }), true],
+      [job("secrets-paused", { status: "paused", pauseReason: "manual", template: command(["API_TOKEN"]) }), false],
+      [job("failing", { consecutiveFailures: 2, lastOutcome: "failed" }), true],
+      [job("recovered", { consecutiveFailures: 0, lastOutcome: "ok" }), false],
+      [job("failed-once-ok-now", { consecutiveFailures: 1, lastOutcome: "ok" }), false],
+      [job("paused-by-you", { status: "paused", pauseReason: "manual" }), false],
+      [job("paused-itself", { status: "paused", pauseReason: "auto: Claude Code is not signed in" }), true],
+      [job("paused-Auto", { status: "paused", pauseReason: "Auto: not the prefix" }), false],
+      [job("ended-failing", { status: "ended", consecutiveFailures: 3, lastOutcome: "failed" }), false],
+      [job("removed-auto", { status: "removed", pauseReason: "auto: x" }), false],
+      [job("held", { pendingTaskId: "held~1" }), true],
+      [job("dispatched", { pendingTaskId: "dispatched~1" }), false],
+      [job("held-extra", { extraTaskId: "held-extra~1x" }), true],
+    ];
+    for (const [j] of jobs) store.insertJob(j);
+    for (const id of ["held~1", "dispatched~1", "held-extra~1x"]) {
+      store.upsert({ taskId: id, status: "scheduled", enqueuedAt: new Date(T).toISOString(), region: "FR", bodyJson: "{}" });
+    }
+    store.recordEvent("held~1", { kind: "deferred", actor: "tick", details: { retry_at: new Date(T + 3_600_000).toISOString() } });
+    store.recordEvent("held-extra~1x", { kind: "deferred", actor: "tick", details: { retry_at: new Date(T + 3_600_000).toISOString() } });
+    store.recordEvent("dispatched~1", { kind: "dispatched", actor: "tick" });
+    // Rows that read as a corrupt template: each one way `rowToJob` cannot read.
+    const db = (store as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).db;
+    const corrupt: [string, string, string][] = [
+      ["not-json", "template_json", "{not json"],
+      ["array", "template_json", "[]"],
+      ["number", "template_json", "7"],
+      ["wrong-runner", "template_json", JSON.stringify({ runner: "command", command: "x", secrets: [] })],
+      ["no-prompt", "template_json", JSON.stringify({ runner: "prompt", provider: "claude-code" })],
+      ["prompt-number", "template_json", JSON.stringify({ runner: "prompt", prompt: 5, provider: "claude-code" })],
+      ["monthly", "cadence", "monthly"],
+    ];
+    for (const [id, column, value] of corrupt) {
+      store.insertJob(job(id, { status: id === "array" ? "paused" : "active", pauseReason: id === "array" ? "manual" : undefined }));
+      db.prepare(`UPDATE jobs SET ${column} = ? WHERE job_id = ?`).run(value, id);
+    }
+    store.insertJob(job("secrets-not-array", { template: command([]) }));
+    db.prepare(`UPDATE jobs SET template_json = ? WHERE job_id = ?`).run(JSON.stringify({ runner: "command", command: "x", secrets: "API" }), "secrets-not-array");
+    store.insertJob(job("ended-corrupt", { status: "ended" }));
+    db.prepare(`UPDATE jobs SET template_json = '{not json' WHERE job_id = ?`).run("ended-corrupt");
+
+    const got = store.listJobsThatMayNeedYou().map((j) => j.jobId).sort();
+    const want = [...jobs.filter(([, may]) => may).map(([j]) => j.jobId), ...corrupt.map(([id]) => id), "secrets-not-array"].sort();
+    expect(got).toEqual(want);
+    // Every row the full read calls corrupt is among them.
+    const full = store.listJobs({ status: ["active", "paused"] }).filter((j) => j.pauseReason === "corrupt template").map((j) => j.jobId);
+    expect(full.every((id) => got.includes(id))).toBe(true);
+    expect(full.length).toBe(corrupt.length + 1);
   });
 });

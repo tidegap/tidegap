@@ -1,7 +1,7 @@
 """The batch 46 read indexes: same names and columns as the TS core.
 
 A ledger created by 0.29.1 (``scripts/perf/fixtures/schema-0.29.1.sql``, the
-file the TS migration test and the perf harness load) gets the four indexes
+file the TS migration test and the perf harness load) gets the five indexes
 when the Python store opens it, keeps every row and event, and stays usable
 by the other core: the TS core's index statements are read from its source,
 so a rename on one side fails here.
@@ -31,6 +31,7 @@ NEW_INDEXES = {
     "tasks_status_read_idx": ["status", "read_at"],
     "tasks_status_completed_idx": ["status", "completed_at"],
     "tasks_job_status_idx": ["job_id", "status"],
+    "tasks_job_completed_idx": ["job_id", "completed_at", "task_id"],
 }
 STATUSES = ("queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled")
 
@@ -89,7 +90,7 @@ def _index_columns(path: Path, name: str) -> list[str]:
 
 
 def _ts_index_statements() -> list[str]:
-    """The TS core's CREATE INDEX statements for the four read indexes."""
+    """The TS core's CREATE INDEX statements for the five read indexes."""
     found = re.findall(
         r"CREATE INDEX IF NOT EXISTS (tasks_\w+_idx) ON tasks\(([^)]*)\)", TS_STORE
     )
@@ -106,7 +107,7 @@ async def _open(path: Path) -> None:
     await store.close()
 
 
-async def test_python_open_adds_the_four_indexes_and_keeps_rows(tmp_path: Path) -> None:
+async def test_python_open_adds_the_five_indexes_and_keeps_rows(tmp_path: Path) -> None:
     db = tmp_path / "queue.db"
     _seed_0291(db)
     before = _snapshot(db)

@@ -37,6 +37,8 @@ import {
   type LateCause,
   type NeedsYouRead,
 } from "./needs-you.js";
+import { plainText } from "./failures.js";
+import { jobsHealth, LISTED_JOB_STATUSES, type JobsHealth } from "./job-rules.js";
 import { clipEnd, presentRow, projectedNext, runnerName, shortWhen, type Band, type ProjectedRow, type Row, type RowAct, type RowContext, type RowPlace, type Tag } from "./rows.js";
 import { bandOf, countText, formatterFor, WORDS, type Formatter } from "./words.js";
 
@@ -445,6 +447,8 @@ interface Build {
   dense: boolean;
   /** The waiting run of each active job, by job id. */
   jobRuns: Map<string, { at: number; r: TaskRecord<unknown> }>;
+  /** The jobs the Jobs list lists (ended ones too): the jobs line counts them as its header does. */
+  listedJobs: JobRecord[];
 }
 
 const allowed: ActionState = { allowed: true };
@@ -780,26 +784,6 @@ function dayGroup(b: Build, g: { key: string; later: boolean; days: DayIndex[] }
 
 // Jobs ───────────────────────────────────────────────────────────────────
 
-/** A job that paused itself after {@link JOB_AUTO_PAUSE_FAILURES} failures in a row (its pause reason starts with `auto`). */
-function autoPaused(j: JobRecord): boolean {
-  return j.status === "paused" && (j.pauseReason ?? "").startsWith("auto");
-}
-
-/** "Jobs: 4 active · next Nightly report at Sun 02:00", "Jobs: 200 · 3 need you (1 paused after 3 failures)", or null without jobs. */
-function jobsLine(jobs: readonly JobRecord[], next: { title: string; at: number } | null, fmt: Formatter): { text: string; link: string } | null {
-  const active = jobs.filter((j) => j.status === "active");
-  const paused = jobs.filter((j) => j.status === "paused");
-  const total = active.length + paused.length;
-  if (total === 0) return null;
-  const selfPaused = paused.filter(autoPaused).length;
-  const failing = active.filter((j) => j.lastOutcome === "failed").length;
-  const need = failing + selfPaused;
-  let text: string;
-  if (need > 0) text = `Jobs: ${countText(total)} · ${countText(need)} ${need === 1 ? "needs" : "need"} you${selfPaused > 0 ? ` (${countText(selfPaused)} paused after ${JOB_AUTO_PAUSE_FAILURES} failures)` : ""}`;
-  else text = `Jobs: ${countText(active.length)} active${paused.length > 0 ? `, ${countText(paused.length)} paused` : ""}${next ? ` · next ${next.title} at ${shortWhen(fmt, next.at)}` : ""}`;
-  return { text, link: WORDS.jobs.title };
-}
-
 /** The waiting run of each active job, after now, by job id (one read, one row per job). */
 function jobPendingRuns(store: TaskStore, jobs: readonly JobRecord[], nowMs: number): Map<string, { at: number; r: TaskRecord<unknown> }> {
   const active = jobs.filter((j) => j.status === "active" && j.pendingTaskId);
@@ -812,13 +796,23 @@ function jobPendingRuns(store: TaskStore, jobs: readonly JobRecord[], nowMs: num
   return out;
 }
 
-/** The next run of an active job: the earliest of the jobs' waiting runs. */
-function nextJobRun(jobs: ReadonlyMap<string, JobRecord>, pending: ReadonlyMap<string, { at: number; r: TaskRecord<unknown> }>): { title: string; at: number } | null {
-  let best: { title: string; at: number } | null = null;
-  for (const [jobId, { at, r }] of pending) {
-    if (!best || at < best.at) best = { title: jobs.get(jobId)?.title ?? String(taskSummary(r).display_title), at };
+/**
+ * The Agenda's jobs line: "Jobs: 4 active · next Nightly report at Sun
+ * 02:00", "Jobs: 200 · 3 need you (1 paused after 3 failures)", or null
+ * without jobs. Its need-you count is the sidebar's.
+ */
+export function jobsLine(h: JobsHealth, fmt: Formatter): { text: string; link: string } | null {
+  if (h.total === 0) return null;
+  let text: string;
+  if (h.needYou > 0) {
+    const self = h.pausedItself > 0 ? ` (${countText(h.pausedItself)} paused after ${JOB_AUTO_PAUSE_FAILURES} failures)` : "";
+    text = `Jobs: ${countText(h.total)} · ${countText(h.needYou)} ${h.needYou === 1 ? "needs" : "need"} you${self}`;
+  } else {
+    const paused = h.paused > 0 ? `, ${countText(h.paused)} paused` : "";
+    const ended = h.ended > 0 ? `, ${countText(h.ended)} ended` : "";
+    text = `Jobs: ${countText(h.active)} active${paused}${ended}${h.next ? ` · next ${plainText(h.next.title)} at ${shortWhen(fmt, h.next.at)}` : ""}`;
   }
-  return best;
+  return { text, link: WORDS.jobs.title };
 }
 
 // Empty ──────────────────────────────────────────────────────────────────
@@ -863,7 +857,8 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   const query = (params.get("q") ?? "").slice(0, AGENDA.queryMax);
   const version = ctx.store.ledgerChangeCount();
   const [needs, forecast] = await Promise.all([readNeedsYou(ctx, now), agendaForecast(ctx)]);
-  const jobsList = ctx.store.listJobs({ status: ["active", "paused"] });
+  const listedJobs = ctx.store.listJobs({ status: [...LISTED_JOB_STATUSES] });
+  const jobsList = listedJobs.filter((j) => j.status === "active" || j.status === "paused");
   const jobs = new Map(jobsList.map((j) => [j.jobId, j]));
   const jobRuns = jobPendingRuns(ctx.store, jobsList, now.getTime());
   const match = matcher(query, jobs);
@@ -927,7 +922,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     jobNext: new Map([...jobRuns].map(([id, p]) => [id, new Date(p.at).toISOString()])),
     subheads: dense,
   };
-  return { ctx, fmt, now, version, rows, needs, days: indexDays(entries, fmt, nowMs), source, forecast, points, match, filterCuts, filteredResults, running, waiting, runningN, dense, jobRuns };
+  return { ctx, fmt, now, version, rows, needs, days: indexDays(entries, fmt, nowMs), source, forecast, points, match, filterCuts, filteredResults, running, waiting, runningN, dense, jobRuns, listedJobs };
 }
 
 /** One page of a group: `?group=<id>&cursor=<c>`. */
@@ -1112,7 +1107,6 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
   const query = (params.get("q") ?? "").slice(0, AGENDA.queryMax);
   const shownTasks = groups.reduce((n, g) => n + g.count, 0);
   const empty = !b.match && b.waiting === 0 && b.runningN === 0 && needsYou.count === 0;
-  const jobsList = [...b.rows.jobs.values()];
   return {
     status: 200,
     body: {
@@ -1137,7 +1131,8 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
           },
       jumps,
       groups: empty ? [] : groups,
-      jobs_line: jobsLine(jobsList, nextJobRun(b.rows.jobs, b.jobRuns), fmt),
+      // The pending runs the Agenda read for its rows; the rule reads only the others.
+      jobs_line: jobsLine(jobsHealth(ctx, b.listedJobs, now, [...b.jobRuns.values()].map((p) => p.r)), fmt),
       empty: empty ? emptyOf(b.forecast) : null,
     },
   };

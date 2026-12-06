@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { listJobSecretNames, setJobSecret } from "../src/jobs/secrets.js";
 import { ClientRegistry } from "../src/ui/clients.js";
-import { isJobWriteRoute, JOB_PREVIEWS_PER_MINUTE, JOB_WRITES_PER_MINUTE } from "../src/ui/jobs-api.js";
+import { isJobWriteRoute, JOB_FORM_CHECKS_PER_MINUTE, JOB_PREVIEWS_PER_MINUTE, JOB_WRITES_PER_MINUTE } from "../src/ui/jobs-api.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
 
 const PAGE = "page-token-jobs-0123456789";
@@ -480,6 +480,7 @@ describe("job rate limits", () => {
   it("the limits keep their numbers: 60 job writes and 20 previews per minute", () => {
     expect(JOB_WRITES_PER_MINUTE).toBe(60);
     expect(JOB_PREVIEWS_PER_MINUTE).toBe(20);
+    expect(JOB_FORM_CHECKS_PER_MINUTE).toBe(120);
   });
 
   it("over 60 job writes a minute from one token gets 429 with retry_after_s; another token is not limited", async () => {
@@ -533,6 +534,20 @@ describe("job rate limits", () => {
     expect(last).toBe(429);
     expect((await post("/api/jobs", PROMPT_JOB)).status).toBe(201);
     expect((await post("/api/jobs/preview", { cadence: { kind: "daily" } }, { token: mac })).status).toBe(200);
+  });
+
+  it(`the job form's check: page and Mac only, its own limit of ${JOB_FORM_CHECKS_PER_MINUTE} a minute, no preview budget spent`, async () => {
+    const form = { fields: { title: "T", runner: "prompt", prompt: "p", cadence: { kind: "daily" } }, touched: ["*"] };
+    // An extension token is refused, as on every job author route.
+    expect((await post("/api/view/job-form/check", form, { token: ext })).status).toBe(403);
+    expect((await post("/api/view/job-form/check", form, { token: mac })).status).toBe(200);
+    let last = 0;
+    for (let i = 0; i < JOB_FORM_CHECKS_PER_MINUTE; i++) last = (await post("/api/view/job-form/check", form)).status;
+    expect(last).toBe(200);
+    expect((await post("/api/view/job-form/check", form)).status).toBe(429);
+    // The previews and the Mac app's own checks keep their budgets.
+    expect((await post("/api/jobs/preview", { cadence: { kind: "daily" } })).status).toBe(200);
+    expect((await post("/api/view/job-form/check", form, { token: mac })).status).toBe(200);
   });
 
   it("/api//jobs/preview and /api/jobs//preview keep the preview scope and spend the preview limit", async () => {

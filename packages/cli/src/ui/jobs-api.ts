@@ -44,6 +44,7 @@ import {
   runPreview,
   timeLimitError,
   updateJob,
+  validateJobInput,
   validateJobSchedule,
   versionedCaps,
   type JobCadence,
@@ -96,8 +97,9 @@ export interface JobsContext {
    * What `states=1` adds to a job answer (redesign KTD3), given by the page
    * server (`views/actions.ts`), so the CLI's `jobs` commands, which import
    * this file, never load the view code. Absent = no `action_states`.
+   * `jobs` are the jobs of the answer, so it reads what they need at once.
    */
-  states?: (ctx: JobsContext, params: URLSearchParams) => ((job: JobRecord, view: JobView) => JobView) | undefined;
+  states?: (ctx: JobsContext, params: URLSearchParams, jobs: readonly JobRecord[]) => ((job: JobRecord, view: JobView) => JobView) | undefined;
 }
 
 /** Longest preview of a run's result or error, in characters. */
@@ -205,7 +207,7 @@ function windowFromJson(v: unknown): JobWindow {
  * job's own value (the setting or default applies), and puts a budget or
  * output cap back to its default.
  */
-function capsFromJson(v: unknown): JobCapsPatch {
+export function capsFromJson(v: unknown): JobCapsPatch {
   if (!v || typeof v !== "object" || Array.isArray(v)) return bad("caps must be an object");
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(v as Record<string, unknown>)) {
@@ -349,6 +351,22 @@ export function jobInputFromJson(body: Body, origin: { host: string }): JobInput
   return input;
 }
 
+/**
+ * Why `POST /api/jobs` would refuse `body` as a new job at `now`, or null
+ * when it would take it: the route's own parse and the core's create rule
+ * (`validateJobInput`, which `createJob` runs), before any ledger write. The
+ * job form's check runs this, so a form it accepts is one the save accepts.
+ */
+export function jobInputRefusal(body: Body, now: Date): string | null {
+  try {
+    validateJobInput(jobInputFromJson(body, { host: "page" }), now);
+    return null;
+  } catch (err) {
+    if (err instanceof JobInputError || err instanceof JobActionError || err instanceof JobScheduleError) return oneLine(err);
+    throw err;
+  }
+}
+
 /** A partial `JobInput` to the core's patch, against the job's current template. Throws {@link JobInputError}. */
 export function jobPatchFromJson(body: Body, current: JobRecord, extraKeys: readonly string[] = []): JobPatch {
   onlyKeys(body, [...JOB_INPUT_KEYS, ...extraKeys]);
@@ -388,8 +406,8 @@ function startedAt(scheduler: Scheduler | undefined, taskId: string): string | n
  * event came after it, and the row still waits for it (`notBefore` is that
  * time; Run now or a reschedule moves it); else null.
  */
-function deferredUntil(scheduler: Scheduler | undefined, task: TaskRecord<unknown>, now: Date): string | null {
-  const events = scheduler?.listTaskEvents(task.taskId) ?? [];
+export function deferredUntil(source: Pick<Scheduler, "listTaskEvents"> | undefined, task: TaskRecord<unknown>, now: Date): string | null {
+  const events = source?.listTaskEvents(task.taskId) ?? [];
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!;
     if (e.kind === "dispatched") return null;
@@ -403,15 +421,20 @@ function deferredUntil(scheduler: Scheduler | undefined, task: TaskRecord<unknow
 }
 
 /** A finished run ended after its deadline (the digest's "ran late" rule). */
-function isLate(task: TaskRecord<unknown>): boolean {
+export function isLate(task: TaskRecord<unknown>): boolean {
   if (task.status !== "completed" && task.status !== "failed") return false;
   if (!task.deadline || !task.completedAt) return false;
   return Date.parse(task.deadline) < Date.parse(task.completedAt);
 }
 
 /** A `Run`: one occurrence of a job. `receipt_id` is the task id when the run has a receipt (`tidegap verify <id>`). */
-export function runView(task: TaskRecord<unknown>, scheduler?: Scheduler): Record<string, unknown> {
+/** A run's grams of CO₂e: its receipt's actual grams, else its estimate, when that is a number; else null. */
+export function runGrams(task: TaskRecord<unknown>): number | null {
   const g = task.receipt?.actualCarbonGCo2 ?? task.receipt?.estimatedCarbonGCo2;
+  return typeof g === "number" && Number.isFinite(g) ? g : null;
+}
+
+export function runView(task: TaskRecord<unknown>, scheduler?: Scheduler): Record<string, unknown> {
   return {
     task_id: task.taskId,
     status: task.status,
@@ -419,7 +442,7 @@ export function runView(task: TaskRecord<unknown>, scheduler?: Scheduler): Recor
     started_at: startedAt(scheduler, task.taskId),
     completed_at: task.completedAt ?? null,
     receipt_id: task.receipt ? task.taskId : null,
-    carbon_g: typeof g === "number" && Number.isFinite(g) ? g : null,
+    carbon_g: runGrams(task),
     via_batch: task.batchId !== undefined,
     late: isLate(task),
     error: task.status === "failed" ? preview(task) : null,
@@ -629,14 +652,9 @@ function viewCtx(ctx: JobsContext, secrets = secretNames(ctx)) {
   return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now: ctx.now?.() };
 }
 
-/** The `Job` answer as `GET /api/jobs/<id>` reads it (the task pane's "Run the job now" reads its state from it). */
-export function jobViewFor(ctx: JobsContext, job: JobRecord): JobView {
-  return jobView(job, viewCtx(ctx));
-}
-
 /** The job answer, plus what `states=1` adds when the server gives it; without it the answer stays as before. */
-function withStates(ctx: JobsContext, params: URLSearchParams): (job: JobRecord, view: JobView) => JobView {
-  return ctx.states?.(ctx, params) ?? ((_job, view) => view);
+function withStates(ctx: JobsContext, params: URLSearchParams, jobs: readonly JobRecord[]): (job: JobRecord, view: JobView) => JobView {
+  return ctx.states?.(ctx, params, jobs) ?? ((_job, view) => view);
 }
 
 /** `GET /api/jobs/secrets`: the names, or the refusal of a secrets file in a folder macOS guards. */
@@ -678,7 +696,7 @@ function list(ctx: JobsContext, params: URLSearchParams): JobsResponse {
   const jobs = ctx.store.listJobs({ status: statuses as JobRecord["status"][] });
   const secrets = secretNames(ctx);
   const view = viewCtx(ctx, secrets);
-  const states = withStates(ctx, params);
+  const states = withStates(ctx, params, jobs);
   return {
     status: 200,
     body: {
@@ -693,7 +711,7 @@ function list(ctx: JobsContext, params: URLSearchParams): JobsResponse {
 function detail(ctx: JobsContext, jobId: string, params: URLSearchParams): JobsResponse {
   const job = ctx.store.getJob(jobId);
   if (!job) return error(404, "job not found");
-  return { status: 200, body: withStates(ctx, params)(job, jobDetailView(job, viewCtx(ctx))) };
+  return { status: 200, body: withStates(ctx, params, [job])(job, jobDetailView(job, viewCtx(ctx))) };
 }
 
 function history(ctx: JobsContext, jobId: string, params: URLSearchParams): JobsResponse {
@@ -773,26 +791,38 @@ async function preview_(ctx: JobsContext, body: Body): Promise<JobsResponse> {
   } catch (err) {
     return refusal(err);
   }
-  const now = ctx.now?.() ?? new Date();
-  const occ = nextOccurrence(schedule, { now });
-  let planned: { at: string | null; g: number | null } = { at: null, g: null };
-  try {
-    const earliest = new Date(occ.earliest);
-    const p = await ctx.scheduler.previewProviderCall(
-      { type: "provider_call", provider: "anthropic", model: DEFAULT_MODEL_BY_PROVIDER.anthropic, prompt: "preview" },
-      { deadline: occ.deadline, ...(earliest.getTime() > now.getTime() ? { notBefore: earliest } : {}) },
-    );
-    planned = { at: p.scheduledFor, g: p.intensityGCo2PerKwh };
-  } catch {
-    // A forecast failure leaves the planned hour unknown; the rule still answers.
-  }
+  const first = await firstRun(ctx.scheduler, schedule, ctx.now?.() ?? new Date());
   return {
     status: 200,
     body: {
       guarantee: guaranteeText(schedule),
-      first_run: { earliest: occ.earliest, deadline: occ.deadline, planned_at: planned.at, intensity_g_per_kwh: planned.g },
+      first_run: { earliest: first.earliest, deadline: first.deadline, planned_at: first.planned_at, intensity_g_per_kwh: first.intensity_g_per_kwh },
     },
   };
+}
+
+/**
+ * A valid schedule's first run: its slot, and the hour the forecast plans in
+ * it (`planned_at`, null when the forecast does not cover it yet).
+ * `forecast_failed` when the forecast could not be read: the planned hour is
+ * unknown, the rule still answers.
+ */
+export async function firstRun(
+  scheduler: Scheduler,
+  schedule: JobSchedule,
+  now: Date,
+): Promise<{ earliest: string; deadline: string; planned_at: string | null; intensity_g_per_kwh: number | null; forecast_failed: boolean }> {
+  const occ = nextOccurrence(schedule, { now });
+  try {
+    const earliest = new Date(occ.earliest);
+    const p = await scheduler.previewProviderCall(
+      { type: "provider_call", provider: "anthropic", model: DEFAULT_MODEL_BY_PROVIDER.anthropic, prompt: "preview" },
+      { deadline: occ.deadline, ...(earliest.getTime() > now.getTime() ? { notBefore: earliest } : {}) },
+    );
+    return { earliest: occ.earliest, deadline: occ.deadline, planned_at: p.scheduledFor, intensity_g_per_kwh: p.intensityGCo2PerKwh, forecast_failed: false };
+  } catch {
+    return { earliest: occ.earliest, deadline: occ.deadline, planned_at: null, intensity_g_per_kwh: null, forecast_failed: true };
+  }
 }
 
 function actOn(ctx: JobsContext, jobId: string, action: string): Promise<JobsResponse> {
@@ -819,9 +849,23 @@ export const JOB_WRITES_PER_MINUTE = 60;
  */
 export const JOB_PREVIEWS_PER_MINUTE = 20;
 
-/** `POST /api/jobs/preview`; `route` starts at `jobs`. */
+/** `POST /api/jobs/preview`; `route` is the path after `/api`. */
 export function isJobPreviewRoute(method: string, route: readonly string[]): boolean {
   return method === "POST" && route.length === 2 && route[0] === "jobs" && route[1] === "preview";
+}
+
+/**
+ * Most job form checks (`POST /api/view/job-form/check`) one token may make
+ * in a minute, apart from the previews: the form checks a field when it is
+ * left and the schedule while it is typed, debounced, so a person filling it
+ * in sends a few a second at most. The check plans the first run from the
+ * forecast the server caches.
+ */
+export const JOB_FORM_CHECKS_PER_MINUTE = 120;
+
+/** `POST /api/view/job-form/check`, the job form's check; page and `macos` tokens only. `route` is the path after `/api`. */
+export function isJobFormCheckRoute(method: string, route: readonly string[]): boolean {
+  return method === "POST" && route.length === 3 && route[0] === "view" && route[1] === "job-form" && route[2] === "check";
 }
 
 /** The routes under `/api/jobs` that only the page and a `macos` token may call (KTD13). */

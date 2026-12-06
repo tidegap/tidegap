@@ -1313,10 +1313,13 @@ export async function sweepJobs(
   return result;
 }
 
-/** Create a job and its first occurrence. Throws {@link JobActionError} on bad input. */
-export async function createJob(scheduler: Scheduler, input: JobInput, opts: JobActionOptions = {}): Promise<JobRecord> {
-  const store = ledgerOf(scheduler);
-  const now = new Date();
+/**
+ * The job {@link createJob} stores for `input` at `now`, without its id, and
+ * the first run's deadline when `input` names one. Throws
+ * {@link JobActionError} on input the create refuses: the page's job form
+ * check runs this same rule, so a form it accepts is one the create accepts.
+ */
+export function validateJobInput(input: JobInput, now: Date, opts: JobActionOptions = {}): { job: Omit<JobRecord, "jobId">; firstDeadline: number | undefined } {
   const schedule = validSchedule({ cadence: input.cadence, window: input.window, timeZone: input.timeZone ?? systemTimeZone() });
   let firstDeadline: number | undefined;
   if (input.deadline !== undefined) {
@@ -1328,8 +1331,7 @@ export async function createJob(scheduler: Scheduler, input: JobInput, opts: Job
   if (input.originHost !== undefined && !ORIGIN_HOSTS.has(input.originHost)) {
     throw new JobActionError("originHost must be page, cli, mcp or openclaw", "invalid");
   }
-  const job: JobRecord = {
-    jobId: newJobId(store),
+  const job: Omit<JobRecord, "jobId"> = {
     title: validTitle(input.title),
     status: "active",
     cadence: schedule.cadence,
@@ -1352,13 +1354,23 @@ export async function createJob(scheduler: Scheduler, input: JobInput, opts: Job
     ...(input.wake ? validWake(input.wake, now) : {}),
   };
   // A job that would end before its first run is a mistake, not a job.
-  const bound = untilBound(job);
+  const bound = untilBound({ jobId: "", ...job });
   if (bound !== undefined) {
-    const first = firstOccurrence(job, undefined, now.getTime(), undefined, { firstDeadline }).earliest;
+    const first = firstOccurrence({ jobId: "", ...job }, undefined, now.getTime(), undefined, { firstDeadline }).earliest;
     if (first >= bound) {
       throw new JobActionError(`until "${job.until}" comes before the first run (${new Date(first).toISOString()}); give a later day or instant`, "invalid");
     }
   }
+  return { job, firstDeadline };
+}
+
+/** Create a job and its first occurrence. Throws {@link JobActionError} on bad input. */
+export async function createJob(scheduler: Scheduler, input: JobInput, opts: JobActionOptions = {}): Promise<JobRecord> {
+  const store = ledgerOf(scheduler);
+  const now = new Date();
+  const valid = validateJobInput(input, now, opts);
+  const { firstDeadline } = valid;
+  const job: JobRecord = { jobId: newJobId(store), ...valid.job };
   store.insertJob(job);
   try {
     await sweepJob(scheduler, job.jobId, now, emptyResult(), { firstDeadline, actor: opts.actor });

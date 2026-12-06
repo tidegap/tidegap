@@ -59,7 +59,7 @@ def _fixture_statements(version: str, if_not_exists: bool = False) -> list[str]:
 
 
 def _expected_schema() -> list[str]:
-    """A 0.30.0 ledger plus the index and the nine triggers, as the TS test writes it."""
+    """A 0.30.0 ledger plus the two indexes and the nine triggers, as the TS test writes it."""
     bump = (
         f"UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = '{KEY}'; "
         f"INSERT INTO meta (key, value) SELECT '{KEY}', 1 "
@@ -67,7 +67,9 @@ def _expected_schema() -> list[str]:
     )
     lines = [
         "index tasks_status_enqueued_idx: "
-        "CREATE INDEX tasks_status_enqueued_idx ON tasks(status, enqueued_at)"
+        "CREATE INDEX tasks_status_enqueued_idx ON tasks(status, enqueued_at)",
+        "index tasks_job_completed_idx: "
+        "CREATE INDEX tasks_job_completed_idx ON tasks(job_id, completed_at, task_id)",
     ]
     for t in TABLES:
         for op in OPS:

@@ -316,9 +316,10 @@ function ensureColumns(db: SqliteDatabase): void {
   addColumn("job_id", "TEXT");
   // Every index on an added column, in one call. Additive: older readers
   // ignore the ones they do not know; the Python core creates the same set.
-  // `tasks_session_notice_idx` serves `listSessionNotices` (KTD9). The last
+  // `tasks_session_notice_idx` serves `listSessionNotices` (KTD9). The next
   // three serve the unread query, the reads of tasks finished since a time,
-  // and the live-job reads (the one-run-per-job CAS among them).
+  // and the live-job reads (the one-run-per-job CAS among them); the last
+  // one the pages of a job's finished runs in their order (`listJobRuns`).
   db.exec(
     `CREATE INDEX IF NOT EXISTS tasks_parent_idx ON tasks(parent_task_id);
      CREATE INDEX IF NOT EXISTS tasks_series_idx ON tasks(series_id);
@@ -326,7 +327,8 @@ function ensureColumns(db: SqliteDatabase): void {
      CREATE INDEX IF NOT EXISTS tasks_job_idx ON tasks(job_id);
      CREATE INDEX IF NOT EXISTS tasks_status_read_idx ON tasks(status, read_at);
      CREATE INDEX IF NOT EXISTS tasks_status_completed_idx ON tasks(status, completed_at);
-     CREATE INDEX IF NOT EXISTS tasks_job_status_idx ON tasks(job_id, status);`,
+     CREATE INDEX IF NOT EXISTS tasks_job_status_idx ON tasks(job_id, status);
+     CREATE INDEX IF NOT EXISTS tasks_job_completed_idx ON tasks(job_id, completed_at, task_id);`,
   );
 }
 
@@ -1569,6 +1571,60 @@ export class TaskStore {
       .map((r) => r.task_id as string);
   }
 
+  /**
+   * The events of `kinds` of each task in `taskIds`, in one statement: per
+   * task, what {@link listTaskEvents} returns with the other kinds left out.
+   */
+  listTaskEventsOf(taskIds: readonly string[], kinds: readonly TaskEventKind[]): Map<string, TaskEvent[]> {
+    const ids = [...new Set(taskIds)];
+    const out = new Map<string, TaskEvent[]>();
+    if (ids.length === 0 || kinds.length === 0) return out;
+    const rows = this.db
+      .prepare(
+        `SELECT id, task_id, at, kind, actor, details FROM task_events
+          WHERE task_id IN (${ids.map(() => "?").join(", ")}) AND kind IN (${kinds.map(() => "?").join(", ")})
+          ORDER BY task_id, at ASC, id ASC`,
+      )
+      .all(...ids, ...kinds);
+    for (const row of rows) {
+      if (!isTaskEventKind(row.kind)) continue;
+      const id = row.task_id as string;
+      out.set(id, [...(out.get(id) ?? []), rowToEvent(row, row.kind)]);
+    }
+    return out;
+  }
+
+  /**
+   * A job's runs that finished (completed, failed, cancelled): one row per
+   * occurrence, its retries left out (the caller reads those by id),
+   * the newest finish first (then the task id, descending), at most
+   * `limit`; `before` starts after one row of that order (`at` is its
+   * finish time). Read in index order (`tasks_job_completed_idx`): a page
+   * reads its own rows, not every run of the job.
+   */
+  listJobRuns(jobId: string, opts: { before?: { at: string; id: string }; limit: number }): TaskRecord<unknown>[] {
+    const { page, params } = jobRunsPage(opts.before);
+    return this.db
+      .prepare(`SELECT * FROM tasks WHERE ${JOB_RUNS_WHERE} AND NOT ${RETRY_ID_SQL}${page} ORDER BY completed_at DESC, task_id DESC LIMIT ?`)
+      .all(jobId, ...params, Math.max(0, Math.floor(opts.limit)))
+      .map(rowToRecord);
+  }
+
+  /**
+   * How many runs {@link listJobRuns} holds (after `before` when given),
+   * the one count of a job's runs every view says, and the grams of CO₂e
+   * of every attempt in that span, retries included: per attempt its
+   * receipt's actual grams, else its estimate, when that is a number; one
+   * statement.
+   */
+  jobRunTotals(jobId: string, opts: { before?: { at: string; id: string } } = {}): { count: number; grams: number } {
+    const { page, params } = jobRunsPage(opts.before);
+    const row = this.db
+      .prepare(`SELECT TOTAL(NOT ${RETRY_ID_SQL}) AS n, TOTAL(${RECEIPT_GRAMS_SQL}) AS g FROM tasks WHERE ${JOB_RUNS_WHERE}${page}`)
+      .get(jobId, ...params);
+    return { count: Number(row?.n ?? 0), grams: Number(row?.g ?? 0) };
+  }
+
   /** The tasks of `ids` that exist, in one statement, in the order of `ids`. */
   getMany(ids: readonly string[]): TaskRecord<unknown>[] {
     const unique = [...new Set(ids)];
@@ -1831,6 +1887,20 @@ export class TaskStore {
   }
 
   /**
+   * The active and paused jobs that may need you, in one statement: a
+   * superset of the page's "Needs you" rule that leaves out every healthy
+   * job. A row whose template or cadence {@link rowToJob} cannot read (it
+   * reads as a corrupt template), a job that paused itself (pause reason
+   * `auto: …`), and of the active ones: one whose last run failed, a command
+   * job with secrets, and one whose pending or extra run has a `deferred`
+   * event. The caller's rule decides on these rows; a healthy ledger returns
+   * none, so the count costs one statement and no row.
+   */
+  listJobsThatMayNeedYou(): JobRecord[] {
+    return this.db.prepare(`SELECT * FROM jobs WHERE status IN ('active', 'paused') AND (${JOBS_MAY_NEED_YOU_SQL}) ORDER BY created_at ASC, job_id ASC`).all().map(rowToJob);
+  }
+
+  /**
    * Compare-and-set job write: store the mutable columns of `next` only while
    * the row's revision is `expectedRevision`, and add one to the revision.
    * Returns false, writing nothing, when another writer got there first.
@@ -2056,6 +2126,64 @@ const CANONICAL_ISO_SQL = `(scheduled_for GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-
 
 const isoBeyondSql = (column: string, sign: 1 | -1): string =>
   `(${column} GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]*' AND substr(${column}, 12, 2) < '24' AND (substr(${column}, 17, 1) <> ':' OR substr(${column}, 18, 2) GLOB '[0-5][0-9]') AND ${column} NOT GLOB '*[^0-9TZ:.+-]*' AND COALESCE(${sign} * (julianday(${column}) - julianday(?)) > CASE WHEN ${column} GLOB '*Z' OR ${column} GLOB '*[+-][0-9][0-9]:[0-9][0-9]' THEN 1.0 / 1440 ELSE 1 END, 0))`;
+
+/**
+ * The condition of {@link TaskStore.listJobsThatMayNeedYou}. Each JSON read
+ * sits behind a CASE on `json_valid`, which SQLite evaluates in order, so a
+ * template that is not JSON never reaches a JSON function (they raise on it).
+ * The template shape mirrors `parseTemplate`; the cadences `rowToCadence`;
+ * `auto: ` is core's `JOB_AUTO_PAUSE_PREFIX`.
+ */
+const JOBS_MAY_NEED_YOU_SQL = `CASE
+    WHEN cadence NOT IN ('daily', 'weekdays', 'weekly', 'hours') THEN 1
+    WHEN COALESCE(json_valid(template_json), 0) = 0 THEN 1
+    WHEN json_type(template_json) <> 'object' THEN 1
+    WHEN json_extract(template_json, '$.runner') IS NOT runner THEN 1
+    WHEN runner = 'prompt' AND json_type(template_json, '$.prompt') IS 'text' AND json_type(template_json, '$.provider') IS 'text' THEN 0
+    WHEN runner = 'command' AND json_type(template_json, '$.command') IS 'text' AND json_type(template_json, '$.secrets') IS 'array' THEN 0
+    ELSE 1
+  END = 1
+  OR (status = 'paused' AND substr(pause_reason, 1, 6) = 'auto: ')
+  OR (status = 'active' AND (
+    (consecutive_failures > 0 AND last_outcome = 'failed')
+    OR CASE WHEN runner = 'command' AND COALESCE(json_valid(template_json), 0) = 1 AND json_type(template_json, '$.secrets') IS 'array'
+         THEN json_array_length(template_json, '$.secrets') > 0 ELSE 0 END
+    OR EXISTS (SELECT 1 FROM task_events e WHERE e.task_id IN (jobs.pending_task_id, jobs.extra_task_id) AND e.kind = 'deferred')
+  ))`;
+
+/**
+ * A job's finished attempts: what the job pane lists, counts and adds up.
+ * Both cores write the finish time with the finished status, so every such
+ * row has one, and the order by it loses no row.
+ */
+const JOB_RUNS_WHERE = "job_id = ? AND status IN ('completed', 'failed', 'cancelled') AND completed_at IS NOT NULL";
+
+/**
+ * A retry's id: `<job>~<seq>r`, `...r2`, `...xr` (core's occurrence ids).
+ * A job id is `job-` and hex digits, so an `r` after the `~` marks a retry.
+ */
+const RETRY_ID_SQL = "task_id GLOB '*~*r*'";
+
+/** The page condition after one run of {@link TaskStore.listJobRuns}'s order (finish time, then task id, both descending). */
+function jobRunsPage(before: { at: string; id: string } | undefined): { page: string; params: unknown[] } {
+  if (!before) return { page: "", params: [] };
+  return { page: " AND (completed_at, task_id) < (?, ?)", params: [before.at, before.id] };
+}
+
+/**
+ * The grams a run's receipt reports, as a Node reader reads them: the actual
+ * grams when the receipt has them (camelCase first, then the Python core's
+ * snake_case), else the estimate; NULL when that value is not a number or
+ * the receipt is not valid JSON (`readerReceipt`, `runView`).
+ */
+const RECEIPT_GRAMS_SQL = (() => {
+  const has = (key: string) => `COALESCE(json_type(receipt_json, '$.${key}') NOT IN ('null'), 0)`;
+  const num = (key: string) => `CASE WHEN json_type(receipt_json, '$.${key}') IN ('integer', 'real') THEN json_extract(receipt_json, '$.${key}') END`;
+  const field = (camel: string, snake: string) => `CASE WHEN ${has(camel)} THEN ${num(camel)} ELSE ${num(snake)} END`;
+  const actual = field("actualCarbonGCo2", "actual_carbon_g_co2");
+  const estimate = field("estimatedCarbonGCo2", "estimated_carbon_g_co2");
+  return `CASE WHEN COALESCE(json_valid(receipt_json), 0) = 0 THEN NULL WHEN ${has("actualCarbonGCo2")} OR ${has("actual_carbon_g_co2")} THEN ${actual} ELSE ${estimate} END`;
+})();
 
 /** The WHERE clause (with its leading space) and parameters of a {@link TaskListFilter}. */
 function listWhere(filter: TaskListFilter | undefined): { clause: string; params: unknown[] } {
