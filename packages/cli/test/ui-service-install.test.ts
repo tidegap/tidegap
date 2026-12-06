@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { mockGridFeed, TaskStore } from "@tidegap/core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -19,7 +20,8 @@ import { SERVICE_INSTALLS_PER_MINUTE, ServiceInstaller } from "../src/ui/service
 import type { PlatformExec } from "../src/platform/index.js";
 
 const MACHINE = process.platform === "darwin" ? "Mac" : "computer";
-const LAUNCHER = ["/usr/local/bin/node", "/opt/tidegap/dist/index.js"];
+/** A launcher whose files exist: this node and this test file. */
+const LAUNCHER = [process.execPath, fileURLToPath(import.meta.url)];
 
 /** A launchctl that answers `print` with `loaded` and `bootstrap` with `boot`; every call is recorded. */
 function launchctl(state: { loaded: boolean; boot: number }, calls: string[][]): PlatformExec {
@@ -119,6 +121,28 @@ describe("ServiceInstaller", () => {
     const res = await install();
     expect(res.status).toBe(429);
     expect(res.body).toMatchObject({ code: "rate_limited" });
+  });
+
+  it("a launcher the service could not run is refused before anything is written", async () => {
+    const home = join(dir, "home");
+    const refused = async (launcher: string[]) => {
+      ctx.serviceInstall = new ServiceInstaller({ launcher, dbPath: ctx.dbPath, install: { platform: "macos", home, uid: 501, mode: "server", exec: launchctl(state, calls) } });
+      return install();
+    };
+    expect(await refused([process.execPath, join(dir, "gone", "index.js")])).toEqual({
+      status: 409,
+      body: { error: "Tidegap cannot find the program it runs from, so the background service could not start it. Run this in a terminal to see why:", code: "refused", command: "tidegap install" },
+    });
+    expect(await refused(["tidegap"])).toMatchObject({ status: 409, body: { code: "refused" } });
+    const documents = join(home, "Documents", "tidegap");
+    mkdirSync(documents, { recursive: true });
+    writeFileSync(join(documents, "index.js"), "");
+    const guarded = await refused([process.execPath, join(documents, "index.js")]);
+    expect(guarded).toMatchObject({ status: 409, body: { code: "refused", command: "tidegap install" } });
+    expect((guarded.body as { error: string }).error).toMatch(/^Tidegap runs from a folder macOS guards/);
+    expect(existsSync(join(home, "Library", "LaunchAgents"))).toBe(false);
+    expect(calls).toEqual([]);
+    expect(await statusInstall()).toMatchObject({ state: "failed", command: "tidegap install" });
   });
 
   it("where no service manager can start it, the route is not there", async () => {

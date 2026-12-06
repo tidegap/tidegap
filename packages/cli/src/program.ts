@@ -107,6 +107,9 @@ function readHookInput(source: unknown): string | undefined {
   }
 }
 
+/** The install code, for the page server's "Start it with the Mac": it loads this file on the first click instead of carrying a copy. */
+export { launcherProblem, runInstall } from "./commands/install.js";
+
 /**
  * CLI version — read from this package's own `package.json` so there is
  * a single source of truth and `tidegap --version` never drifts from the

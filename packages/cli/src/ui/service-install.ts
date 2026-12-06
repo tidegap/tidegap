@@ -3,10 +3,15 @@
  * code of `tidegap install` without a prompt. The click is the person's yes,
  * as Connect Claude Code is. One run at a time, at most 5 a minute per
  * server. The outcome sentence stays for the status view, so every open page
- * and the Mac window show what happened.
+ * and the Mac window show what happened. A launcher the service could not
+ * run (missing, or in a folder macOS guards) is refused, where the command
+ * warns. The install code is the program's: it loads on the first click,
+ * so the page server's bundle carries no copy of it.
  */
 
-import { runInstall, type InstallArtifacts, type InstallOptions } from "../commands/install.js";
+import { homedir } from "node:os";
+
+import type { InstallArtifacts, InstallOptions } from "../commands/install.js";
 import { currentPlatform } from "../platform/index.js";
 import type { ApiResponse } from "./api.js";
 import { rateLimited, SlidingWindowLimiter } from "./rate-limit.js";
@@ -35,6 +40,13 @@ export interface ServiceInstallOptions {
   now?: () => Date;
 }
 
+/** Why the page does not set up a launcher the service could not run. */
+const LAUNCHER_LINES: Readonly<Record<"missing" | "guarded", string>> = {
+  missing: "Tidegap cannot find the program it runs from, so the background service could not start it. Run this in a terminal to see why:",
+  guarded:
+    "Tidegap runs from a folder macOS guards (Documents, Desktop, Downloads or iCloud Drive), where the background service would stop. Run this in a terminal to see how to move it:",
+};
+
 /** The install code's answer in plain words, and whether it worked. */
 function outcomeOf(result: InstallArtifacts): { ok: boolean; line: string } {
   const where = machine();
@@ -58,9 +70,13 @@ export class ServiceInstaller {
 
   constructor(private readonly opts: ServiceInstallOptions) {}
 
+  private get platform() {
+    return this.opts.install?.platform ?? currentPlatform();
+  }
+
   /** False where no service manager can start it (Windows): the button is never drawn. */
   get supported(): boolean {
-    return (this.opts.install?.platform ?? currentPlatform()) !== "windows";
+    return this.platform !== "windows";
   }
 
   /** The last outcome, or null before the first click. */
@@ -85,6 +101,13 @@ export class ServiceInstaller {
     this.outcome = { state: "running", line: "Setting it up…", at: this.stamp() };
     let result: InstallArtifacts;
     try {
+      const { launcherProblem, runInstall } = await import("../program.js");
+      const problem = launcherProblem(this.opts.launcher, this.platform, this.opts.install?.home ?? homedir());
+      if (problem) {
+        const line = LAUNCHER_LINES[problem];
+        this.outcome = { state: "failed", line, at: this.stamp() };
+        return { status: 409, body: { error: line, code: "refused", command: INSTALL_COMMAND } };
+      }
       result = await runInstall({ launcher: this.opts.launcher, dbPath: this.opts.dbPath, load: true, ...this.opts.install });
     } catch {
       // The error can name paths; the page needs only the fact and the command.
