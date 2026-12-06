@@ -75,6 +75,7 @@ import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
 import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary } from "./jobs-api.js";
+import { handleView } from "./views/router.js";
 import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
 import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
 import { guardedLinkError, type GuardOptions } from "../providers/macos-privacy.js";
@@ -1046,6 +1047,7 @@ export async function handleApi(
     }
     return clientsRevoke(ctx, id);
   }
+  if (route[0] === "view") return handleView(ctx, method, route.slice(1), params);
   if (route[0] === "settings") return handleSettings(ctx.region, method, route.slice(1), body, ctx.now?.().getTime());
   if (route[0] === "integrations") {
     return ctx.integrations ? ctx.integrations.handle(method, route.slice(1), body) : error(404, "not found");

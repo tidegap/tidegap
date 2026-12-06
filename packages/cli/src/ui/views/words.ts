@@ -1,0 +1,439 @@
+/**
+ * The page's word list and the server's formatters (redesign KTD2). Every
+ * fixed label a surface shows lives here, keyed, and `GET /api/view/words`
+ * serves it with a version for caching. Every time, date, duration, count
+ * and gram figure a view answer carries is formatted here, in the caller's
+ * time zone, with 24-hour times. The words follow `design.md` "Words"; none
+ * names an internal part (R29: no tick, dispatcher, daemon, ledger, mcp).
+ */
+
+import { createHash } from "node:crypto";
+
+import { classifyBand } from "@tidegap/core";
+
+/** Fixed labels: nothing here depends on data. Data-dependent sentences come with each view. */
+export const WORDS = {
+  nav: {
+    app: "Tidegap",
+    search: "Search tasks",
+    agenda: "Agenda",
+    journal: "Journal",
+    jobs: "Jobs",
+    timeline: "Timeline",
+    settings: "Settings",
+    shortcuts: "Shortcuts",
+    skipToTasks: "Skip to tasks",
+  },
+  status: {
+    tasksRun: "Tasks run",
+    tasksMayNotRun: "Tasks may not run",
+    tasksWillNotRun: "Tasks will not run",
+    serviceOff: "Background service is off",
+    startIt: "Start it",
+    startWithMac: "Start it with the Mac",
+    why: "Why?",
+    disconnected: "Disconnected",
+    retryNow: "Retry now",
+  },
+  states: {
+    waiting: "Waiting",
+    running: "Running",
+    batch: "In a provider batch",
+    completed: "Completed",
+    failed: "Failed",
+    cancelled: "Cancelled",
+  },
+  agenda: {
+    needsYou: "Needs you",
+    failed: "Failed",
+    newResults: "New results",
+    late: "Late",
+    running: "Running",
+    today: "Today",
+    tomorrow: "Tomorrow",
+    later: "Later",
+    nothingWaiting: "Nothing waiting",
+    filter: "Filter",
+    filterHint: "Filter by title, job or runner",
+    forecastMissing: "forecast not available yet",
+  },
+  tags: {
+    failed: "Failed",
+    newResult: "New result",
+    late: "Late",
+    jobRun: "Job run",
+    batch: "Batch",
+    nextInSeries: "Next in series · not queued yet",
+  },
+  acts: {
+    open: "Open",
+    retry: "Retry",
+    dismiss: "Dismiss",
+    reply: "Reply",
+    markRead: "Mark read",
+    markUnread: "Mark unread",
+    openRunningTask: "Open running task",
+    openJob: "Open job",
+    runNow: "Run now",
+    move: "Move…",
+    cancel: "Cancel",
+    cancelTask: "Cancel task",
+    stopSeries: "Stop series…",
+    runAgain: "Run again…",
+    runJobNow: "Run the job now",
+    copyResult: "Copy result",
+    copyError: "Copy error",
+    copyOutput: "Copy output",
+    copyPrompt: "Copy prompt",
+    copyTitle: "Copy title",
+    copyCommand: "Copy command",
+    copy: "Copy",
+    pause: "Pause",
+    resume: "Resume",
+    remove: "Remove…",
+    edit: "Edit",
+    newJob: "New job",
+    close: "Close",
+    keep: "Keep",
+    undo: "Undo",
+    showMore: "Show more",
+    clearFilters: "Clear filters",
+  },
+  pane: {
+    previous: "Previous",
+    next: "Next",
+    openFullWidth: "Open full width",
+    prompt: "Prompt",
+    schedule: "Schedule",
+    runs: "Runs",
+    mustFinishBy: "Must finish by",
+    notBefore: "Not before",
+    grid: "Grid",
+    runsOn: "Runs on",
+    from: "From",
+    history: "History",
+    details: "Details",
+    result: "Result",
+    attachments: "Attachments",
+    receipt: "Carbon receipt",
+    conversation: "Conversation",
+    attempts: "Attempts",
+    providerMessage: "The provider's message",
+    command: "Command",
+    output: "Output",
+    summary: "Summary",
+    progress: "Progress",
+    showNumbers: "Show numbers",
+    you: "You",
+    model: "Model",
+    replyPlaceholder: "Reply to continue…",
+    send: "Send",
+    save: "Save",
+    openInBrowser: "Open in browser",
+  },
+  move: {
+    oneHourLater: "One hour later",
+    tonight: "Tonight",
+    tomorrowMorning: "Tomorrow morning",
+    afterLimitReset: "After the Claude limit resets",
+    pickTime: "Pick a time…",
+    note: "These choices never move a task earlier. You can undo a move for 5 seconds.",
+    exact: "Exact",
+    cleanestThatDay: "Cleanest that day",
+    cleanestBefore: "Cleanest before",
+    exactHint: "Runs at this exact time. No carbon choice.",
+    cleanestThatDayHint: "Tidegap picks the cleanest forecast hour of that day.",
+    cleanestBeforeHint: "Tidegap picks the cleanest hour between now and this time; it becomes the new deadline.",
+    day: "Day",
+    time: "Time",
+    finishBy: "Finish by",
+    go: "Move",
+  },
+  shortcuts: {
+    title: "Keyboard shortcuts",
+    moveAround: "Move around",
+    selectedTask: "The selected task",
+    rows: "next, previous row; the pane follows",
+    open: "open in the pane · Esc close",
+    views: "Agenda, Journal, Jobs, Timeline",
+    search: "search · f filter this list",
+    menu: "open the row's menu",
+    list: "this list",
+    runNow: "Run now",
+    move: "Move… (Later or a time)",
+    cancel: "Cancel · ⇧C Stop series…",
+    read: "mark read or unread",
+    reply: "reply · ⌘↵ send the reply",
+    undo: "undo the last Cancel or Move",
+    footer: "Every action here is also a button, in the row's menu (right-click or ⋯) and in the task's pane.",
+  },
+  jobs: {
+    title: "Jobs",
+    filter: "Filter jobs",
+    job: "Job",
+    repeats: "Repeats",
+    nextRun: "Next run",
+    lastRun: "Last run",
+    needsYou: "Needs you",
+    running: "Running",
+    planned: "Planned",
+    pausedAndEnded: "Paused and ended",
+    paused: "Paused",
+    ended: "Ended",
+    all: "All",
+    sortedByNextRun: "Sorted by next run",
+  },
+  form: {
+    newJob: "New job",
+    back: "Jobs",
+    whatItDoes: "What it does",
+    when: "When",
+    until: "Until",
+    tellMe: "Tell me",
+    title: "Title",
+    runs: "Runs",
+    aPrompt: "A prompt",
+    aCommand: "A command, then a summary",
+    prompt: "Prompt",
+    runsOn: "Runs on",
+    tools: "Tools",
+    toolsNone: "None",
+    toolsFiles: "Read files only",
+    toolsWeb: "Web",
+    folder: "Folder",
+    command: "Command",
+    secrets: "Secrets",
+    addSecret: "Add a secret name",
+    add: "Add",
+    summarize: "Then summarize the output with a model",
+    everyDay: "Every day",
+    weekdays: "Weekdays",
+    someDays: "Some days",
+    everyFewHours: "Every few hours",
+    timeZone: "Time zone",
+    noEnd: "No end",
+    aDate: "A date",
+    aNumberOfRuns: "A number of runs",
+    everyRun: "Every run",
+    onlyFailures: "Only failures",
+    onlySummary: "Only the summary",
+    cancel: "Cancel",
+    saveJob: "Save job",
+    saveChanges: "Save changes",
+    saving: "Saving…",
+    reload: "Reload",
+  },
+  settings: {
+    general: "General",
+    region: "Grid region",
+    limits: "Run limits",
+    notifications: "Notifications",
+    extension: "Browser extension",
+    appearance: "Appearance",
+    system: "System",
+    light: "Light",
+    dark: "Dark",
+    version: "Version",
+    help: "Help",
+    docs: "Docs",
+  },
+  loading: {
+    loading: "Loading…",
+    saving: "Saving…",
+    retry: "Retry",
+    backToAgenda: "Back to the Agenda",
+  },
+} as const;
+
+export type Words = typeof WORDS;
+
+/** The word list's version: changes whenever a word does, so a client caches by it. */
+export const WORDS_VERSION = createHash("sha256").update(JSON.stringify(WORDS)).digest("hex").slice(0, 12);
+
+/** The band names a gram figure falls in, and their words (the grid feed's thresholds). */
+const BAND_OF = {
+  veryClean: { band: "very_clean", word: "very clean" },
+  clean: { band: "clean", word: "clean" },
+  average: { band: "average", word: "average" },
+  dirty: { band: "dirty", word: "dirty" },
+  veryDirty: { band: "very_dirty", word: "very dirty" },
+} as const;
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+const NUMBER = new Intl.NumberFormat("en-US");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+/** The server's own IANA zone. */
+export function serverZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+/** `raw` when it is an IANA zone `Intl` knows, else the server's zone. */
+export function zoneOf(raw: string | null | undefined): string {
+  if (!raw || raw.length > 64) return serverZone();
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: raw }).resolvedOptions().timeZone;
+  } catch {
+    return serverZone();
+  }
+}
+
+/** A count with thousands separators: `20,412`. */
+export function countText(n: number): string {
+  return NUMBER.format(n);
+}
+
+/** Grams of CO₂e: one decimal under 100 (`2.1 g`, `38.4 g`), whole grams above (`1,204 g`). */
+export function gramsText(g: number): string {
+  return g < 100 ? `${(Math.round(g * 10) / 10).toFixed(1)} g` : `${countText(Math.round(g))} g`;
+}
+
+/** A length of time: `under 1 min`, `95 min` up to two hours, `3 h 5 min` up to two days, then `3 days`. */
+export function durationText(ms: number): string {
+  const min = Math.floor(Math.max(0, ms) / MINUTE_MS);
+  if (min < 1) return "under 1 min";
+  if (min <= 120) return `${min} min`;
+  if (ms < 2 * DAY_MS) {
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    return m === 0 ? `${h} h` : `${h} h ${m} min`;
+  }
+  return `${Math.floor(ms / DAY_MS)} days`;
+}
+
+/** The band a gram-per-kWh figure falls in, and its words (`very clean`). */
+export function bandOf(gPerKwh: number): { band: string; word: string } {
+  return BAND_OF[classifyBand(gPerKwh)];
+}
+
+interface Parts {
+  year: number;
+  month: number;
+  day: number;
+  weekday: string;
+  monthName: string;
+  hour: string;
+  minute: string;
+}
+
+/** One `Intl` formatter per zone: building one costs more than using it, and every summary poll needs one. */
+const PARTS_BY_ZONE = new Map<string, Intl.DateTimeFormat>();
+
+function partsFormat(zone: string): Intl.DateTimeFormat {
+  let f = PARTS_BY_ZONE.get(zone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-GB", {
+      timeZone: zone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    PARTS_BY_ZONE.set(zone, f);
+  }
+  return f;
+}
+
+/** Times and days in one zone, relative to one `now` (one per request). */
+export class Formatter {
+  readonly zone: string;
+  private readonly parts: Intl.DateTimeFormat;
+  private readonly nowMs: number;
+  private readonly today: Parts;
+
+  constructor(zone: string, now: Date) {
+    this.zone = zone;
+    this.nowMs = now.getTime();
+    this.parts = partsFormat(zone);
+    this.today = this.split(this.nowMs);
+  }
+
+  private split(ms: number): Parts {
+    const out: Record<string, string> = {};
+    for (const p of this.parts.formatToParts(ms)) out[p.type] = p.value;
+    const month = Number(out.month);
+    return {
+      year: Number(out.year),
+      month,
+      day: Number(out.day),
+      weekday: out.weekday!,
+      monthName: MONTHS[month - 1]!,
+      hour: out.hour!,
+      minute: out.minute!,
+    };
+  }
+
+  /** Calendar days from today to the day of `ms`, in this zone (`0` today, `1` tomorrow, `-1` yesterday). */
+  dayOffset(ms: number): number {
+    const a = this.today;
+    const b = this.split(ms);
+    return Math.round((Date.UTC(b.year, b.month - 1, b.day) - Date.UTC(a.year, a.month - 1, a.day)) / DAY_MS);
+  }
+
+  /** `15:00`. */
+  time(at: number | string): string {
+    const p = this.split(ms(at));
+    return `${p.hour}:${p.minute}`;
+  }
+
+  /** ` 2027` for a day of another year, else empty. */
+  private year(p: Parts): string {
+    return p.year === this.today.year ? "" : ` ${p.year}`;
+  }
+
+  /** `Sat 5 Dec`; the year follows when it is not this year (`Mon 4 Jan 2027`). */
+  date(at: number | string): string {
+    const p = this.split(ms(at));
+    return `${p.weekday} ${p.day} ${p.monthName}${this.year(p)}`;
+  }
+
+  /** `30 Nov`; the year follows when it is not this year. */
+  shortDate(at: number | string): string {
+    const p = this.split(ms(at));
+    return `${p.day} ${p.monthName}${this.year(p)}`;
+  }
+
+  /** `today`, `tomorrow`, `yesterday`, the weekday up to six days ahead (`Sun`), else the date (`Mon 14 Dec`). */
+  day(at: number | string): string {
+    const t = ms(at);
+    const offset = this.dayOffset(t);
+    if (offset === 0) return "today";
+    if (offset === 1) return "tomorrow";
+    if (offset === -1) return "yesterday";
+    if (offset > 1 && offset < 7) return this.split(t).weekday;
+    return this.date(t);
+  }
+
+  /** `today 15:00`, `Sun 03:00`, `Mon 14 Dec 03:00`. */
+  dayTime(at: number | string): string {
+    return `${this.day(at)} ${this.time(at)}`;
+  }
+
+  /** `15:00` for a time today, else as {@link dayTime}. */
+  when(at: number | string): string {
+    return this.dayOffset(ms(at)) === 0 ? this.time(at) : this.dayTime(at);
+  }
+
+  /** How long ago: `just now`, `2 min ago`, `3 h ago`, `2 days ago`. A time ahead of now reads `just now`. */
+  ago(at: number | string): string {
+    const d = this.nowMs - ms(at);
+    if (d < MINUTE_MS) return "just now";
+    if (d < HOUR_MS) return `${Math.floor(d / MINUTE_MS)} min ago`;
+    if (d < 2 * DAY_MS) return `${Math.floor(d / HOUR_MS)} h ago`;
+    return `${Math.floor(d / DAY_MS)} days ago`;
+  }
+}
+
+function ms(at: number | string): number {
+  return typeof at === "number" ? at : Date.parse(at);
+}
+
+/** The formatter of one request: the zone the caller sent (`tz`), else the server's, at `now`. */
+export function formatterFor(params: URLSearchParams, now: Date): Formatter {
+  return new Formatter(zoneOf(params.get("tz")), now);
+}
