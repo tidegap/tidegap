@@ -212,7 +212,7 @@ export function postBodyKind(pathname: string): "json" | "none" | undefined {
   if (route.length === 2 && route[0] === "integrations" && route[1] === "digest") return "json";
   if (route.length === 2 && route[0] === "settings" && (route[1] === "region" || route[1] === "limits" || route[1] === "appearance")) return "json";
   if (route.length === 2 && route[0] === "service" && route[1] === "install") return "none";
-  if (route.length === 2 && route[0] === "view" && route[1] === "bulk") return "json";
+  if (route.length === 2 && route[0] === "view" && (route[1] === "bulk" || route[1] === "limits" || route[1] === "telegram-events")) return "json";
   if (route.length === 3 && route[0] === "view" && route[1] === "job-form" && route[2] === "check") return "json";
   if (route[0] === "jobs") return jobsPostBodyKind(route);
   if (route.length !== 3 || route[0] !== "tasks") return undefined;

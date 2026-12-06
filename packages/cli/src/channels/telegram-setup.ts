@@ -160,6 +160,14 @@ export interface TelegramStatus {
   listener?: { state: ListenerState; message?: string };
   /** The error sentence (state `error`). */
   error?: string;
+  /** Telegram could not be asked about the bot (network or timeout); only for a {@link StatusLookup} with `timeoutMs`. */
+  bot_lookup_failed?: true;
+}
+
+/** How the status may ask Telegram about the bot: not at all (`lookup: false`), or within `timeoutMs`. */
+export interface StatusLookup {
+  lookup?: boolean;
+  timeoutMs?: number;
 }
 
 /** Why an action was refused; the API maps it to a status code. */
@@ -271,7 +279,7 @@ export class TelegramSetup {
   private starting: { controller: AbortController; done: Promise<unknown> } | undefined;
   /** The failure of the last pairing; cleared by a new token, pairing or disconnect. */
   private lastFailure: string | undefined;
-  private bot: { digest: string; at: number; user?: TelegramUser; refused?: boolean } | undefined;
+  private bot: { digest: string; at: number; user?: TelegramUser; refused?: boolean; failed?: boolean } | undefined;
   /** The last profile attempt, per token. */
   private profile: { digest: string; ok: boolean } | undefined;
 
@@ -308,17 +316,23 @@ export class TelegramSetup {
     }
   }
 
-  /** `getMe` for the status, cached per token for 10 minutes (KTD7). */
-  private async botFor(token: string): Promise<{ user?: TelegramUser; refused?: boolean }> {
+  /**
+   * `getMe` for the status, cached per token for 10 minutes (KTD7). With
+   * `lookup: false` only the cached answer is used: no call to Telegram.
+   * `timeoutMs` bounds a call; a timeout counts as a network failure.
+   */
+  private async botFor(token: string, lookup: StatusLookup = {}): Promise<{ user?: TelegramUser; refused?: boolean; failed?: boolean }> {
     const d = digest(token);
     if (this.bot?.digest === d && this.now() - this.bot.at < BOT_CACHE_MS) return this.bot;
+    if (lookup.lookup === false) return this.bot?.digest === d ? this.bot : {};
     try {
-      this.bot = { digest: d, at: this.now(), user: await this.client(token).getMe() };
+      const signal = lookup.timeoutMs ? AbortSignal.timeout(lookup.timeoutMs) : undefined;
+      this.bot = { digest: d, at: this.now(), user: await this.client(token).call<TelegramUser>("getMe", {}, signal) };
     } catch (err) {
       const refused = err instanceof TelegramError && err.kind === "unauthorized";
       // A refusal is kept for the full cache time; a network failure for 30 s,
       // so status polls do not each wait for a Telegram timeout.
-      this.bot = { digest: d, at: refused ? this.now() : this.now() - BOT_CACHE_MS + NETWORK_RETRY_MS, refused };
+      this.bot = { digest: d, at: refused ? this.now() : this.now() - BOT_CACHE_MS + NETWORK_RETRY_MS, refused, failed: !refused };
       return this.bot;
     }
     return this.bot;
@@ -335,13 +349,19 @@ export class TelegramSetup {
     return { state: "not_running", message: SETUP_TEXT.listener_not_running };
   }
 
-  /** The card's state (R1). Calls Telegram at most once per token per 10 minutes. */
-  async status(): Promise<TelegramStatus> {
+  /**
+   * The card's state (R1). Calls Telegram at most once per token per 10
+   * minutes; never with `lookup: false`. `bot_lookup_failed` is set (only
+   * when `lookup` names a timeout, so the released answer keeps its shape)
+   * when the bot could not be asked.
+   */
+  async status(lookup: StatusLookup = {}): Promise<TelegramStatus> {
     const token = this.token();
     const out: TelegramStatus = { state: "not_configured" };
     if (token) {
       out.token_hint = token.slice(-4);
-      const bot = await this.botFor(token);
+      const bot = await this.botFor(token, lookup);
+      if (lookup.timeoutMs && bot.failed) out.bot_lookup_failed = true;
       if (bot.user?.username) out.bot_username = bot.user.username;
       out.state = bot.refused ? "error" : "token_saved";
       if (this.profile?.digest === digest(token)) {

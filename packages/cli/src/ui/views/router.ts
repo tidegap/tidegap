@@ -2,7 +2,9 @@
  * `GET /api/view/<name>` (redesign KTD2): page-only answers that carry what
  * a surface draws, ready to draw. One module per view registers here; a
  * view of one task takes its id: `GET /api/view/task/<id>`, `/move/<id>`.
- * `POST /api/view/bulk` is the one write: a group act of the Agenda (U17).
+ * The writes: `POST /api/view/bulk`, a group act of the Agenda (U17);
+ * `POST /api/view/limits`, the Run limits editor's save, and
+ * `POST /api/view/telegram-events`, Telegram's events and quiet hours (U39, U40).
  * `POST /api/view/job-form/check` reads only: the job form's check (U26).
  *
  * Scope: every view answers the page token and a `macos` client token; a
@@ -17,13 +19,16 @@
 import type { ApiContext, ApiResponse } from "../api.js";
 import { agendaView } from "./agenda.js";
 import { bulkAct } from "./bulk.js";
+import { channelsView, telegramEvents } from "./channels.js";
 import { jobPaneView } from "./job.js";
 import { jobFormCheck, jobFormView } from "./job-form.js";
 import { jobsView } from "./jobs.js";
 import { moveView } from "./move.js";
 import { needsYouView } from "./needs-you.js";
+import { saveLimit, settingsView } from "./settings.js";
 import { statusView } from "./status.js";
 import { taskView } from "./task.js";
+import { tokensView } from "./tokens.js";
 import { usageView } from "./usage.js";
 import { asOfLabel, formatterFor, WORDS, WORDS_VERSION } from "./words.js";
 
@@ -51,9 +56,14 @@ const VIEWS: Readonly<Record<string, View>> = {
   "job-form": { answer: jobFormView },
   // Two fixed segments: the job form's check reads only.
   "job-form/check": { method: "POST", answer: jobFormCheck },
+  settings: { answer: settingsView },
+  limits: { method: "POST", answer: (ctx, _params, body) => saveLimit(ctx, body) },
+  channels: { answer: channelsView },
+  "telegram-events": { method: "POST", answer: telegramEvents },
+  tokens: { answer: tokensView },
 };
 
-/** The names of the registered views that answer a GET without an id (`bulk` is the one write). */
+/** The names of the registered views that answer a GET without an id (the writes answer POST only). */
 export const VIEW_NAMES: readonly string[] = Object.keys(VIEWS).filter((name) => (VIEWS[name]!.method ?? "GET") === "GET" && !VIEWS[name]!.byId);
 
 /** Route one `/api/view/<name>` request; `route` is the path after `/api/view`. */

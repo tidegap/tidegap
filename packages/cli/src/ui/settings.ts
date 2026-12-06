@@ -52,8 +52,8 @@ function invalid(error: string): ApiResponse {
   return { status: 400, body: { error, code: "invalid" } };
 }
 
-/** Seconds to wait when over the write limit of `route`, else undefined (and the write is counted). */
-function limited(inputs: RegionViewInputs, route: "region" | "limits", now: number): number | undefined {
+/** Seconds to wait when over the write limit of `route`, else undefined (and the write is counted). The page's Run limits editor shares the `limits` count. */
+export function limited(inputs: RegionViewInputs, route: "region" | "limits", now: number): number | undefined {
   let limiter = writes.get(inputs);
   // Both routes allow 30 a minute; each counts on its own key.
   if (!limiter) writes.set(inputs, (limiter = new SlidingWindowLimiter(REGION_WRITES_PER_MINUTE, WINDOW_MS)));

@@ -50,8 +50,10 @@ export default function PrivacyPage() {
           <li>
             <strong>Client tokens.</strong> A client token pairs an app with <code>tidegap ui</code>.
             The registry, <code>~/.tidegap/ui-clients.json</code> (mode 0600), keeps only the
-            SHA-256 of each token. <code>~/.tidegap/ui.json</code> (mode 0600) holds the port and
-            process id of the running UI. You can revoke a token at any time.
+            SHA-256 of each token. <code>~/.tidegap/ui-clients-use.json</code> (mode 0600) keeps when
+            each token was last used and the names of revoked ones, by id only.{" "}
+            <code>~/.tidegap/ui.json</code> (mode 0600) holds the port and process id of the running
+            UI. You can revoke a token at any time.
           </li>
         </ul>
       </Block>

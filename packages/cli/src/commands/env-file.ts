@@ -227,8 +227,16 @@ function lineKey(line: string): { key: string; active: boolean } | undefined {
  * fsync, rename.
  */
 export function setEnvFileKey(path: string, key: string, value: string | undefined): void {
-  if (value !== undefined && /[\r\n]/.test(value)) throw new Error("an env value cannot hold a line break");
-  if (value === undefined && !existsSync(path)) return;
+  setEnvFileKeys(path, [[key, value]]);
+}
+
+/**
+ * {@link setEnvFileKey} for several keys in one write: one lock, one read,
+ * one atomic rename, so either every change lands or none does.
+ */
+export function setEnvFileKeys(path: string, changes: readonly (readonly [key: string, value: string | undefined])[]): void {
+  if (changes.some(([, value]) => value !== undefined && /[\r\n]/.test(value))) throw new Error("an env value cannot hold a line break");
+  if (changes.every(([, value]) => value === undefined) && !existsSync(path)) return;
   const target = writeTarget(path);
   withFileLock(target, () => {
     let before = "";
@@ -238,33 +246,39 @@ export function setEnvFileKey(path: string, key: string, value: string | undefin
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
     const eol = before.includes("\r\n") ? "\r\n" : "\n";
-    const lines = before === "" ? [] : before.split(/\r?\n/);
+    let lines = before === "" ? [] : before.split(/\r?\n/);
     // A trailing newline leaves one empty last element; keep it last.
     const trailing = lines.length > 0 && lines[lines.length - 1] === "";
     if (trailing) lines.pop();
-    const next: string[] = [];
-    let placed = value === undefined;
-    for (const line of lines) {
-      const k = lineKey(line);
-      if (k?.key === key && k.active) {
-        if (!placed) {
-          next.push(`${key}=${value}`);
-          placed = true;
-        }
-        continue;
-      }
-      next.push(line);
-    }
-    if (!placed) {
-      const i = next.findIndex((l) => {
-        const k = lineKey(l);
-        return k?.key === key && !k.active;
-      });
-      if (i >= 0) next[i] = `${key}=${value}`;
-      else next.push(`${key}=${value}`);
-    }
-    writeFileAtomic(target, next.length > 0 ? next.join(eol) + eol : "");
+    for (const [key, value] of changes) lines = withKey(lines, key, value);
+    writeFileAtomic(target, lines.length > 0 ? lines.join(eol) + eol : "");
   });
+}
+
+/** `lines` with `key` set to `value` (or removed), every other line as it was. */
+function withKey(lines: readonly string[], key: string, value: string | undefined): string[] {
+  const next: string[] = [];
+  let placed = value === undefined;
+  for (const line of lines) {
+    const k = lineKey(line);
+    if (k?.key === key && k.active) {
+      if (!placed) {
+        next.push(`${key}=${value}`);
+        placed = true;
+      }
+      continue;
+    }
+    next.push(line);
+  }
+  if (!placed) {
+    const i = next.findIndex((l) => {
+      const k = lineKey(l);
+      return k?.key === key && !k.active;
+    });
+    if (i >= 0) next[i] = `${key}=${value}`;
+    else next.push(`${key}=${value}`);
+  }
+  return next;
 }
 
 /** The env-file keys that hold the Telegram bot token, preferred first. */

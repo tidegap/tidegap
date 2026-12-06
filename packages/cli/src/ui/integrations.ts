@@ -14,7 +14,7 @@
  */
 
 import { ChannelSetup, ChannelSetupError, type ChannelSetupCode, type ChannelSetupOptions } from "../channels/channel-setup.js";
-import { TelegramSetup, TelegramSetupError, type SetupErrorCode, type TelegramSetupOptions } from "../channels/telegram-setup.js";
+import { TelegramSetup, TelegramSetupError, type SetupErrorCode, type StatusLookup, type TelegramSetupOptions } from "../channels/telegram-setup.js";
 import { guardedFolderResponse, guardedLinkError, type GuardOptions } from "../providers/macos-privacy.js";
 import { rateLimited, SlidingWindowLimiter } from "./rate-limit.js";
 
@@ -121,8 +121,19 @@ export class Integrations {
     return this.limiters.get(route)?.check(key, this.now());
   }
 
-  private async state(status = 200): Promise<Response> {
-    return { status, body: { telegram: await this.telegram.status(), ...this.channels.status() } };
+  private async state(status = 200, lookup: StatusLookup = {}): Promise<Response> {
+    return { status, body: { telegram: await this.telegram.status(lookup), ...this.channels.status() } };
+  }
+
+  /**
+   * `GET /api/integrations` for the redesign's views, with how Telegram may
+   * be asked about the bot: Settings' navigation never asks (`lookup:
+   * false`); the Notifications section asks within a timeout.
+   */
+  async overview(lookup: StatusLookup): Promise<Response> {
+    const refused = this.guard && guardedLinkError([this.telegram.envFile, this.channels.secretsFile], this.guard);
+    if (refused) return guardedFolderResponse(refused);
+    return this.state(200, lookup);
   }
 
   /** Route one integrations request; `route` is the path after `/api/integrations`. */
