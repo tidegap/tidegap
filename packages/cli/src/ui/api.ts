@@ -69,13 +69,15 @@ import type { DaemonStatus } from "../platform/index.js";
 import { summaryLimits, type UsageDocument } from "../usage/index.js";
 import { inspectStatusline, launcherCommand, registerHook, SETTINGS_SHOWN } from "../commands/statusline-setup.js";
 import { CLIENT_KINDS, ClientRegistryError, cleanClientName, isClientKind, type ClientRegistry } from "./clients.js";
-import { buildSummary, type ForecastPoint } from "./summary.js";
+import { summaryParts, type CleanWindow, type ForecastPoint } from "./summary.js";
 import type { DispatcherControl } from "./dispatcher.js";
 import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./integrations.js";
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
 import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary } from "./jobs-api.js";
+import { badgeOf, holdingTask, needsYouCounts, notReadyLine, tooltipLines } from "./views/needs-you.js";
 import { handleView } from "./views/router.js";
+import { formatterFor } from "./views/words.js";
 import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
 import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
 import { guardedLinkError, type GuardOptions } from "../providers/macos-privacy.js";
@@ -888,15 +890,47 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
       limits = null;
     }
   }
+  const { body, pending } = summaryParts({ store: ctx.store, region: region.region, now, points, ...(since ? { since } : {}) });
+  const readiness = ctx.readiness ? await ctx.readiness() : undefined;
   return {
     status: 200,
     body: {
-      ...buildSummary({ store: ctx.store, region: region.region, now, points, ...(since ? { since } : {}) }),
+      ...body,
       ...jobsSummary(ctx.store),
       region_source: region.source,
-      ...(ctx.readiness ? { readiness: await ctx.readiness() } : {}),
+      ...(readiness ? { readiness } : {}),
       ...(limits !== undefined ? { limits } : {}),
+      // Redesign KTD4, after every older field: what needs the person, the badge and the tooltip.
+      ...needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region }),
     },
+  };
+}
+
+/** `needs_you`, `badge` and `tooltip` of the summary, from what it already read plus one count of unread failures. */
+function needsYouFields(
+  ctx: ApiContext,
+  params: URLSearchParams,
+  read: { body: Record<string, unknown>; pending: TaskRecord<unknown>[]; readiness: Readiness | undefined; limits: unknown; now: Date; region: string },
+): Record<string, unknown> {
+  const { body, readiness, now } = read;
+  const counts = body.counts as Record<string, number>;
+  const window = body.clean_window as CleanWindow | null;
+  const needs = needsYouCounts({ unread: body.unread as number, failed: ctx.store.countUnread({ status: "failed" }), pending: read.pending, now, readiness });
+  const fmt = formatterFor(params, now);
+  return {
+    needs_you: needs,
+    badge: badgeOf(needs.count, readiness?.ready, window, now),
+    tooltip: tooltipLines({
+      needs,
+      readinessLine: notReadyLine(readiness, holdingTask(ctx.store, readiness), fmt, now),
+      window,
+      forecastOk: body.forecast_ok === true,
+      region: read.region,
+      running: counts.running ?? 0,
+      waiting: (counts.queued ?? 0) + (counts.scheduled ?? 0) + (counts.submitted ?? 0),
+      limits: read.limits,
+      fmt,
+    }),
   };
 }
 

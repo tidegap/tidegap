@@ -1,0 +1,204 @@
+/**
+ * Needs you, the late rule and the badge (redesign U5): one count for the
+ * page, the Mac menu bar and the extension badge, from `/api/summary` and
+ * `GET /api/view/needs-you`. Time is injected; nothing reads the wall clock.
+ */
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { assessReadiness, mockGridFeed, TaskStore, type Readiness, type TaskRecord } from "@tidegap/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { handleApi, type ApiContext } from "../src/ui/api.js";
+import { badgeOf, lateCauses } from "../src/ui/views/needs-you.js";
+import type { CleanWindow } from "../src/ui/summary.js";
+
+const MIN = 60_000;
+const BANNED = [/\btick/i, /dispatcher/i, /daemon/i, /ledger/i, /\bmcp\b/i, /quota reset/i, /enqueued/i, /task id/i];
+/** Sat 5 Dec 2026, 14:08 in Paris. */
+const T0 = Date.parse("2026-12-05T13:08:00.000Z");
+const iso = (ms: number) => new Date(ms).toISOString();
+
+/** The background service runs and checked a minute ago. */
+function ready(now: number): Readiness {
+  return assessReadiness({ daemon: "loaded", lastTickAt: iso(now - MIN), runners: null, pendingByProvider: {}, now: new Date(now) });
+}
+
+/** The background service is not installed. */
+function off(now: number): Readiness {
+  return assessReadiness({ daemon: "not_installed", lastTickAt: null, runners: null, pendingByProvider: {}, now: new Date(now) });
+}
+
+function row(id: string, extra: Partial<TaskRecord<unknown>>): TaskRecord<unknown> {
+  return {
+    taskId: id,
+    status: "scheduled",
+    enqueuedAt: iso(T0 - 600 * MIN),
+    region: "FR",
+    title: `title ${id}`,
+    bodyJson: JSON.stringify({ type: "provider_call", provider: "anthropic", model: "m", prompt: `p ${id}` }),
+    ...extra,
+  };
+}
+
+describe("needs you through the summary and the view", () => {
+  let dir: string;
+  let store: TaskStore;
+  let now: number;
+  let readiness: Readiness | undefined;
+  let ctx: ApiContext;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-view-needs-you-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    now = T0;
+    readiness = ready(T0);
+    ctx = {
+      store,
+      dbPath: ":memory:",
+      feed: mockGridFeed(() => new Date(now)),
+      defaultRegion: "FR",
+      quota: () => ({}),
+      daemonStatus: () => "unknown",
+      now: () => new Date(now),
+      readiness: async () => readiness!,
+    };
+  });
+  afterEach(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const summary = async (query = "tz=Europe/Paris") => (await handleApi(ctx, "GET", "/api/summary", new URLSearchParams(query))).body as Record<string, any>;
+  const view = async () => (await handleApi(ctx, "GET", "/api/view/needs-you", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+
+  function failed(id: string, error: string, minutesAgo: number): void {
+    store.upsert(row(id, { status: "failed", error, completedAt: iso(T0 - minutesAgo * MIN), scheduledFor: undefined }));
+  }
+
+  it("AE1: 2 unread failures, 1 late task and 12 unread results", async () => {
+    failed("f1", "OpenAI refused the request: too many requests", 30);
+    failed("f2", "OpenAI refused the request: too many requests", 20);
+    store.upsert(row("late", { scheduledFor: iso(T0 - 30 * MIN) }));
+    for (let i = 0; i < 12; i++) store.upsert(row(`c${i}`, { status: "completed", completedAt: iso(T0 - i * MIN), scheduledFor: undefined }));
+    const body = await summary();
+    expect(body.needs_you).toEqual({ count: 3, failed: 2, late: 1, new_results: 12 });
+    expect(body.badge).toEqual({ text: "3", tone: "attention" });
+    expect(body.tooltip[0]).toBe("Tidegap");
+    expect(body.tooltip).toContain("3 need you · 12 new results · 1 waiting");
+    // The new fields come after every older one, in this order.
+    expect(Object.keys(body).slice(-3)).toEqual(["needs_you", "badge", "tooltip"]);
+    const v = await view();
+    expect(v).toMatchObject({ count: 3, failed: 2, late: 1, new_results: 12, tz: "Europe/Paris", readiness_line: null });
+    expect(v.failed_groups).toEqual([
+      { cause: "OpenAI refused the request: too many requests", count: 2, task_ids: ["f2", "f1"], title: "title f2", line: "Same cause · 2 failed" },
+    ]);
+    expect(v.late_groups).toEqual([{ cause: "not_started", count: 1, task_ids: ["late"], line: "Late: it did not start at its time · oldest due 13:38" }]);
+    expect(typeof v.version).toBe("number");
+  });
+
+  it("AE2: a reply sent at 14:06 is not late at 14:08; after two checks without a start it is late with its cause", async () => {
+    store.upsert(row("reply", { scheduledFor: iso(T0 - 2 * MIN), notBefore: iso(T0 - 2 * MIN), parentTaskId: "c0" }));
+    expect((await summary()).needs_you).toMatchObject({ late: 0, count: 0 });
+    // Two checks of 5 minutes after 14:06 end at 14:16.
+    now = T0 + 7 * MIN + 59_000;
+    readiness = ready(now);
+    expect((await summary()).needs_you.late).toBe(0);
+    now = T0 + 8 * MIN;
+    readiness = ready(now);
+    expect((await summary()).needs_you.late).toBe(1);
+    expect((await view()).late_groups[0]).toMatchObject({ cause: "not_started", task_ids: ["reply"] });
+  });
+
+  it("a Run now task 3 minutes after its press is not late", async () => {
+    store.upsert(row("ran-now", { status: "queued", scheduledFor: iso(T0 - 3 * MIN), intensitySource: "expedited" }));
+    expect((await summary()).needs_you.late).toBe(0);
+  });
+
+  it("with the service off every due task is late at once, with one cause; the badge is ! with the number", async () => {
+    readiness = off(T0);
+    store.upsert(row("a", { scheduledFor: iso(T0 - 1 * MIN) }));
+    store.upsert(row("b", { scheduledFor: iso(T0 - 300 * MIN) }));
+    store.upsert(row("later", { scheduledFor: iso(T0 + 60 * MIN) }));
+    const body = await summary();
+    expect(body.needs_you).toEqual({ count: 2, failed: 0, late: 2, new_results: 0 });
+    expect(body.badge).toEqual({ text: "! 2", tone: "warn" });
+    expect(body.tooltip[1]).toBe("Tasks will not run: the background service is off.");
+    const v = await view();
+    expect(v.readiness_line).toBe("Tasks will not run: the background service is off.");
+    expect(v.late_groups).toEqual([{ cause: "cannot_run", count: 2, task_ids: ["b", "a"], line: "Late because tasks cannot run · oldest due 09:08" }]);
+  });
+
+  it("a long run holds due tasks: they wait for it, by name", async () => {
+    store.upsert(row("long", { status: "running", title: "Translate the guide" }));
+    // The store stamps events with the wall clock: this one is written at the run's start.
+    store["db"].prepare(`INSERT INTO task_events (task_id, at, kind, actor, details) VALUES (?, ?, 'dispatched', 'tick', '{}')`).run("long", iso(T0 - 95 * MIN));
+    store.upsert(row("due", { scheduledFor: iso(T0 - 20 * MIN) }));
+    const base = ready(T0);
+    readiness = { ...base, ready: false, problems: [{ code: "long_run", message: "m", fix: "f", task_id: "long" }] };
+    const v = await view();
+    expect(v.readiness_line).toBe("“Translate the guide” has run for 95 min; due tasks wait until it ends.");
+    expect(v.late_groups).toEqual([{ cause: "waits_for", count: 1, task_ids: ["due"], line: "Waits for “Translate the guide”, which has run for 95 min. Due tasks start when it ends." }]);
+  });
+
+  it("asleep: a late task after the computer slept names the sleep", async () => {
+    const base = ready(T0);
+    readiness = { ...base, ticker: { ...base.ticker, slept_s: 1800 } };
+    store.upsert(row("due", { scheduledFor: iso(T0 - 40 * MIN) }));
+    expect(lateCauses(store.list({ status: "scheduled" }), new Date(T0), readiness).get("due")).toBe("asleep");
+    expect((await view()).late_groups[0].line).toMatch(/^Late because the (Mac|computer) was asleep · oldest due 13:28$/);
+  });
+
+  it("a failure opened or dismissed leaves the count", async () => {
+    failed("f1", "boom", 10);
+    failed("f2", "other", 5);
+    expect((await summary()).needs_you).toMatchObject({ count: 2, failed: 2 });
+    store.markRead("f1", new Date(T0));
+    expect((await summary()).needs_you).toMatchObject({ count: 1, failed: 1 });
+    expect((await view()).failed_groups.map((g: { task_ids: string[] }) => g.task_ids)).toEqual([["f2"]]);
+  });
+
+  it("no word R29 bans in the tooltip, the readiness line or the groups", async () => {
+    readiness = off(T0);
+    failed("f1", "boom", 10);
+    store.upsert(row("a", { scheduledFor: iso(T0 - MIN) }));
+    const text = JSON.stringify([(await summary()).tooltip, (await summary()).badge, await view()]);
+    for (const word of BANNED) expect([word, word.test(text)]).toEqual([word, false]);
+  });
+
+  it("a summary without readiness never adds the !", async () => {
+    ctx.readiness = undefined;
+    store.upsert(row("a", { scheduledFor: iso(T0 - 30 * MIN) }));
+    expect((await summary()).badge).toEqual({ text: "1", tone: "attention" });
+  });
+});
+
+describe("the badge", () => {
+  const now = new Date(T0);
+  const window = (startMin: number, isNow = false): CleanWindow => ({
+    start: iso(T0 + startMin * MIN),
+    end: iso(T0 + (startMin + 120) * MIN),
+    band: "clean",
+    g: 90,
+    now: isNow,
+    fallback: false,
+  });
+
+  it("the number for 1, 99 and 100; else now, else the time to the next window, else empty", () => {
+    expect(badgeOf(1, true, null, now)).toEqual({ text: "1", tone: "attention" });
+    expect(badgeOf(99, true, null, now)).toEqual({ text: "99", tone: "attention" });
+    expect(badgeOf(100, true, null, now)).toEqual({ text: "99+", tone: "attention" });
+    expect(badgeOf(0, true, window(-30, true), now)).toEqual({ text: "now", tone: "clean" });
+    expect(badgeOf(0, true, window(45), now)).toEqual({ text: "45m", tone: "none" });
+    expect(badgeOf(0, true, window(5 * 60 + 10), now)).toEqual({ text: "5h", tone: "none" });
+    expect(badgeOf(0, true, null, now)).toEqual({ text: "", tone: "none" });
+  });
+
+  it("not ready: ! alone, or with the number", () => {
+    expect(badgeOf(0, false, window(-30, true), now)).toEqual({ text: "!", tone: "warn" });
+    expect(badgeOf(2, false, null, now)).toEqual({ text: "! 2", tone: "warn" });
+    expect(badgeOf(100, false, null, now)).toEqual({ text: "! 99+", tone: "warn" });
+  });
+});

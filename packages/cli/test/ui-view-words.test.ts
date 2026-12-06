@@ -135,9 +135,14 @@ describe("GET /api/view/*", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("words: the list and its version", async () => {
+  it("words: the list and its version; a title of 120 characters passes through the needs-you view unchanged", async () => {
     const res = await handleApi(ctx, "GET", "/api/view/words", new URLSearchParams());
     expect(res).toEqual({ status: 200, body: { version: WORDS_VERSION, words: WORDS } });
+    const title = "T".repeat(120);
+    store.upsert({ taskId: "f1", status: "failed", enqueuedAt: "2026-12-05T10:00:00.000Z", completedAt: "2026-12-05T11:00:00.000Z", region: "FR", title, error: "boom", bodyJson: "{}" });
+    const view = await handleApi(ctx, "GET", "/api/view/needs-you", new URLSearchParams("tz=Europe/Paris"));
+    expect((view.body as { failed_groups: Array<{ title: string }> }).failed_groups[0]!.title).toBe(title);
+    expect((view.body as { tz: string }).tz).toBe("Europe/Paris");
   });
 
   it("unknown view 404, wrong method 405, an extension caller 403 on every view but words", async () => {

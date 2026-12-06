@@ -1,6 +1,6 @@
 {
   "area": "ui",
-  "note": "The page server, measured by its command line: what its start reads, what one commit by another process costs it (meta only, or a new task; without and with an SSE client; the data_version polls left out), what the Mac app's poll and the page's refresh read, and the bytes and file reads of a page open. The code the page server loads is budgeted in channels.json (the resident-entry PR lowers it). Started at the values of main after 0.30.0 (counts exact, bytes plus 3 %); lowered by the page server reads PR (wave 2 U11-U13). Raised there on purpose: a task commit with a client reads the change counter (+1 statement, +1 row), and while no SSE client listens each API answer reads it first (+1 statement and row per request; the poll and refresh workloads run without a client), so a client that read before it subscribed is told to reload.",
+  "note": "The page server, measured by its command line: what its start reads, what one commit by another process costs it (meta only, or a new task; without and with an SSE client; the data_version polls left out), what the Mac app's poll and the page's refresh read, and the bytes and file reads of a page open. The code the page server loads is budgeted in channels.json (the resident-entry PR lowers it). Started at the values of main after 0.30.0 (counts exact, bytes plus 3 %); lowered by the page server reads PR (wave 2 U11-U13). Raised there on purpose: a task commit with a client reads the change counter (+1 statement, +1 row), and while no SSE client listens each API answer reads it first (+1 statement and row per request; the poll and refresh workloads run without a client), so a client that read before it subscribed is told to reload. Raised by the redesign's needs-you counts (PR2, KTD4): the summary reads one more count (unread failures: +1 statement, +1 row) and appends needs_you, badge and tooltip (summaryBytes at the measured value plus 3 %, since the tooltip's clean-window words follow the forecast's hour).",
   "baseline": "0.30.0",
   "budgets": [
     {
@@ -139,13 +139,13 @@
       "workload": "ui-app-poll",
       "ledger": "1k",
       "metric": "summaryStatements",
-      "max": 22
+      "max": 23
     },
     {
       "workload": "ui-app-poll",
       "ledger": "1k",
       "metric": "summaryRows",
-      "max": 411
+      "max": 412
     },
     {
       "workload": "ui-app-poll",
@@ -157,7 +157,7 @@
       "workload": "ui-app-poll",
       "ledger": "1k",
       "metric": "summaryBytes",
-      "max": 1064
+      "max": 1310
     },
     {
       "workload": "ui-app-poll",
@@ -187,13 +187,13 @@
       "workload": "ui-app-poll",
       "ledger": "20k",
       "metric": "summaryStatements",
-      "max": 72
+      "max": 73
     },
     {
       "workload": "ui-app-poll",
       "ledger": "20k",
       "metric": "summaryRows",
-      "max": 2511
+      "max": 2512
     },
     {
       "workload": "ui-app-poll",
@@ -205,7 +205,7 @@
       "workload": "ui-app-poll",
       "ledger": "20k",
       "metric": "summaryBytes",
-      "max": 1147
+      "max": 1400
     },
     {
       "workload": "ui-app-poll",

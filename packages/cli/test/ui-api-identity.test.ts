@@ -136,7 +136,7 @@ function legacyView(store: TaskStore): TaskStore {
           return out;
         };
       }
-      if (key === "countUnread") return () => target.list({ unread: true }).length;
+      if (key === "countUnread") return (f?: TaskListFilter) => target.list({ ...strip(f), unread: true }).length;
       if (key === "newestCutoff") return () => undefined;
       const v = Reflect.get(target, key, receiver);
       return typeof v === "function" ? v.bind(target) : v;
