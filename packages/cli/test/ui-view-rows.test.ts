@@ -66,8 +66,8 @@ describe("presentRow", () => {
       }
     }
     expect(out).toEqual([
-      "scheduled/anthropic: Waiting | 14:40 | cleanest hour before 23:40 | by 23:40 · Anthropic | Run now,Move…",
-      "scheduled/claude-code: Waiting | 14:40 | cleanest hour before 23:40 | by 23:40 · Claude Code | Run now,Move…",
+      "scheduled/anthropic: Waiting | 14:40 | cleanest hour before today 23:40 | by 23:40 · Anthropic | Run now,Move…",
+      "scheduled/claude-code: Waiting | 14:40 | cleanest hour before today 23:40 | by 23:40 · Claude Code | Run now,Move…",
       "scheduled/command: Waiting | 14:40 | - | by 23:40 · Command | Cancel",
       "running/anthropic: Running |  | - | Anthropic | Cancel",
       "running/claude-code: Running |  | - | Claude Code | Cancel",

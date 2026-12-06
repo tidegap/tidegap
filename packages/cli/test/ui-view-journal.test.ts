@@ -221,7 +221,11 @@ describe("GET /api/view/journal", () => {
     expect(body.sub).toBe("1 match in 5 finished tasks");
     expect(body.filters.map((f: any) => f.label)).toEqual(["Status: Completed", "Job: Inbox summary – work", "Date: Last 7 days", "Runner: Anthropic", "New only"]);
     expect(body.filters.map((f: any) => f.on)).toEqual([true, true, true, true, true]);
-    expect(body.filters[2].between).toEqual({ label: "Or between", from: "2026-11-29", to: "2026-12-05" });
+    expect(body.filters[2].between).toEqual({ label: "Or between", from: "2026-11-29", to: "2026-12-05", from_label: "Sun 29 Nov", to_label: "Sat 5 Dec" });
+    // A preset's pickers hold its own days: yesterday is one day.
+    expect((await view("date=yesterday")).filters[2].between).toMatchObject({ from: "2026-12-04", to: "2026-12-04", from_label: "Fri 4 Dec" });
+    // Mark all read marks the whole Journal's new results: it is not offered under a filter.
+    expect(body.acts).toEqual([]);
     expect(body.end.line).toBe("That is the only match.");
     expect(ids(await view("from=2026-11-24&to=2026-11-26"))).toEqual(["old"]);
     expect((await view("from=2026-11-24&to=2026-11-26")).filters[2].label).toBe("Date: 24 Nov to 26 Nov");

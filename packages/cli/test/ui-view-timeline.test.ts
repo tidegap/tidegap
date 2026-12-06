@@ -155,7 +155,7 @@ describe("GET /api/view/timeline", () => {
       [1, null, false],
       [10, "10", false],
     ]);
-    expect(m[0]).toMatchObject({ aria: "1 task start within 5 minutes", selected: "selected: within 5 minutes · 1 task" });
+    expect(m[0]).toMatchObject({ aria: "1 task starts within 5 minutes", selected: "selected: within 5 minutes · 1 task" });
     expect(m[2]).toMatchObject({ id: "hour:2026-12-06T03", band: "very_clean", aria: "10 tasks at Sun 03:00, very clean", selected: "selected: Sun 03:00 · 10 tasks" });
     expect(m[0].x).toBe(body.chart.now.x);
     // Deadline ticks: one per minute that holds deadlines, with their count.
@@ -165,9 +165,10 @@ describe("GET /api/view/timeline", () => {
     expect(list.count).toBe(12);
     expect(list.items.map((i: any) => (i.kind === "more" ? i.label : `${i.time} ${i.title} · ${i.line}`))).toEqual([
       "now Re: Release notes · a reply starts within 5 minutes, not at a clean hour",
-      "15:00 Task one · cleanest hour before 23:59",
-      "Sun 03:00 Task sun0 · cleanest hour before tomorrow 08:00",
-      "Sun 03:00 Task sun1 · cleanest hour before tomorrow 08:00",
+      // The mockup's words: today by its name, another day by its weekday, as the time column says it.
+      "15:00 Task one · cleanest hour before today 23:59",
+      "Sun 03:00 Task sun0 · cleanest hour before Sun 08:00",
+      "Sun 03:00 Task sun1 · cleanest hour before Sun 08:00",
       "Show 8 more at Sun 03:00",
     ]);
     expect(list.items[2].marker).toBe("hour:2026-12-06T03");
