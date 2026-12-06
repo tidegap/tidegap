@@ -743,7 +743,7 @@ function uiRequests({ id, title, ledgers, requests, area = "ui", clock }) {
         if (mode === "count" && !(await traced(trace, pid))) return { metrics: {}, notes: ["the page server wrote no trace line: its counts are n/a"] };
         const metrics = {};
         const notes = [];
-        for (const req of requests(ctx, ledger)) {
+        for (const req of requests(ctx, ledger, home)) {
           if (mode === "count") {
             const a = await sampleTrace(trace, pid);
             let bytes = 0;
@@ -775,6 +775,20 @@ function uiRequests({ id, title, ledgers, requests, area = "ui", clock }) {
       }
     },
   };
+}
+
+/**
+ * The task pane the new page opens first: the newest completed task, read
+ * from the ledger file before the measured request (never through the page
+ * server, so the lookup is not counted). None on an empty ledger.
+ */
+function newestCompleted(home) {
+  const db = new DatabaseSync(join(home.home, ".tidegap", "queue.db"), { readOnly: true, timeout: 10_000 });
+  try {
+    return db.prepare("SELECT task_id FROM tasks WHERE status = 'completed' ORDER BY completed_at DESC, task_id DESC LIMIT 1").get()?.task_id ?? null;
+  } finally {
+    db.close();
+  }
 }
 
 /** The finished task the page's detail opens: the newest finished row of the refresh list. */
@@ -828,6 +842,17 @@ function uiWorkloads() {
       ledgers: ALL,
       clock: SHOT_NOW,
       requests: () => [{ name: "agenda", paths: async () => ["/api/view/agenda?tz=UTC"] }],
+    }),
+    uiRequests({
+      id: "ui-view-task",
+      area: "ui-views",
+      title: "page server: the task pane view of the newest completed task on the shot clock (its row, its events, its job, and the readiness of a cold request)",
+      ledgers: ALL,
+      clock: SHOT_NOW,
+      requests: (_ctx, _ledger, home) => {
+        const id = newestCompleted(home);
+        return [{ name: "task", paths: async () => (id ? [`/api/view/task/${encodeURIComponent(id)}?tz=UTC`] : []) }];
+      },
     }),
     uiRequests({
       id: "ui-view-usage",
