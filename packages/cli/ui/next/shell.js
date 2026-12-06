@@ -165,6 +165,10 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
   const notices = h("div", { class: "notices", "aria-live": "polite" });
   const pill = h("div", { class: "pillw", role: "status" });
   const topTitle = h("span", { class: "tt", "aria-hidden": "true" });
+  /** The view open now, and the way back a view asked for (setHeader). */
+  let view = null;
+  let backFor = null;
+  let backButton = null;
   const topStatus = h("span", { class: "tpill" });
   const topUsage = h("span", { class: "tpill" });
   const pane = h("section", { class: "pn", id: "pane", tabindex: "-1" });
@@ -242,13 +246,29 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
       }
       if (route.view === "settings") settings.setAttribute("aria-current", "page");
       else settings.removeAttribute("aria-current");
+      view = route.view;
       title.textContent = nav[route.view];
       topTitle.textContent = nav[route.view];
       if (route.pane) app.dataset.pane = route.pane.kind;
       else delete app.dataset.pane;
     },
-    /** The view's line under its title and what sits at the header's end (a view fills them). */
-    setHeader({ sub: subNodes, end: endNodes } = {}) {
+    /**
+     * The view's line under its title and what sits at the header's end (a view fills them).
+     * `title` names the view in the heading and the narrow top bar (none: the view's name);
+     * `back` ({ label, onClick }) is a way back before the heading, shown at every width.
+     */
+    setHeader({ sub: subNodes, end: endNodes, title: text, back } = {}) {
+      const name = text ?? nav[view];
+      if (name !== undefined && title.textContent !== name) {
+        title.textContent = name;
+        topTitle.textContent = name;
+      }
+      if (back !== backFor) {
+        backFor = back ?? null;
+        backButton?.remove();
+        backButton = back ? button({ label: back.label, kind: "quiet", icon: "left", onClick: back.onClick, attrs: { class: ["btn", "qt", "vbk"] } }) : null;
+        if (backButton) title.before(backButton);
+      }
       // The same nodes again (a refetch) stay in place: moving a node would take the focus out of the filter being typed in.
       const put = (slot, nodes) => {
         const list = [nodes ?? []].flat();

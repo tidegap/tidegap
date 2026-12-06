@@ -3,12 +3,6 @@
    column, one right edge); this file places the column, the secrets list,
    the limits line and the footer that stays at the bottom. Tokens only. */
 
-/* The way back sits before the title, as the mockup draws it. */
-.jfo-back {
-  padding-left: 0;
-  margin-right: var(--sp-1);
-}
-
 .jfo {
   display: flex;
   flex-direction: column;
@@ -45,7 +39,82 @@
 }
 
 .jfo-secret {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+/* A secret that is not set: the field's error edge. */
+.jfo-secret.bad {
+  border-color: var(--danger);
+}
+
+.jfo-sst {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+/* An error place under a field: empty until the check names an error. */
+.jfo-err {
+  display: contents;
+}
+
+/* A word, a short input, a word: "Every 6 hours", "22:00 and 06:00". */
+.jfo-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--fg-2);
+}
+
+.jfo-inline > .inp {
+  width: calc(var(--sp-5) * 3);
+  flex: none;
+}
+
+/* The days of "Some days": one pressed button each. */
+.jfo-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.jfo-day[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+/* A field name in the footer's reason: a link to the field. */
+.jfo-lk {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.jfo-save {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-05);
+}
+
+.jfo-save > small {
+  color: var(--fg-3);
+}
+
+/* A read-only job: the reason, then its rows. */
+.jfo-ro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  flex: 1;
 }
 
 /* The limits line: what applies now, under the questions. */
@@ -58,8 +127,33 @@
   padding: var(--sp-1) 0;
 }
 
-.jfo-lim > .i {
+.jfo-lim > .i,
+.jfo-lim > summary > .i {
   color: var(--fg-3);
+}
+
+details.jfo-lim {
+  display: block;
+}
+
+.jfo-lim > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-15);
+  cursor: pointer;
+  list-style: none;
+}
+
+.jfo-lim > summary::-webkit-details-marker {
+  display: none;
+}
+
+.jfo-lim[open] > summary > .i {
+  transform: rotate(90deg);
+}
+
+.jfo-lim > .kv {
+  margin: var(--sp-2) 0 0 var(--sp-35);
 }
 
 /* The footer: the first run, Cancel and Save, at the bottom of the column. */
@@ -84,6 +178,20 @@
 
 .jfo > .ftr > .prev.warn {
   color: var(--warn);
+}
+
+.jfo > .ftr > .prev.bad {
+  color: var(--danger);
+}
+
+.jfo > .ftr > .prev small {
+  font-size: var(--fs-label);
+  color: var(--fg-3);
+}
+
+.jfo > .ftr > .prev.bad small,
+.jfo > .ftr > .prev.bad .jfo-lk {
+  color: inherit;
 }
 
 .jfo > .ftr > .prev > .spin {

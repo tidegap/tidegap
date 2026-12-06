@@ -1,29 +1,35 @@
 // The job form (design.md "Job form"; mockups `job-new-prompt`,
-// `job-new-command`, `job-cadences`): THE job editor, for a new prompt or
-// command job, a template, and an existing job, drawn from
+// `job-new-command`, `job-cadences`, `job-invalid`, `job-read-only`,
+// `confirmations`): THE job editor, for a new prompt or command job, a
+// template, and an existing job, drawn from
 // `GET /api/view/job-form[?job=<id>|?template=<id>]`.
 //
 // - One 480 px column in three questions (What it does, When, Until) and
-//   Tell me, the limits line under them, the footer with the first run,
-//   Cancel and Save. Every label, hint, value and sentence is the answer's
+//   Tell me, the limits under them, the footer with the first run, Cancel
+//   and Save. Every label, hint, value, choice and sentence is the answer's
 //   or the word list's; a control whose words neither gives is not drawn.
 // - What the person typed stays: switching Runs, Repeats or Until keeps
 //   every value; only what the chosen kind uses is sent.
-// - The schedule's sentence, the first run, the folder hint and the zone's
-//   name come from `POST /api/view/job-form/check`, read after a short pause
-//   in typing; it sends no touched field, so it names no error (errors,
-//   the conflict and the read-only state are drawn by the next unit).
-// - The heading takes the focus when the form opens; Tab runs top to
-//   bottom. No key of its own: Escape follows the frame's rule.
-// - Job names, prompts, commands, folders and secret names are untrusted:
-//   text nodes and input values only.
+// - `POST /api/view/job-form/check` is asked after a short pause in typing
+//   and when a field is left. It answers the errors of the fields left so
+//   far (all of them on Save), why Save is off, the schedule's sentence, the
+//   first run, the folder hint, the secrets' states, whether the job changed
+//   elsewhere, and the Discard question for leaving.
+// - A refused Save puts the focus on the first wrong field. A read-only
+//   answer draws rows in place of the fields, with the server's reason.
+// - Leaving a changed form (Cancel, the way back, Escape, a link of the
+//   frame) asks the server's Discard question; an unchanged one leaves.
+// - Job names, prompts, commands, folders, secret names and error texts are
+//   untrusted: text nodes and input values only.
 
 import { ApiError, SessionExpired, zone } from "./api.js";
+import { BOOT_WORDS } from "./boot-words.js";
 import { jobHash } from "./jobs.js";
-import { button, callout, checkbox, field, form, formSection, h, icon, input, loadingBlock, segmented, select, spinner, textarea } from "./kit.js";
+import { banner, button, callout, checkbox, confirmDialog, copyChip, field, form, formSection, h, icon, input, keyValues, loadingBlock, pair, segmented, select, spinner, statusDot, textarea } from "./kit.js";
+import { bandChip } from "./row.js";
 import { routeHash } from "./shell.js";
 
-/** The word of each Runs value, in the form's order. */
+/** The word of each Runs value, in the form's order (when the answer gives no choices). */
 export const RUNS = [
   ["prompt", "aPrompt"],
   ["command", "aCommand"],
@@ -53,13 +59,16 @@ export const NOTIFY = [
   ["failures", "onlyFailures"],
   ["summary", "onlySummary"],
 ];
-/** The fields whose change asks the check again: the schedule, the zone and the folder. */
-const CHECKED = new Set(["cadence", "time_zone", "until", "count", "cwd"]);
 /** The pause after the last change before the check is asked. */
 export const CHECK_PAUSE_MS = 400;
 const CHECK_PATH = "/api/view/job-form/check";
-/** What takes the focus back after a redraw, inside the element that held it. */
-const CONTROLS = ["input", "textarea", "select", "button"].join();
+const CONTROL_TAGS = new Set(["input", "textarea", "select", "button"]);
+/** The field a control names when it is left (the check shows the errors of left fields only); others name their own key. */
+const TOUCHES = { every: "cadence.every", days: "cadence.days", "window-on": "window", "window-start": "window.start", "window-end": "window.end", "until-kind": "until", "secret-new": "secrets", summarize: "prompt" };
+/** Controls whose leaving names no field. */
+const UNTOUCHED = new Set(["save", "cancel", "secret-add", "secret-remove", "reload", "remove", "close"]);
+/** The dot of a secret's state. */
+const SECRET_TONES = { set: "ok", not_set: "failed", unknown: "off" };
 
 /** Draws the job form of `ctx.route` in `root`; returns the handle the app drives. */
 export function render(root, words, ctx) {
@@ -73,35 +82,49 @@ export function render(root, words, ctx) {
   let left = false;
   /** The form's values as typed; switching a kind keeps the others. */
   let values = {};
-  /** The fields as the answer gave them: an edit sends only what differs. */
+  /** The fields as the answer gave them: an edit sends only what differs; the check compares for Discard. */
   let given = null;
   let runner = "prompt";
   let summarize = false;
   let untilKind = "none";
   /** The cadence of each kind as last set, so switching back keeps its days or hours. */
   const cadences = {};
+  /** The check's last answer (before the first: the GET answer's lines). */
   let check = null;
   let checking = false;
   let checkFailed = false;
   let checkSeq = 0;
+  /** Changes made, and the count the last answered check saw: equal means the answer is current. */
+  let edits = 0;
+  let checkedEdits = -1;
+  /** The fields left so far; "*" once Save was pressed. */
+  const touched = new Set();
   let timer = null;
   let saving = false;
+  let saveWaiting = false;
+  let leaving = false;
+  /** A save answered 409: the GET answer's conflict, until Reload. */
+  let conflict = null;
   let newSecret = "";
+  /** Each field's error place: key → { control, slot, base (its own describedby) }. */
+  const errSlots = new Map();
 
-  // The frame's title is the view's ("Jobs"): the form names itself and adds its way back.
   const heading = doc.getElementById?.("view-title") ?? null;
-  const frameTitle = heading?.textContent ?? "";
-  const back = button({ label: w.back, kind: "quiet", icon: "left", onClick: leaveForm, attrs: { class: ["btn", "qt", "jfo-back"] } });
-  heading?.before(back);
+  const back = { label: w.back, onClick: () => void requestLeave() };
+  ctx.setHeader?.({ title: jobId ? undefined : w.newJob, back });
 
   const body = h("div", { class: "jfo" });
   root.replaceChildren(body);
 
   // ── loading ────────────────────────────────────────────────────────────
+  async function fetchAnswer() {
+    return ctx.api.view("job-form", jobId ? { job: jobId } : template ? { template } : {});
+  }
+
   async function load() {
     let next;
     try {
-      next = await ctx.api.view("job-form", jobId ? { job: jobId } : template ? { template } : {});
+      next = await fetchAnswer();
     } catch (err) {
       if (left) return;
       if (err instanceof SessionExpired) return ctx.refused("", err);
@@ -110,26 +133,32 @@ export function render(root, words, ctx) {
       return draw(true);
     }
     if (left) return;
-    answer = next;
     failure = null;
     missing = null;
+    adopt(next);
+    check = { guarantee: jobId ? (next.guarantee ?? null) : null, zone: next.zone ?? null, secrets: next.secrets ?? [], secrets_note: next.secrets_note ?? null };
+    ctx.setHeader?.({ title: next.title, back });
+    draw(true);
+    if (!next.read_only) askCheck(0);
+  }
+
+  /** Takes the answer's values as the form's. */
+  function adopt(next) {
+    answer = next;
     values = structuredClone(next.values ?? {});
     runner = values.runner === "command" ? "command" : "prompt";
     summarize = runner === "command" && typeof values.prompt === "string" && values.prompt.length > 0;
     untilKind = values.until ? "date" : values.count ? "count" : "none";
     if (values.cadence) cadences[values.cadence.kind] = values.cadence;
     given = fields();
-    check = jobId ? { guarantee: next.guarantee ?? null, zone: next.zone ?? null } : { zone: next.zone ?? null };
-    if (heading) heading.textContent = next.title;
-    draw(true);
-    askCheck(0);
   }
 
   // ── what is sent ───────────────────────────────────────────────────────
   /** The fields of the form as typed, with only what the chosen kinds use. */
   function fields() {
     const v = values;
-    const out = { title: v.title ?? "", runner, notify: v.notify, cadence: v.cadence, window: v.window ?? null, time_zone: v.time_zone, cwd: v.cwd ?? null, provider: v.provider, model: v.model ?? null };
+    const hours = v.cadence?.kind === "hours";
+    const out = { title: v.title ?? "", runner, notify: v.notify, cadence: v.cadence, window: hours ? null : (v.window ?? null), time_zone: v.time_zone, cwd: v.cwd ?? null, provider: v.provider, model: v.model ?? null };
     if (runner === "prompt") Object.assign(out, { prompt: v.prompt ?? "", tools: v.tools });
     else {
       Object.assign(out, { command: v.command ?? "", secrets: v.secrets ?? [] });
@@ -141,50 +170,72 @@ export function render(root, words, ctx) {
     return out;
   }
 
+  /** The keys whose value differs from what the answer gave. */
+  function changedKeys() {
+    const now = fields();
+    const keys = new Set([...Object.keys(now), ...Object.keys(given)]);
+    return [...keys].filter((k) => JSON.stringify(now[k] ?? null) !== JSON.stringify(given[k] ?? null));
+  }
+
   /** What a save sends: every set field for a new job; for an edit, what differs from the answer and the revision. */
   function payload() {
     const now = fields();
     if (!jobId) return Object.fromEntries(Object.entries(now).filter(([, x]) => x !== null && x !== undefined));
-    const changed = Object.fromEntries(Object.entries(now).filter(([k, x]) => JSON.stringify(x ?? null) !== JSON.stringify(given[k] ?? null)));
-    for (const k of Object.keys(given)) if (!(k in now)) changed[k] = null;
-    return { ...changed, revision: answer.revision };
+    return { ...Object.fromEntries(changedKeys().map((k) => [k, now[k] ?? null])), revision: answer.revision };
   }
 
   // ── the check ──────────────────────────────────────────────────────────
   function askCheck(pause = CHECK_PAUSE_MS) {
     clearTimeout(timer);
-    timer = setTimeout(runCheck, pause);
+    timer = setTimeout(() => void runCheck(), pause);
   }
 
+  /** Asks the check now. Resolves its answer, null when it failed, undefined when a newer check took over. */
   async function runCheck() {
-    if (left || !answer) return;
+    clearTimeout(timer);
+    if (left || !answer || answer.read_only) return null;
     const mine = ++checkSeq;
+    const seen = edits;
     checking = true;
     checkFailed = false;
     drawFooter();
     const tz = zone();
+    const sent = { fields: { ...fields(), revision: answer.revision ?? undefined }, touched: [...touched], given };
+    if (jobId) sent.job_id = jobId;
     let next;
     try {
-      next = await ctx.api.post(`${CHECK_PATH}${tz ? `?${new URLSearchParams({ tz })}` : ""}`, { fields: { ...fields(), revision: answer.revision ?? undefined }, touched: [] });
+      next = await ctx.api.post(`${CHECK_PATH}${tz ? `?${new URLSearchParams({ tz })}` : ""}`, sent);
     } catch (err) {
-      if (left || mine !== checkSeq) return;
-      if (err instanceof SessionExpired) return ctx.refused("", err);
+      if (left || mine !== checkSeq) return undefined;
+      if (err instanceof SessionExpired) {
+        ctx.refused("", err);
+        return null;
+      }
       checking = false;
       checkFailed = true;
-      return drawFooter();
+      drawFooter();
+      return null;
     }
-    if (left || mine !== checkSeq) return;
+    if (left || mine !== checkSeq) return undefined;
     checking = false;
     check = next;
+    checkedEdits = seen;
     drawLines();
     drawFooter();
+    return next;
   }
 
   // ── changes ────────────────────────────────────────────────────────────
+  /** A change: counts it and asks the check after the pause; `redraw` draws the form again. */
+  function changed(redraw = false) {
+    edits++;
+    if (redraw) draw();
+    askCheck();
+  }
+
   function set(key, value, redraw = false) {
     values[key] = value;
-    if (redraw) draw();
-    if (CHECKED.has(key)) askCheck();
+    changed(redraw);
   }
 
   function setCadence(kind) {
@@ -193,26 +244,51 @@ export function render(root, words, ctx) {
     set("cadence", cadences[kind] ?? { kind }, true);
   }
 
+  /** The data-k of `el` or the nearest element above it in the form. */
+  function keyOf(el) {
+    for (let n = el; n && n !== body; n = n.parentNode) {
+      const k = n.getAttribute?.("data-k");
+      if (k) return k;
+    }
+    return null;
+  }
+
+  body.addEventListener("focusout", (e) => {
+    const k = keyOf(e.target);
+    if (!k || UNTOUCHED.has(k)) return;
+    const name = TOUCHES[k] ?? k;
+    if (touched.has(name)) return;
+    touched.add(name);
+    askCheck(0);
+  });
+
   // ── drawing ────────────────────────────────────────────────────────────
-  const slots = { guarantee: h("div"), folder: h("div"), footer: h("div", { class: "ftr" }) };
+  const slots = { notice: h("div"), errors: h("div"), guarantee: h("div"), folder: h("div"), secrets: h("div", { class: "jfo-secrets" }), footer: h("div", { class: "ftr" }) };
 
   function draw(focusHeading = false) {
     if (left) return;
     const active = doc.activeElement;
-    const key = active && body.contains(active) ? active.closest?.("[data-k]")?.getAttribute("data-k") : null;
+    const key = active && body.contains(active) ? keyOf(active) : null;
     if (missing) body.replaceChildren(h("div", { class: "jfo-gone" }, h("p", { class: "hint" }, missing)));
     else if (failure) body.replaceChildren(failedEl());
     else if (!answer) body.replaceChildren(loadingBlock({ label: words.loading.loading, lines: [60, 40, 80, 50] }));
-    else {
-      body.replaceChildren(formEl(), slots.footer);
+    else if (answer.read_only) {
+      body.replaceChildren(readOnlyEl(), slots.footer);
+      drawFooter();
+    } else {
+      body.replaceChildren(slots.notice, formEl(), slots.footer);
       drawLines();
       drawFooter();
     }
     if (focusHeading && (answer || failure || missing)) heading?.focus({ preventScroll: true });
-    else if (key) {
-      const el = body.querySelector(`[data-k="${key}"]`);
-      (el?.querySelector('[role="radio"][aria-checked="true"]') ?? (el?.matches?.(CONTROLS) ? el : el?.querySelector(CONTROLS)))?.focus({ preventScroll: true });
-    }
+    else if (key) focusIn(body.querySelector(`[data-k="${key}"]`));
+  }
+
+  /** Focuses `el` when it is a control, else its chosen radio or its first control. */
+  function focusIn(el) {
+    if (!el) return;
+    const target = CONTROL_TAGS.has(el.tagName.toLowerCase()) ? el : (el.querySelector('[role="radio"][aria-checked="true"]') ?? el.querySelector([...CONTROL_TAGS].join()));
+    target?.focus({ preventScroll: true });
   }
 
   function failedEl() {
@@ -237,11 +313,25 @@ export function render(root, words, ctx) {
     );
   }
 
-  /** A segmented choice of `pairs` ([value, word key]) with its label above; `k` keeps the focus across a redraw. */
-  function choice(k, label, pairs, value, onChange, { shown = true } = {}) {
-    const seg = segmented({ label, options: pairs.map(([v, word]) => ({ value: v, label: w[word] })), value, onChange });
+  /** The answer's choices of `name`, else the word list's words for `pairs`. */
+  function options(name, pairs) {
+    return answer.choices?.[name] ?? pairs.map(([value, word]) => ({ value, label: w[word] }));
+  }
+
+  /** Puts `key`'s error place after `anchor`; `control` gets aria-invalid and is described by the error. */
+  function reg(key, control, anchor = control) {
+    const slot = h("span", { class: "jfo-err" });
+    anchor.after(slot);
+    errSlots.set(key, { control, slot, base: control.getAttribute("aria-describedby") ?? "" });
+  }
+
+  /** A segmented choice with its label above; `k` keeps the focus across a redraw and names its error. */
+  function choice(k, label, opts, value, onChange, { shown = true, error = k } = {}) {
+    const seg = segmented({ label, options: opts, value, onChange });
     seg.setAttribute("data-k", k);
-    return h("div", { class: "fld" }, shown ? h("span", { class: "lab" }, label) : null, seg);
+    const box = h("div", { class: "fld" }, shown ? h("span", { class: "lab" }, label) : null, seg);
+    if (error) reg(error, seg);
+    return box;
   }
 
   /** A text field bound to `values[key]`. */
@@ -250,51 +340,58 @@ export function render(root, words, ctx) {
     const value = values[key] ?? "";
     const control = area ? textarea({ value: String(value), mono, attrs }) : input({ value: String(value), mono, attrs });
     control.addEventListener("input", () => set(key, type === "number" ? (control.value === "" ? null : Number(control.value)) : control.value));
-    return field({ label, hint, control });
+    const f = field({ label, hint, control });
+    reg(key, control);
+    return f;
   }
 
   function formEl() {
+    errSlots.clear();
     const hints = answer.hints ?? {};
     const prompt = runner === "prompt";
+    const runs = choice("runner", w.runs, options("runner", RUNS), runner, (v) => {
+      runner = v;
+      changed(true);
+    });
+    if (prompt && hints.prompt) runs.append(h("span", { class: "hint" }, hints.prompt));
     return form(
-      formSection(
-        w.whatItDoes,
-        textField("title", w.title),
-        h(
-          "div",
-          { class: "fld" },
-          h("span", { class: "lab" }, w.runs),
-          (() => {
-            const seg = segmented({
-              label: w.runs,
-              options: RUNS.map(([v, word]) => ({ value: v, label: w[word] })),
-              value: runner,
-              onChange: (v) => {
-                runner = v;
-                draw();
-                askCheck();
-              },
-            });
-            seg.setAttribute("data-k", "runner");
-            return seg;
-          })(),
-          prompt && hints.prompt ? h("span", { class: "hint" }, hints.prompt) : null,
-        ),
-        prompt ? promptPart() : commandPart(hints),
-        folderField(),
-        prompt ? null : summaryPart(hints),
-      ),
-      formSection(w.when, whenPart()),
+      slots.errors,
+      formSection(w.whatItDoes, textField("title", w.title), runs, prompt ? promptPart() : commandPart(hints), folderField(), prompt ? null : summaryPart(hints)),
+      formSection(w.when, whenPart(hints)),
       formSection(w.until, untilPart()),
-      formSection(w.tellMe, choice("notify", w.tellMe, NOTIFY, values.notify, (v) => set("notify", v), { shown: false }), hints.notify ? h("span", { class: ["hint", "jfo-under"] }, hints.notify) : null),
-      answer.limits_line ? h("div", { class: "jfo-lim" }, icon("right", "s"), answer.limits_line) : null,
+      formSection(w.tellMe, choice("notify", w.tellMe, options("notify", NOTIFY), values.notify, (v) => set("notify", v), { shown: false }), hints.notify ? h("span", { class: ["hint", "jfo-under"] }, hints.notify) : null),
+      limitsEl(),
     );
   }
 
+  /** "Runs on": where a prompt or a command's summary runs; an unavailable place stays, off, with the server's reason. */
+  function runsOnField() {
+    const list = answer.choices?.runs_on ?? [];
+    if (!list.length) return null;
+    const id = (o) => `${o.provider}|${o.model ?? ""}`;
+    const current = list.find((o) => o.provider === values.provider && (o.model ?? null) === (values.model ?? null)) ?? list.find((o) => o.provider === values.provider && !o.model);
+    const el = h("select", { class: "inp", "data-k": "provider" }, list.map((o) => h("option", { value: id(o), disabled: o.disabled }, o.label)));
+    if (current) el.value = id(current);
+    el.addEventListener("change", () => {
+      const o = list.find((x) => id(x) === el.value);
+      if (!o) return;
+      values.provider = o.provider;
+      values.model = o.model ?? null;
+      changed();
+    });
+    const f = field({ label: w.runsOn, control: el });
+    reg("provider", el);
+    for (const reason of new Set(list.filter((o) => o.disabled && o.reason).map((o) => o.reason))) f.append(h("span", { class: "why" }, reason));
+    return f;
+  }
+
   function promptPart() {
-    const tools = select({ options: TOOLS.map(([v, word]) => ({ value: v, label: w[word] })), value: values.tools, attrs: { "data-k": "tools" } });
+    const tools = select({ options: options("tools", TOOLS), value: values.tools, attrs: { "data-k": "tools" } });
     tools.addEventListener("change", () => set("tools", tools.value));
-    return [textField("prompt", w.prompt, { area: true }), field({ label: w.tools, control: tools })];
+    const toolsField = field({ label: w.tools, control: tools });
+    reg("tools", tools);
+    const on = runsOnField();
+    return [textField("prompt", w.prompt, { area: true }), on ? pair(on, toolsField) : toolsField];
   }
 
   function commandPart(hints) {
@@ -319,17 +416,40 @@ export function render(root, words, ctx) {
       add();
     });
     const label = hints.secrets ?? w.secrets;
-    return h(
-      "div",
-      { class: "fld", role: "group", "aria-label": label },
-      h("span", { class: "lab" }, label),
-      h(
+    const adder = h("div", { class: "pair" }, entry, h("span", {}, button({ label: w.add, onClick: add, attrs: { "data-k": "secret-add" } })));
+    const box = h("div", { class: "fld", role: "group", "aria-label": label }, h("span", { class: "lab" }, label), slots.secrets, adder);
+    reg("secrets", entry, adder);
+    return box;
+  }
+
+  /** The secrets' rows: each name, its state from the check (or the answer) and Remove; never a value. */
+  function drawSecrets() {
+    if (runner !== "command") return;
+    const hints = answer.hints ?? {};
+    const names = values.secrets ?? [];
+    const states = check?.secrets ?? answer.secrets ?? [];
+    const rows = names.map((n, i) => {
+      const st = states.find((s) => s.name === n);
+      const nameId = `jfo-secret-${i}`;
+      return h(
         "div",
-        { class: "jfo-secrets" },
-        names.map((n) => h("div", { class: ["inp", "jfo-secret"] }, h("span", { class: "mono" }, n))),
-        names.length && hints.secretValue ? h("span", { class: "hint" }, hints.secretValue) : null,
-        h("div", { class: "pair" }, entry, h("span", {}, button({ label: w.add, onClick: add, attrs: { "data-k": "secret-add" } }))),
-      ),
+        { class: ["inp", "jfo-secret", SECRET_TONES[st?.state] === "failed" && "bad"] },
+        h("span", { class: "mono", id: nameId }, n),
+        h(
+          "span",
+          { class: "jfo-sst" },
+          st ? statusDot(st.label, SECRET_TONES[st.state] ?? "off") : null,
+          button({ label: w.removeSecret, kind: "quiet", size: "sm", onClick: () => set("secrets", names.filter((x) => x !== n), true), attrs: { "data-k": "secret-remove", "aria-describedby": nameId } }),
+        ),
+      );
+    });
+    const copies = names.map((n) => states.find((s) => s.name === n)).filter((s) => s && s.state !== "set" && s.copy);
+    const note = check?.secrets_note ?? answer.secrets_note ?? null;
+    slots.secrets.replaceChildren(
+      ...rows,
+      ...(names.length && hints.secretValue ? [h("span", { class: "hint" }, hints.secretValue)] : []),
+      ...copies.map((s) => copyChip({ value: s.copy, label: w.copy, copied: BOOT_WORDS.copied })),
+      ...(note ? [h("span", { class: ["hint", "jfo-warn"] }, note)] : []),
     );
   }
 
@@ -345,90 +465,315 @@ export function render(root, words, ctx) {
       checked: summarize,
       onChange: (on) => {
         summarize = on;
-        draw();
-        askCheck();
+        changed(true);
       },
     });
     box.querySelector("input")?.setAttribute("data-k", "summarize");
+    const out = h("div", { class: "fld" }, box);
+    if (!summarize) return out;
     const area = textarea({ value: String(values.prompt ?? ""), attrs: { "data-k": "prompt", "aria-label": w.prompt } });
     area.addEventListener("input", () => set("prompt", area.value));
-    return h("div", { class: "fld" }, box, summarize ? area : null, summarize && hints.summary ? h("span", { class: "hint" }, hints.summary) : null);
+    out.append(area);
+    reg("prompt", area);
+    if (hints.summary) out.append(h("span", { class: "hint" }, hints.summary));
+    return [out, runsOnField()];
   }
 
-  function whenPart() {
+  function whenPart(hints) {
     const cadence = values.cadence ?? { kind: "daily" };
-    const parts = [choice("cadence", words.jobs.repeats, REPEATS, cadence.kind, setCadence)];
-    if (cadence.kind === "hours") {
-      const every = input({ value: cadence.every === undefined ? "" : String(cadence.every), attrs: { "data-k": "every", type: "number", inputmode: "numeric", "aria-label": w.everyFewHours } });
-      every.addEventListener("input", () => set("cadence", { kind: "hours", ...(every.value === "" ? {} : { every: Number(every.value) }) }));
-      parts.push(h("div", { class: "fld" }, every));
-    }
-    const z = check?.zone ?? answer.zone;
-    if (z) {
-      const tz = select({ options: [{ value: z.value, label: z.label }], value: z.value, attrs: { "data-k": "time_zone" } });
-      parts.push(field({ label: w.timeZone, control: tz }));
-    }
-    parts.push(slots.guarantee);
+    const parts = [choice("cadence", words.jobs.repeats, options("cadence", REPEATS), cadence.kind, setCadence)];
+    if (cadence.kind === "weekly") parts.push(daysRow(cadence));
+    if (cadence.kind === "hours") parts.push(everyRow(cadence));
+    parts.push(windowPart(cadence, hints), zoneField(), slots.guarantee);
     return parts;
+  }
+
+  /** The days of "Some days": one pressed button per day, in the answer's order. */
+  function daysRow(cadence) {
+    const days = answer.choices?.days ?? [];
+    if (!days.length) return null;
+    const on = new Set(cadence.days ?? []);
+    const group = h(
+      "div",
+      { class: "jfo-days", role: "group", "aria-label": w.someDays, "data-k": "days" },
+      days.map((d) => {
+        const b = h("button", { type: "button", class: ["btn", "jfo-day"], "aria-pressed": on.has(d.value) ? "true" : "false" }, d.label);
+        b.addEventListener("click", () => {
+          if (on.has(d.value)) on.delete(d.value);
+          else on.add(d.value);
+          b.setAttribute("aria-pressed", on.has(d.value) ? "true" : "false");
+          touched.add("cadence.days");
+          set("cadence", { kind: "weekly", days: days.filter((x) => on.has(x.value)).map((x) => x.value) });
+        });
+        return b;
+      }),
+    );
+    const box = h("div", { class: "fld" }, group);
+    reg("cadence.days", group);
+    return box;
+  }
+
+  /** "Every [n] hours". */
+  function everyRow(cadence) {
+    const every = input({ value: cadence.every === undefined ? "" : String(cadence.every), attrs: { "data-k": "every", type: "number", inputmode: "numeric", min: "2", "aria-label": w.everyFewHours } });
+    every.addEventListener("input", () => set("cadence", { kind: "hours", ...(every.value === "" ? {} : { every: Number(every.value) }) }));
+    const line = h("div", { class: "jfo-inline" }, h("span", {}, w.every), every, h("span", {}, w.hours));
+    const box = h("div", { class: "fld" }, line);
+    reg("cadence.every", every, line);
+    return box;
+  }
+
+  /** "Only between [start] and [end]"; off for "every few hours", with the answer's reason. */
+  function windowPart(cadence, hints) {
+    const hours = cadence.kind === "hours";
+    const win = values.window;
+    const box = checkbox({ label: w.onlyBetween, checked: Boolean(win) && !hours, disabled: hours, reason: hours ? hints.window : undefined, onChange: (on) => set("window", on ? { start: "", end: "" } : null, true) });
+    box.querySelector("input")?.setAttribute("data-k", "window-on");
+    const out = h("div", { class: "fld" }, box);
+    if (!win || hours) return out;
+    const time = (k, name, label) => {
+      const el = input({ value: win[name] ?? "", attrs: { "data-k": k, inputmode: "numeric", "aria-label": label, class: ["inp", "jfo-time"] } });
+      el.addEventListener("input", () => set("window", { ...values.window, [name]: el.value }));
+      return el;
+    };
+    const start = time("window-start", "start", w.onlyBetween);
+    const end = time("window-end", "end", w.and);
+    const line = h("div", { class: "jfo-inline" }, start, h("span", {}, w.and), end);
+    out.append(line);
+    reg("window.end", end, line);
+    reg("window.start", start, line);
+    return out;
+  }
+
+  function zoneField() {
+    const z = check?.zone ?? answer.zone;
+    const list = answer.choices?.time_zone ?? (z ? [z] : []);
+    if (!list.length) return null;
+    const tz = select({ options: list, value: values.time_zone ?? z?.value, attrs: { "data-k": "time_zone" } });
+    tz.addEventListener("change", () => set("time_zone", tz.value));
+    const f = field({ label: w.timeZone, control: tz });
+    reg("time_zone", tz);
+    return f;
   }
 
   function untilPart() {
     const parts = [
-      choice("until-kind", w.until, UNTIL, untilKind, (v) => {
-        untilKind = v;
-        draw();
-        askCheck();
-      }, { shown: false }),
+      choice(
+        "until-kind",
+        w.until,
+        options("until", UNTIL),
+        untilKind,
+        (v) => {
+          untilKind = v;
+          changed(true);
+        },
+        { shown: false, error: null },
+      ),
     ];
-    if (untilKind === "date") parts.push(h("div", { class: "fld" }, boundInput("until", "date", w.aDate)));
-    if (untilKind === "count") parts.push(h("div", { class: "fld" }, boundInput("count", "number", w.aNumberOfRuns)));
+    if (untilKind === "date") parts.push(boundInput("until", "date", w.endDate));
+    if (untilKind === "count") parts.push(boundInput("count", "number", w.numberOfRuns));
     return parts;
   }
 
-  /** A native date or number input bound to `values[key]`, named by its choice's word. */
+  /** A native date or number input bound to `values[key]`, named by its label. */
   function boundInput(key, type, name) {
     const el = input({ value: values[key] === undefined || values[key] === null ? "" : String(values[key]), attrs: { "data-k": key, type, "aria-label": name, min: type === "number" ? "1" : undefined } });
     el.addEventListener("input", () => set(key, type === "number" ? (el.value === "" ? null : Number(el.value)) : el.value));
-    return el;
+    const box = h("div", { class: "fld" }, el);
+    reg(key, el);
+    return box;
   }
 
-  /** The lines the check gives: the schedule's sentence and the folder hint. */
+  /** The limits a run gets now: the answer's line, opening to its rows (read only: the answer gives no editor). */
+  function limitsEl() {
+    const line = answer.limits_line;
+    const rows = answer.limits ?? [];
+    if (!line) return null;
+    if (!rows.length) return h("div", { class: "jfo-lim" }, icon("right", "s"), line);
+    return h("details", { class: "jfo-lim" }, h("summary", {}, icon("right", "s"), line), keyValues(rows.map((r) => ({ label: r.label, value: r.value }))));
+  }
+
+  /** A read-only job: the server's reason and rows in place of the fields. */
+  function readOnlyEl() {
+    const ro = answer.read_only;
+    return h("div", { class: ["form", "jfo-ro"] }, banner({ tone: "plain", icon: "lock", title: ro.line }), ro.rows?.length ? keyValues(ro.rows) : null);
+  }
+
+  /** What the check gives beside the fields: the conflict or gone banner, the errors, the schedule's sentence, the folder hint, the secrets. */
   function drawLines() {
+    const elsewhere = check?.changed_elsewhere ?? conflict;
+    const notices = [];
+    if (elsewhere) notices.push(banner({ tone: "warn", title: elsewhere.title, detail: elsewhere.body, actions: [button({ label: elsewhere.action ?? w.reload, size: "sm", onClick: () => void reloadAnswer(), attrs: { "data-k": "reload" } })] }));
+    else if (check?.read_only) notices.push(banner({ tone: "failed", title: check.read_only.line }));
+    slots.notice.replaceChildren(...notices);
     slots.guarantee.replaceChildren(...(check?.guarantee ? [callout({ tone: "accent", body: check.guarantee })] : []));
     slots.folder.replaceChildren(...(check?.folder_hint ? [h("span", { class: ["hint", "jfo-warn"] }, check.folder_hint)] : []));
+    drawSecrets();
+    drawErrors();
+  }
+
+  /** Each shown error under its field; one with no field of its own above the form. */
+  function drawErrors() {
+    const errors = check?.errors ?? {};
+    for (const [key, s] of errSlots) {
+      const text = errors[key];
+      const id = `jfo-err-${key.replace(/\W/g, "-")}`;
+      s.slot.replaceChildren(...(text ? [h("span", { class: "err", id }, icon("alert", "s"), text)] : []));
+      if (text) s.control.setAttribute("aria-invalid", "true");
+      else s.control.removeAttribute("aria-invalid");
+      const ids = [text ? id : "", s.base].filter(Boolean).join(" ");
+      if (ids) s.control.setAttribute("aria-describedby", ids);
+      else s.control.removeAttribute("aria-describedby");
+    }
+    const loose = Object.entries(errors).filter(([k]) => !errSlots.has(k));
+    slots.errors.replaceChildren(...(loose.length ? [callout({ tone: "failed", body: loose.map(([, t]) => h("div", {}, t)) })] : []));
+  }
+
+  /** The first field `next` names that has a place in the form takes the focus. */
+  function focusFirstWrong(next) {
+    const keys = [...(next.save_fields ?? []).map((f) => f.key), ...Object.keys(next.errors ?? {})];
+    const key = keys.find((k) => errSlots.has(k));
+    if (key) focusIn(errSlots.get(key).control);
+  }
+
+  /** `save.reason` with each name of `save_fields` a link to its field (when the reason holds them as listed). */
+  function reasonLine(save, fieldsNamed) {
+    const joined = fieldsNamed.map((f) => f.label).join(", ");
+    const at = joined ? save.reason.indexOf(joined) : -1;
+    if (at < 0) return h("div", { class: ["prev", "warn"] }, save.reason);
+    const links = fieldsNamed.flatMap((f, i) => [i ? ", " : null, h("button", { type: "button", class: "jfo-lk", onclick: () => focusIn(errSlots.get(f.key)?.control) }, f.label)]);
+    return h("div", { class: ["prev", "warn"] }, save.reason.slice(0, at), links, save.reason.slice(at + joined.length));
+  }
+
+  function firstRunLine(first) {
+    if (!first.at) return h("div", { class: ["prev", first.tone === "warn" && "warn"] }, first.text);
+    const chip = bandChip(first.band);
+    return h("div", { class: "prev" }, h("b", {}, first.at), chip ? [" ", chip] : null, first.note ? [" ", h("small", {}, first.note)] : null);
   }
 
   function drawFooter() {
     if (!answer) return;
-    const first = check?.first_run;
-    let line = null;
-    if (checking && !first) line = h("div", { class: "prev", "aria-busy": "true" }, spinner());
-    else if (first) line = h("div", { class: ["prev", first.tone === "warn" && "warn"] }, first.text);
+    if (answer.read_only) {
+      const ro = answer.read_only;
+      slots.footer.replaceChildren(
+        h("div", { class: "prev" }),
+        ro.remove && jobId ? button({ label: w.removeJob, kind: "danger", size: "lg", onClick: () => ctx.go(jobHash(jobId)), attrs: { "data-k": "remove" } }) : null,
+        button({ label: w.close, size: "lg", onClick: () => ctx.go(leaveHash()), attrs: { "data-k": "close" } }),
+      );
+      return;
+    }
+    const save = check?.save;
+    const elsewhere = check?.changed_elsewhere ?? conflict;
+    const off = Boolean(elsewhere || check?.read_only);
+    const showChecking = checking && (saveWaiting || (!check?.first_run && !save));
+    let line;
+    if (checkFailed) line = h("div", { class: ["prev", "bad"] }, h("b", {}, w.checkFailed), " ", h("small", {}, w.checkFailedNote), " ", h("button", { type: "button", class: "jfo-lk", onclick: () => void runCheck() }, w.tryAgain));
+    else if (showChecking) line = h("div", { class: "prev", "aria-busy": "true" }, spinner(), " ", h("b", {}, w.checking), " ", h("small", {}, w.checkingNote));
+    else if (conflict && !check?.changed_elsewhere) line = h("div", { class: ["prev", "warn"] }, conflict.save_off);
+    else if (save && !save.allowed && save.reason) line = reasonLine(save, check.save_fields ?? []);
+    else if (check?.first_run) line = firstRunLine(check.first_run);
+    else if (checking) line = h("div", { class: "prev", "aria-busy": "true" }, spinner());
     else line = h("div", { class: "prev" });
-    if (checkFailed) line.append(" ", button({ label: words.loading.retry, kind: "quiet", size: "sm", onClick: () => askCheck(0) }));
-    const save = button({ label: saving ? w.saving : answer.save, kind: "primary", size: "lg", onClick: onSave, attrs: { "aria-disabled": saving ? "true" : undefined, "data-k": "save" } });
-    slots.footer.replaceChildren(line, button({ label: w.cancel, size: "lg", onClick: leaveForm, attrs: { "data-k": "cancel" } }), save);
+    const blocked = saving || showChecking || checkFailed || off || (save && !save.allowed);
+    const saveButton = button({ label: saving ? w.saving : answer.save, kind: "primary", size: "lg", onClick: () => void onSave(), attrs: { "aria-disabled": blocked ? "true" : undefined, "data-k": "save" } });
+    slots.footer.replaceChildren(
+      line,
+      button({ label: w.cancel, size: "lg", onClick: () => void requestLeave(), attrs: { "data-k": "cancel" } }),
+      checkFailed ? h("span", { class: "jfo-save" }, saveButton, h("small", {}, w.needsCheck)) : saveButton,
+    );
   }
 
-  // ── leaving and saving ─────────────────────────────────────────────────
-  function leaveForm() {
-    ctx.go(jobId ? jobHash(jobId) : routeHash({ view: "jobs" }));
+  // ── leaving ────────────────────────────────────────────────────────────
+  function leaveHash() {
+    return jobId ? jobHash(jobId) : routeHash({ view: "jobs" });
   }
 
+  /** Leaves for `to`; a changed form first asks the check's Discard question. */
+  async function requestLeave(to = leaveHash()) {
+    if (leaving || left) return;
+    if (!answer || answer.read_only) return ctx.go(to);
+    let question = check?.discard ?? null;
+    if (edits !== checkedEdits) {
+      leaving = true;
+      const next = await runCheck();
+      leaving = false;
+      if (left) return;
+      if (next) question = next.discard ?? null;
+    }
+    if (question) {
+      leaving = true;
+      const { go } = await confirmDialog({ title: question.title, body: question.body, keep: question.keep, go: question.discard }, { danger: true, root: doc.body });
+      leaving = false;
+      if (!go || left) return;
+    }
+    ctx.go(to);
+  }
+
+  /** A link of the frame (a view, Settings) leaves through the Discard question too. */
+  function onFrameClick(e) {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    let a = e.target;
+    while (a && a.tagName?.toLowerCase() !== "a") a = a.parentNode;
+    const href = a?.getAttribute?.("href");
+    if (!href?.startsWith("#") || body.contains(a)) return;
+    e.preventDefault();
+    void requestLeave(href);
+  }
+  doc.addEventListener?.("click", onFrameClick, true);
+
+  // ── saving ─────────────────────────────────────────────────────────────
   async function onSave() {
-    if (saving || !answer) return;
+    if (saving || saveWaiting || !answer || conflict || check?.changed_elsewhere || check?.read_only) return;
+    touched.add("*");
+    saveWaiting = true;
+    const next = await runCheck();
+    saveWaiting = false;
+    if (left) return;
+    if (!next) return drawFooter();
+    if (!next.save?.allowed) return focusFirstWrong(next);
     saving = true;
     drawFooter();
     try {
       const res = jobId ? await ctx.api.post(`/api/jobs/${encodeURIComponent(jobId)}/update`, payload()) : await ctx.api.post("/api/jobs", payload());
       if (left) return;
+      ctx.toasts?.show({ text: next.first_run?.toast ?? w.saved });
       ctx.go(jobHash(jobId ?? res?.job_id ?? res?.id));
     } catch (err) {
       if (left) return;
       saving = false;
+      if (err instanceof ApiError && err.status === 409 && answer.conflict) {
+        conflict = answer.conflict;
+        drawLines();
+        return drawFooter();
+      }
       drawFooter();
       ctx.refused(answer.save, err);
     }
+  }
+
+  /** Reload after a conflict: the job as stored now, with the fields typed here kept. */
+  async function reloadAnswer() {
+    let next;
+    try {
+      next = await fetchAnswer();
+    } catch (err) {
+      if (!left) ctx.refused(w.reload, err);
+      return;
+    }
+    if (left) return;
+    const typed = changedKeys();
+    const kept = Object.fromEntries(typed.filter((k) => k in values).map((k) => [k, values[k]]));
+    const keep = { runner: typed.includes("runner") ? runner : null, summarize: typed.includes("prompt") ? summarize : null, untilKind: typed.includes("until") || typed.includes("count") ? untilKind : null };
+    adopt(next);
+    Object.assign(values, kept);
+    if (keep.runner) runner = keep.runner;
+    if (keep.summarize !== null) summarize = keep.summarize;
+    if (keep.untilKind) untilKind = keep.untilKind;
+    conflict = null;
+    check = { ...check, changed_elsewhere: null, save: null, save_fields: [] };
+    edits++;
+    draw();
+    void runCheck();
   }
 
   draw();
@@ -436,11 +781,11 @@ export function render(root, words, ctx) {
 
   return {
     reload: () => {},
+    actions: { close: () => void requestLeave() },
     leave() {
       left = true;
       clearTimeout(timer);
-      back.remove();
-      if (heading) heading.textContent = frameTitle;
+      doc.removeEventListener?.("click", onFrameClick, true);
     },
   };
 }

@@ -104,13 +104,19 @@ function mount(answer: Any, { route = { view: "jobs", form: { id: answer?.job_id
   const checks: Any[] = [];
   const saves: Any[] = [];
   const refused: Any[] = [];
+  const headers: Any[] = [];
+  const toasts: Any[] = [];
   const ctx: Any = {
     words: WORDS,
     route,
     go: (hash: string) => (win.location.hash = hash),
     refused: (label: string, err: Error) => refused.push([label, err.message]),
-    toasts: { show: () => ({ dismiss: () => {} }) },
-    setHeader: () => {},
+    toasts: { show: (t: Any) => (toasts.push(t), { dismiss: () => {} }) },
+    // The shell's setHeader, as far as the form uses it: the title and the way back.
+    setHeader: (parts: Any = {}) => {
+      headers.push(parts);
+      title.textContent = parts.title ?? "Jobs";
+    },
     api: {
       view: async (name: string, params: Any = {}) => {
         views.push({ name, ...params });
@@ -128,7 +134,7 @@ function mount(answer: Any, { route = { view: "jobs", form: { id: answer?.job_id
     },
   };
   const handle = jobForm.render(root, { ...WORDS }, ctx);
-  return { root, title, header, handle, ctx, views, checks, saves, refused };
+  return { root, title, header, handle, ctx, views, checks, saves, refused, headers, toasts };
 }
 
 const settle = async () => {
@@ -150,15 +156,16 @@ afterEach(() => {
 });
 
 describe("the job form draws the server's answer", () => {
-  it("a new job: the answer's title as the heading, which takes the focus, and the way back before it", async () => {
-    const { root, title, header, views } = mount(newAnswer());
+  it("a new job: the answer's title as the heading (through the shell's setHeader), which takes the focus, and the way back", async () => {
+    const { root, title, views, headers } = mount(newAnswer());
     expect(texts(root)).toContain(WORDS.loading.loading);
+    // Before the answer: the word list's "New job", with the way back already there.
+    expect(headers[0]).toMatchObject({ title: WORDS.form.newJob, back: { label: WORDS.form.back } });
     await settle();
     expect(views).toEqual([{ name: "job-form" }]);
     expect(title.textContent).toBe("New job");
+    expect(headers.at(-1).back).toBe(headers[0].back);
     expect(doc.activeElement).toBe(title);
-    expect(header.children[0]!.tagName).toBe("button");
-    expect(header.children[0]!.textContent).toBe(WORDS.form.back);
   });
 
   it("the sections in order, each label from the word list and each hint from the answer", async () => {
@@ -213,7 +220,7 @@ describe("the job form draws the server's answer", () => {
     expect(views).toEqual([{ name: "job-form", job: "job-night" }]);
     expect(title.textContent).toBe("Edit “Nightly report”");
     expect(control(root, "command").value).toBe("./scripts/nightly-report.sh --since yesterday");
-    expect(root.querySelectorAll(".jfo-secret").map((x) => x.textContent)).toEqual(["RIVER_API_KEY"]);
+    expect(root.querySelectorAll(".jfo-secret .mono").map((x) => x.textContent)).toEqual(["RIVER_API_KEY"]);
     expect(texts(root)).toContain(HINTS.secrets);
     expect(texts(root)).toContain(HINTS.secretValue);
     expect(radio(root, WORDS.form.someDays).getAttribute("aria-checked")).toBe("true");
@@ -234,7 +241,7 @@ describe("the job form draws the server's answer", () => {
     expect(control(root, "command").value).toBe(evil);
     expect(control(root, "cwd").value).toBe(evil);
     expect(root.querySelectorAll("img")).toHaveLength(0);
-    expect(root.querySelector(".jfo-secret")!.textContent).toBe(evil);
+    expect(root.querySelector(".jfo-secret .mono")!.textContent).toBe(evil);
   });
 });
 
@@ -271,7 +278,7 @@ describe("what was typed stays", () => {
     control(root, "secret-new").fire("keydown", { key: "Enter" });
     type(control(root, "secret-new"), "RIVER_KEY");
     control(root, "secret-new").fire("keydown", { key: "Enter" });
-    expect(root.querySelectorAll(".jfo-secret").map((x) => x.textContent)).toEqual(["MAIL_PASSWORD", "RIVER_KEY"]);
+    expect(root.querySelectorAll(".jfo-secret .mono").map((x) => x.textContent)).toEqual(["MAIL_PASSWORD", "RIVER_KEY"]);
     expect(control(root, "secret-new").getAttribute("placeholder")).toBe(WORDS.form.addSecret);
   });
 
@@ -294,12 +301,12 @@ describe("what was typed stays", () => {
     expect(checks).toHaveLength(2);
   });
 
-  it("Until: a date or a number, each named by its word; only the chosen one is sent", async () => {
+  it("Until: a date or a number, each named by its label; only the chosen one is sent", async () => {
     const { root, checks } = mount(newAnswer());
     await settle();
     radio(root, WORDS.form.aDate).click();
     expect(control(root, "until").getAttribute("type")).toBe("date");
-    expect(control(root, "until").getAttribute("aria-label")).toBe(WORDS.form.aDate);
+    expect(control(root, "until").getAttribute("aria-label")).toBe(WORDS.form.endDate);
     type(control(root, "until"), "2026-12-24");
     radio(root, WORDS.form.aNumberOfRuns).click();
     type(control(root, "count"), "5");
@@ -333,16 +340,18 @@ describe("leaving and saving", () => {
     doc.body.replaceChildren();
     const b = mount(editAnswer());
     await settle();
-    buttonNamed(b.header, WORDS.form.back).click();
+    b.headers.at(-1).back.onClick();
     expect(win.location.hash).toBe("#/jobs/job/job-night");
   });
 
-  it("leaving gives the frame its title back and takes the way back away", async () => {
-    const { title, header, handle } = mount(newAnswer());
+  it("after leaving, a link of the frame is the browser's again", async () => {
+    const { handle } = mount(newAnswer());
     await settle();
     handle.leave();
-    expect(title.textContent).toBe("Jobs");
-    expect(header.querySelectorAll("button")).toHaveLength(0);
+    const link = new FakeEl("a");
+    link.setAttribute("href", "#/agenda");
+    doc.body.append(link);
+    expect(link.click().defaultPrevented).toBe(false);
   });
 
   it("Save on a new job sends the set fields and opens the new job's pane", async () => {

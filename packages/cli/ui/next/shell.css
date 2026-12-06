@@ -261,6 +261,12 @@ button.nav > kbd {
   display: none;
 }
 
+/* A view's way back (setHeader's `back`) sits before its title, at every width. */
+.vh > .vbk {
+  padding-left: 0;
+  margin-right: var(--sp-1);
+}
+
 body > .toasts {
   position: fixed;
   left: var(--sp-2);
