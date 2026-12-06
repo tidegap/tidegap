@@ -245,8 +245,14 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
     },
     /** The view's line under its title and what sits at the header's end (a view fills them). */
     setHeader({ sub: subNodes, end: endNodes } = {}) {
-      sub.replaceChildren(...[subNodes ?? []].flat());
-      end.replaceChildren(...[endNodes ?? []].flat());
+      // The same nodes again (a refetch) stay in place: moving a node would take the focus out of the filter being typed in.
+      const put = (slot, nodes) => {
+        const list = [nodes ?? []].flat();
+        const same = list.length === slot.childNodes.length && list.every((n, i) => (typeof n === "string" ? slot.childNodes[i]?.nodeType === 3 && slot.childNodes[i].data === n : slot.childNodes[i] === n));
+        if (!same) slot.replaceChildren(...list);
+      };
+      put(sub, subNodes);
+      put(end, endNodes);
     },
     /** "As of 14:31" while the link is lost, or nothing. */
     setAsOf(text) {

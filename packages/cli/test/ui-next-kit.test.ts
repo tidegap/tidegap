@@ -384,6 +384,15 @@ describe("placePopover", () => {
   it("aligns right edges near the right edge of the window", () => {
     expect(kit.placePopover({ top: 100, bottom: 128, left: 1200, right: 1260 }, size, view).left).toBe(960);
   });
+
+  it("fits neither under nor above (Move at 900×430): moved up until its foot is inside the window", () => {
+    const small = { width: 900, height: 430 };
+    const move = { width: 330, height: 330 };
+    // The `later` mockup's row: 283 px from the top of a 430 px window.
+    expect(kit.placePopover({ top: 270, bottom: 296, left: 560, right: 660 }, move, small)).toEqual({ top: 92, left: 560, side: "over" });
+    // Taller than the window: it starts at the top margin (and scrolls inside).
+    expect(kit.placePopover({ top: 270, bottom: 296, left: 560, right: 660 }, { width: 330, height: 600 }, small).top).toBe(8);
+  });
 });
 
 describe("popovers and menus", () => {

@@ -38,13 +38,27 @@ function moveAnswer(over: Any = {}): Any {
     ],
     pick: {
       label: "Pick a time…",
+      head: "Pick a time",
+      hint: "exact or cleanest",
       modes: [
         { mode: "exact", label: "Exact", hint: "Runs at this exact time. No carbon choice.", fields: ["day", "time"] },
         { mode: "day", label: "Cleanest that day", hint: "Tidegap picks the cleanest forecast hour of that day.", fields: ["day"] },
         { mode: "before", label: "Cleanest before", hint: "Tidegap picks the cleanest hour between now and this time.", fields: ["day", "time"] },
       ],
       fields: { day: "Day", time: "Time", finish_by: "Finish by" },
-      values: { day: "2026-12-05", time: "14:40", min_day: "2026-12-05", finish_by: { day: "2026-12-05", time: "23:59" } },
+      values: { day: "2026-12-05", time: "14:30", finish_by: { day: "2026-12-05", time: "23:59" } },
+      choices: {
+        days: [
+          { value: "2026-12-05", label: "Today" },
+          { value: "2026-12-06", label: "Tomorrow" },
+          { value: "2026-12-07", label: "Mon 7 Dec" },
+        ],
+        times: [
+          { value: "14:30", label: "14:30" },
+          { value: "15:00", label: "15:00" },
+          { value: "23:59", label: "23:59" },
+        ],
+      },
       cancel: "Cancel",
       go: "Move",
     },
@@ -79,19 +93,37 @@ afterEach(() => {
 });
 
 describe("Move", () => {
-  it("draws the server's presets with their times and lines; a grey one keeps its reason and its act; the note as sent", async () => {
+  it("draws the server's presets with their times (mockup `later`); a grey one keeps its reason, its act after it; Pick a time with its hint", async () => {
     const { opening, gets, acts } = open(moveAnswer());
     expect(doc.body.querySelector(".pop .skel")).not.toBeNull();
     await opening;
     expect(gets[0]).toMatch(/^\/api\/view\/move\/t-1/);
     expect(doc.body.querySelector(".pop .mh")!.textContent).toBe("Move “Classify the open issues”");
     const lines = items().map((mi) => texts(mi));
-    expect(lines[0]).toEqual(["One hour later", "16:00", "Runs Sat 5 Dec at 16:00 · very clean 60 g/kWh"]);
+    expect(lines[0]).toEqual(["One hour later", "16:00"]);
     expect(items()[2]!.getAttribute("aria-disabled")).toBe("true");
-    expect(lines[2]).toEqual(["After the Claude limit resets", "—", "Tidegap does not know when your limit resets.", "Connect it"]);
-    items()[2]!.querySelector(".lnk")!.click();
+    expect(lines[2]).toEqual(["After the Claude limit resets", "—", "Tidegap does not know when your limit resets."]);
+    expect(lines.at(-1)).toEqual(["Pick a time…", "exact or cleanest"]);
+    // "Connect it" is a control of its own after the item, never a button inside a menu item.
+    expect(items()[2]!.querySelector("button")).toBeNull();
+    const link = doc.body.querySelector(".pop .mia")!;
+    expect(link.textContent).toBe("Connect it");
+    link.click();
     expect(acts).toEqual(["connect_claude_code"]);
-    expect(doc.body.querySelector(".pop .mvn")!.textContent).toBe(moveAnswer().note);
+  });
+
+  it("the note speaks of the presets: under them, above Pick a time, and gone on the picker's face", async () => {
+    const { opening } = open(moveAnswer(), () => ({ mode: "exact", runs: "Runs Sun 6 Dec at 10:00.", error: null, go: { allowed: true } }));
+    await opening;
+    const list = doc.body.querySelector(".pop [role=menu]")!;
+    const kids = list.children;
+    const note = kids.findIndex((c) => c.classList.contains("mvn"));
+    expect(kids[note]!.textContent).toBe(moveAnswer().note);
+    expect(kids[note + 1]!.classList.contains("msep")).toBe(true);
+    expect(kids.slice(note + 1).some((c) => c.textContent === "Pick a time…exact or cleanest")).toBe(true);
+    items().at(-1)!.click();
+    await flush();
+    expect(doc.body.querySelector(".pop .mvn")).toBeNull();
   });
 
   it("draws no note the server does not send", async () => {
@@ -108,39 +140,81 @@ describe("Move", () => {
     expect(doc.body.querySelector(".pop")).toBeNull();
   });
 
-  it("Pick a time: the server's preview; its refusal under the field with Move grey and its reason; an accepted time moves", async () => {
-    const refusedPreview = { mode: "exact", line: null, band: null, error: { field: "time", text: "That time has passed. Pick a time after 11:40." }, go: { allowed: false, reason: "Move needs a later time" } };
-    const okPreview = { mode: "exact", line: "Runs Sun 6 Dec at 10:00.", band: null, error: null, go: { allowed: true }, undo: { line: "Moved to Sun 6 Dec · runs 10:00.", kept: "Kept.", send: { method: "POST", path: "/api/tasks/t-1/reschedule", body: { at: "2026-12-06T09:00:00.000Z" } } } };
+  it("Pick a time: two selects of the server's days and times, its preview; its refusal under the field with Move grey and its reason; an accepted time moves", async () => {
+    const refusedPreview = { mode: "exact", line: null, runs: null, band: null, error: { field: "time", text: "That time has passed. Pick a time after 11:40." }, go: { allowed: false, reason: "Move needs a later time" } };
+    const okPreview = { mode: "exact", line: "Runs Sun 6 Dec at 10:00.", runs: "Runs Sun 6 Dec at 10:00.", grams: null, band: null, error: null, go: { allowed: true }, undo: { line: "Moved to Sun 6 Dec · runs 10:00.", kept: "Kept.", send: { method: "POST", path: "/api/tasks/t-1/reschedule", body: { at: "2026-12-06T09:00:00.000Z" } } } };
     let next: Any = refusedPreview;
     const { opening, gets, chosen } = open(moveAnswer(), () => next);
     await opening;
     items().at(-1)!.click();
     await flush();
-    expect(gets.at(-1)).toMatch(/mode=exact&day=2026-12-05&time=14%3A40/);
+    expect(gets.at(-1)).toMatch(/mode=exact&day=2026-12-05&time=14%3A30/);
     const pop = doc.body.querySelector(".pop")!;
+    expect(pop.querySelector(".mvh")!.textContent).toBe("Pick a time");
+    // No date or time input: the server's options, in its words; the page formats nothing.
+    expect(pop.querySelector("input")).toBeNull();
+    const [day, time] = pop.querySelectorAll("select");
+    expect(day!.querySelectorAll("option").map((o) => [o.getAttribute("value"), o.textContent])).toEqual([["2026-12-05", "Today"], ["2026-12-06", "Tomorrow"], ["2026-12-07", "Mon 7 Dec"]]);
+    expect(time!.querySelectorAll("option").map((o) => o.textContent)).toEqual(["14:30", "15:00", "23:59"]);
     expect(pop.querySelector(".fld .err")!.textContent).toBe("That time has passed. Pick a time after 11:40.");
+    expect(time!.getAttribute("aria-invalid")).toBe("true");
     const move = pop.querySelectorAll(".mvb button").at(-1)!;
     expect(move.getAttribute("aria-disabled")).toBe("true");
     expect(pop.querySelector(".mvb .why")!.textContent).toBe("Move needs a later time");
     move.click();
     expect(chosen).toEqual([]);
-    // A new day: the page sends it as typed; the server decides.
+    // A new day: the page sends the option's value; the server decides. The controls are the same ones after the preview (the focus stays).
     vi.useFakeTimers();
     next = okPreview;
-    const day = pop.querySelector("input[type=date]")!;
-    day.value = "2026-12-06";
-    day.fire("input");
+    day!.value = "2026-12-06";
+    day!.focus();
+    day!.fire("change");
     vi.advanceTimersByTime(moveMod.PREVIEW_WAIT_MS);
     vi.useRealTimers();
     await flush();
     expect(gets.at(-1)).toMatch(/day=2026-12-06/);
+    expect(pop.querySelectorAll("select")).toEqual([day, time]);
+    expect(doc.activeElement).toBe(day);
+    expect(time!.hasAttribute("aria-invalid")).toBe(false);
+    expect(pop.querySelector(".fld .err")).toBeNull();
     expect(pop.querySelector(".mvp .call")!.textContent).toBe("Runs Sun 6 Dec at 10:00.");
     pop.querySelectorAll(".mvb button").at(-1)!.click();
     expect(chosen).toEqual([okPreview.undo]);
   });
 
+  it("the preview draws the server's parts: the hours, the band chip, the grams only when sent, and the sample's sentence", async () => {
+    const band = { band: "very_clean", word: "very clean" };
+    let next: Any = { mode: "day", runs: "Runs Sun 6 Dec at 03:00", band, grams: "31 g/kWh", sample: null, error: null, go: { allowed: true } };
+    const { opening } = open(moveAnswer(), () => next);
+    await opening;
+    items().at(-1)!.click();
+    await flush();
+    const pop = doc.body.querySelector(".pop")!;
+    expect(pop.querySelector(".mvp .call")!.textContent).toBe("Runs Sun 6 Dec at 03:00 · very clean 31 g/kWh");
+    expect(pop.querySelector(".mvp .call .chip")).not.toBeNull();
+    next = { ...next, grams: null, sample: "Sample curve: synthetic, not a measurement." };
+    doc.body.querySelectorAll(".pop .seg button")[1]!.click();
+    await flush();
+    expect(pop.querySelector(".mvp .call")!.textContent).toBe("Runs Sun 6 Dec at 03:00 · very clean");
+    expect(pop.querySelector(".mvp .hint")!.textContent).toBe("Sample curve: synthetic, not a measurement.");
+    // "Cleanest that day" has no time: the time field is hidden, not drawn again.
+    expect(pop.querySelectorAll(".fld")[1]!.hidden).toBe(true);
+  });
+
+  it("closed while it loads (Escape): nothing is drawn into it", async () => {
+    let release: (v: Any) => void = () => {};
+    const anchor = new FakeEl("button");
+    doc.body.append(anchor);
+    const apiStub = { get: () => new Promise((r) => (release = r)) };
+    const opening = moveMod.openMove(anchor, "t-1", { api: apiStub, refused: () => {}, words: WORDS, label: "Move…" }, { onChoose: () => {}, onAct: () => {}, onClose: () => {} });
+    doc.body.querySelector(".pop")!.fire("keydown", { key: "Escape" });
+    release(moveAnswer());
+    expect(await opening).toBeNull();
+    expect(doc.body.querySelector(".pop")).toBeNull();
+  });
+
   it("the third way asks with the finish-by values and no other check", async () => {
-    const { opening, gets } = open(moveAnswer(), () => ({ mode: "before", line: "ok", error: null, go: { allowed: true } }));
+    const { opening, gets } = open(moveAnswer(), () => ({ mode: "before", runs: "ok", error: null, go: { allowed: true } }));
     await opening;
     items().at(-1)!.click();
     await flush();
@@ -175,12 +249,12 @@ describe("undo", () => {
   }
   const act = (over: Any = {}) => ({ id: "t-1", line: "Cancelled “A”.", kept: "Kept “A”.", send: { method: "POST", path: "/api/tasks/t-1/cancel", body: { waiting: true } }, ...over });
 
-  it("holds the act 5 seconds behind the server's line with Undo; sends it once the bar ends", async () => {
+  it("holds the act 5 seconds behind the server's line with Undo and its count; sends it once the bar ends", async () => {
     const { u, shown, sent } = setup();
     const onSent = vi.fn();
     u.hold(act({ onSent }));
     expect(shown[0].text).toBe("Cancelled “A”.");
-    expect([shown[0].undo.label, shown[0].undo.total]).toEqual([WORDS.acts.undo, undoMod.UNDO_MS]);
+    expect([shown[0].undo.label, shown[0].undo.total, shown[0].undo.left]).toEqual([WORDS.acts.undo, undoMod.UNDO_MS, "{n} s"]);
     expect(sent).toEqual([]);
     expect(u.holds("t-1")).not.toBeNull();
     shown[0].undo.onExpire();
@@ -207,6 +281,34 @@ describe("undo", () => {
     expect(sent).toEqual([]);
   });
 
+  it("one act per task: a second act on a task whose act is held is not held", async () => {
+    const { u, shown } = setup();
+    expect(u.hold(act())).not.toBeNull();
+    expect(u.hold(act({ line: "Moved." }))).toBeNull();
+    expect(shown.length).toBe(1);
+    expect(u.holds("t-1").line).toBe("Cancelled “A”.");
+  });
+
+  it("Undo pressed in the last frame: nothing is sent, then or ever (fake timers, the kit's real toast)", async () => {
+    vi.useFakeTimers();
+    const kit = (await import("../ui/next/kit.js")) as Any;
+    const host = new FakeEl("div");
+    doc.body.append(host);
+    const toasts = kit.toastHost(host);
+    const sent: Any[] = [];
+    const u = undoMod.createUndo({ toasts, words: WORDS, send: async (req: Any) => (sent.push(req), {}), win: {} });
+    u.hold(act());
+    vi.advanceTimersByTime(undoMod.UNDO_MS - 1);
+    expect(host.querySelector(".ta .left")!.textContent).toBe("1 s");
+    host.querySelector(".ta button")!.click();
+    expect(texts(host)).toEqual(["Kept “A”."]);
+    vi.advanceTimersByTime(60_000);
+    await vi.runAllTimersAsync();
+    expect(sent).toEqual([]);
+    expect(u.holds("t-1")).toBeNull();
+    host.remove();
+  });
+
   it("a refusal when the bar ends reaches onRefused", async () => {
     const shown: Any[] = [];
     const u = undoMod.createUndo({
@@ -224,18 +326,36 @@ describe("undo", () => {
     expect((onRefused.mock.calls[0]![0] as Error).message).toBe("It started before the undo time ended, so it was not cancelled.");
   });
 
-  it("the page going away sends every held act now, with keepalive", async () => {
+  it("the page going away sends every held act now, with keepalive and the token in its header; its toast goes; a back-forward restore sends nothing again", async () => {
     const fetch = vi.fn(async () => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetch);
     api.setToken("tok");
-    const { u, shown, listeners } = setup();
+    const dismissed: string[] = [];
+    const listeners: Record<string, (e?: Any) => void> = {};
+    const restored = vi.fn();
+    const shown: Any[] = [];
+    const u = undoMod.createUndo({
+      toasts: { show: (t: Any) => (shown.push(t), { dismiss: () => dismissed.push(t.text) }) },
+      words: WORDS,
+      send: async () => ({}),
+      win: { addEventListener: (t: string, fn: (e?: Any) => void) => (listeners[t] = fn) },
+      onRestore: restored,
+    });
     u.hold(act());
     listeners.pagehide!();
     expect(fetch).toHaveBeenCalledOnce();
     const [path, init] = fetch.mock.calls[0] as unknown as [string, Any];
     expect([path, init.method, init.keepalive, init.body]).toEqual(["/api/tasks/t-1/cancel", "POST", true, JSON.stringify({ waiting: true })]);
-    // Sent: the end of the bar sends it no second time.
+    expect(String(path)).not.toMatch(/tok/);
+    expect(new Headers(init.headers).get("authorization")).toMatch(/tok/);
+    // Its Undo can stop nothing now: the toast goes.
+    expect(dismissed).toEqual(["Cancelled “A”."]);
+    // Sent: the end of the bar and a restore from the back-forward cache send it no second time.
     shown[0].undo.onExpire();
+    listeners.pageshow!({ persisted: false });
+    expect(restored).not.toHaveBeenCalled();
+    listeners.pageshow!({ persisted: true });
+    expect(restored).toHaveBeenCalledOnce();
     await flush();
     expect(fetch).toHaveBeenCalledOnce();
     api.setToken(null);

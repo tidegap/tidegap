@@ -2,8 +2,8 @@
 // window, follows the route, keeps the live feed, and hands each view and
 // pane module a context. A view module exports `render(root, words, ctx)`
 // and may return a handle: { reload() (refetch its answer), pill(n) ({ text,
-// show }: the words of its "N new events" pill), actions: { <key action>:
-// fn }, leave() }. The stubs draw "not built yet" and return nothing.
+// show }: the words of its "N new events" pill), offline() (the link was
+// lost or is back), actions: { <key action>: fn }, leave() }. The stubs draw "not built yet" and return nothing.
 
 import * as agenda from "./agenda.js";
 import { ApiError, appChannel, get, post, request, SessionExpired, setToken, view as fetchView } from "./api.js";
@@ -41,6 +41,8 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
   let usageAnswer = null;
   let usagePop = null;
   let countdown = null;
+  /** The link state the open view last heard of. */
+  let wasOffline = false;
   /** What each part of the frame was last drawn from: a part redraws only when it changed. */
   const drawn = new Map();
   /** The control that opened the pane: focus goes back to it when the pane closes. */
@@ -381,6 +383,11 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     const pill = s.pending > 0 ? mounted.handle?.pill?.(s.pending) : null;
     swap(shell.pill, pill ? [h("div", { class: "livep" }, pill.text, button({ label: pill.show, kind: "quiet", size: "sm", onClick: () => store.showPending() }))] : [], JSON.stringify(pill ? [pill.text, pill.show] : null));
     if (dialog?.redraw) dialog.redraw();
+    // The link was lost or is back: the view draws its acts grey with the reason, or as sent.
+    if (offline() !== wasOffline) {
+      wasOffline = offline();
+      mounted.handle?.offline?.();
+    }
     if (offline() && !countdown) countdown = setInterval(drawStatus, 1000);
     if (!offline() && countdown) {
       clearInterval(countdown);

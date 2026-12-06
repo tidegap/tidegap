@@ -19,7 +19,7 @@
 
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS, fill } from "./boot-words.js";
-import { announce, button, confirmDialog, copyChip, emptyBlock, errorCard, h, icon, loadingBlock, ribbon } from "./kit.js";
+import { announce, button, confirmDialog, copyChip, emptyBlock, errorCard, h, icon, loadingBlock, ribbon, tag } from "./kit.js";
 import { BANDS, actButtons, bandChip, itemRow, markSelected } from "./row.js";
 import { openMove } from "./move.js";
 import { openRowMenu } from "./row-menu.js";
@@ -44,6 +44,21 @@ const POSTS = {
 const DANGER = new Set(["cancel", "stopSeries"]);
 /** The key actions of keys.js and the action keys they run on the selected row. */
 const KEY_ACTS = { runNow: ["runNow"], move: ["later", "reschedule"], cancel: ["cancel"], stopSeries: ["stopSeries"], read: ["markRead", "markUnread"], reply: ["reply"], dismiss: ["dismiss"] };
+/**
+ * The acts held for their 5 seconds (Cancel and Move), one store for the
+ * page: made at the first one, they outlive the Agenda that held them (a
+ * held act is sent even after the view left), and the Agenda shown now
+ * draws them, undoes them with ⌘Z and reads the list again after each send.
+ */
+let undo = null;
+/** The Agenda shown now, as the held acts reach it; null while another view shows. */
+let shown = null;
+/**
+ * The page's second clock (after "Retrying in {n} s"): the whole seconds a
+ * held row has left, "Undo in 4 s", redrawn once a second while an act is held.
+ */
+let heldTicker = null;
+
 /** Where the empty Agenda's buttons and links go. */
 const EMPTY_ROUTES = { new_job: "#/jobs/new", change_region: "#/settings/region", notifications: "#/settings/notifications", extension: "#/settings/extension" };
 
@@ -61,17 +76,19 @@ export function render(root, words, ctx) {
   let filterOpen = false;
   let filterTimer = null;
   let seq = 0;
-  /** The page's own writes since the person last pressed Show: their events are not news. */
+  /** The page's own writes since the person last pressed Show: their events are not news (each write the server takes sends one event). */
   let own = 0;
   let selected = null;
   let menu = null;
   let left = false;
+  /** A refetch arrived while a menu or Move was open: drawn when it closes, so a popover is never pulled from under the person. */
+  let drawWaits = false;
   /** Pages opened with Show more or a fold, by group id: { items, more } as drawn now. */
   const pages = new Map();
   /** Each drawn row's item, by row element. */
   const items = new Map();
-  /** The acts held for their 5 seconds (Cancel and Move); made at the first one. They outlive the view: a held act is sent even after the view left. */
-  let undo = null;
+  /** The rows drawn last, by what they were drawn from: a refetch keeps a row whose item did not change. */
+  let drawnRows = new Map();
 
   const list = h("div", { class: "ag-l" });
   const filterInput = h("input", { type: "search", class: "inp" });
@@ -105,10 +122,10 @@ export function render(root, words, ctx) {
     try {
       const next = await ctx.api.view("agenda", params());
       const opened = [...pages.keys()].filter((id) => isOpenedPage(next, id));
-      const reread = await Promise.all(opened.map((id) => ctx.api.view("agenda", params({ group: id }))));
+      const reread = await Promise.all(opened.map((id) => rereadPage(id, pages.get(id))));
       if (mine !== seq || left) return;
       pages.clear();
-      opened.forEach((id, i) => pages.set(id, { items: reread[i].items, more: reread[i].more, fromStart: true }));
+      opened.forEach((id, i) => pages.set(id, reread[i]));
       for (const g of next.groups) if (isOpen(g) && g.folded && !pages.has(g.id)) void openGroup(g, next);
       answer = next;
       failure = null;
@@ -120,6 +137,29 @@ export function render(root, words, ctx) {
       failure = err instanceof ApiError ? "error" : "unreachable";
     }
     draw();
+  }
+
+  /**
+   * A page the person opened, read again from its group's start, page by
+   * page, until it holds as many rows as were drawn: "Show N more" pressed
+   * three times stays three pages long after a refetch.
+   */
+  async function rereadPage(id, was) {
+    const want = (was?.fromStart ? 0 : sectionCount(id)) + (was?.items.length ?? 0);
+    const page = await ctx.api.view("agenda", params({ group: id }));
+    const out = { items: [...page.items], more: page.more, fromStart: true };
+    while (out.items.length < want && out.more?.cursor) {
+      const next = await ctx.api.view("agenda", params({ group: id, cursor: out.more.cursor }));
+      out.items.push(...next.items);
+      out.more = next.more;
+    }
+    return out;
+  }
+
+  /** The rows the last answer drew itself under the more line of `id` (a page then adds to them). */
+  function sectionCount(id) {
+    for (const g of answer?.groups ?? []) for (const s of g.sections) if (s.more?.group === id) return s.items.length;
+    return 0;
   }
 
   /** True when `id` still names something of `next` that a page can open: a group, a section's more, or a bucket. */
@@ -146,11 +186,23 @@ export function render(root, words, ctx) {
 
   function draw() {
     if (left) return;
+    // A menu or Move is open: the list is drawn when it closes.
+    if (menu?.open) {
+      drawWaits = true;
+      return;
+    }
+    drawWaits = false;
     items.clear();
-    menu?.close(false);
     const scroller = root;
     const top = scroller.scrollTop ?? 0;
     const hadFocus = root.contains(doc.activeElement) && doc.activeElement !== root;
+    // The rows around the selected one, nearest first: when it is gone (cancelled, dismissed), the selection goes to a neighbour, not to the top.
+    const order = rows().map((r) => r.getAttribute("data-id"));
+    const at = order.indexOf(selected);
+    const near = at < 0 ? [] : order.slice(at + 1).concat(order.slice(0, at).reverse());
+    const before = drawnRows;
+    drawnRows = new Map();
+    reuse = before;
     drawHeader();
     if (!answer) {
       root.replaceChildren(
@@ -174,18 +226,28 @@ export function render(root, words, ctx) {
       answer.jobs_line ? jobsLineEl(answer.jobs_line) : null,
     ];
     root.replaceChildren(...parts.filter(Boolean));
+    reuse = null;
     scroller.scrollTop = top;
-    const keep = selectedRow();
+    const all = rows();
+    for (const r of all) markSelected(r, false);
+    let keep = selectedRow();
+    if (!keep && selected !== null) {
+      const id = near.find((x) => all.some((r) => r.getAttribute("data-id") === x));
+      keep = all.find((r) => r.getAttribute("data-id") === id) ?? null;
+      selected = keep ? keep.getAttribute("data-id") : null;
+    }
     if (keep) {
       markSelected(keep, true);
       if (hadFocus) keep.focus({ preventScroll: true });
     } else {
-      selected = null;
-      const first = rows()[0];
+      const first = all[0];
       if (first) first.setAttribute("tabindex", "0");
       if (hadFocus) first?.focus({ preventScroll: true });
     }
   }
+
+  /** The rows of the draw before, while a draw runs: a row whose item and place did not change is moved, not made again. */
+  let reuse = null;
 
   function stripEl(strip) {
     const cells = strip.ribbon.map((r) => BANDS[r.band] ?? 3);
@@ -213,7 +275,24 @@ export function render(root, words, ctx) {
     return h(
       "div",
       { class: "jumps" },
-      jumps.map((j) => h("button", { type: "button", class: ["tag", "ln"], onclick: () => root.querySelector(`[data-group="${j.group}"]`)?.scrollIntoView?.({ block: "start" }) }, j.label, " ", String(j.count))),
+      jumps.map((j) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: ["tag", "ln"],
+            onclick: () => {
+              // A jump moves the reader there: the group comes to the top and its head takes the focus.
+              const box = root.querySelector(`[data-group="${j.group}"]`);
+              box?.scrollIntoView?.({ block: "start" });
+              (box?.querySelector(".gtg") ?? box?.querySelector(".gt"))?.focus({ preventScroll: true });
+            },
+          },
+          j.label,
+          " ",
+          String(j.count),
+        ),
+      ),
     );
   }
 
@@ -248,7 +327,8 @@ export function render(root, words, ctx) {
 
   function groupEl(g) {
     const open = isOpen(g);
-    const box = h("section", { class: ["grp", `k-${g.kind}`, g.kind === "needs_you" && "need"], "data-group": g.id, "aria-label": g.title });
+    // A group, not a landmark: a list of 30 days is not 30 regions. Its head is a heading.
+    const box = h("div", { class: ["grp", `k-${g.kind}`, g.kind === "needs_you" && "need"], role: "group", "data-group": g.id, "aria-label": g.title });
     box.append(groupHead(g, open));
     if (!open) return box;
     const page = g.folded ? pages.get(g.id) : null;
@@ -260,13 +340,13 @@ export function render(root, words, ctx) {
   function groupHead(g, open) {
     const end = [];
     if (g.cleanest) end.push(g.cleanest.text, bandChip(g.cleanest.band));
-    if (g.acts.length) end.push(actButtons(g.acts, (a) => groupAct(a), { quiet: true }));
+    if (g.acts.length) end.push(actButtons(g.acts, (a) => groupAct(a), { quiet: true, off: ctx.offline?.() ? BOOT_WORDS.offline_reason : null }));
     const parts = [h("span", { class: "gt" }, g.title), h("span", { class: "c" }, g.sub), end.length ? h("span", { class: "m" }, end) : null];
-    if (g.kind === "needs_you") return h("div", { class: "gh" }, parts);
-    // Running, a day and Later fold; the head is the button that folds them.
+    if (g.kind === "needs_you") return h("div", { class: "gh" }, h("span", { class: "ghh", role: "heading", "aria-level": "2" }, parts.slice(0, 2)), parts[2]);
+    // Running, a day and Later fold; the head is the button that folds them, inside the heading.
     const head = h("div", { class: ["gh", "fh", !open && "cl", g.kind === "day" && "stk"] });
     const toggle = h("button", { type: "button", class: "gtg", "aria-expanded": String(open), onclick: () => fold(g, !open) }, open ? null : icon("right", "s"), parts.slice(0, 2));
-    head.append(...[toggle, parts[2], !open && g.expand && g.kind === "running" ? button({ label: g.expand.label, kind: "quiet", size: "sm", onClick: () => fold(g, true) }) : null].filter(Boolean));
+    head.append(...[h("span", { class: "ghh", role: "heading", "aria-level": "2" }, toggle), parts[2], !open && g.expand && g.kind === "running" ? button({ label: g.expand.label, kind: "quiet", size: "sm", onClick: () => fold(g, true) }) : null].filter(Boolean));
     return head;
   }
 
@@ -308,7 +388,7 @@ export function render(root, words, ctx) {
   function sectionEl(g, s, page) {
     // `group`: the id the pane is opened with, to say where the task sits (a needs-you section, else the group).
     const opts = { where: s.id, group: g.kind === "needs_you" ? s.id : g.id, layout: g.kind === "needs_you" ? "acts" : g.kind === "running" ? "running" : "list" };
-    const body = h("div", { class: "rows" });
+    const body = h("div", { class: "rows", role: "list" });
     appendRows(body, page?.fromStart ? page.items : [...s.items, ...(page?.items ?? [])], opts);
     return h(
       "div",
@@ -330,18 +410,26 @@ export function render(root, words, ctx) {
     const fill = (next, nextLine) => {
       if (!next?.cursor) return slot.replaceChildren();
       const label = next.label ?? words.acts.showMore;
+      let busy = false;
       const go = button({
         label,
         kind: "quiet",
         size: "sm",
         onClick: async () => {
+          // One page per press: a second press while it loads adds nothing.
+          if (busy) return;
+          busy = true;
+          go.setAttribute("aria-disabled", "true");
           let page;
           try {
             page = await ctx.api.view("agenda", params({ group, cursor: next.cursor }));
           } catch (err) {
+            busy = false;
+            go.removeAttribute("aria-disabled");
             return ctx.refused(label, err);
           }
-          if (left) return;
+          // Drawn again meanwhile (a refetch read this page itself): this answer has no place.
+          if (left || !root.contains(body)) return;
           const held = pages.get(group) ?? { items: [], more: null, fromStart: false };
           held.items = [...held.items, ...page.items];
           held.more = page.more;
@@ -369,9 +457,20 @@ export function render(root, words, ctx) {
   }
 
   function rowEl(item, opts) {
+    const off = ctx.offline?.() ? BOOT_WORDS.offline_reason : null;
+    const key = JSON.stringify([opts.where, opts.group, opts.layout, off, item]);
+    const kept = reuse?.get(key);
+    if (kept) {
+      reuse.delete(key);
+      drawnRows.set(key, kept);
+      items.set(kept, item);
+      heldLook(kept, item.kind === "task" ? store()?.holds(item.task_id) ?? null : null);
+      return kept;
+    }
     const el = itemRow(item, {
       ...opts,
       words,
+      off,
       selected: item.task_id !== undefined && item.task_id === selected,
       onAct: (act) => (act.key === "bulk" ? groupAct(act) : act.key === "show" ? showBucket(item, opts) : run(item, act.key, act.state)),
       onMenu: (anchor) => openMenuFor(item, anchor),
@@ -386,21 +485,18 @@ export function render(root, words, ctx) {
       selected = el.getAttribute("data-id");
       markSelected(el, true);
     });
-    const held = item.kind === "task" ? undo?.holds(item.task_id) : null;
-    if (held) {
-      el.classList.add("dim");
-      if (held.kind === "cancel") el.querySelector(".tt .x")?.classList.add("del");
-    }
+    heldLook(el, item.kind === "task" ? store()?.holds(item.task_id) ?? null : null);
+    drawnRows.set(key, el);
     return el;
   }
 
   /** A bucket in its slot: the bucket row, or, once opened, its tasks with their own more line. */
   function bucketSlot(bucket, opts) {
-    const slot = h("div", { class: "slot", "data-bucket": bucket.group });
+    const slot = h("div", { class: "slot", role: "none", "data-bucket": bucket.group });
     const page = pages.get(bucket.group);
     if (!page) slot.append(rowEl(bucket, opts));
     else {
-      const body = h("div", { class: "rows" });
+      const body = h("div", { class: "rows", role: "list" });
       const inner = { ...opts, group: bucket.group };
       appendRows(body, page.items, inner);
       slot.append(body, moreSlot(body, page.more, null, bucket.group, inner));
@@ -473,23 +569,48 @@ export function render(root, words, ctx) {
     if (item.kind !== "task") return;
     const el = anchor.closest?.(".row") ?? selectedRow();
     if (el) focusRow(el);
-    let handle = null;
+    // The menu is read from Tidegap when it opens: without the link it cannot be.
+    if (ctx.offline()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
+    if (heldNow(item)) return;
     menu = null;
-    handle = await openRowMenu(anchor, item, { api: ctx.api, refused: ctx.refused, words }, {
+    const handle = await openRowMenu(anchor, item, { api: ctx.api, refused: ctx.refused, words }, {
       run: (entry) => menuAct(item, entry, el),
-      onClose: () => {
-        if (menu === handle) menu = null;
-      },
+      onClose: () => popoverClosed(handle),
     });
-    menu = handle;
+    if (handle?.open) menu = handle;
+  }
+
+  /** A menu or Move closed: a refetch that waited for it is drawn now. */
+  function popoverClosed(handle) {
+    if (handle && menu !== handle) return;
+    menu = null;
+    if (drawWaits) draw();
+  }
+
+  /** The page's held acts, when they are this page's (see `undo`). */
+  function store() {
+    return undo?.toasts === ctx.toasts ? undo : null;
+  }
+
+  /** True when an act on `item` is held: no second act until it is sent or undone (the row says which, with its count). */
+  function heldNow(item) {
+    const held = store()?.holds(item.task_id);
+    if (!held) return false;
+    announce(held.kind === "cancel" ? words.held.cancelling : words.held.moving);
+    return true;
   }
 
   /** One item of the row menu, by its key. */
   async function menuAct(item, entry, el) {
     if (entry.key === "open") return openTask(item, el);
     if (entry.copy !== undefined) {
-      await globalThis.navigator?.clipboard?.writeText(entry.copy);
-      return announce(BOOT_WORDS.copied);
+      // The server's text exactly, nothing added; "Copied." only when it was.
+      try {
+        await globalThis.navigator.clipboard.writeText(entry.copy);
+      } catch (err) {
+        return ctx.refused(entry.label, err);
+      }
+      return ctx.toasts?.show({ text: BOOT_WORDS.copied });
     }
     if (entry.key === "open_job") return run({ ...item, job_id: entry.job_id }, "open_job", entry.state);
     if (entry.key === "run_job_now") return post(item, entry.label, `/api/jobs/${encodeURIComponent(entry.job_id)}/run-now`, undefined, entry.state);
@@ -520,6 +641,7 @@ export function render(root, words, ctx) {
     if (key === "open_task") return openTask({ kind: "task", task_id: item.acts.find((a) => a.key === "open_task")?.task_id ?? item.task_id });
     if (key === "open_job") return ctx.go(routeHash({ view: "jobs", pane: { kind: "job", id: item.job_id } }));
     if (!state) return;
+    if (heldNow(item)) return;
     if (!state.allowed) return ctx.toasts?.show({ text: state.reason });
     if (ctx.offline()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
     if (key === "reply") return openTask(item, selectedRow());
@@ -552,13 +674,13 @@ export function render(root, words, ctx) {
     const at = anchor ?? [...(el?.querySelectorAll(".ac .btn") ?? [])].find((b) => b.textContent === words.acts.move) ?? el?.querySelector(".more") ?? el;
     if (!at) return;
     menu?.close(false);
-    menu = await openMove(at, item.task_id, { api: ctx.api, refused: ctx.refused, words, label: words.acts.move }, {
+    let handle = null;
+    handle = await openMove(at, item.task_id, { api: ctx.api, refused: ctx.refused, words, label: words.acts.move }, {
       onChoose: (choice) => holdAct(item, choice, "move"),
       onAct: (act) => act.key === "connect_claude_code" && openLimits({ preventDefault() {} }),
-      onClose: () => {
-        menu = null;
-      },
+      onClose: () => popoverClosed(handle),
     });
+    if (handle?.open) menu = handle;
   }
 
   /**
@@ -568,37 +690,75 @@ export function render(root, words, ctx) {
    * server's sentence in a refusal toast; then one refetch.
    */
   function holdAct(item, u, kind) {
-    undo ??= createUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body) });
+    // One store per toast host (the page has one; a test makes its own).
+    if (undo?.toasts !== ctx.toasts) undo = Object.assign(createUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body), onRestore: () => shown?.reload() }), { toasts: ctx.toasts });
     const label = kind === "cancel" ? words.acts.cancel : words.acts.move;
-    undo.hold({
+    const entry = undo.hold({
       id: item.task_id,
       kind,
       line: u.line,
       kept: u.kept,
       send: u.send,
-      onUndo: () => {
-        heldState(item.task_id, null);
-        refocus(item.task_id);
-      },
-      onSent: () => {
-        own++;
-        if (!left) void load();
-      },
+      // The Agenda shown when it ends, which may be another one than this.
+      onUndo: () => shown?.held(item.task_id, true),
+      onSent: () => shown?.sent(),
       onRefused: (err) => {
         ctx.refused(label, err);
-        if (!left) void load();
+        shown?.held(item.task_id, false);
+        void shown?.reload();
       },
     });
-    heldState(item.task_id, kind);
+    if (!entry) return;
+    heldState(item.task_id);
+    tick();
     refocus(item.task_id);
   }
 
-  /** Draws the row of `id` as its held act leaves it (dim; struck when cancelled), or as it was. */
-  function heldState(id, kind) {
+  /** Draws the row of `id` as its held act leaves it, or as it was. */
+  function heldState(id) {
     const el = rows().find((r) => r.getAttribute("data-id") === id);
-    if (!el) return;
+    if (el) heldLook(el, store()?.holds(id) ?? null);
+  }
+
+  /**
+   * A held row (mockup `toasts`): dim, struck through when cancelled, the
+   * tag "Cancelling…" or "Moving…" and "Undo in 4 s" where its acts were;
+   * `held` null draws it as it was.
+   */
+  function heldLook(el, held) {
+    const kind = held?.kind ?? null;
     el.classList[kind ? "add" : "remove"]("dim");
+    el.classList[kind ? "add" : "remove"]("held");
     el.querySelector(".tt .x")?.classList[kind === "cancel" ? "add" : "remove"]("del");
+    el.querySelector(".tt .hld")?.remove();
+    el.querySelector(".hc")?.remove();
+    if (!kind) return;
+    const mark = tag(kind === "cancel" ? words.held.cancelling : words.held.moving);
+    mark.classList.add("hld");
+    el.querySelector(".tt")?.append(mark);
+    el.append(h("span", { class: ["rm", "hc"], "data-deadline": String(held.deadline) }, countWords(held.deadline)));
+  }
+
+  /** "Undo in 4 s": the whole seconds left put in the server's words. */
+  function countWords(deadline) {
+    return fill(words.held.undoIn, { n: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
+  }
+
+  /** The held rows' counts, once a second while any is shown (the page's second clock, see `heldTicker`). */
+  function tick() {
+    clearTimeout(heldTicker);
+    heldTicker = null;
+    const counts = [...root.querySelectorAll(".row .hc")];
+    if (!counts.length || left) return;
+    let wait = 1000;
+    for (const c of counts) {
+      const deadline = Number(c.getAttribute("data-deadline"));
+      c.replaceChildren(countWords(deadline));
+      // The next whole second of this count, as the toast's own count does.
+      const rest = deadline - Date.now();
+      if (rest > 0) wait = Math.min(wait, rest % 1000 || 1000);
+    }
+    heldTicker = setTimeout(tick, wait);
   }
 
   /** A group act: the ids as the answer gave them, the server's sentence in a toast, one refetch. */
@@ -607,7 +767,8 @@ export function render(root, words, ctx) {
     if (ctx.offline()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
     try {
       const res = await ctx.api.post("/api/view/bulk", { act: act.bulk.act, group: act.bulk.group, version: answer.version, ids: act.bulk.ids });
-      own++;
+      // A group act that wrote nothing sends no event.
+      if (res.done > 0) own++;
       ctx.toasts?.show({ text: res.line });
     } catch (err) {
       ctx.refused(act.label, err);
@@ -620,16 +781,41 @@ export function render(root, words, ctx) {
     const sel = selectedItem();
     if (!sel || sel.item?.kind !== "task") return;
     const states = { ...Object.fromEntries((sel.item.acts ?? []).map((x) => [x.key, x.state])), ...sel.item.action_states };
+    // `u` marks a read task unread: the server's states carry the one read state for both ways.
+    if (action === "read") {
+      const key = sel.item.unread ? "markRead" : "markUnread";
+      const state = states[key] ?? states.markRead;
+      if (state) void run(sel.item, key, state);
+      return;
+    }
     const key = KEY_ACTS[action].find((k) => states[k]);
     if (key) void run(sel.item, key, states[key]);
   }
 
   void load();
 
-  return {
-    reload() {
+  const view = {
+    /** Show (the pill) and every reload: the list read again; the selected row keeps the focus, else the first. */
+    async reload() {
       own = 0;
-      return load();
+      await load();
+      // Show was pressed in the pill, which is gone now: the focus goes back to the list, not to the page.
+      const active = doc.activeElement;
+      if (!left && (!active || active === doc.body || !doc.body.contains(active))) focusRow(selectedRow() ?? rows()[0]);
+    },
+    /** A held act was undone (`back`) or refused: its row as it is now. */
+    held(id, back) {
+      heldState(id);
+      if (back) refocus(id);
+    },
+    /** A held act was sent: its write's event is the page's own; the list is read again. */
+    sent() {
+      own++;
+      void load();
+    },
+    /** The link was lost or came back: the row acts are drawn grey with the reason, or as the server sent them. */
+    offline() {
+      if (answer) draw();
     },
     pill(n) {
       const e = words.events;
@@ -639,6 +825,13 @@ export function render(root, words, ctx) {
       const text = fresh === 1 ? e.one : fresh <= e.max ? fill(e.many, { n: fresh }) : e.more;
       return { text, show: e.show };
     },
+  };
+  shown = view;
+
+  return {
+    reload: () => view.reload(),
+    pill: (n) => view.pill(n),
+    offline: () => view.offline(),
     actions: {
       next: () => step(1),
       previous: () => step(-1),
@@ -661,11 +854,14 @@ export function render(root, words, ctx) {
       reply: () => keyAct("reply"),
       dismiss: () => keyAct("dismiss"),
       // ⌘Z: the last Cancel or Move still held is not sent.
-      undo: () => undo?.undoLast(),
+      undo: () => store()?.undoLast(),
     },
     leave() {
       left = true;
+      if (shown === view) shown = null;
       clearTimeout(filterTimer);
+      clearTimeout(heldTicker);
+      heldTicker = null;
       menu?.close(false);
     },
   };

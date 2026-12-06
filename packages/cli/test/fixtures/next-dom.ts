@@ -108,6 +108,11 @@ export class FakeEl {
       add: (...c: string[]) => this.setAttribute("class", [...new Set([...list(), ...c])].join(" ")),
       remove: (c: string) => this.setAttribute("class", list().filter((x) => x !== c).join(" ")),
       contains: (c: string) => list().includes(c),
+      toggle: (c: string, on?: boolean) => {
+        const want = on ?? !list().includes(c);
+        this.setAttribute("class", (want ? [...new Set([...list(), c])] : list().filter((x) => x !== c)).join(" "));
+        return want;
+      },
     };
   }
   setAttribute(k: string, v: string) {
@@ -146,6 +151,25 @@ export class FakeEl {
   }
   remove() {
     this.parentNode?.drop(this);
+  }
+  /** Puts `nodes` right after this one in its parent. */
+  after(...nodes: (FakeEl | FakeText | string)[]) {
+    this.besides(nodes, 1);
+  }
+  /** Puts `nodes` right before this one in its parent. */
+  before(...nodes: (FakeEl | FakeText | string)[]) {
+    this.besides(nodes, 0);
+  }
+  private besides(nodes: (FakeEl | FakeText | string)[], offset: number) {
+    const parent = this.parentNode;
+    if (!parent) return;
+    const adopted = nodes.map((n) => {
+      const node = typeof n === "string" ? new FakeText(n) : n;
+      node.parentNode?.drop(node);
+      node.parentNode = parent;
+      return node;
+    });
+    parent.childNodes.splice(parent.childNodes.indexOf(this) + offset, 0, ...adopted);
   }
   contains(node: unknown): boolean {
     for (let n = node as FakeEl | null; n; n = n.parentNode) if (n === this) return true;

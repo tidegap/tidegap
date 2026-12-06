@@ -424,7 +424,7 @@ code,
 }
 
 .row.sel,
-.row[aria-selected=true] {
+.row[aria-current=true] {
   background: var(--accent-soft);
 }
 
@@ -811,6 +811,9 @@ select.inp {
   padding: var(--gap-label);
   width: var(--pop-w);
   max-width: calc(100vw - 2 * var(--sp-2));
+  /* Never past the window's foot: placePopover moves it up; taller than the window, it scrolls inside. */
+  max-height: calc(100vh - 2 * var(--sp-2));
+  overflow-y: auto;
   z-index: 20;
 }
 

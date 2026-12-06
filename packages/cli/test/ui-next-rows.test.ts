@@ -57,9 +57,39 @@ describe("rows", () => {
   it("a failure in Needs you: its mark, time, title, tags, line in the failure tone, the acts and ⋯", () => {
     const { el } = draw(FAILED, { where: "failed", layout: "acts" });
     expect(el.querySelector(".si")!.classList.contains("f")).toBe(true);
-    expect(texts(el)).toEqual(["07:36", "Summarize the unread review comments", "Failed", FAILED.line, "Retry", "Dismiss"]);
+    // The status word after the title is for a screen reader (the lead mark is a picture), then the tag.
+    expect(texts(el)).toEqual(["07:36", "Summarize the unread review comments", FAILED.state, "Failed", FAILED.line, "Retry", "Dismiss"]);
+    expect(el.querySelector(".sr")!.textContent).toBe(FAILED.state);
     expect(el.querySelector(".pv")!.classList.contains("er")).toBe(true);
     expect(el.querySelector(".more")!.getAttribute("aria-label")).toBe(WORDS.shortcuts.menu);
+  });
+
+  it("a row is a list item named by its time, title and status word; its buttons say whose they are; only the selected row is a Tab stop", () => {
+    const { el } = draw(FAILED, { where: "failed", layout: "acts" });
+    expect(el.getAttribute("role")).toBe("listitem");
+    const named = el.getAttribute("aria-labelledby")!.split(" ").map((id) => el.querySelector(`#${id}`)!.textContent);
+    expect(named).toEqual(["07:36", "Summarize the unread review comments", FAILED.state]);
+    const titleId = el.querySelector(".tt .x")!.getAttribute("id");
+    const buttons = el.querySelectorAll("button");
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const b of buttons) {
+      expect(b.getAttribute("aria-describedby")!.split(" ")).toContain(titleId);
+      expect(b.getAttribute("tabindex")).toBe("-1");
+    }
+    expect(el.hasAttribute("aria-selected")).toBe(false);
+    rowMod.markSelected(el, true);
+    expect([el.getAttribute("aria-current"), el.getAttribute("tabindex"), buttons.every((b) => b.getAttribute("tabindex") === "0")]).toEqual(["true", "0", true]);
+    rowMod.markSelected(el, false);
+    expect([el.hasAttribute("aria-current"), el.getAttribute("tabindex"), buttons.every((b) => b.getAttribute("tabindex") === "-1")]).toEqual([false, "-1", true]);
+  });
+
+  it("while the link is lost every act is grey, with the reason once after them", () => {
+    const { el } = draw(FAILED, { where: "failed", layout: "acts", off: "Changes are off until the link is back." });
+    const acts = el.querySelectorAll(".ac .btn");
+    expect(acts.map((b) => [b.textContent, b.getAttribute("aria-disabled")])).toEqual([["Retry", "true"], ["Dismiss", "true"]]);
+    const why = el.querySelectorAll(".ac .why");
+    expect(why.map((w) => w.textContent)).toEqual(["Changes are off until the link is back."]);
+    expect(acts.every((b) => b.getAttribute("aria-describedby")!.split(" ").includes(why[0]!.getAttribute("id")!))).toBe(true);
   });
 
   it("an unread result leads with the dot and reads bold", () => {

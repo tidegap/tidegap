@@ -286,7 +286,7 @@ describe("the reader's place", () => {
     await handle.reload();
     await flush();
     const sel = rowOf(root, "t-job-failed");
-    expect(sel.getAttribute("aria-selected")).toBe("true");
+    expect(sel.getAttribute("aria-current")).toBe("true");
     expect(doc.activeElement).toBe(sel);
     expect((root as Any).scrollTop).toBe(420);
   });
@@ -430,5 +430,165 @@ describe("acts", () => {
     expect(header.sub).toBe("newer");
     expect(root.querySelectorAll("[data-id=t-series]")).toHaveLength(1);
     expect(SERIES.task_id).toBe("t-series");
+  });
+});
+
+describe("held acts, the list's place and the link (review of PR8)", () => {
+  /** The day answer with a Cancel the server undoes on t-a. */
+  function heldAnswer(): Any {
+    const answer = dayAnswer();
+    answer.groups[2].sections[0].items[0].action_states.cancel = { allowed: true, undo: { line: "Cancelled “Translate”.", kept: "Kept “Translate”." } };
+    return answer;
+  }
+
+  it("a held row says Cancelling… and its count where its acts were; a second act on it holds nothing and sends nothing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { root, handle, posts, toasts, views } = setup({ answers: [heldAnswer()] });
+    await vi.advanceTimersByTimeAsync(0);
+    rowOf(root, "t-a").click();
+    handle.actions.cancel();
+    const row = rowOf(root, "t-a");
+    expect(row.classList.contains("held")).toBe(true);
+    expect(row.querySelector(".tt .hld")!.textContent).toBe(WORDS.held.cancelling);
+    expect(row.querySelector(".hc")!.textContent).toBe("Undo in 5 s");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rowOf(root, "t-a").querySelector(".hc")!.textContent).toBe("Undo in 4 s");
+    const shown = toasts.length;
+    views.length = 0;
+    handle.actions.cancel();
+    handle.actions.move();
+    handle.actions.runNow();
+    handle.actions.menu();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([toasts.length, posts, views, doc.body.querySelector(".pop")]).toEqual([shown, [], [], null]);
+    handle.actions.undo();
+    expect(rowOf(root, "t-a").classList.contains("held")).toBe(false);
+    expect(rowOf(root, "t-a").querySelector(".hc")).toBeNull();
+    handle.leave();
+  });
+
+  it("a held act the server refuses: the row is drawn as it was, even when the refetch fails", async () => {
+    const { root, handle, toasts, refused } = setup({
+      answers: [heldAnswer(), new Error("down")],
+      post: async () => {
+        throw new Error("It started before the undo time ended, so it was not cancelled.");
+      },
+    });
+    await flush();
+    rowOf(root, "t-a").click();
+    handle.actions.cancel();
+    toasts.at(-1).undo.onExpire();
+    await flush();
+    expect(refused).toHaveLength(1);
+    expect(rowOf(root, "t-a").classList.contains("dim")).toBe(false);
+    expect(rowOf(root, "t-a").querySelector(".tt .x")!.classList.contains("del")).toBe(false);
+  });
+
+  it("a refetch keeps the rows whose item did not change as the same elements, and makes a changed one again", async () => {
+    const changed = dayAnswer();
+    changed.groups[2].sections[0].items[0] = { ...changed.groups[2].sections[0].items[0], title: "Renamed" };
+    const { root, handle } = setup({ answers: [dayAnswer(), changed] });
+    await flush();
+    const series = rowOf(root, "t-series");
+    const a = rowOf(root, "t-a");
+    await handle.reload();
+    await flush();
+    expect(rowOf(root, "t-series")).toBe(series);
+    expect(rowOf(root, "t-a")).not.toBe(a);
+    expect(rowOf(root, "t-a").querySelector(".tt .x")!.textContent).toBe("Renamed");
+  });
+
+  it("the selected row is gone after a refetch (cancelled meanwhile): the selection goes to its neighbour, not to the top", async () => {
+    const without = dayAnswer();
+    without.groups[2].sections[0].items = without.groups[2].sections[0].items.filter((x: Any) => x.task_id !== "t-a");
+    const { root, handle } = setup({ answers: [dayAnswer(), without] });
+    await flush();
+    rowOf(root, "t-a").focus();
+    rowOf(root, "t-a").fire("focus");
+    await handle.reload();
+    await flush();
+    expect(doc.activeElement!.getAttribute("data-id")).toBe("t-series");
+    expect(rowOf(root, "t-series").getAttribute("aria-current")).toBe("true");
+  });
+
+  it("Show N more pressed twice while it loads asks once; a refetch reads every page that was open", async () => {
+    const page1 = { items: [waiting("t-b", "Second")], more: { cursor: "c2" } };
+    const page2 = { items: [waiting("t-c", "Third")], more: null };
+    const fromStart = { items: [waiting("t-a", "Translate"), waiting("t-series", "Series")], more: { cursor: "s2" } };
+    const fromStart2 = { items: [waiting("t-b", "Second"), waiting("t-c", "Third")], more: null };
+    const { root, handle, views } = setup({ pages: { "day:2026-12-05@c-today": page1, "day:2026-12-05@c2": page2, "day:2026-12-05": fromStart, "day:2026-12-05@s2": fromStart2 } });
+    await flush();
+    views.length = 0;
+    const more = buttonNamed(root, "Show 1 more today");
+    more.click();
+    more.click();
+    await flush();
+    expect(views).toEqual([{ name: "agenda", group: "day:2026-12-05", cursor: "c-today" }]);
+    buttonNamed(root, WORDS.acts.showMore).click();
+    await flush();
+    const shown = rowIds(root).filter((id) => id.startsWith("t-") && ["t-a", "t-series", "t-b", "t-c"].includes(id));
+    expect(shown).toEqual(["t-a", "t-series", "t-b", "t-c"]);
+    views.length = 0;
+    await handle.reload();
+    await flush();
+    // Two rows of the answer and two pages: read again from the start until four rows are back.
+    expect(views).toEqual([{ name: "agenda" }, { name: "agenda", group: "day:2026-12-05" }, { name: "agenda", group: "day:2026-12-05", cursor: "s2" }]);
+    expect(rowIds(root).filter((id) => ["t-a", "t-series", "t-b", "t-c"].includes(id))).toEqual(["t-a", "t-series", "t-b", "t-c"]);
+  });
+
+  it("while the link is lost the row acts are grey with the frame's reason; back, they are the server's again", async () => {
+    const { root, handle, ctx } = setup();
+    await flush();
+    let off = true;
+    ctx.offline = () => off;
+    handle.offline();
+    const a = rowOf(root, "t-a");
+    expect(buttonNamed(a, "Run now").getAttribute("aria-disabled")).toBe("true");
+    expect(a.querySelector(".why.off")!.textContent).toBe(BOOT_WORDS.offline_reason);
+    off = false;
+    handle.offline();
+    expect(buttonNamed(rowOf(root, "t-a"), "Run now").hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  it("u marks a read task unread and an unread one read", async () => {
+    const answer = dayAnswer();
+    const results = answer.groups[0].sections[1].items;
+    results[0] = { ...results[0], unread: false };
+    const { root, handle, posts } = setup({ answers: [answer] });
+    await flush();
+    rowOf(root, "t-result").focus();
+    rowOf(root, "t-result").fire("focus");
+    handle.actions.read();
+    await flush();
+    expect(posts.at(-1)).toEqual(["/api/tasks/t-result/unread", undefined]);
+  });
+
+  it("a refetch that lands while a menu is open waits for it to close", async () => {
+    const menu = { menu: [{ key: "open", label: "Open", state: { allowed: true }, shortcut: "↵" }] };
+    const changed = dayAnswer();
+    changed.sub = "24 waiting";
+    const { root, handle, header } = setup({ answers: [dayAnswer(), changed], gets: { "/api/view/task/t-a": menu } });
+    await flush();
+    rowOf(root, "t-a").focus();
+    rowOf(root, "t-a").fire("focus");
+    handle.actions.menu();
+    await flush();
+    expect(doc.body.querySelector(".pop [role=menu]")).not.toBeNull();
+    const before = rowOf(root, "t-a");
+    await handle.reload();
+    await flush();
+    expect(doc.body.querySelector(".pop [role=menu]")).not.toBeNull();
+    doc.body.querySelector(".pop")!.fire("keydown", { key: "Escape" });
+    await flush();
+    expect(header.sub).toBe("24 waiting");
+    expect(rowOf(root, "t-a")).toBe(before);
+  });
+
+  it("a group act that wrote nothing is no own write: the next event still shows in the pill", async () => {
+    const { root, handle } = setup({ post: async () => ({ version: 66, done: 0, already: 1, skipped: [], line: "Already read." }) });
+    await flush();
+    buttonNamed(root.querySelector(".need .gh")!, "Mark 1 result read").click();
+    await flush();
+    expect(handle.pill(1)).toEqual({ text: WORDS.events.one, show: WORDS.events.show });
   });
 });

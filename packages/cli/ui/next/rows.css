@@ -121,3 +121,25 @@
 .row.two > .tm {
   white-space: normal;
 }
+
+/* A sticky day head covers the top of the list: a row moved into view by j/k stops under it, not behind it. */
+.row {
+  scroll-margin-top: var(--row-h);
+}
+
+/* A held Cancel or Move (mockup `toasts`): dim, its tag, and "Undo in 4 s" where its acts were. */
+.row.held > .ac,
+.row.held > .re,
+.row.held > .rm:not(.hc) {
+  display: none;
+}
+
+/* The group head's title: a heading, drawn as the head's words. */
+.ghh {
+  display: contents;
+}
+
+/* Every act grey while the link is lost: the reason once, after them. */
+.ac > .why.off {
+  align-self: center;
+}

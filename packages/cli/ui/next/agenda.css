@@ -244,9 +244,27 @@
   padding-left: 0;
 }
 
-/* Move (move.js): the presets with their lines, then Pick a time. */
+/* Move (move.js): the presets with their times, then Pick a time. */
 .pop.mv {
   width: var(--move-w);
+}
+
+/* The title on one line, cut at its end as the mockup's `Move "Classify the 40 open issues…"`. */
+.pop.mv .mh {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* "Connect it" after its grey preset, under the reason: a control of its own, never inside the item. */
+.pop.mv .mia {
+  display: block;
+  margin: calc(-1 * var(--sp-1)) 0 var(--sp-1) calc(var(--mi-icon) + 2 * var(--sp-2));
+  font-size: var(--fs-small);
+}
+
+.mvf.one {
+  grid-template-columns: 1fr;
 }
 
 .pop.mv:has(.mvk) {
