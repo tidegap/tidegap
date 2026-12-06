@@ -34,8 +34,13 @@
 // mockup's window (`window`: its index in the section, default 0), without
 // the title bar or browser bar the mockup draws around it (`chrome` names
 // it), at the same pixel size: a window-sized render is taken at that content
-// size. A render whose window size has no window in the mockup gets no side
-// picture; the line says so.
+// size. A section that draws no window (design-system, confirmations, a
+// popover or dialog drawn alone) pairs by its content block instead: the
+// section less its heading and caption, as `<id>-<theme>-block.png`, beside
+// the render's block (the entry's `block` selector) taken at the design
+// page's width (1440, viewport `block`), so both lay out at the same width.
+// Any other render whose window size has no window in the mockup gets no
+// side picture; the line says so.
 //
 // Pictures go to $TMPDIR/tidegap-ui-shots/<run>/, or --out, never into the
 // repo. One run at a time; never beside `pnpm qa ui`. Needs `pnpm build`.
@@ -44,8 +49,10 @@
 //
 // Entry fields: id, surface (page, gallery, extension, mac-native), scenario,
 // route (`{completed}` and the like name a scenario's task or job), viewport
-// (wide, mac, narrow, tall, window = the mockup window's size; or a list),
-// window, chrome, token (false: open without one), stubs ([{ path, kind: hold
+// (wide, mac, narrow, tall, window = the mockup window's size, block = the
+// section's content block at the design page's width; or a list), window,
+// chrome, block (selector of the render's block, with viewport block), token
+// (false: open without one), stubs ([{ path, kind: hold
 // | 500 | 500-after-load }]), variants ([{ name, stubs, window }]), note,
 // ready; hooks for a screen that needs them: prepare(ctx) after the scenario
 // and before the server starts (extra rows, files; see scenarios.mjs),
@@ -69,6 +76,10 @@ export const GROUPS = ["shell", "system", "agenda", "rows", "task", "jobs", "job
 export const VIEWPORTS = { wide: { width: 1280, height: 900 }, mac: { width: 1100, height: 760 }, narrow: { width: 420, height: 860 }, tall: { width: 1280, height: 1700 } };
 /** A viewport name beyond VIEWPORTS: the size of the entry's mockup window. */
 export const WINDOW = "window";
+/** A viewport name beyond VIEWPORTS: the design page's width, for a section that draws no window. */
+export const BLOCK = "block";
+/** The width design.html is drawn at (its viewport meta). */
+export const DESIGN_WIDTH = 1440;
 export const SURFACES = ["page", "gallery", "extension", "mac-native"];
 export const STUB_KINDS = ["hold", "500", "500-after-load"];
 export const THEMES = ["light", "dark"];
@@ -307,11 +318,13 @@ async function addStubs(context, stubs = []) {
 /**
  * The `#id` section in `theme`, as `<id>-<theme>-mockup.png`,
  * and the content area of each of its windows (the window less its title bar or
- * browser bar) as `<id>-<theme>-window-<n>.png`. Returns the windows' paths and sizes.
+ * browser bar) as `<id>-<theme>-window-<n>.png`; a section with no window
+ * gives its content block (less its heading and caption) as
+ * `<id>-<theme>-block.png`. Returns the windows' (or the block's) paths and sizes.
  */
 async function captureMockup(browser, id, theme, out) {
   // 1440 x 1000: the widest and tallest window (1280 x 900) fits in view.
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" });
+  const context = await browser.newContext({ viewport: { width: DESIGN_WIDTH, height: 1000 }, reducedMotion: "reduce" });
   try {
     const page = await context.newPage();
     await page.goto(pathToFileURL(DESIGN).href, { waitUntil: "load" });
@@ -345,6 +358,32 @@ async function captureMockup(browser, id, theme, out) {
       const clip = { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) };
       await page.screenshot({ path, clip, animations: "disabled" });
       windows.push({ path, ...pngSize(readFileSync(path)) });
+    }
+    if (count === 0) {
+      const measure = () =>
+        page.evaluate((sid) => {
+          const sec = document.getElementById(sid);
+          const parts = [...sec.children].filter((el) => !el.matches("h2, .cap"));
+          parts[0].scrollIntoView({ block: "start" });
+          const r = sec.getBoundingClientRect();
+          const cs = getComputedStyle(sec);
+          const left = r.left + parseFloat(cs.paddingLeft);
+          const top = parts[0].getBoundingClientRect().top;
+          return { x: left, y: top, width: r.right - parseFloat(cs.paddingRight) - left, height: parts.at(-1).getBoundingClientRect().bottom - top };
+        }, id);
+      // The block in view whole: a taller viewport, same width, so nothing re-lays out across.
+      // The last section cannot scroll to the top, so grow until the block's foot is in view.
+      let b = await measure();
+      for (let height = 1000; Math.ceil(b.y + b.height) > height; b = await measure()) {
+        height = Math.ceil(b.y + b.height);
+        await page.setViewportSize({ width: DESIGN_WIDTH, height });
+      }
+      // Two frames after a resize, so every tile of the taller view is painted.
+      await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+      const path = join(out, `${id}-${theme}-block.png`);
+      const clip = { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) };
+      await page.screenshot({ path, clip, animations: "disabled" });
+      windows.push({ path, block: true, ...pngSize(readFileSync(path)) });
     }
     return { section, windows };
   } finally {
@@ -381,20 +420,26 @@ async function sideBySide(browser, renderPath, mockupPath, caption, path) {
 /**
  * The render size of one viewport and the mockup window it is compared with:
  * a viewport the size of the mockup window (or `window`) renders at that
- * window's content size; any other renders at its own size with no window.
+ * window's content size; `block` renders at the design page's width, tall
+ * enough for the mockup's block, and pairs with that block; any other
+ * renders at its own size with no window.
  */
 export function plan(viewport, win) {
+  if (viewport === BLOCK) {
+    if (!win?.block) throw new Error("ui:shot: viewport block, but the mockup section draws a window: use its size");
+    return { size: { width: DESIGN_WIDTH, height: Math.max(VIEWPORTS.wide.height, win.height) }, win };
+  }
   if (viewport === WINDOW) {
     if (!win) throw new Error("ui:shot: viewport window, but the mockup section draws no window");
     return { size: { width: win.width, height: win.height }, win };
   }
   const v = VIEWPORTS[viewport];
-  if (win && win.outer.width === v.width && win.outer.height === v.height) return { size: { width: win.width, height: win.height }, win };
+  if (win?.outer && win.outer.width === v.width && win.outer.height === v.height) return { size: { width: win.width, height: win.height }, win };
   return { size: v, win: undefined };
 }
 
 /** One render of a page entry: opens it, runs its steps, captures the window. */
-async function capturePage(browser, entry, run, { theme, size, variant, path }) {
+async function capturePage(browser, entry, run, { theme, size, variant, path, block }) {
   const context = await browser.newContext({ viewport: size, colorScheme: theme, reducedMotion: "reduce", timezoneId: TIME_ZONE, locale: "en-GB" });
   try {
     await context.clock.setFixedTime(SHOT_NOW);
@@ -411,7 +456,8 @@ async function capturePage(browser, entry, run, { theme, size, variant, path }) 
     if (entry.steps) await entry.steps(hook);
     await page.waitForTimeout(entry.settleMs ?? 800);
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({ path, animations: "disabled", caret: "hide" });
+    if (block) await page.locator(block).screenshot({ path, animations: "disabled", caret: "hide" });
+    else await page.screenshot({ path, animations: "disabled", caret: "hide" });
     checkStubs();
     if (errors.length) throw new Error(`ui:shot: page error: ${errors.join("; ")}`);
     if (performance.now() - srv.started > SERVER_MINUTE_MS) throw new Error(`ui:shot: the page server ran over ${SERVER_MINUTE_MS / 1000} s before the picture; its clock may show another minute`);
@@ -457,15 +503,17 @@ async function shoot(browser, registry, wanted, args, out) {
               const shot = mockups[theme].windows[index];
               const { size, win } = plan(viewport, shot && { ...shot, outer: outer[index] });
               const path = join(out, `${name}-${theme}.png`);
-              await capturePage(browser, entry, run, { theme, size, variant, path });
+              const block = viewport === BLOCK ? entry.block : undefined;
+              await capturePage(browser, entry, run, { theme, size, variant, path, block });
               if (!win) {
                 console.log(`${id}: ${path} (no ${size.width}x${size.height} window in the mockup: compare by hand with ${mockups[theme].section})`);
                 continue;
               }
               const got = pngSize(readFileSync(path));
-              if (got.width !== win.width || got.height !== win.height) throw new Error(`ui:shot: render ${got.width}x${got.height}, mockup window ${win.width}x${win.height}`);
+              // A block pairs by width: its height is what its content takes.
+              if (got.width !== win.width || (!win.block && got.height !== win.height)) throw new Error(`ui:shot: render ${got.width}x${got.height}, mockup ${win.block ? "block" : "window"} ${win.width}x${win.height}`);
               const side = join(out, `${name}-${theme}-side.png`);
-              await sideBySide(browser, path, win.path, `mockup window ${index + 1}, ${outer[index].chrome} left out`, side);
+              await sideBySide(browser, path, win.path, win.block ? "mockup content block, the section has no window" : `mockup window ${index + 1}, ${outer[index].chrome} left out`, side);
               console.log(`${id}: ${path} ${side}`);
             }
           }
