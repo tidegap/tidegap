@@ -75,7 +75,8 @@ import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
 import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary } from "./jobs-api.js";
-import { badgeOf, holdingTask, needsYouCounts, notReadyLine, tooltipLines } from "./views/needs-you.js";
+import { taskActionStates } from "./views/actions.js";
+import { badgeOf, holdingTask, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, tooltipLines } from "./views/needs-you.js";
 import { handleView } from "./views/router.js";
 import { formatterFor } from "./views/words.js";
 import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
@@ -281,11 +282,37 @@ async function laterOptions(
   return out;
 }
 
-/** List items with `later_options` (the client contract's task item). */
-async function listItems(ctx: ApiContext, rows: readonly TaskRecord<unknown>[]): Promise<Record<string, unknown>[]> {
+/** The extra fields of one task item, or none. */
+type ItemExtra = (r: TaskRecord<unknown>) => Record<string, unknown>;
+
+/** List items with `later_options` (the client contract's task item), plus `extra`'s fields after them. */
+async function listItems(ctx: ApiContext, rows: readonly TaskRecord<unknown>[], extra?: ItemExtra): Promise<Record<string, unknown>[]> {
   const options = await laterOptions(ctx, rows);
   const titles = new Map<string, string | null>();
-  return rows.map((r) => ({ ...listSummary(ctx, r, titles), later_options: options.get(r.taskId) ?? [] }));
+  return rows.map((r) => ({ ...listSummary(ctx, r, titles), later_options: options.get(r.taskId) ?? [], ...extra?.(r) }));
+}
+
+/**
+ * With `states=1` (redesign KTD3): each item's `action_states` and
+ * `action_note`, for this caller, at the readiness of this request.
+ * Undefined without it, so the item stays as before.
+ */
+async function itemStates(ctx: ApiContext, params: URLSearchParams): Promise<ItemExtra | undefined> {
+  if (params.get("states") !== "1") return undefined;
+  const now = ctx.now?.() ?? new Date();
+  const fmt = formatterFor(params, now);
+  const off = serviceOff(await readinessOrNone(ctx));
+  // One read per job within the request: only a failed run of a job needs its job.
+  const jobs = new Map<string, ReturnType<TaskStore["getJob"]>>();
+  const jobOf = (id: string) => {
+    if (!jobs.has(id)) jobs.set(id, ctx.store.getJob(id));
+    return jobs.get(id);
+  };
+  return (r) => {
+    const job = r.status === "failed" && r.jobId ? jobOf(r.jobId) : undefined;
+    const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: off, fmt, ...(job ? { job } : {}) });
+    return { action_states: states, action_note: note };
+  };
 }
 
 const MAX_LIST_LIMIT = 1000;
@@ -350,7 +377,7 @@ async function listTasks(ctx: ApiContext, params: URLSearchParams): Promise<ApiR
     status: 200,
     body: {
       last_tick_at: ctx.store.getMeta(LAST_TICK_META_KEY) ?? null,
-      tasks: await listItems(ctx, rows),
+      tasks: await listItems(ctx, rows, await itemStates(ctx, params)),
     },
   };
 }
@@ -394,9 +421,10 @@ function commandText(r: TaskRecord<unknown>): string | null {
   }
 }
 
-async function taskDetail(ctx: ApiContext, taskId: string): Promise<ApiResponse> {
+async function taskDetail(ctx: ApiContext, taskId: string, params: URLSearchParams): Promise<ApiResponse> {
   const r = ctx.store.get(taskId);
   if (!r) return error(404, "task not found");
+  const states = await itemStates(ctx, params);
   const [item] = await listItems(ctx, [r]);
   const titles = new Map<string, string | null>();
   const events = ctx.store.listTaskEvents(r.taskId);
@@ -437,6 +465,7 @@ async function taskDetail(ctx: ApiContext, taskId: string): Promise<ApiResponse>
       receipt: r.receipt ?? null,
       routing: r.receipt?.routing ?? r.routingDecision ?? null,
       raw: rawPayload(r) ?? null,
+      ...states?.(r),
     },
   };
 }
@@ -1112,7 +1141,7 @@ export async function handleApi(
     } catch {
       return error(400, "bad task id");
     }
-    if (route.length === 2) return get ? taskDetail(ctx, taskId) : error(405, "method not allowed");
+    if (route.length === 2) return get ? taskDetail(ctx, taskId, params) : error(405, "method not allowed");
     if (route.length === 3 && (route[2] === "read" || route[2] === "unread")) {
       return method === "POST" ? setRead(ctx, taskId, route[2] === "read") : error(405, "method not allowed");
     }
