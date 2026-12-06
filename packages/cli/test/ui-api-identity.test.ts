@@ -320,6 +320,8 @@ describe.each(LEDGERS)("byte-identical answers on a %i-task ledger", (n) => {
  * rewrites the files; they were recorded on the 0.32.0 code.
  */
 const GOLDEN_DIR = join(import.meta.dirname, "fixtures", "api-golden-0.32.0");
+/** Keys `states=1` adds to a job of `/api/jobs` and `/api/jobs/<id>`, in this order, after its 0.32.0 keys. */
+const JOB_STATES_KEYS: readonly string[] = ["action_states", "group", "status_line"];
 /** Keys `/api/summary` gained after 0.32.0; a client that knows none of them sees the 0.32.0 answer. */
 const SUMMARY_NEW_KEYS = ["needs_you", "badge", "tooltip"];
 
@@ -486,6 +488,29 @@ describe("the 0.32.0 answers with readiness, a Claude limit and every job state"
     expect(Object.keys(got)).toEqual(Object.keys(golden));
     for (const key of Object.keys(got)) expect([key, got[key]]).toEqual([key, golden[key]]);
   }, 300_000);
+
+  it("with states=1 a job answer is the 0.32.0 answer plus only the keys states=1 adds, after the old ones", async () => {
+    const golden = JSON.parse(readFileSync(join(GOLDEN_DIR, "ledger-1000-full.json"), "utf8")) as Record<string, { status: number; bytes: number; sha256: string }>;
+    const ctx: ApiContext = { ...base, readiness: async () => READINESS.ready() };
+    const requests = ["/api/jobs?status=active,paused,removed,ended", "/api/jobs/job-paused", "/api/jobs/job-ended", "/api/jobs/job-corrupt", "/api/jobs/job-removed"];
+    for (const request of requests) {
+      const url = new URL(request, "http://x");
+      const plain = (await handleApi(ctx, "GET", url.pathname, url.searchParams)).body as Record<string, unknown>;
+      url.searchParams.set("states", "1");
+      const res = await handleApi(ctx, "GET", url.pathname, url.searchParams);
+      const body = res.body as Record<string, unknown>;
+      const pairs: [Record<string, unknown>, Record<string, unknown>][] = Array.isArray(body.jobs)
+        ? (body.jobs as Record<string, unknown>[]).map((j, i) => [j, (plain.jobs as Record<string, unknown>[])[i]!])
+        : [[body, plain]];
+      const released = pairs.map(([withStates, without]) => {
+        // The allow-list, in its order, after every 0.32.0 key.
+        expect([request, Object.keys(withStates)]).toEqual([request, [...Object.keys(without), ...JOB_STATES_KEYS]]);
+        return Object.fromEntries(Object.entries(withStates).filter(([k]) => !JOB_STATES_KEYS.includes(k)));
+      });
+      const text = JSON.stringify(Array.isArray(body.jobs) ? { ...body, jobs: released } : released[0]);
+      expect([request, { status: res.status, bytes: Buffer.byteLength(text), sha256: digestOf(text) }]).toEqual([request, golden[`ready ${request}`]]);
+    }
+  }, 120_000);
 });
 
 describe("access: every short-cut path checks the token first", () => {
