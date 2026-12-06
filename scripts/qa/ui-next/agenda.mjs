@@ -158,7 +158,9 @@ export default async function agenda({ step, newPage, link, base, token, pageErr
       const get = (n) => m.find((x) => x.name === n)?.value ?? 0;
       return { heap: get("JSHeapUsedSize"), nodes: get("Nodes"), listeners: get("JSEventListeners") };
     };
-    const someId = (await ids(p)).find((x) => x && !x.startsWith("hour:"));
+    // A finished task: read and unread change it (a waiting one ignores both); earlier flows may have read the first rows.
+    const done = await (await fetch(`${base}/api/tasks?status=completed&limit=1`, { headers: { authorization: `Bearer ${token}` } })).json();
+    const someId = done.tasks[0]?.task_id;
     /** One change from elsewhere (two events), then Show: one refetch, as the person sees it. */
     const refetch = async () => {
       for (const act of ["read", "unread"]) await fetch(`${base}/api/tasks/${encodeURIComponent(someId)}/${act}`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
