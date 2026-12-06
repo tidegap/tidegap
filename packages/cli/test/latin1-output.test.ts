@@ -19,7 +19,8 @@ describe("CLI output with characters above U+00FF", () => {
       expect(/[^\0-\xff]/.test(expected.stdout)).toBe(true);
       const home = mkdtempSync(join(process.env.TIDEGAP_TEST_TMP_ROOT || tmpdir(), "tidegap-latin1-"));
       try {
-        const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TZ: "UTC", TIDEGAP_USAGE: "off", NO_COLOR: "1" };
+        // Node 22 warns on stderr when the ledger opens with node:sqlite: a runtime note, not the CLI's output.
+        const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TZ: "UTC", TIDEGAP_USAGE: "off", NO_COLOR: "1", NODE_NO_WARNINGS: "1" };
         const r = spawnSync(process.execPath, [join(cliRoot, "dist/index.js"), ...command.split(" ")], { env, encoding: "utf8", cwd: home });
         expect({ status: r.status, stdout: r.stdout, stderr: r.stderr }).toEqual(expected);
       } finally {
