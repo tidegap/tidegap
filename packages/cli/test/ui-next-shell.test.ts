@@ -815,6 +815,98 @@ describe("the app", () => {
     expect(doc.body.querySelector(".dlg")).toBeNull();
   });
 
+  describe("the router's one guard: a changed job form asks before any way out", () => {
+    const FORM = {
+      version: 12,
+      title: "New job",
+      job_id: null,
+      revision: null,
+      hints: {},
+      values: { runner: "prompt", provider: "claude-code", tools: "none", cadence: { kind: "daily" }, notify: "every_run", time_zone: "Europe/Paris" },
+      read_only: null,
+      templates: [],
+      save: "Save job",
+    };
+    const DISCARD = { title: "Discard your changes?", body: "You changed Title in “x”. Closing now loses it.", keep: "Keep editing", discard: "Discard" };
+    const CHECK = { errors: {}, save: { allowed: true }, guarantee: "", first_run: null, folder_hint: null };
+    const formServer = () => {
+      const checked = () => new Response(JSON.stringify({ ...CHECK, discard: DISCARD }), { status: 200 });
+      return fakeServer({ ...views(), "job-form": FORM }, { [`/api/view/job-form/check?${new URLSearchParams({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`]: checked });
+    };
+    const typeTitle = async (root: FakeEl) => {
+      const title = root.querySelector("[data-k=title]")!;
+      title.value = "x";
+      title.fire("input");
+      await flush();
+    };
+    const scrim = () => doc.body.querySelector(".scrim");
+    const answer = async (label: string) => {
+      await flush();
+      scrim()!.querySelectorAll("button").find((b) => b.textContent === label)!.click();
+      await flush();
+    };
+
+    it("an unchanged form never asks: a view key leaves at once, and the tab closes without the browser's prompt", async () => {
+      formServer();
+      const root = await startApp("#/jobs/new");
+      expect(root.querySelector("[data-k=title]")).not.toBeNull();
+      const unload = { defaultPrevented: false, returnValue: undefined as unknown, preventDefault() { this.defaultPrevented = true; } };
+      for (const fn of win.listeners.beforeunload ?? []) fn(unload as Any);
+      expect(unload.defaultPrevented).toBe(false);
+      doc.key("2");
+      await flush();
+      expect(scrim()).toBeNull();
+      expect(root.dataset.view).toBe("journal");
+    });
+
+    it("a view key, a nav link and Escape ask the server's question: Keep stays on the form, Discard goes where the way out pointed", async () => {
+      formServer();
+      const root = await startApp("#/jobs/new");
+      await typeTitle(root);
+      doc.key("2");
+      await answer(DISCARD.keep);
+      expect([win.location.hash, root.querySelector("[data-k=title]")!.value]).toEqual(["#/jobs/new", "x"]);
+      doc.activeElement = null;
+      doc.key("Escape");
+      await answer(DISCARD.keep);
+      expect(win.location.hash).toBe("#/jobs/new");
+      const link = root.querySelector(".sb a[href=#/timeline]")!;
+      expect(link.click().defaultPrevented).toBe(true);
+      await answer(DISCARD.keep);
+      expect(win.location.hash).toBe("#/jobs/new");
+      // A second way out while the question is open is not a second question.
+      doc.key("4");
+      await flush();
+      expect(doc.body.querySelectorAll(".scrim")).toHaveLength(1);
+      await answer(DISCARD.discard);
+      expect([win.location.hash, root.dataset.view]).toEqual(["#/timeline", "timeline"]);
+    });
+
+    it("browser Back: the form's route comes back and the form asks; Discard follows the browser, Keep stays", async () => {
+      formServer();
+      const replaced: string[] = [];
+      const history = { replaceState: (_s: unknown, _t: string, h: string) => (replaced.push(h), (win.location._hash = h)) };
+      const root = await startApp("#/jobs/new", { history });
+      await typeTitle(root);
+      win.location.hash = "#/agenda";
+      expect(replaced).toEqual(["#/jobs/new"]);
+      await answer(DISCARD.keep);
+      expect([win.location.hash, root.dataset.view, root.querySelector("[data-k=title]")!.value]).toEqual(["#/jobs/new", "jobs", "x"]);
+      win.location.hash = "#/agenda";
+      await answer(DISCARD.discard);
+      expect([win.location.hash, root.dataset.view]).toEqual(["#/agenda", "agenda"]);
+    });
+
+    it("closing or reloading the tab: the browser's own prompt only while the form is changed", async () => {
+      formServer();
+      const root = await startApp("#/jobs/new");
+      await typeTitle(root);
+      const unload = { defaultPrevented: false, returnValue: undefined as unknown, preventDefault() { this.defaultPrevented = true; } };
+      for (const fn of win.listeners.beforeunload ?? []) fn(unload as Any);
+      expect([unload.defaultPrevented, unload.returnValue]).toEqual([true, ""]);
+    });
+  });
+
   it("a refused Start it says so with the server's sentence; the status refetches after", async () => {
     const srv = fakeServer({ ...views(), status: STATUS_OFF }, { "/api/dispatcher/start": () => new Response('{"error":"The service manager refused it."}', { status: 409 }) });
     const root = await startApp();

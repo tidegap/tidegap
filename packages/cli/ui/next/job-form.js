@@ -684,11 +684,8 @@ export function render(root, words, ctx) {
     if (!answer) return;
     if (answer.read_only) {
       const ro = answer.read_only;
-      slots.footer.replaceChildren(
-        h("div", { class: "prev" }),
-        ro.remove && ro.remove_state && jobId ? button({ label: w.removeJob, kind: "danger", size: "lg", onClick: () => void removeJob(ro.remove_state), attrs: { "data-k": "remove" } }) : null,
-        button({ label: w.close, size: "lg", onClick: () => ctx.go(leaveHash()), attrs: { "data-k": "close" } }),
-      );
+      const remove = ro.remove && ro.remove_state && jobId ? [button({ label: w.removeJob, kind: "danger", size: "lg", onClick: () => void removeJob(ro.remove_state), attrs: { "data-k": "remove" } })] : [];
+      slots.footer.replaceChildren(h("div", { class: "prev" }), ...remove, button({ label: w.close, size: "lg", onClick: () => ctx.go(leaveHash()), attrs: { "data-k": "close" } }));
       return;
     }
     const save = check?.save;
