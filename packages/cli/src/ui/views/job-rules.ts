@@ -119,13 +119,15 @@ export function nextRunKey(f: JobFacts): number {
 }
 
 /**
- * The facts of `jobs`: their live runs in one read, the events of a live run
+ * The facts of `jobs`: their live runs in one read (none for a row in
+ * `known`, which the caller read this request), the events of a live run
  * only when its earliest start is ahead (a Claude limit sets it; a superset
  * of the rows `deferredUntil` can name).
  */
-export function jobFacts(store: TaskStore, jobs: readonly JobRecord[], secrets: SecretNames, now: Date): JobFacts[] {
-  const ids = jobs.flatMap((j) => [j.pendingTaskId, j.extraTaskId].filter((id): id is string => typeof id === "string"));
-  const rows = new Map(store.getMany(ids).map((r) => [r.taskId, r]));
+export function jobFacts(store: TaskStore, jobs: readonly JobRecord[], secrets: SecretNames, now: Date, known: readonly TaskRecord<unknown>[] = []): JobFacts[] {
+  const rows = new Map(known.map((r) => [r.taskId, r]));
+  const ids = jobs.flatMap((j) => [j.pendingTaskId, j.extraTaskId].filter((id): id is string => typeof id === "string" && !rows.has(id)));
+  for (const r of store.getMany(ids)) rows.set(r.taskId, r);
   const lives = jobs.map((job) => {
     const live = [job.pendingTaskId, job.extraTaskId]
       .map((id) => (id ? rows.get(id) : undefined))
@@ -198,10 +200,10 @@ export interface JobsHealth {
   next: { title: string; at: number } | null;
 }
 
-/** The health of the active and paused jobs, read once. */
-export function jobsHealth(ctx: Pick<ApiContext, "store" | "jobSecretNames" | "guard">, jobs: readonly JobRecord[], now: Date): JobsHealth {
+/** The health of the active and paused jobs, read once; `known` are run rows the caller already read. */
+export function jobsHealth(ctx: Pick<ApiContext, "store" | "jobSecretNames" | "guard">, jobs: readonly JobRecord[], now: Date, known: readonly TaskRecord<unknown>[] = []): JobsHealth {
   const open = jobs.filter((j) => j.status === "active" || j.status === "paused");
-  const facts = jobFacts(ctx.store, open, secretNamesOf(ctx, open), now);
+  const facts = jobFacts(ctx.store, open, secretNamesOf(ctx, open), now, known);
   const nowMs = now.getTime();
   let needYou = 0;
   let pausedItself = 0;

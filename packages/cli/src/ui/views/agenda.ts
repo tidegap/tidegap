@@ -1128,7 +1128,8 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
           },
       jumps,
       groups: empty ? [] : groups,
-      jobs_line: jobsLine(jobsHealth(ctx, jobsList, now), fmt),
+      // The pending runs the Agenda read for its rows; the rule reads only the others.
+      jobs_line: jobsLine(jobsHealth(ctx, jobsList, now, [...b.jobRuns.values()].map((p) => p.r)), fmt),
       empty: empty ? emptyOf(b.forecast) : null,
     },
   };
