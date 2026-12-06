@@ -19,7 +19,7 @@
  * (both cores' form), and every other row is placed in memory by its key.
  */
 
-import { REGION_CATALOG, taskActions, taskProvider, type JobRecord, type TaskRecord, type TaskStore } from "@tidegap/core";
+import { JOB_AUTO_PAUSE_FAILURES, REGION_CATALOG, taskActions, taskProvider, type JobRecord, type TaskRecord, type TaskStore } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
 import { cachedForecast, regionNow, type ApiContext, type ApiResponse, type ForecastBody } from "../api.js";
@@ -766,12 +766,12 @@ function dayGroup(b: Build, g: { key: string; later: boolean; days: DayIndex[] }
 
 // Jobs ───────────────────────────────────────────────────────────────────
 
-/** Consecutive failures after which a job pauses itself (its pause reason starts with `auto`). */
+/** A job that paused itself after {@link JOB_AUTO_PAUSE_FAILURES} failures in a row (its pause reason starts with `auto`). */
 function autoPaused(j: JobRecord): boolean {
   return j.status === "paused" && (j.pauseReason ?? "").startsWith("auto");
 }
 
-/** "Jobs: 4 active · next Nightly report at Sun 02:00", "Jobs: 200 · 3 need you (1 paused itself after failing)", or null without jobs. */
+/** "Jobs: 4 active · next Nightly report at Sun 02:00", "Jobs: 200 · 3 need you (1 paused after 3 failures)", or null without jobs. */
 function jobsLine(jobs: readonly JobRecord[], next: { title: string; at: number } | null, fmt: Formatter): { text: string; link: string } | null {
   const active = jobs.filter((j) => j.status === "active");
   const paused = jobs.filter((j) => j.status === "paused");
@@ -781,7 +781,7 @@ function jobsLine(jobs: readonly JobRecord[], next: { title: string; at: number 
   const failing = active.filter((j) => j.lastOutcome === "failed").length;
   const need = failing + selfPaused;
   let text: string;
-  if (need > 0) text = `Jobs: ${countText(total)} · ${countText(need)} ${need === 1 ? "needs" : "need"} you${selfPaused > 0 ? ` (${countText(selfPaused)} paused ${selfPaused === 1 ? "itself" : "themselves"} after failing)` : ""}`;
+  if (need > 0) text = `Jobs: ${countText(total)} · ${countText(need)} ${need === 1 ? "needs" : "need"} you${selfPaused > 0 ? ` (${countText(selfPaused)} paused after ${JOB_AUTO_PAUSE_FAILURES} failures)` : ""}`;
   else text = `Jobs: ${countText(active.length)} active${paused.length > 0 ? `, ${countText(paused.length)} paused` : ""}${next ? ` · next ${next.title} at ${shortWhen(fmt, next.at)}` : ""}`;
   return { text, link: WORDS.jobs.title };
 }

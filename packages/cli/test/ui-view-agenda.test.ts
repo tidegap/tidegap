@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { assessReadiness, mockGridFeed, TaskStore, type Readiness, type TaskRecord } from "@tidegap/core";
+import { assessReadiness, DEFAULT_JOB_CAPS, mockGridFeed, TaskStore, type JobRecord, type Readiness, type TaskRecord } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
@@ -456,5 +456,34 @@ describe("GET /api/view/agenda", () => {
     expect(body.filter.line).toBe("1,000 tasks match “inbox”. Searched only the waiting tasks planned before Sun 05:20.");
     const under = await view("&q=inbox 5");
     expect(under.filter.line).toMatch(/^\d+ tasks match “inbox 5”\. Searched only the waiting tasks planned before /);
+  });
+
+  it("the jobs line: the next run from each job's pending run; a job paused by its failures needs you, one paused by hand does not", async () => {
+    const job = (jobId: string, title: string, status: JobRecord["status"], extra: Partial<JobRecord> = {}): JobRecord => ({
+      jobId,
+      title,
+      status,
+      cadence: { kind: "daily" },
+      timeZone: "Europe/Paris",
+      template: { runner: "prompt", prompt: "p", provider: "claude-code", tools: "files" },
+      caps: { ...DEFAULT_JOB_CAPS },
+      notify: "every_run",
+      originHost: "cli",
+      createdAt: iso(T0 - DAY),
+      updatedAt: iso(T0 - DAY),
+      revision: 1,
+      nextSeq: 2,
+      consecutiveFailures: 0,
+      retryUsed: 0,
+      ...extra,
+    });
+    // Many waiting tasks before the job's run: the line still finds it.
+    for (let i = 0; i < 12; i++) store.upsert(row(`w${i}`, { scheduledFor: iso(T0 + HOUR + i * MIN) }));
+    store.upsert(row("run", { jobId: "j1", scheduledFor: iso(paris("2026-12-06T02:00:00")) }));
+    store.insertJob(job("j1", "Nightly report", "active", { pendingTaskId: "run" }));
+    store.insertJob(job("j2", "Weekly report", "paused", { pauseReason: "manual", consecutiveFailures: 3 }));
+    expect((await view()).jobs_line.text).toBe("Jobs: 1 active, 1 paused · next Nightly report at Sun 02:00");
+    store.insertJob(job("j3", "Calendar sync", "paused", { pauseReason: "auto: token expired", consecutiveFailures: 3 }));
+    expect((await view()).jobs_line.text).toBe("Jobs: 3 · 1 needs you (1 paused after 3 failures)");
   });
 });
