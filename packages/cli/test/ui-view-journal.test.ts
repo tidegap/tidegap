@@ -297,8 +297,8 @@ describe("GET /api/view/journal", () => {
     expect(ids(await view("date=today"))).toEqual(["canon-new", "offset", "canon-old"]);
   });
 
-  /** Every page of `query`, from the top, following `end.more`; `between` runs before each next page. */
-  const walk = async (query: string, between: (page: number) => void = () => undefined) => {
+  /** Every page of `query`, from the top, following `end.more`; `between` runs before each next page, given the page just read. */
+  const walk = async (query: string, between: (page: number, body: Record<string, any>) => void = () => undefined) => {
     const pages: Record<string, any>[] = [];
     let cursor = "";
     for (let i = 0; i < 500; i++) {
@@ -306,7 +306,7 @@ describe("GET /api/view/journal", () => {
       pages.push(page);
       if (!page.end?.more) break;
       cursor = page.end.more.cursor;
-      between(i);
+      between(i, page);
     }
     return pages;
   };
@@ -329,27 +329,45 @@ describe("GET /api/view/journal", () => {
         put(done(id, at ?? undefined, { status: (["completed", "failed", "cancelled"] as const)[n % 3]! }));
       }
     }
+    let walkedFresh = 0;
     for (const zone of ZONES) {
       await inZone(zone, async () => {
+        // The zone holds for the whole walk: every page reads a time without an offset in the same zone.
+        expect(process.env.TZ).toBe(zone);
         for (const limit of [7, 1000]) {
           let fresh = 0;
-          const pages = await walk(`limit=${limit}`, () => {
-            // A task finishing now never moves the pages after the cursor.
-            put(done(`zz-${zone}-${limit}-${fresh++}`, T0));
+          const at = new Map(rows.map((r) => [r.id, r.at]));
+          // A task finishing now (T0) lands in the walk only when it sorts after the cursor: above it, a page already
+          // passed its place. Rows newer than now exist in a zone that reads a time without an offset as a later instant.
+          const below: { id: string; at: string }[] = [];
+          const pages = await walk(`limit=${limit}`, (_i, page) => {
+            const id = `zz-${zone}-${limit}-${fresh++}`;
+            const last = ids(page).at(-1)!;
+            const k = Date.parse(at.get(last) ?? "");
+            if (Number.isFinite(k) && (T0 < k || (T0 === k && id < last))) below.push({ id, at: iso(T0) });
+            at.set(id, iso(T0));
+            put(done(id, T0));
           });
+          walkedFresh += below.length;
+          expect(process.env.TZ).toBe(zone);
           const seen = pages.flatMap(ids);
-          expect(seen, `${zone} ${limit}`).toEqual(expected(rows));
+          expect(seen, `${zone} ${limit}`).toEqual(expected([...rows, ...below]));
           expect(pages.every((p) => ids(p).length <= limit)).toBe(true);
-          // Each day group counts the day's rows in all, wherever the page cuts it.
+          // Each day group counts the day's rows in all, wherever the page cuts it: the ledger's rows of that day, and on
+          // page i also the i tasks that finished today (Sat 5 Dec in Paris) before it was read, shown in the walk or not.
           const perDay = new Map<string, number>();
           for (const p of pages) for (const g of p.groups) perDay.set(g.id, (perDay.get(g.id) ?? 0) + g.items.length);
-          for (const p of pages) for (const g of p.groups) expect(g.count, `${zone} ${g.id}`).toBe(perDay.get(g.id));
+          pages.forEach((p, i) => {
+            for (const g of p.groups) expect(g.count, `${zone} ${limit} page ${i} ${g.id}`).toBe(perDay.get(g.id)! + (g.id === "day:2026-12-05" ? i - below.length : 0));
+          });
           for (let i = 0; i < fresh; i++) store.upsert({ ...done(`zz-${zone}-${limit}-${i}`, T0), status: "cancelled" });
           // Clean the finished-now rows for the next walk.
           for (let i = 0; i < fresh; i++) store.upsert({ ...done(`zz-${zone}-${limit}-${i}`, T0), status: "queued", completedAt: undefined } as TaskRecord<unknown>);
         }
       });
     }
+    // Not vacuous: in a zone behind UTC a task finishing now sorted after the cursor and was walked.
+    expect(walkedFresh).toBeGreaterThan(0);
   });
 
   it("a search pages one stream: each day once, its count the day's matches; a filter's total is the sum of its rows", async () => {
