@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { displayTitle, TaskStore } from "../src/index.js";
+import { inZone, times, ZONES } from "./fixtures/time-forms.js";
 import type { TaskRecord, TaskStatus } from "../src/index.js";
 
 const STATUSES: TaskStatus[] = ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"];
@@ -130,18 +131,20 @@ describe("the Agenda's reads", () => {
 
   const ids = (rows: TaskRecord<unknown>[]) => rows.map((r) => r.taskId).sort();
 
-  it("listWaitingAfter and the due read hold every waiting row exactly once", () => {
+  it("the due read, listWaitingAfter and listWaitingOddAfter hold every waiting row exactly once", () => {
     const after = iso(NOW);
     const due = store.list({ status: ["queued", "scheduled"], scheduledBy: after });
     const rest = store.listWaitingAfter(after, { limit: 1000 });
+    const odd = store.listWaitingOddAfter(after);
     const all = store.list({ status: ["queued", "scheduled"] });
-    expect([...ids(due), ...ids(rest)].sort()).toEqual(ids(all));
-    expect(new Set([...ids(due), ...ids(rest)]).size).toBe(all.length);
-    // A row the due read leaves out has no time or a time after now.
-    for (const r of rest) expect(r.scheduledFor === undefined || !(Date.parse(r.scheduledFor) <= NOW)).toBe(true);
+    expect([...ids(due), ...ids(rest), ...ids(odd)].sort()).toEqual(ids(all));
+    expect(new Set([...ids(due), ...ids(rest), ...ids(odd)]).size).toBe(all.length);
+    // listWaitingAfter holds only both cores' form, each after now; the rows without a time are odd.
+    for (const r of rest) expect(new Date(Date.parse(r.scheduledFor!)).toISOString()).toBe(r.scheduledFor);
+    expect(odd.filter((r) => r.scheduledFor === undefined).length).toBe(all.filter((r) => r.scheduledFor === undefined).length);
   });
 
-  it("pages listWaitingAfter by cursor without a gap or a repeat, ties included", () => {
+  it("pages listWaitingAfter by cursor without a gap or a repeat, ties included, in time order", () => {
     const after = iso(NOW);
     const whole = store.listWaitingAfter(after, { limit: 1000 });
     const paged: TaskRecord<unknown>[] = [];
@@ -151,18 +154,34 @@ describe("the Agenda's reads", () => {
       paged.push(...page);
       if (page.length < 3) break;
       const last = page[page.length - 1]!;
-      cursor = { at: last.scheduledFor ?? "", id: last.taskId };
+      cursor = { at: last.scheduledFor!, id: last.taskId };
     }
     expect(paged.map((r) => r.taskId)).toEqual(whole.map((r) => r.taskId));
+    const keys = whole.map((r) => Date.parse(r.scheduledFor!));
+    expect(keys).toEqual([...keys].sort((x, y) => x - y));
   });
 
   it("countWaitingAfter counts what listWaitingAfter holds, per planned time", () => {
     const after = iso(NOW);
     const rows = store.listWaitingAfter(after, { limit: 1000 });
-    const expected = new Map<string | null, number>();
-    for (const r of rows) expected.set(r.scheduledFor ?? null, (expected.get(r.scheduledFor ?? null) ?? 0) + 1);
+    const expected = new Map<string, number>();
+    for (const r of rows) expected.set(r.scheduledFor!, (expected.get(r.scheduledFor!) ?? 0) + 1);
     const counted = new Map(store.countWaitingAfter(after).map((c) => [c.at, c.count]));
     expect(counted).toEqual(expected);
+  });
+
+  it("markReadMany marks only unread rows of its status, in one write, and returns them in the order asked", () => {
+    const unread = (status: TaskStatus) => store.list({ status, unread: true }).map((r) => r.taskId);
+    const completed = unread("completed");
+    const failed = unread("failed");
+    const ask = [failed[0]!, ...completed.slice(0, 3).reverse(), "missing", completed[0]!];
+    expect(store.markReadMany(ask, "completed", "2026-12-05T10:40:00.000Z")).toEqual(completed.slice(0, 3).reverse());
+    expect(store.get(failed[0]!)!.readAt).toBeUndefined();
+    expect(store.get(completed[0]!)!.readAt).toBe("2026-12-05T10:40:00.000Z");
+    // A second call marks nothing and keeps the first time.
+    expect(store.markReadMany(ask, "completed")).toEqual([]);
+    expect(store.get(completed[0]!)!.readAt).toBe("2026-12-05T10:40:00.000Z");
+    expect(store.markReadMany([], "failed")).toEqual([]);
   });
 
   it("listUnreadCompleted pages the unread completed rows newest first without a gap", () => {
@@ -192,5 +211,70 @@ describe("the Agenda's reads", () => {
     const want = ["t-007", "missing", "t-001", "t-007", "t-100"];
     expect(store.getMany(want)).toEqual(["t-007", "t-001", "t-100"].map((id) => store.get(id)));
     expect(store.getMany([])).toEqual([]);
+  });
+});
+
+/**
+ * The Agenda's waiting reads on every stored time form (the tick's corpus):
+ * the due read and the two waiting reads hold every waiting row once, in
+ * every zone `Date.parse` may read a time without an offset in; the paged
+ * read's text order is its `Date.parse` order, so paging by the stored text
+ * loses no row and repeats none.
+ */
+describe("the Agenda's waiting reads on every stored time form", () => {
+  const NOW = Date.parse("2026-11-01T09:07:30.000Z");
+  const iso = (ms: number) => new Date(ms).toISOString();
+  let dir: string;
+  let store: TaskStore;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-view-reads-forms-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    let n = 0;
+    for (const value of times(NOW)) {
+      for (const status of ["scheduled", "queued", "completed"] as TaskStatus[]) {
+        store.upsert({ taskId: `f${String(n++).padStart(4, "0")}`, status, enqueuedAt: iso(NOW - 3_600_000), region: "FR", ...(value === null ? {} : { scheduledFor: value }) });
+      }
+    }
+  });
+  afterEach(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("partitions the waiting rows, in every zone", () => {
+    const after = iso(NOW);
+    for (const zone of ZONES) {
+      inZone(zone, () => {
+        const due = store.list({ status: ["queued", "scheduled"], scheduledBy: after });
+        const rest = store.listWaitingAfter(after, { limit: 10_000 });
+        const odd = store.listWaitingOddAfter(after);
+        const all = store.list({ status: ["queued", "scheduled"] });
+        const got = [...due, ...rest, ...odd].map((r) => r.taskId);
+        expect(got.length, zone).toBe(all.length);
+        expect(new Set(got), zone).toEqual(new Set(all.map((r) => r.taskId)));
+        // Every row the paged read holds is after now for `Date.parse` too, in every zone.
+        for (const r of rest) expect(Date.parse(r.scheduledFor!) > NOW, `${zone} ${r.scheduledFor}`).toBe(true);
+      });
+    }
+  });
+
+  it("pages by the stored text in Date.parse order: no gap, no repeat, at every page size", () => {
+    const after = iso(NOW);
+    const whole = store.listWaitingAfter(after, { limit: 10_000 });
+    expect(whole.length).toBeGreaterThan(10);
+    const order = [...whole].sort((a, b) => Date.parse(a.scheduledFor!) - Date.parse(b.scheduledFor!) || (a.taskId < b.taskId ? -1 : 1));
+    expect(whole.map((r) => r.taskId)).toEqual(order.map((r) => r.taskId));
+    for (const size of [1, 2, 5]) {
+      const paged: string[] = [];
+      let cursor: { at: string; id: string } | undefined;
+      for (;;) {
+        const page = store.listWaitingAfter(after, { limit: size, ...(cursor ? { cursor } : {}) });
+        paged.push(...page.map((r) => r.taskId));
+        if (page.length < size) break;
+        cursor = { at: page[page.length - 1]!.scheduledFor!, id: page[page.length - 1]!.taskId };
+      }
+      expect(paged, String(size)).toEqual(whole.map((r) => r.taskId));
+    }
   });
 });
