@@ -160,7 +160,7 @@ describe("the Jobs list draws the answer", () => {
     expect(places("job-inbox")).toEqual(["Pause", "Run now"]);
     expect(places("job-week")).toEqual(["Resume", "Run now"]);
     expect(places("job-rel")).toEqual(["Remove…", null]);
-    for (const id of rowIds(root)) expect(rowOf(root, id).querySelector(".jac")!.children.length).toBe(3);
+    for (const id of rowIds(root)) expect(rowOf(root, id!).querySelector(".jac")!.children.length).toBe(3);
     // A grey act keeps the server's reason as visible text.
     const digest = rowOf(root, "job-digest");
     expect(buttonNamed(digest, "Run now").getAttribute("aria-disabled")).toBe("true");
@@ -403,7 +403,7 @@ function paneAnswer(extra: Any = {}): Any {
   };
 }
 
-function paneSetup({ answers = [paneAnswer()] as Any[], pages = {} as Any, post = async () => ({}) } = {}) {
+function paneSetup({ answers = [paneAnswer()] as Any[], pages = {} as Any, post = async (_path: string, _body: Any): Promise<Any> => ({}) } = {}) {
   const root = new FakeEl("section");
   root.setAttribute("id", "pane");
   const app = new FakeEl("div");
