@@ -1,7 +1,8 @@
 // The Agenda in a real browser: the server's groups drawn, the keyboard
 // (j/k, Enter, `.`), the row menu, a change from elsewhere that moves no
-// row, a group act with the server's sentence in a toast, and the held
-// acts: Move with a preset and Undo, Cancel left to run out, Cancel and ⌘Z.
+// row, a group act with the server's sentence in a toast, the held acts:
+// Move with a preset and Undo, Cancel left to run out, Cancel and ⌘Z with
+// the held row's words; and what a refetch costs (long tasks, heap, DOM).
 
 export default async function agenda({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
   const drawn = (p) => p.waitForSelector("#content .grp", { timeout: 10_000 });
@@ -125,11 +126,64 @@ export default async function agenda({ step, newPage, link, base, token, pageErr
     await p.focus(`.row[data-id="${id}"]`);
     await p.keyboard.press("c");
     await p.waitForSelector(".toasts .toast .ta button");
+    // The held row says what is held and its count; a second act on it holds nothing more.
+    const look = await p.evaluate((x) => {
+      const row = document.querySelector(`.row[data-id="${x}"]`);
+      return [row?.querySelector(".tt .hld")?.textContent, row?.querySelector(".hc")?.textContent];
+    }, id);
+    expect(look[0] === "Cancelling…" && /^Undo in \d s$/.test(look[1] ?? ""), `held row ${look}`);
+    await p.keyboard.press("c");
+    const undos = await p.$$eval(".toasts .toast .ta button", (els) => els.length);
+    expect(undos === 1, `${undos} held toasts after a second c`);
     await p.keyboard.press("ControlOrMeta+z");
     const kept = await waitFor(() => toastText(p).then((t) => (t && t.startsWith("Kept") ? t : null)), 3_000, 100);
     expect(Boolean(kept), "no kept line after ⌘Z");
     await p.waitForTimeout(6_000);
     expect((await task(id)).status !== "cancelled", "⌘Z did not keep the task");
+    await p.close();
+  });
+
+  await step("N3.9", "a feed-driven refetch has no long task, keeps unchanged rows, and 50 refetches leave the heap and the DOM steady", async () => {
+    const p = await newPage(link);
+    await drawn(p);
+    await p.evaluate(() => {
+      window.__long = [];
+      new PerformanceObserver((list) => window.__long.push(...list.getEntries().map((e) => Math.round(e.duration)))).observe({ type: "longtask" });
+    });
+    const cdp = await p.context().newCDPSession(p);
+    await cdp.send("Performance.enable");
+    const metrics = async () => {
+      await cdp.send("HeapProfiler.collectGarbage");
+      const { metrics: m } = await cdp.send("Performance.getMetrics");
+      const get = (n) => m.find((x) => x.name === n)?.value ?? 0;
+      return { heap: get("JSHeapUsedSize"), nodes: get("Nodes"), listeners: get("JSEventListeners") };
+    };
+    const someId = (await ids(p)).find((x) => x && !x.startsWith("hour:"));
+    /** One change from elsewhere (two events), then Show: one refetch, as the person sees it. */
+    const refetch = async () => {
+      for (const act of ["read", "unread"]) await fetch(`${base}/api/tasks/${encodeURIComponent(someId)}/${act}`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+      // By selector, not an element handle: a handle keeps its node alive and would read as a leak.
+      const shown = await waitFor(() => p.evaluate(() => Boolean(document.querySelector(".pillw .livep button"))), 5_000, 25);
+      if (!shown) return false;
+      await p.click(".pillw .livep button");
+      await p.waitForSelector(".pillw .livep", { state: "detached" });
+      await p.waitForTimeout(50);
+      return true;
+    };
+    const kept = await p.$$eval("#content .row[data-kind=task]", (els) => (window.__rows = els, els.length));
+    expect(await refetch(), "no pill after a change from elsewhere");
+    const same = await p.evaluate(() => window.__rows.filter((el) => el.isConnected).length);
+    expect(same >= kept - 1, `a refetch made ${kept - same} of ${kept} unchanged rows again`);
+    for (let i = 0; i < 9; i++) await refetch();
+    const at10 = await metrics();
+    for (let i = 0; i < 40; i++) await refetch();
+    const at50 = await metrics();
+    const long = await p.evaluate(() => window.__long);
+    console.log(`N3.9 measured: long tasks ${JSON.stringify(long)}; heap ${(at10.heap / 1e6).toFixed(2)} → ${(at50.heap / 1e6).toFixed(2)} MB, nodes ${at10.nodes} → ${at50.nodes}, listeners ${at10.listeners} → ${at50.listeners} (10 → 50 refetches)`);
+    expect(long.length === 0, `long tasks over 50 ms: ${long}`);
+    expect(at50.heap - at10.heap < 1e6, `heap grew ${((at50.heap - at10.heap) / 1e6).toFixed(2)} MB over 40 refetches`);
+    expect(at50.nodes - at10.nodes < 200, `DOM nodes grew ${at50.nodes - at10.nodes} over 40 refetches`);
+    await cdp.detach();
     await p.close();
   });
 }

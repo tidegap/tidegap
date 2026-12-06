@@ -139,7 +139,14 @@
   display: contents;
 }
 
-/* Every act grey while the link is lost: the reason once, after them. */
+/* Every act grey while the link is lost: the reason once, on its own line under them, at the right edge (mockup `not-ready`). */
+.ac:has(> .why.off) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .ac > .why.off {
-  align-self: center;
+  order: 1;
+  flex-basis: 100%;
+  text-align: right;
 }

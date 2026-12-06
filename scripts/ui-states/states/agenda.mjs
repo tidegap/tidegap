@@ -72,7 +72,13 @@ export default [
       });
       const clone = () =>
         page.evaluate(() => {
-          const part = document.querySelector("body > .pop").cloneNode(true);
+          const live = document.querySelector("body > .pop");
+          const part = live.cloneNode(true);
+          // A clone keeps attributes, not a select's chosen value: mark the chosen option.
+          const chosen = [...live.querySelectorAll("select")].map((sel) => sel.selectedIndex);
+          part.querySelectorAll("select").forEach((sel, i) => {
+            if (sel.options[chosen[i]]) sel.options[chosen[i]].setAttribute("selected", "");
+          });
           Object.assign(part.style, { position: "static", flex: "none" });
           document.getElementById("shot-stage").append(part);
         });
@@ -82,12 +88,13 @@ export default [
       await page.waitForSelector("body > .pop.mv [role=menu] .mi");
       // The popover may sit past the window's foot: its parts are pressed and filled in the page.
       const press = (sel, n) => page.evaluate(([s, i]) => [...document.querySelectorAll(s)].at(i).click(), [sel, n]);
-      const fill = (type, value) =>
-        page.evaluate(([t, v]) => {
-          const el = document.querySelector(`body > .pop.mv input[type=${t}]`);
+      // Day and Time are the two selects of the server's choices: 0 the day, 1 the time.
+      const fill = (which, value) =>
+        page.evaluate(([i, v]) => {
+          const el = document.querySelectorAll("body > .pop.mv select")[i];
           el.value = v;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-        }, [type, value]);
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        }, [which === "date" ? 0 : 1, value]);
       await press("body > .pop.mv .mi", -1);
       await page.waitForSelector("body > .pop.mv .mvk");
       // Exact, on tomorrow 07:30; then each other way; then a time that has passed.
@@ -97,7 +104,10 @@ export default [
       await clone();
       for (const n of [1, 2]) {
         await press("body > .pop.mv .seg button", n);
-        if (n === 2) await fill("date", "2026-12-07");
+        if (n === 2) {
+          await fill("date", "2026-12-07");
+          await fill("time", "09:00");
+        }
         await settled();
         await clone();
       }
