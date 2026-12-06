@@ -53,6 +53,8 @@ export interface HoldingTask {
   title: string;
   /** When its run began; null when no dispatch is recorded. */
   since: string | null;
+  /** Its row, for its Cancel question. */
+  row: TaskRecord<unknown>;
 }
 
 /** When a pending row becomes due: its planned time, or its earliest start when later; NaN without a planned time. */
@@ -105,7 +107,7 @@ export function holdingTask(store: TaskStore, readiness: Readiness | undefined):
   const events = store.listTaskEvents(id);
   let since: string | null = null;
   for (let i = events.length - 1; i >= 0 && since === null; i--) if (events[i]!.kind === "dispatched") since = events[i]!.at;
-  return { task_id: id, title: String(taskSummary(row).display_title), since };
+  return { task_id: id, title: String(taskSummary(row).display_title), since, row };
 }
 
 export function plural(n: number, one: string, many: string): string {

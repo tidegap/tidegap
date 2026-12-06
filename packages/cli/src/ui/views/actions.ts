@@ -37,7 +37,16 @@ export interface Confirm {
   folder?: string;
 }
 
-export type ActionState = { allowed: true; confirm?: Confirm } | { allowed: false; reason: string };
+/**
+ * An action the page undoes for 5 seconds instead of asking: nothing is sent
+ * until the window ends. `line` is the toast with Undo, `kept` the toast after Undo.
+ */
+export interface Undo {
+  line: string;
+  kept: string;
+}
+
+export type ActionState = { allowed: true; confirm?: Confirm; undo?: Undo } | { allowed: false; reason: string };
 
 export type ActionStates = Record<string, ActionState>;
 
@@ -106,21 +115,33 @@ function stopSeriesConfirm(r: TaskRecord<unknown>, fmt: Formatter): Confirm {
   };
 }
 
+type CancelFacts = Pick<TaskRecord<unknown>, "status" | "jobId" | "repeat">;
+
+/** What happens after a Cancel, as core `cancelTask` acts: a repeating task skips this run; a job's run leaves the job to plan its next. */
+function cancelAfter(r: CancelFacts): string {
+  return r.jobId ? " The job makes its next run by itself." : isRepeating(r) ? " Its series goes on: the next run is planned as usual." : "";
+}
+
 /**
- * The question before Cancel, as core `cancelTask` acts: a waiting task does
- * not run; a running one has its run stopped; a batch is only dropped here
- * (the provider may still run and bill it); a repeating task skips this run
- * and its series goes on; a job's run leaves the job to plan its next run.
+ * The question before Cancel of a task that has started, which no undo can
+ * bring back: a running one has its run stopped (core's cancel watch); one in
+ * a provider batch is only dropped here, and the provider may still run and
+ * bill it. `title` null when the task is not known.
  */
-export function cancelConfirm(title: string, r: Pick<TaskRecord<unknown>, "status" | "scheduledFor" | "jobId" | "repeat">, fmt: Formatter): Confirm {
+export function cancelConfirm(title: string | null, r: CancelFacts): Confirm {
+  const it = title === null ? "The task" : `“${title}”`;
   const what =
-    r.status === "running"
-      ? `“${title}” is running now. Its run is stopped, and it does not run again.`
-      : r.status === "submitted"
-        ? `“${title}” is in a provider batch. Tidegap stops waiting for its answer, but the provider may still run it and bill it.`
-        : `“${title}” will not run${r.scheduledFor ? ` at ${fmt.when(r.scheduledFor)}` : ""}.`;
-  const after = r.jobId ? " The job makes its next run by itself." : isRepeating(r) ? " Its series goes on: the next run is planned as usual." : "";
-  return { title: r.jobId ? "Cancel this run?" : "Cancel this task?", body: `${what}${after}`, keep: KEEP, go: "Yes, cancel" };
+    r.status === "submitted"
+      ? `${it} is in a provider batch. Tidegap stops waiting for its answer, but the provider may still run it and bill it.`
+      : `${it} is running now. Its run is stopped and does not start again.`;
+  return { title: r.jobId ? "Cancel this run?" : "Cancel this task?", body: `${what}${cancelAfter(r)}`, keep: KEEP, go: "Yes, cancel" };
+}
+
+/** Cancel: a waiting task undoes for 5 seconds (R25); a started one asks first. */
+function cancelState(r: TaskRecord<unknown>): ActionState {
+  const title = String(taskSummary(r).display_title);
+  if (r.status === "running" || r.status === "submitted") return { allowed: true, confirm: cancelConfirm(title, r) };
+  return { allowed: true, undo: { line: `Cancelled “${title}”.${cancelAfter(r)}`, kept: `Kept “${title}”.` } };
 }
 
 /** The question before a command task runs its command again, with the command and its folder under it. */
@@ -163,7 +184,7 @@ export function taskActionStates(r: TaskRecord<unknown>, input: TaskStateInput):
   const command = taskProvider(r) === "command";
   const states: ActionStates = {};
   let note: string | null = command ? NOTES.command : null;
-  if (base.cancel) states.cancel = { allowed: true, confirm: cancelConfirm(String(taskSummary(r).display_title), r, input.fmt) };
+  if (base.cancel) states.cancel = cancelState(r);
   if (base.stopSeries) states.stopSeries = { allowed: true, confirm: stopSeriesConfirm(r, input.fmt) };
   // Run now and Move: a provider call that is not a command, while it waits.
   if (!command) {
