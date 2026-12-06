@@ -16,6 +16,10 @@ export type TaskChangeListener = (ids: string[], jobs?: boolean) => void;
 /** The stored theme changed (`appearance` event); never sent on a ledger commit. */
 export type AppearanceListener = (theme: string) => void;
 
+/** A stored setting changed (`settings` event): the Settings section that shows it. Never sent on a ledger commit. */
+export type SettingsSection = "region" | "limits" | "notifications";
+export type SettingsListener = (section: SettingsSection) => void;
+
 /** How long before its subscription a client's own read still counts (a page reads and opens the stream together). */
 export const READ_WINDOW_MS = 30_000;
 
@@ -57,6 +61,7 @@ class RecentReads {
 export class TaskEvents {
   private readonly listeners = new Set<TaskChangeListener>();
   private readonly appearanceListeners = new Set<AppearanceListener>();
+  private readonly settingsListeners = new Set<SettingsListener>();
   private base: Baseline | undefined;
   /**
    * The counters the recent API answers saw: the ledger's, read before the
@@ -83,6 +88,7 @@ export class TaskEvents {
     this.started = false;
     this.listeners.clear();
     this.appearanceListeners.clear();
+    this.settingsListeners.clear();
     this.idle();
     this.reads.clear();
   }
@@ -131,6 +137,17 @@ export class TaskEvents {
   /** Tell every open page and Mac window the stored theme changed. */
   emitAppearance(theme: string): void {
     for (const fn of this.appearanceListeners) fn(theme);
+  }
+
+  /** Listen for settings changes; the ledger poller neither starts nor reads for them. */
+  subscribeSettings(fn: SettingsListener): () => void {
+    this.settingsListeners.add(fn);
+    return () => void this.settingsListeners.delete(fn);
+  }
+
+  /** Tell every open page and Mac window a stored setting changed, so they read it again. */
+  emitSettings(section: SettingsSection): void {
+    for (const fn of this.settingsListeners) fn(section);
   }
 
   /** Push a change the poller cannot see (the server's own write). */
