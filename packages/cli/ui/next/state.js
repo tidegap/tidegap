@@ -8,8 +8,9 @@
 //   applies. A `tasks` event refetches the sidebar's views (needs-you,
 //   status) and, for the open view, only counts: the view shows "N new
 //   events" and refetches once on Show, so no row moves under the reader
-//   (R9). The open pane hears every `tasks` event with its ids and refetches
-//   its task itself. An event with no ids, and a reconnect's hello, reload
+//   (R9); a view with `changed(event)` (the Jobs list) reads the event
+//   itself instead. The open pane hears every `tasks` event with its ids
+//   (and the event) and refetches itself. An event with no ids, and a reconnect's hello, reload
 //   everything.
 //   An `appearance` event sets the theme.
 // - A hidden page refetches nothing: it notes what it missed and catches up
@@ -231,8 +232,10 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
       return;
     }
     void refetch(ON_CHANGE);
-    pane?.changed?.(ids);
-    if (view?.reload) {
+    pane?.changed?.(ids, data);
+    // A view that reads the event itself (the Jobs list refetches on a job change) counts no pill.
+    if (view?.changed) view.changed(data);
+    else if (view?.reload) {
       s.pending += 1;
       notify();
     }
