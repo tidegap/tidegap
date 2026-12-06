@@ -73,63 +73,137 @@ describe("POST /api/view/bulk", () => {
     expect(store.countUnread({ status: "failed" })).toBe(0);
   });
 
-  it("retries 3 with one already retried: two run, the third is skipped and named", async () => {
+  it("retries 3 with one already retried: two run, the third already waits", async () => {
     const ids = ["a", "b", "c"];
     ids.forEach((id) => store.upsert(row(id, { status: "failed", error: "Claude Code is not signed in" })));
     const version = store.ledgerChangeCount();
     scheduler.retryLater("c");
     const out = await post({ act: "retry", group: "failed:0123abcd", version, ids });
     expect(out.status).toBe(200);
-    expect(out.body).toMatchObject({ done: 2, skipped: [{ task_id: "c", title: "Task c" }] });
-    expect((out.body as any).line).toBe("1 of 3 could not be retried: “Task c”; it changed meanwhile. 2 tasks run within 5 minutes.");
+    expect(out.body).toMatchObject({ done: 2, already: 1, skipped: [] });
+    expect((out.body as any).line).toBe("2 tasks run within 5 minutes. 1 task already waits or runs.");
+    expect(out.changedIds).toEqual(["a", "b"]);
     expect(store.get("a")!.status).toBe("scheduled");
     expect(store.get("b")!.status).toBe("scheduled");
   });
 
-  it("a stale version acts on the rows that still apply and names the rest", async () => {
+  it("a row that changed otherwise is skipped and named; a removed one is counted, not quoted", async () => {
     ["x", "y"].forEach((id) => store.upsert(row(id, {})));
+    store.upsert(row("f", { status: "failed", error: "boom" }));
     const version = store.ledgerChangeCount();
-    store.markRead("x");
-    store.upsert(row("z", {}));
-    const out = await post({ act: "read", group: "results", version, ids: ["x", "y"] });
-    expect(out.body).toMatchObject({ done: 1, skipped: [{ task_id: "x" }] });
-    // A row added after the read is not touched.
-    expect(store.get("z")!.readAt).toBeUndefined();
+    const out = await post({ act: "read", group: "results", version, ids: ["x", "f", "gone"] });
+    expect(out.body).toMatchObject({ done: 1, already: 0, skipped: [{ task_id: "f", title: "Task f" }] });
+    expect((out.body as any).line).toBe("2 of 3 could not be marked read: “Task f” changed meanwhile; 1 task was removed. Marked 1 result read.");
+    expect(out.changedIds).toEqual(["x"]);
+    // A failure is never marked read by "read", nor a result by "dismiss".
+    expect(store.get("f")!.readAt).toBeUndefined();
+    const dismiss = await post({ act: "dismiss", group: "failed", version, ids: ["y"] });
+    expect(dismiss.body).toMatchObject({ done: 0, line: "1 of 1 could not be dismissed: “Task y” changed meanwhile. Nothing changed." });
+    expect(store.get("y")!.readAt).toBeUndefined();
+  });
+
+  it("a second identical request is harmless and says the rows already were", async () => {
+    const ids = ["r1", "r2"];
+    ids.forEach((id) => store.upsert(row(id, {})));
+    const body = { act: "read", group: "results", version: store.ledgerChangeCount(), ids };
+    expect((await post(body)).body).toMatchObject({ done: 2, line: "Marked 2 results read." });
+    const first = store.get("r1")!.readAt;
+    const again = await post(body);
+    expect(again.body).toMatchObject({ done: 0, already: 2, skipped: [], line: "2 results were already read." });
+    expect(again.changedIds).toBeUndefined();
+    expect(store.get("r1")!.readAt).toBe(first);
+  });
+
+  it("marks read in one write: the change count moves by one statement's rows, and a throw writes nothing", async () => {
+    const ids = Array.from({ length: 5 }, (_, i) => `t${i}`);
+    ids.forEach((id) => store.upsert(row(id, {})));
+    const real = store.markReadMany.bind(store);
+    store.markReadMany = () => {
+      throw new Error("disk full");
+    };
+    await expect(post({ act: "read", group: "results", version: store.ledgerChangeCount(), ids })).rejects.toThrow("disk full");
+    expect(store.countUnread({ status: "completed" })).toBe(5);
+    store.markReadMany = real;
+  });
+
+  it("a retry that fails for another reason stops, says how far it got, and names the written rows", async () => {
+    const ids = ["a", "b", "c"];
+    ids.forEach((id) => store.upsert(row(id, { status: "failed", error: "boom" })));
+    const real = scheduler.retryLater.bind(scheduler);
+    scheduler.retryLater = (id, opts) => {
+      if (id === "b") throw new Error("disk full");
+      return real(id, opts);
+    };
+    const out = await post({ act: "retry", group: "failed", version: store.ledgerChangeCount(), ids });
+    expect(out.status).toBe(500);
+    expect(out.body).toMatchObject({ error: "action failed", done: 1, line: "Stopped after 1 task of 3: Tidegap could not retry “Task b”. 1 task runs within 5 minutes." });
+    expect(out.changedIds).toEqual(["a"]);
+    expect(store.get("c")!.status).toBe("failed");
   });
 
   it("never retries a command task in a group act", async () => {
     store.upsert(row("cmd", { status: "failed", error: "exit 2", bodyJson: JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "", command: { run: "make" } }) }));
     const out = await post({ act: "retry", group: "failed", version: store.ledgerChangeCount(), ids: ["cmd"] });
-    expect(out.body).toMatchObject({ done: 0, line: "1 of 1 could not be retried: “Task cmd”; it changed meanwhile. Nothing changed." });
+    expect(out.body).toMatchObject({ done: 0, line: "1 of 1 could not be retried: “Task cmd” changed meanwhile. Nothing changed." });
     expect(store.get("cmd")!.status).toBe("failed");
   });
 
-  it("refuses a bad body, an extension token and a GET", async () => {
-    expect((await post({ act: "delete", group: "results", version: 0, ids: ["a"] })).status).toBe(400);
-    expect((await post({ act: "read", group: "failed", version: 0, ids: ["a"] })).status).toBe(400);
-    expect((await post({ act: "read", group: "results", version: 0, ids: [] })).status).toBe(400);
-    expect((await post({ act: "read", group: "results", version: 0, ids: ["a"], extra: 1 })).status).toBe(400);
-    expect((await post({ act: "read", group: "results", version: 99, ids: ["a"] })).status).toBe(400);
+  it("refuses a bad body, an extension token and a GET; takes 200 ids, not 201; one act per duplicate", async () => {
+    const v = store.ledgerChangeCount();
+    expect((await post({ act: "delete", group: "results", version: v, ids: ["a"] })).status).toBe(400);
+    expect((await post({ act: "read", group: "failed", version: v, ids: ["a"] })).status).toBe(400);
+    expect((await post({ act: "read", group: "results", version: v, ids: [] })).status).toBe(400);
+    expect((await post({ act: "read", group: "results", version: v, ids: ["a"], extra: 1 })).status).toBe(400);
+    expect((await post({ act: "read", group: "results", version: v + 1, ids: ["a"] })).status).toBe(400);
+    expect((await post({ act: "read", group: "results", version: 1.5, ids: ["a"] })).status).toBe(400);
+    expect((await post({ act: "read", group: "results", version: -1, ids: ["a"] })).status).toBe(400);
+    expect((await post({ act: "read", group: "results", version: v, ids: [7] })).status).toBe(400);
+    expect((await post({ act: "read", group: "results", version: v, ids: ["x".repeat(201)] })).status).toBe(400);
+    expect((await post({ act: "read", group: "results", version: v, ids: Array.from({ length: 201 }, (_, i) => `n${i}`) })).status).toBe(400);
+    const many = Array.from({ length: 200 }, (_, i) => `n${i}`);
+    many.forEach((id) => store.upsert(row(id, {})));
+    expect((await post({ act: "read", group: "results", version: store.ledgerChangeCount(), ids: many })).body).toMatchObject({ done: 200, line: "Marked 200 results read." });
+    // A duplicate id is one act: 2 entries, 1 row.
+    many.slice(0, 2).forEach((id) => store.markUnread(id));
+    expect((await post({ act: "read", group: "results", version: store.ledgerChangeCount(), ids: ["n0", "n0", "n1"] })).body).toMatchObject({ done: 2, line: "Marked 2 results read." });
     expect((await handleApi(ctx, "GET", "/api/view/bulk", new URLSearchParams())).status).toBe(405);
     ctx = { ...ctx, caller: "extension" };
-    expect((await post({ act: "read", group: "results", version: 0, ids: ["a"] })).status).toBe(403);
+    expect((await post({ act: "read", group: "results", version: v, ids: ["a"] })).status).toBe(403);
   });
 
-  it(`limits a caller to ${BULK_PER_MINUTE} group acts a minute`, async () => {
+  it("retry on a server without a scheduler is 405; read still works there", async () => {
+    store.upsert(row("f", { status: "failed", error: "boom" }));
+    const { scheduler: _s, ...readOnly } = ctx;
+    ctx = readOnly;
+    expect((await post({ act: "retry", group: "failed", version: store.ledgerChangeCount(), ids: ["f"] })).status).toBe(405);
+    expect((await post({ act: "dismiss", group: "failed", version: store.ledgerChangeCount(), ids: ["f"] })).body).toMatchObject({ done: 1 });
+  });
+
+  it(`limits a caller to ${BULK_PER_MINUTE} group acts a minute, per page server`, async () => {
     store.upsert(row("a", {}));
     const body = { act: "read", group: "results", version: store.ledgerChangeCount(), ids: ["a"] };
     for (let i = 0; i < BULK_PER_MINUTE; i++) expect((await post(body)).status).toBe(200);
     const limited = await post(body);
     expect(limited.status).toBe(429);
     expect(limited.body).toMatchObject({ code: "rate_limited" });
+    // Another page server (another store) has its own budget for the same caller.
+    const other = new TaskStore({ dbPath: join(dir, "other.db") });
+    try {
+      expect((await handleApi({ ...ctx, store: other }, "POST", "/api/view/bulk", new URLSearchParams(), { ...body, version: 0 })).status).toBe(200);
+    } finally {
+      other.close();
+    }
   });
 
   it("words the outcome", () => {
-    expect(outcomeLine("read", 1, [])).toBe("Marked 1 result read.");
-    expect(outcomeLine("dismiss", 0, [{ title: "A" }, { title: "B" }])).toBe("2 of 2 could not be dismissed: “A” and “B”; they changed meanwhile. Nothing changed.");
-    expect(outcomeLine("retry", 1, [{ title: "A" }, { title: "B" }, { title: "C" }, { title: "D" }])).toBe(
-      "4 of 5 could not be retried: “A”, “B”, “C” and 1 more; they changed meanwhile. 1 task runs within 5 minutes.",
-    );
+    const o = (done: number, already: number, changed: string[], removed = 0) => ({ done, already, changed, removed });
+    expect(outcomeLine("read", o(1, 0, []))).toBe("Marked 1 result read.");
+    expect(outcomeLine("dismiss", o(0, 0, ["A", "B"]))).toBe("2 of 2 could not be dismissed: “A” and “B” changed meanwhile. Nothing changed.");
+    expect(outcomeLine("retry", o(1, 0, ["A", "B", "C", "D"]))).toBe("4 of 5 could not be retried: “A”, “B”, “C” and 1 more changed meanwhile. 1 task runs within 5 minutes.");
+    expect(outcomeLine("dismiss", o(0, 3, []))).toBe("3 failures were already dismissed.");
+    expect(outcomeLine("read", o(2, 1, [], 2))).toBe("2 of 5 could not be marked read: 2 tasks were removed. Marked 2 results read. 1 result was already read.");
+    // Untrusted titles stay one short line.
+    expect(outcomeLine("read", o(0, 0, [`a\nb\u0007${"x".repeat(200)}`]))).toMatch(/^1 of 1 could not be marked read: “a b x+…” changed meanwhile\. Nothing changed\.$/);
   });
 });
 
@@ -161,9 +235,29 @@ describe("POST /api/view/bulk through the server", () => {
   it("takes a JSON body from the page, refuses an extension, and names the changed rows to the stream", async () => {
     const version = ((await (await fetch(`${ui.url}api/view/agenda`, { headers: { authorization: `Bearer ${TOKEN}` } })).json()) as { version: number }).version;
     expect((await send(ext, { act: "read", group: "results", version, ids: ["a"] }, { origin: "chrome-extension://abcdefghijklmnop" })).status).toBe(403);
+    const ac = new AbortController();
+    const stream = await fetch(`${ui.url}api/events`, { headers: { authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
+    const reader = stream.body!.getReader();
+    let text = "";
+    const until = async (re: RegExp) => {
+      while (!re.test(text)) text += new TextDecoder().decode((await reader.read()).value);
+    };
+    await until(/event: hello/);
     const ok = await send(TOKEN, { act: "read", group: "results", version, ids: ["a"] });
     expect(ok.status).toBe(200);
     expect(await ok.json()).toMatchObject({ done: 1, line: "Marked 1 result read." });
+    await until(/event: tasks\ndata: [^\n]*"a"/);
+    ac.abort();
     expect((await fetch(`${ui.url}api/view/bulk`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(415);
+    // The page token from an extension's origin, and a foreign origin: refused before the act.
+    expect((await send(TOKEN, { act: "read", group: "results", version, ids: ["a"] }, { origin: "chrome-extension://abcdefghijklmnop" })).status).toBe(403);
+    expect((await send(TOKEN, { act: "read", group: "results", version, ids: ["a"] }, { origin: "https://example.com" })).status).toBe(403);
+  });
+
+  it("takes the Mac app's token", async () => {
+    const mac = new ClientRegistry(dir).add({ name: "Mac", kind: "macos" }).token;
+    const out = await send(mac, { act: "read", group: "results", version: 0, ids: ["a"] });
+    expect(out.status).toBe(200);
+    expect(await out.json()).toMatchObject({ done: 0, already: 1 });
   });
 });
