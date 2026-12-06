@@ -13,6 +13,7 @@
 import { runOutcome, runPreview, type JobRecord, type TaskRecord } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
+import { isLate, runGrams } from "../jobs-api.js";
 import { readinessOrNone, serviceOff } from "./needs-you.js";
 import { clipEnd, shortWhen } from "./rows.js";
 import {
@@ -24,8 +25,6 @@ import {
   jobState,
   nextCell,
   problemLine,
-  ranLate,
-  runGrams,
   runNowToast,
   runsText,
   scheduleText,
@@ -89,7 +88,7 @@ function runNote(run: TaskRecord<unknown>, retry: TaskRecord<unknown> | undefine
     const at = retry.scheduledFor ?? retry.notBefore;
     return retry.status === "running" || retry.status === "submitted" ? "its retry runs now" : `retry planned${at ? ` ${shortWhen(fmt, Date.parse(at))}` : ""}`;
   }
-  if (ranLate(run) && run.deadline) return `Ran late: it finished after its deadline, ${timeBeside(fmt, run.deadline, ref)}.`;
+  if (isLate(run) && run.deadline) return `Ran late: it finished after its deadline, ${timeBeside(fmt, run.deadline, ref)}.`;
   return null;
 }
 
@@ -101,7 +100,7 @@ function runItem(run: TaskRecord<unknown>, retry: TaskRecord<unknown> | undefine
   const said = runPreview(run, 400)?.split("\n").find((l) => l.trim() !== "");
   return {
     task_id: run.taskId,
-    outcome: outcome === "ok" ? (ranLate(run) ? "ok, late" : "ok") : outcome === "failed" ? "failed" : "cancelled",
+    outcome: outcome === "ok" ? (isLate(run) ? "ok, late" : "ok") : outcome === "failed" ? "failed" : "cancelled",
     tone: outcome === "failed" ? "danger" : outcome === "ok" ? "ok" : "muted",
     when: shortWhen(fmt, Date.parse(at)),
     grams: g !== null ? gramsText(g) : null,

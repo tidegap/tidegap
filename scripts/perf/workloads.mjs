@@ -855,6 +855,22 @@ function uiWorkloads() {
       },
     }),
     uiRequests({
+      id: "ui-view-jobs",
+      area: "ui-views",
+      title: "page server: the Jobs list on the shot clock (the jobs, their live runs in one read, and the last runs of the rows it shows)",
+      ledgers: ALL,
+      clock: SHOT_NOW,
+      requests: () => [{ name: "jobs", paths: async () => ["/api/view/jobs?tz=UTC"] }],
+    }),
+    uiRequests({
+      id: "ui-view-job",
+      area: "ui-views",
+      title: "page server: one job's pane on the shot clock (a page of 20 finished runs, their count and grams in one statement; no job below 20k: the not-found answer)",
+      ledgers: ALL,
+      clock: SHOT_NOW,
+      requests: () => [{ name: "job", paths: async () => ["/api/view/job/perf-job-01?tz=UTC"] }],
+    }),
+    uiRequests({
       id: "ui-view-usage",
       area: "ui-views",
       title: "page server: the usage view (limit reads are off in the harness): it reads nothing of the ledger beyond the change counter",

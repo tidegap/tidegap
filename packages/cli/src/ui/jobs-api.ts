@@ -403,15 +403,20 @@ export function deferredUntil(source: Pick<Scheduler, "listTaskEvents"> | undefi
 }
 
 /** A finished run ended after its deadline (the digest's "ran late" rule). */
-function isLate(task: TaskRecord<unknown>): boolean {
+export function isLate(task: TaskRecord<unknown>): boolean {
   if (task.status !== "completed" && task.status !== "failed") return false;
   if (!task.deadline || !task.completedAt) return false;
   return Date.parse(task.deadline) < Date.parse(task.completedAt);
 }
 
 /** A `Run`: one occurrence of a job. `receipt_id` is the task id when the run has a receipt (`tidegap verify <id>`). */
-export function runView(task: TaskRecord<unknown>, scheduler?: Scheduler): Record<string, unknown> {
+/** A run's grams of CO₂e: its receipt's actual grams, else its estimate, when that is a number; else null. */
+export function runGrams(task: TaskRecord<unknown>): number | null {
   const g = task.receipt?.actualCarbonGCo2 ?? task.receipt?.estimatedCarbonGCo2;
+  return typeof g === "number" && Number.isFinite(g) ? g : null;
+}
+
+export function runView(task: TaskRecord<unknown>, scheduler?: Scheduler): Record<string, unknown> {
   return {
     task_id: task.taskId,
     status: task.status,
@@ -419,7 +424,7 @@ export function runView(task: TaskRecord<unknown>, scheduler?: Scheduler): Recor
     started_at: startedAt(scheduler, task.taskId),
     completed_at: task.completedAt ?? null,
     receipt_id: task.receipt ? task.taskId : null,
-    carbon_g: typeof g === "number" && Number.isFinite(g) ? g : null,
+    carbon_g: runGrams(task),
     via_batch: task.batchId !== undefined,
     late: isLate(task),
     error: task.status === "failed" ? preview(task) : null,

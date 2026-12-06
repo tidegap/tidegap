@@ -31,7 +31,7 @@ import {
 } from "@tidegap/core";
 
 import { guardedJobSecretNames, type ApiContext, type ApiResponse } from "../api.js";
-import { deferredUntil, type JobsContext, type JobView } from "../jobs-api.js";
+import { deferredUntil, isLate, runGrams, type JobsContext, type JobView } from "../jobs-api.js";
 import { GuardedFolderError } from "../../providers/macos-privacy.js";
 import { jobActionStates, jobStatesFor, type ActionStates } from "./actions.js";
 import { agendaForecast } from "./agenda.js";
@@ -531,26 +531,13 @@ export function nextCell(f: JobFacts, state: JobState, w: WordsInput & { store: 
   }
 }
 
-/** A run's grams, as `runView` reads them, or null. */
-export function runGrams(task: TaskRecord<unknown>): number | null {
-  const g = task.receipt?.actualCarbonGCo2 ?? task.receipt?.estimatedCarbonGCo2;
-  return typeof g === "number" && Number.isFinite(g) ? g : null;
-}
-
-/** A finished run ended after its deadline. */
-export function ranLate(task: TaskRecord<unknown>): boolean {
-  if (task.status !== "completed" && task.status !== "failed") return false;
-  if (!task.deadline || !task.completedAt) return false;
-  return Date.parse(task.deadline) < Date.parse(task.completedAt);
-}
-
 /** The Last run cell: "ok today 05:02 · 2.1 g", "failed today 05:12", or "no runs yet". */
 function lastCell(last: TaskRecord<unknown> | undefined, fmt: Formatter): { text: string; tone: "danger" | "muted" | null } {
   const outcome = last ? runOutcome(last) : undefined;
   if (!last || !outcome) return { text: "no runs yet", tone: "muted" };
   const at = last.completedAt ? ` ${pastWhen(fmt, last.completedAt)}` : "";
   const g = runGrams(last);
-  return { text: `${outcome}${ranLate(last) ? ", late" : ""}${at}${outcome === "ok" && g !== null ? ` · ${gramsText(g)}` : ""}`, tone: outcome === "failed" ? "danger" : null };
+  return { text: `${outcome}${isLate(last) ? ", late" : ""}${at}${outcome === "ok" && g !== null ? ` · ${gramsText(g)}` : ""}`, tone: outcome === "failed" ? "danger" : null };
 }
 
 /** The Mac menu's and the extension's one line for a job (design "Jobs ▸"): "2 runs failed · next Mon 05:00", "paused after 3 failures". */
