@@ -1,0 +1,151 @@
+{
+  "area": "ui-views",
+  "note": "The new page's view answers (the redesign), one request each on 0, 1,000 and 20,000 tasks, read cold, so each includes the readiness read (the harness runs no background service, so the status view also reads the waiting and job counts of its banner). Counts exact, row and answer bytes plus 3 % (the answers carry relative times). The needs-you view groups only the newest 100 unread failures (the 20,000-task ledger has 160) and counts all of them with one count. Views whose answers do not grow with the ledger (words, usage) have no workload.",
+  "baseline": "main after PR4 of the redesign",
+  "budgets": [
+    {
+      "workload": "ui-view-status",
+      "ledger": "0",
+      "metric": "statusStatements",
+      "max": 22
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "0",
+      "metric": "statusRows",
+      "max": 65
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "0",
+      "metric": "statusRowBytes",
+      "max": 709
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "0",
+      "metric": "statusBytes",
+      "max": 1285
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "1k",
+      "metric": "statusStatements",
+      "max": 22
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "1k",
+      "metric": "statusRows",
+      "max": 119
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "1k",
+      "metric": "statusRowBytes",
+      "max": 18514
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "1k",
+      "metric": "statusBytes",
+      "max": 1299
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "20k",
+      "metric": "statusStatements",
+      "max": 22
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "20k",
+      "metric": "statusRows",
+      "max": 1169
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "20k",
+      "metric": "statusRowBytes",
+      "max": 397690
+    },
+    {
+      "workload": "ui-view-status",
+      "ledger": "20k",
+      "metric": "statusBytes",
+      "max": 1319
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "0",
+      "metric": "needsYouStatements",
+      "max": 23
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "0",
+      "metric": "needsYouRows",
+      "max": 67
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "0",
+      "metric": "needsYouRowBytes",
+      "max": 726
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "0",
+      "metric": "needsYouBytes",
+      "max": 223
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "1k",
+      "metric": "needsYouStatements",
+      "max": 23
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "1k",
+      "metric": "needsYouRows",
+      "max": 170
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "1k",
+      "metric": "needsYouRowBytes",
+      "max": 36275
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "1k",
+      "metric": "needsYouBytes",
+      "max": 227
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "20k",
+      "metric": "needsYouStatements",
+      "max": 23
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "20k",
+      "metric": "needsYouRows",
+      "max": 2170
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "20k",
+      "metric": "needsYouRowBytes",
+      "max": 757462
+    },
+    {
+      "workload": "ui-view-needs-you",
+      "ledger": "20k",
+      "metric": "needsYouBytes",
+      "max": 230
+    }
+  ]
+}

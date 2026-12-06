@@ -86,6 +86,15 @@ describe("published files", () => {
     expect(program).not.toMatch(/from\s*"node:http"/);
   });
 
+  it("the page's view code is in the page server's entry only, never in the program or the channels listener", () => {
+    // One fixed sentence from each view module; only `src/ui/views/*` holds them.
+    const markers = ["Skip to tasks", "Tasks cannot run now", "older failures are", "Fix them in this order.", "Reset since the last reading"];
+    const has = (b: string) => markers.filter((m) => readFileSync(join(cliRoot, b), "utf8").includes(m));
+    expect(has(BUNDLES[2]!)).toEqual(markers);
+    expect(has(BUNDLES[0]!)).toEqual([]);
+    expect(has(BUNDLES[1]!)).toEqual([]);
+  });
+
   it("the resident entries inline no third-party package and no command parser", () => {
     // The notices file names what the bundles inline; only the program carries commander (its "unknown option" message).
     expect(readFileSync(join(cliRoot, BUNDLES[0]!), "utf8")).toContain("unknown option '");
