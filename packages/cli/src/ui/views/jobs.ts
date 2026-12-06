@@ -47,7 +47,7 @@ import {
 } from "./job-rules.js";
 import { readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
 import { clipEnd, shortWhen, type Band } from "./rows.js";
-import { bandOf, countText, durationText, formatterFor, gramsText, machine, WORDS, type Formatter } from "./words.js";
+import { bandOf, countText, durationText, Formatter, formatterFor, gramsText, machine, WORDS } from "./words.js";
 
 export const JOBS = {
   /** From this many jobs the list is dense: one-line rows, state buttons, only Needs you open. */
@@ -96,10 +96,10 @@ function pastWhen(fmt: Formatter, at: string | number): string {
 }
 
 /** A job's end date as a row shows it: "after 14 Dec" for a day (its last day runs), "before <time>" for an instant. */
-function untilWords(until: string, fmt: Formatter): string {
+function untilWords(until: string, fmt: Formatter, nowMs: number): string {
   const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(until);
-  // A calendar day: its noon in UTC is that day in every zone within 12 hours of UTC; the formatter adds another year.
-  if (day) return `after ${fmt.shortDate(Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3]), 12))}`;
+  // A calendar day is that day in every zone: read in UTC, it never moves to the day before or after.
+  if (day) return `after ${new Formatter("UTC", new Date(nowMs)).shortDate(Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3])))}`;
   const ms = Date.parse(until);
   return Number.isFinite(ms) ? `before ${shortWhen(fmt, ms)}` : `before ${until}`;
 }
@@ -226,7 +226,7 @@ function aboutLine(f: JobFacts, state: JobState, w: WordsInput): string | null {
   const { job } = f;
   const parts = [scheduleText(job, w.fmt, w.nowMs)];
   if (job.template.runner === "command") parts.push("Command");
-  if (job.until) parts.push(`ends ${untilWords(job.until, w.fmt)}`);
+  if (job.until) parts.push(`ends ${untilWords(job.until, w.fmt, w.nowMs)}`);
   const wake = wakeText(job);
   if (wake) parts.push(wake);
   else if (state === "planned" && w.last?.status === "completed") {

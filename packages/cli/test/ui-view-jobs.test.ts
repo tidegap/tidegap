@@ -350,6 +350,15 @@ describe("GET /api/view/jobs", () => {
     expect(row(body, "pa").about).toBe("Every day, 00:00–08:00");
   });
 
+  it("an end date is the same day for a caller in any zone", async () => {
+    store.upsert(run("launch~2", "launch", { scheduledFor: iso(paris("2026-12-06T05:00:00")) }));
+    store.insertJob(jobRecord("launch", "Launch watch", { window: undefined, until: "2026-12-14", pendingTaskId: "launch~2" }));
+    for (const tz of ["Pacific/Kiritimati", "Pacific/Pago_Pago", "Europe/Paris", "UTC"]) {
+      const body = (await handleApi(ctx, "GET", "/api/view/jobs", new URLSearchParams(`tz=${tz}`))).body as Record<string, any>;
+      expect([tz, row(body, "launch").about]).toEqual([tz, "Every day · ends after 14 Dec"]);
+    }
+  });
+
   it("with the background service off a late run says tasks cannot run, and Run now's toast says so", async () => {
     store.upsert(run("news~4", "news", { scheduledFor: iso(paris("2026-12-05T04:00:00")), deadline: iso(paris("2026-12-05T16:00:00")) }));
     store.insertJob(jobRecord("news", "News scan", { pendingTaskId: "news~4" }));
