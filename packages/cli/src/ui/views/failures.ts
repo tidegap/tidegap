@@ -73,7 +73,7 @@ export function plainText(text: string, opts: { multiline?: boolean } = {}): str
 /** A runner's name as a sentence says it: `OpenAI`, `Claude Code`; `The provider` without one. */
 function providerName(provider: string | undefined): string {
   if (!provider || provider === "command") return "The provider";
-  return RUNNER_NAMES[provider] ?? provider;
+  return RUNNER_NAMES[provider] ?? oneLine(provider, 40);
 }
 
 /** One line of untrusted text, control characters removed, cut to `max` with `…`. */

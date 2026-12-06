@@ -4,9 +4,17 @@
  * and what helps; an unknown error says only its own first line.
  */
 
-import type { TaskEvent } from "@tidegap/core";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import Anthropic from "@anthropic-ai/sdk";
+import { AnthropicAdapter, finalFailureError, GeminiAdapter, OllamaAdapter, OpenAIAdapter, type TaskEvent } from "@tidegap/core";
+import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
 
+import { ClaudeCodeAdapter } from "../src/providers/claude-code.js";
 import { attemptsOf, classifyFailure, failureSentence } from "../src/ui/views/failures.js";
 import { Formatter, machine } from "../src/ui/views/words.js";
 
@@ -101,6 +109,67 @@ describe("classifyFailure", () => {
     expect(failureSentence(undefined, "anthropic")).toBe("It stopped without an error message.");
     // The core's attempt count on a final failure is not part of the sentence.
     expect(classifyFailure("429 Too Many Requests (after 2 attempts)", "openai").sentence).toBe("OpenAI refused the request: too many requests this minute.");
+  });
+});
+
+/** What the scheduler stores of a run that threw: the error's message, with the attempt count on a final failure (`failRun`). */
+async function stored(run: Promise<unknown>, attempts = 2): Promise<string> {
+  try {
+    await run;
+  } catch (err) {
+    return finalFailureError(err instanceof Error ? err.message : String(err), attempts);
+  }
+  throw new Error("expected the run to fail");
+}
+
+/** A fetch that answers every request with `status` and `body` (JSON), as a provider's API does. */
+const answering = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+describe("classifyFailure on what each runner really stores", () => {
+  it("Anthropic, through its SDK: 429 is the rate limit, 529 the provider's problem", async () => {
+    const run = (status: number, body: unknown) =>
+      new AnthropicAdapter({ client: new Anthropic({ apiKey: "invented", maxRetries: 0, fetch: answering(status, body) }) }).dispatch("claude-sonnet-4-5", "hi");
+    const limit = await stored(run(429, { type: "error", error: { type: "rate_limit_error", message: "Number of request tokens has exceeded your per-minute rate limit." } }));
+    expect(classifyFailure(limit, "anthropic", true)).toMatchObject({ kind: "rate_limit", sentence: "Anthropic refused the request: too many requests this minute." });
+    const down = await stored(run(529, { type: "error", error: { type: "overloaded_error", message: "Overloaded" } }));
+    expect(classifyFailure(down, "anthropic").sentence).toBe("Anthropic had a problem on its side (error 529).");
+  });
+
+  it("OpenAI, through its SDK: 429 is the rate limit, 503 the provider's problem", async () => {
+    const run = (status: number, body: unknown) => new OpenAIAdapter({ client: new OpenAI({ apiKey: "invented", maxRetries: 0, fetch: answering(status, body) }) }).dispatch("gpt-5-mini", "hi");
+    const limit = await stored(run(429, { error: { message: "Rate limit reached for gpt-5-mini on requests per min (RPM): Limit 3, Used 3.", type: "requests", code: "rate_limit_exceeded" } }));
+    expect(classifyFailure(limit, "openai", true)).toMatchObject({
+      kind: "rate_limit",
+      sentence: "OpenAI refused the request: too many requests this minute.",
+      help: "This limit clears in a minute or two. Retry runs the task within 5 minutes.",
+    });
+    const down = await stored(run(503, { error: { message: "The server is overloaded." } }));
+    expect(classifyFailure(down, "openai").kind).toBe("provider_down");
+  });
+
+  it("Gemini and Ollama, through their adapters", async () => {
+    const reply = (status: number, text: string) => async () => ({ ok: false, status, json: async () => ({}), text: async () => text });
+    const gemini = await stored(new GeminiAdapter({ apiKey: "invented", fetchImpl: reply(429, "RESOURCE_EXHAUSTED") as never }).dispatch("gemini-2.5-flash", "hi"));
+    expect(classifyFailure(gemini, "gemini").kind).toBe("rate_limit");
+    const ollama = await stored(new OllamaAdapter({ fetchImpl: reply(503, "model loading") as never }).dispatch("llama3", "hi"));
+    expect(classifyFailure(ollama, "ollama").kind).toBe("provider_down");
+  });
+
+  it("Claude Code, logged out: the sign-in sentence with its fix", async () => {
+    const root = mkdtempSync(join(tmpdir(), "tidegap-failures-cc-"));
+    try {
+      const fake = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-claude", "claude");
+      const adapter = new ClaudeCodeAdapter({ binaryPath: fake, env: { PATH: "/usr/bin:/bin", FAKE_CLAUDE_MODE: "logged-out", FAKE_CLAUDE_LOG: join(root, "log") }, scratchRoot: root });
+      const error = await stored(adapter.dispatch("default", "hi"), 1);
+      expect(classifyFailure(error, "claude-code")).toMatchObject({ kind: "not_signed_in", copy: { value: "claude" } });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a made-up prefix is not a runner's shape: it falls back to its own first line", () => {
+    // The old seed's line: no runner writes "provider error: …", so the view cannot (and must not) read a status from it.
+    expect(classifyFailure("provider error: 429 rate_limit_error — too many", "openai").kind).toBe("unknown");
   });
 });
 

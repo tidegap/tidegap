@@ -137,13 +137,17 @@ describe("GET /api/view/task/<id>", () => {
       "Runs on: Anthropic · claude-sonnet-4-6",
     ]);
     expect(section(b, "prompt").text).toBe("Summarize my notes");
-    expect(acts(b)).toEqual(["Run now", "Move…", "Cancel task", "Copy prompt"]);
+    // The prompt is copied at its section (mockup `task-scheduled`), not by a fourth act.
+    expect(acts(b)).toEqual(["Run now", "Move…", "Cancel task"]);
+    expect(section(b, "prompt").copy).toEqual({ key: "copy", label: "Copy", state: { allowed: true }, section: "prompt" });
+    // The head in parts: when, the band of the hour, the deadline.
+    expect(b.head.parts.map((p: any) => p.text ?? (p.band ? "band" : "mark"))).toEqual(["runs today 15:00", ...(b.head.band ? ["band"] : []), "must finish by today 23:59"]);
     // Cancel's undo is its action state's, the same object the row carries; the pane adds none of its own.
     const cancel = b.acts.find((a: any) => a.key === "cancel");
     expect(cancel).toEqual({ key: "cancel", label: "Cancel task", state: { allowed: true, undo: { line: "Cancelled “Task wait”.", kept: "Kept “Task wait”." } } });
     expect(cancel.state).toEqual(b.action_states.cancel);
     // No result, no conversation, no receipt for a task that has not run.
-    expect(ids(b)).toEqual(["why", "schedule", "prompt", "from", "history", "details"]);
+    expect(ids(b)).toEqual(["why", "prompt", "schedule", "from", "history", "details"]);
     expect(section(b, "history").lines).toEqual(["today 09:10 · Queued by an agent"]);
     expect(section(b, "details").folded).toBe(true);
     expect(section(b, "details").rows[0]).toEqual({ label: "Task", value: "wait", copy: true });
@@ -153,7 +157,7 @@ describe("GET /api/view/task/<id>", () => {
   it("a due task starts within 5 minutes; an exact pin says it was picked; position in its list", async () => {
     store.upsert(row("due", { scheduledFor: iso(T0 - MIN) }));
     store.upsert(row("pin", { scheduledFor: iso(paris("2026-12-05T16:30:00")), notBefore: iso(paris("2026-12-05T16:30:00")) }));
-    expect((await view("due")).head.line).toBe("starts within 5 minutes");
+    expect((await view("due")).head.line).toBe("starts within 5 minutes · Anthropic · claude-sonnet-4-6");
     store.upsert(row("eve", { scheduledFor: iso(paris("2026-12-05T18:00:00")) }));
     store.upsert(row("tmw", { scheduledFor: iso(paris("2026-12-06T10:00:00")) }));
     // The place comes from the group the Agenda gave the row; the server counts and orders, the page sends no number.
@@ -173,15 +177,20 @@ describe("GET /api/view/task/<id>", () => {
     expect((await view("f2", "&group=failed")).head.position).toEqual({ text: "2 of 2 failed", previous: "f1", next: null });
   });
 
-  it("running Claude Code: the prompt hidden, no conversation, Run now and Move grey with their reason", async () => {
+  it("running Claude Code: the prompt hidden, no conversation, Cancel alone with the one line about Run now and Move", async () => {
     store.upsert(row("run", { status: "running", bodyJson: body("claude-code"), originCwd: "/Users/someone/river-studio", originSessionId: SESSION }));
     event("run", paris("2026-12-05T10:05:00"), "dispatched", "tick");
     const b = await view("run");
-    expect([b.runner, b.head.state, b.head.line]).toEqual(["claude_code", "Running", "since 10:05 · 95 min"]);
+    expect([b.runner, b.head.state, b.head.line]).toEqual(["claude_code", "Running", "since 10:05 · 95 min · must finish by today 23:59"]);
     expect(section(b, "hidden").text).toBe("The prompt is hidden while the task runs. It shows here when the run ends.");
     expect(section(b, "conversation")).toBeUndefined();
-    expect(acts(b)).toEqual(["Run now (Run now and Move are off while a task runs.)", "Move… (Run now and Move are off while a task runs.)", "Cancel task"]);
+    // Not three grey twins with one reason: Cancel, and the reason once as its line (mockup `task-running`).
+    expect(acts(b)).toEqual(["Cancel task"]);
+    expect(b.acts[0].state.note).toBe("Run now and Move are off while a task runs.");
+    expect(b.acts[0].state.confirm.title).toBe("Cancel this task?");
+    // The states themselves stay as the row menu reads them.
     expect(b.action_states.runNow).toEqual({ allowed: false, reason: "Run now and Move are off while a task runs." });
+    expect(ids(b)).toEqual(["hidden", "from", "history", "details"].filter((x) => x !== "history" || section(b, "history")));
     const from = section(b, "from");
     expect(from.line).toBe("Queued today 09:10 in river-studio");
     expect(from.copy).toEqual({ text: `claude --resume ${SESSION}`, value: `cd /Users/someone/river-studio && claude --resume ${SESSION}` });
@@ -196,7 +205,7 @@ describe("GET /api/view/task/<id>", () => {
     const p = section(b, "progress");
     expect(p.lines).toEqual(["step 1", "step 2", "step 3", "step 4", "step 5"]);
     expect([p.new_lines, p.seq]).toEqual(["3 new lines", 5]);
-    expect(section(b, "command")).toEqual({ id: "command", title: "Command", command: "make report", folder: "/work/site" });
+    expect(section(b, "command")).toEqual({ id: "command", title: "Command", command: "make report", more: null, folder: "/work/site" });
     expect(section(b, "hidden")).toBeUndefined();
   });
 
@@ -205,6 +214,9 @@ describe("GET /api/view/task/<id>", () => {
     event("batch", paris("2026-12-05T09:10:00"), "dispatched", "tick");
     const b = await view("batch");
     expect([b.head.state, b.head.line]).toEqual(["In a provider batch", "sent 09:10 · answer by Mon 09:00"]);
+    // Cancel first, then Run now and Move grey with their reason (mockup `task-batch`); Schedule before the Prompt.
+    expect(acts(b)).toEqual(["Cancel task", "Run now (Already sent to the provider)", "Move… (Already sent to the provider)"]);
+    expect(ids(b).indexOf("schedule")).toBeLessThan(ids(b).indexOf("prompt"));
     expect(section(b, "batch").text).toBe(
       "Anthropic runs this in its Batch service: about half the price, an answer within 24 hours. Tidegap checks for the answer every 5 minutes; nothing waits on you.",
     );
@@ -238,8 +250,17 @@ describe("GET /api/view/task/<id>", () => {
     // Signed as the scheduler signs it: the mark is the verifier's outcome.
     store.upsert({ ...store.get("done")!, receipt: signReceipt(store.get("done")!.receipt!, key) });
     const b = await view("done");
-    expect(ids(b).slice(0, 1)).toEqual(["result"]);
-    expect(b.head.line).toBe("ran today 13:02 · 41 min");
+    // The mockup's order: Result, then the conversation and its reply box, the receipt, From.
+    expect(ids(b)).toEqual(["result", "conversation", "receipt", "from", "details"]);
+    // The head: when and how long, the grams, the band of the hour, the verifier's mark.
+    expect(b.head.line).toBe("ran today 13:02 · 41 min · 2.1 g CO₂e · signed ✓");
+    expect(b.head.parts).toEqual([
+      { text: "ran today 13:02 · 41 min" },
+      { text: "2.1 g CO₂e" },
+      { band: b.head.band },
+      { mark: { text: "signed ✓", tone: "ok" } },
+    ]);
+    expect(b.head.band.word).toBe("very clean");
     expect(section(b, "result")).toMatchObject({ title: "Result", text: "line one\nline two", more: null });
     const receipt = section(b, "receipt");
     expect(receipt.text).toBe("Ran 13:02 in France (FR) at 31 g/kWh · 2.1 g CO₂e, 9% under the estimate");
@@ -251,12 +272,18 @@ describe("GET /api/view/task/<id>", () => {
     expect(section(await view("done"), "receipt").mark).toEqual({ text: "unsigned", tone: "muted" });
     store.upsert({ ...store.get("done")!, receipt: { ...signed, actualCarbonGCo2: 0.1 } });
     expect(section(await view("done"), "receipt").mark).toEqual({ text: "changed after it was signed", tone: "warn" });
+    // A signer key the verifier cannot read: "not verified" in words, never an error for the whole pane.
+    store.upsert({ ...store.get("done")!, receipt: { ...signed, signerPublicKey: "not-a-key" } as CarbonReceipt });
+    const bad = await get("done");
+    expect(bad.status).toBe(200);
+    expect(section(bad.body as any, "receipt").mark).toEqual({ text: "not verified: its signature cannot be read", tone: "warn" });
+    expect((bad.body as any).head.parts.at(-1)).toEqual({ mark: { text: "not verified: its signature cannot be read", tone: "warn" } });
     expect(receipt.numbers.find((n: any) => n.label === "Tokens").value).toBe("1,234");
     const conv = section(b, "conversation");
     expect(conv.title).toBe("Conversation · 1 turn");
     // The last answer is the Result above, not repeated.
     expect(conv.turns).toEqual([{ who: "You", role: "user", text: "Summarize my notes", more: null }]);
-    expect(conv.reply).toMatchObject({ placeholder: "Reply to continue…", send: "Send", key: "⌘↵", state: { allowed: true } });
+    expect(conv.reply).toMatchObject({ placeholder: "Reply to continue…", send: "Send", key: "⌘↵", state: { allowed: true }, sent: "Reply queued · starts within 5 minutes." });
     expect(section(b, "from").line).toBe("A Claude Code session in river-studio, today 09:10");
     expect(acts(b)).toEqual(["Reply", "Copy result", "Mark read"]);
     clean(b);
@@ -279,7 +306,9 @@ describe("GET /api/view/task/<id>", () => {
     expect(section(b, "result")).toBeUndefined();
     expect(section(b, "receipt").numbers.map((n: any) => n.label)).not.toContain("Tokens");
     expect(section(b, "receipt").mark).toEqual({ text: "unsigned", tone: "muted" });
-    expect(acts(b)).toEqual(["Copy output", "Copy command", "Mark read"]);
+    expect(acts(b)).toEqual(["Copy output", "Mark read"]);
+    // A receipt without a measured value still has the forecast's estimate; with neither, no number.
+    expect(b.head.line).toBe("ran today 09:40 · 0.1 g CO₂e · unsigned");
   });
 
   it("a long result shows 40 lines with the exact rest; full=result answers all of it", async () => {
@@ -332,8 +361,9 @@ describe("GET /api/view/task/<id>", () => {
     });
     expect(section(b, "attempts").lines).toEqual(["Attempt 1 · 07:06 · too many requests (temporary)", "Attempt 2 · 07:36 · too many requests (temporary)"]);
     expect(section(b, "error")).toMatchObject({ title: "The provider's message", folded: true, text: "429 Too Many Requests (after 2 attempts)" });
-    expect(b.head.line).toBe("failed today 07:36 after 2 tries");
-    expect(acts(b)).toEqual(["Retry", "Copy error", "Copy prompt", "Mark read"]);
+    // The head: when, after how many tries, who runs it (mockup `task-failed`); one Copy, of the error.
+    expect(b.head.line).toBe("today 07:36 after 2 tries · OpenAI · claude-sonnet-4-6");
+    expect(acts(b)).toEqual(["Retry", "Copy error", "Mark read"]);
     clean(b);
   });
 
@@ -365,7 +395,7 @@ describe("GET /api/view/task/<id>", () => {
     expect(section(b, "conversation")).toBeUndefined();
   });
 
-  it("failed job run: Retry grey with the next try; the note says the failure count; Open job and Run the job now", async () => {
+  it("failed job run: no Retry; one line says the next try and the failure count; Open job and Run the job now", async () => {
     const job: JobRecord = {
       jobId: "job1",
       title: "Nightly report",
@@ -392,8 +422,13 @@ describe("GET /api/view/task/<id>", () => {
     expect(b.job_run).toBe(true);
     expect(b.action_states.retry).toEqual({ allowed: false, reason: "The job retries its runs. Next try tomorrow 05:42." });
     {
-      expect(b.action_note).toBe("This is failure 1 of 3; after 3 in a row the job pauses itself.");
-      expect(acts(b)).toContain("Open job");
+      expect(b.action_note).toBe(
+        "No Retry on a job's run: the job retries by itself. Next try tomorrow 05:42, before 08:00. This is failure 1 of 3; after 3 in a row the job pauses itself.",
+      );
+      // A job's run has no Retry (never applicable): Open job and Run the job now in its place (mockup `task-job-run`).
+      expect(acts(b)).toEqual(["Open job", "Run the job now", "Copy error", "Mark read"]);
+      // The help never offers a Retry the run does not have.
+      expect(section(b, "failure").help).toBe("This is not your task's fault; it often clears within minutes.");
       expect(b.acts.find((a: any) => a.key === "run_job_now")).toMatchObject({ label: "Run the job now", state: { allowed: true } });
       expect(section(b, "from").line).toBe("A run of the job “Nightly report”, today 09:10");
     }
@@ -462,19 +497,23 @@ describe("GET /api/view/task/<id>", () => {
     mkdirSync(join(dir, "attachments", "files"), { recursive: true });
     writeFileSync(join(dir, "attachments", "files", "1.png"), "png");
     const items = section(await view("files"), "attachments").items;
+    const files = section(await view("files"), "attachments");
+    expect(files.title).toBe("Attachments · 3");
+    // Kind and size (mockup `task-completed`: "PNG · 84 KB").
     expect(items.map((i: any) => [i.name, i.size, i.image, i.path, i.line])).toEqual([
-      ["chart.png", "2 KB", true, "/api/tasks/files/attachments/1", null],
-      ["old.csv", "10 B", false, null, "Expired: files are kept 30 days"],
+      ["chart.png", "PNG · 2 KB", true, "/api/tasks/files/attachments/1", null],
+      ["old.csv", "CSV · 10 B", false, null, "Expired: files are kept 30 days"],
       ["movie.mov", "", false, null, "Not attached: this file type is not kept"],
     ]);
     expect(items[0].acts.map((a: any) => a.key)).toEqual(["open_file", "save_file"]);
+    expect(items[0].save_name).toBe("chart.png");
     ctx.caller = "macos";
     ctx.userAgent = "Mozilla/5.0 AppleWebKit/605.1.15 TidegapMac/0.32.0";
     const mac = section(await view("files"), "attachments").items[0];
+    // One Open: the design names no other target for "Open in browser" than the one Open opens.
     expect(mac.acts.map((a: any) => [a.key, a.state])).toEqual([
       ["open_file", { allowed: true }],
       ["save_file", { allowed: false, reason: "Saving works in the browser" }],
-      ["open_in_browser", { allowed: true }],
     ]);
     ctx.userAgent = "Mozilla/5.0 AppleWebKit/605.1.15 TidegapMac/0.33.0 (downloads)";
     expect(section(await view("files"), "attachments").items[0].acts.map((a: any) => a.key)).toEqual(["open_file", "save_file"]);
@@ -494,6 +533,61 @@ describe("GET /api/view/task/<id>", () => {
     // Without open=1 nothing is marked.
     store.upsert(row("other", { status: "failed", error: "x", completedAt: iso(T0 - HOUR) }));
     expect((await view("other")).head.unread).toBe(true);
+  });
+
+  it("open=1 from a list: the place is read before the task is marked read, so a new result knows its neighbours", async () => {
+    store.upsert(row("r1", { status: "completed", completedAt: iso(T0 - MIN), result: { text: "one" } }));
+    store.upsert(row("r2", { status: "completed", completedAt: iso(T0 - 2 * MIN), result: { text: "two" } }));
+    store.upsert(row("r3", { status: "completed", completedAt: iso(T0 - 3 * MIN), result: { text: "three" } }));
+    const opened = await view("r2", "&open=1&group=results");
+    expect(opened.marked_read).toBe(true);
+    expect(opened.head.position).toEqual({ text: "2 of 3 new results", previous: "r1", next: "r3" });
+    // Read now, it has left "New results": Next opens the next one still unread, which counts the rest.
+    expect((await view("r3", "&open=1&group=results")).head.position).toEqual({ text: "2 of 2 new results", previous: "r1", next: null });
+  });
+
+  it("the head's title in full, cleaned: rows keep the cut one", async () => {
+    const long = `Summarize ${"the very long thread about release planning ".repeat(5)}`.trim();
+    store.upsert(row("long-title", { title: undefined, bodyJson: body("anthropic", { prompt: `${long}\nsecond line` }) }));
+    const b = await view("long-title");
+    expect(b.head.title).toBe(long);
+    expect(b.head.title.length).toBeGreaterThan(80);
+    store.upsert(row("bidi-title", { title: "Pay \u202Eexe.fdp\u0007 invoice" }));
+    expect((await view("bidi-title")).head.title).toBe("Pay exe.fdp invoice");
+    // A title is bounded: 300 characters at most.
+    store.upsert(row("huge-title", { title: "x".repeat(5000) }));
+    expect((await view("huge-title")).head.title).toHaveLength(300);
+  });
+
+  it("a reply: its why line while it waits, due or not; the toast when it is taken", async () => {
+    store.upsert(row("parent", { status: "completed", completedAt: iso(T0 - HOUR), result: { text: "Which first?" } }));
+    store.upsert(row("child", { parentTaskId: "parent", scheduledFor: iso(T0 - MIN) }));
+    const b = await view("child");
+    expect(section(b, "why").text).toBe("A reply runs at the next check, not at a clean hour: you are waiting for it.");
+    expect(b.head.line).toBe("starts within 5 minutes · Anthropic · claude-sonnet-4-6");
+    off = true;
+    expect(section(await view("parent"), "conversation").reply.sent).toBe("Reply queued · it starts once the background service runs.");
+  });
+
+  it("attachment names from the run stay text: no folder parts in the saved name, control and bidi characters out, the design's skip words", async () => {
+    store.upsert(
+      row("odd", {
+        status: "completed",
+        completedAt: iso(T0 - HOUR),
+        result: {
+          text: "files",
+          attachments: [{ name: "../../x\u202E\u0007.png", type: "image/png", bytes: 3, file: "1.png" }],
+          attachmentsSkipped: [{ name: "clip.mov", reason: "unknown type" }],
+        },
+      }),
+    );
+    mkdirSync(join(dir, "attachments", "odd"), { recursive: true });
+    writeFileSync(join(dir, "attachments", "odd", "1.png"), "png");
+    const items = section(await view("odd"), "attachments").items;
+    expect(items[0].name).not.toMatch(/[\u0000-\u001f\u202E]/);
+    expect(items[0].save_name).toBe("_.._x.png");
+    expect(items[0].save_name).not.toMatch(/[\\/]/);
+    expect(items[1].line).toBe("Not attached: this file type is not kept");
   });
 
   it("an unknown id: 404 with the words of the missing pane", async () => {
