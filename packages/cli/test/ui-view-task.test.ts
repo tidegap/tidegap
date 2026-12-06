@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { assessReadiness, DEFAULT_JOB_CAPS, mockGridFeed, TaskStore, type JobRecord, type Readiness, type TaskRecord } from "@tidegap/core";
+import { assessReadiness, DEFAULT_JOB_CAPS, loadOrCreateSigningKey, mockGridFeed, signReceipt, TaskStore, type CarbonReceipt, type JobRecord, type Readiness, type TaskRecord } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
@@ -203,6 +203,8 @@ describe("GET /api/view/task/<id>", () => {
   });
 
   it("completed model task: the result first, the receipt in one sentence, the conversation with its reply box", async () => {
+    // A key made for this test only, in the test's own folder.
+    const key = loadOrCreateSigningKey({ privateKeyPath: join(dir, "signing-key") });
     store.upsert(
       row("done", {
         status: "completed",
@@ -222,10 +224,11 @@ describe("GET /api/view/task/<id>", () => {
           durationMs: 41 * MIN,
           totalTokens: 1234,
           gridSource: "entsoe",
-          signature: "sig",
-        } as never,
+        } as CarbonReceipt,
       }),
     );
+    // Signed as the scheduler signs it: the mark is the verifier's outcome.
+    store.upsert({ ...store.get("done")!, receipt: signReceipt(store.get("done")!.receipt!, key) });
     const b = await view("done");
     expect(ids(b).slice(0, 1)).toEqual(["result"]);
     expect(b.head.line).toBe("ran today 13:02 · 41 min");
@@ -233,11 +236,18 @@ describe("GET /api/view/task/<id>", () => {
     const receipt = section(b, "receipt");
     expect(receipt.text).toBe("Ran 13:02 in France (FR) at 31 g/kWh · 2.1 g CO₂e, 9% under the estimate");
     expect(receipt.mark).toEqual({ text: "signed ✓", tone: "ok" });
+    expect(receipt.numbers.at(-1)).toEqual({ label: "Check it", value: "tidegap verify done", copy: true });
+    // A signature field alone is no signature; a changed signed receipt says so.
+    const signed = store.get("done")!.receipt!;
+    store.upsert({ ...store.get("done")!, receipt: { ...signed, signerPublicKey: undefined } as CarbonReceipt });
+    expect(section(await view("done"), "receipt").mark).toEqual({ text: "unsigned", tone: "muted" });
+    store.upsert({ ...store.get("done")!, receipt: { ...signed, actualCarbonGCo2: 0.1 } });
+    expect(section(await view("done"), "receipt").mark).toEqual({ text: "changed after it was signed", tone: "warn" });
     expect(receipt.numbers.find((n: any) => n.label === "Tokens").value).toBe("1,234");
     const conv = section(b, "conversation");
     expect(conv.title).toBe("Conversation · 1 turn");
     // The last answer is the Result above, not repeated.
-    expect(conv.turns).toEqual([{ who: "You", role: "user", text: "Summarize my notes" }]);
+    expect(conv.turns).toEqual([{ who: "You", role: "user", text: "Summarize my notes", more: null }]);
     expect(conv.reply).toMatchObject({ placeholder: "Reply to continue…", send: "Send", key: "⌘↵", state: { allowed: true } });
     expect(section(b, "from").line).toBe("A Claude Code session in river-studio, today 09:10");
     expect(acts(b)).toEqual(["Reply", "Copy result", "Mark read"]);
@@ -275,6 +285,29 @@ describe("GET /api/view/task/<id>", () => {
     expect(full.text).not.toContain("\u001b");
     expect(full.more).toBeNull();
     expect((await get("long", "&full=nothing")).status).toBe(404);
+    // Copy of a cut section fetches the whole text first.
+    expect((await view("long")).acts.find((a: any) => a.section === "result")).toMatchObject({ key: "copy", full: true });
+  });
+
+  it("line counts: a final newline starts no line; bidirectional overrides and line separators leave the text", async () => {
+    const forty = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n");
+    store.upsert(row("fits", { status: "completed", completedAt: iso(T0 - HOUR), result: { text: `${forty}\n` } }));
+    expect(section(await view("fits"), "result").more).toBeNull();
+    store.upsert(row("one-over", { status: "completed", completedAt: iso(T0 - HOUR), result: { text: `${forty}\nline 41\n` } }));
+    expect(section(await view("one-over"), "result").more).toEqual({ label: "Show all 41 lines", hidden: 1, full: "result" });
+    store.upsert(row("bidi", { status: "completed", completedAt: iso(T0 - HOUR), result: { text: "abc\u202Edef\u2028ghi" } }));
+    expect(section(await view("bidi"), "result").text).toBe("abcdef\nghi");
+  });
+
+  it("a long conversation turn is cut with its rest; full=turn:<n> answers it; a running prompt stays hidden", async () => {
+    const long = Array.from({ length: 50 }, (_, i) => `ask ${i + 1}`).join("\n");
+    store.upsert(row("talk", { status: "completed", completedAt: iso(T0 - HOUR), bodyJson: body("anthropic", { prompt: long }), result: { text: "answer" } }));
+    const turn = section(await view("talk"), "conversation").turns[0];
+    expect(turn.more).toEqual({ label: "Show all 50 lines", hidden: 10, full: "turn:0" });
+    expect((await view("talk", "&full=turn:0")).text.split("\n")).toHaveLength(50);
+    expect((await get("talk", "&full=turn:9")).status).toBe(404);
+    store.upsert(row("busy", { status: "running" }));
+    expect((await get("busy", "&full=prompt")).status).toBe(404);
   });
 
   it("failed model task: the plain sentence, tried twice, attempts, the provider's message folded", async () => {
@@ -387,7 +420,7 @@ describe("GET /api/view/task/<id>", () => {
     const items = section(await view("files"), "attachments").items;
     expect(items.map((i: any) => [i.name, i.size, i.image, i.path, i.line])).toEqual([
       ["chart.png", "2 KB", true, "/api/tasks/files/attachments/1", null],
-      ["old.csv", "10 B", false, null, "Expired: files are kept 7 days"],
+      ["old.csv", "10 B", false, null, "Expired: files are kept 30 days"],
       ["movie.mov", "", false, null, "Not attached: this file type is not kept"],
     ]);
     expect(items[0].acts.map((a: any) => a.key)).toEqual(["open_file", "save_file"]);

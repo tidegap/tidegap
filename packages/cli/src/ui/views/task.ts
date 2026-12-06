@@ -26,7 +26,6 @@ import {
   resumeCommand,
   retryPolicyText,
   runLimitsText,
-  stripControlChars,
   taskAttachments,
   taskAttachmentsSkipped,
   taskHistory,
@@ -37,16 +36,17 @@ import {
   taskRunLimitsView,
   taskSummaryError,
   taskSummaryText,
+  verifyReceipt,
   type JobRecord,
   type TaskEvent,
   type TaskRecord,
 } from "@tidegap/core";
 
 import { taskSummary, taskProviderModel } from "../../commands/queue.js";
-import { attachmentExists, attachmentsRoot } from "../../jobs/attachments.js";
+import { ATTACH_KEEP_DAYS, attachmentExists, attachmentsRoot } from "../../jobs/attachments.js";
 import { cachedForecast, type ApiContext, type ApiResponse } from "../api.js";
 import { attachmentSaveState, commandOf, jobActionStates, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
-import { attemptsOf, classifyFailure } from "./failures.js";
+import { attemptsOf, classifyFailure, plainText } from "./failures.js";
 import { dueAt, readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
 import { clipEnd, runnerName, type Band } from "./rows.js";
 import { bandOf, countText, durationText, formatterFor, gramsText, WORDS, type Formatter } from "./words.js";
@@ -145,7 +145,7 @@ export type Section =
   | { id: "schedule"; title: string; rows: Row[] }
   | { id: "from"; title: string; line: string; hint: string | null; copy: { text: string; value: string } | null; acts: PaneAct[] }
   | { id: "command"; title: string; command: string; folder: string }
-  | { id: "conversation"; title: string; turns: { who: string; role: "user" | "assistant"; text: string }[]; more: string | null; reply: Reply | null; note: string | null; earlier: PaneAct | null }
+  | { id: "conversation"; title: string; turns: ({ who: string; role: "user" | "assistant" } & TextBlock)[]; more: string | null; reply: Reply | null; note: string | null; earlier: PaneAct | null }
   | { id: "attachments"; title: string; items: Attachment[] }
   | { id: "receipt"; title: string; text: string; mark: { text: string; tone: "ok" | "muted" | "warn" }; numbers_label: string; numbers: Row[] }
   | { id: "history"; title: string; lines: string[] }
@@ -173,9 +173,14 @@ export interface Attachment {
 const ALLOWED: ActionState = { allowed: true };
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
-/** Untrusted text as text: control characters out (newlines and tabs kept). */
+/** Untrusted text as text: control characters and bidirectional overrides out (newlines and tabs kept). */
 function clean(text: string): string {
-  return stripControlChars(text, { multiline: true });
+  return plainText(text, { multiline: true });
+}
+
+/** An untrusted name or line on one line, cut to `max`. */
+function line1(text: string, max: number): string {
+  return clipEnd(plainText(text), max);
 }
 
 /** `1 line`, `38 lines`. */
@@ -189,7 +194,8 @@ function linesText(n: number): string {
  */
 export function bounded(raw: string, section: string, full = false): TextBlock {
   const text = clean(raw);
-  const all = text.split(/\r?\n/);
+  // A final newline ends the last line; it starts no line of its own.
+  const all = text.replace(/\r?\n$/, "").split(/\r?\n/);
   const maxLines = full ? TEXT.fullLines : TEXT.lines;
   const maxChars = full ? TEXT.fullChars : TEXT.chars;
   let shown = Math.min(all.length, maxLines);
@@ -203,9 +209,12 @@ export function bounded(raw: string, section: string, full = false): TextBlock {
   }
   const hidden = all.length - shown;
   const body = all.slice(0, shown).join("\n");
-  const cut = shown === 1 && body.length > maxChars ? `${body.slice(0, maxChars)}…` : body;
+  const cut = shown === 1 && body.length > maxChars ? `${Array.from(body.slice(0, maxChars + 1)).slice(0, maxChars).join("")}…` : body;
   if (hidden === 0 && cut === body) return { text: body, more: null };
-  if (full) return { text: cut, more: hidden > 0 ? { label: `${linesText(hidden)} more are not shown here. Copy copies all of them.`, hidden, full: section } : null };
+  if (full) {
+    const label = hidden > 0 ? `${linesText(hidden)} more are not shown here.` : "The line is cut here.";
+    return { text: cut, more: { label, hidden, full: section } };
+  }
   return { text: cut, more: { label: `Show all ${linesText(all.length)}`, hidden, full: section } };
 }
 
@@ -218,7 +227,7 @@ function regionName(code: string): string {
 /** The last part of a folder path: a project name a line may show. */
 function folderName(cwd: string | undefined): string | null {
   const name = cwd?.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
-  return name ? stripControlChars(name) : null;
+  return name ? line1(name, 80) : null;
 }
 
 /** The runner kind the pane draws by. */
@@ -236,7 +245,7 @@ function byText(actor: string | undefined): string {
   if (actor === "cli") return "from a terminal";
   if (actor === "telegram") return "from Telegram";
   if (actor === "openclaw") return "from OpenClaw";
-  if (actor.startsWith("client:")) return `from ${clipEnd(stripControlChars(actor.slice(7)), 40)}`;
+  if (actor.startsWith("client:")) return `from ${line1(actor.slice(7), 40)}`;
   if (actor.startsWith("agent:")) return "by an agent";
   return "";
 }
@@ -370,7 +379,7 @@ async function whyLine(points: Promise<{ t: string; g: number }[]>, r: TaskRecor
 }
 
 /** The pane's acts, in the design's order, from the task's action states. */
-function actsOf(r: TaskRecord<unknown>, runner: Runner, states: ActionStates, title: string, job: JobRecord | undefined, jobRunNow: ActionState | undefined, copies: Set<string>): PaneAct[] {
+function actsOf(r: TaskRecord<unknown>, runner: Runner, states: ActionStates, title: string, job: JobRecord | undefined, jobRunNow: ActionState | undefined, copies: ReadonlyMap<string, boolean>): PaneAct[] {
   const acts: PaneAct[] = [];
   const add = (key: string, label: string) => {
     const state = states[key];
@@ -394,7 +403,8 @@ function actsOf(r: TaskRecord<unknown>, runner: Runner, states: ActionStates, ti
   }
   add("stopSeries", WORDS.acts.stopSeries);
   const copy = (section: string, label: string) => {
-    if (copies.has(section)) acts.push({ key: "copy", label, state: ALLOWED, section });
+    const cut = copies.get(section);
+    if (cut !== undefined) acts.push({ key: "copy", label, state: ALLOWED, section, ...(cut ? { full: true } : {}) });
   };
   copy("result", WORDS.acts.copyResult);
   copy("output", WORDS.acts.copyOutput);
@@ -411,7 +421,7 @@ function fromSection(r: TaskRecord<unknown>, job: JobRecord | undefined, fmt: Fo
   const acts: PaneAct[] = [];
   let line: string;
   if (r.jobId) {
-    line = job ? `A run of the job “${clipEnd(stripControlChars(job.title), 80)}”, ${at}` : `A run of a job, ${at}`;
+    line = job ? `A run of the job “${line1(job.title, 80)}”, ${at}` : `A run of a job, ${at}`;
     acts.push({ key: "open_job", label: WORDS.acts.openJob, state: ALLOWED, job_id: r.jobId });
   } else if (r.parentTaskId) {
     line = `A reply to an earlier task, ${at}`;
@@ -444,7 +454,7 @@ function fromSection(r: TaskRecord<unknown>, job: JobRecord | undefined, fmt: Fo
 }
 
 /** The receipt in one sentence, its mark, and its numbers behind Show numbers. */
-function receiptSection(r: TaskRecord<unknown>, fmt: Formatter): Section | null {
+function receiptSection(r: TaskRecord<unknown>, signed: Record<string, unknown> | undefined, fmt: Formatter): Section | null {
   const rc = r.receipt;
   if (!rc || r.status !== "completed") return null;
   const g = rc.intensityGCo2PerKwh;
@@ -460,11 +470,15 @@ function receiptSection(r: TaskRecord<unknown>, fmt: Formatter): Section | null 
   const at = typeof g === "number" ? ` at ${Math.round(g)} g/kWh` : "";
   const text = `Ran ${fmt.when(rc.ranAt)} in ${regionName(rc.region)}${at} · ${typeof actual === "number" ? `${gramsText(actual)} CO₂e` : "no carbon figure"}${delta}`;
   const mock = rc.gridSource === "mock";
+  // The mark is the verifier's outcome on the stored receipt (as `tidegap verify`), never a field's presence.
+  const outcome = signed ? verifyReceipt(signed).outcome : "legacy-unsigned";
   const mark = mock
     ? { text: "mock (synthetic, not a measurement)", tone: "warn" as const }
-    : rc.signature
+    : outcome === "valid"
       ? { text: "signed ✓", tone: "ok" as const }
-      : { text: "unsigned", tone: "muted" as const };
+      : outcome === "legacy-unsigned"
+        ? { text: "unsigned", tone: "muted" as const }
+        : { text: "changed after it was signed", tone: "warn" as const };
   const tokens = typeof rc.totalTokens === "number" ? countText(rc.totalTokens) : null;
   const numbers: Row[] = [
     { label: "Region", value: regionName(rc.region) },
@@ -473,7 +487,7 @@ function receiptSection(r: TaskRecord<unknown>, fmt: Formatter): Section | null 
     ...(typeof rc.actualCarbonGCo2 === "number" ? [{ label: "Actual", value: `${gramsText(rc.actualCarbonGCo2)} CO₂e` }] : []),
     ...(tokens ? [{ label: "Tokens", value: tokens }] : []),
     ...(rc.gridSource ? [{ label: "Grid data", value: mock ? "mock (synthetic, not a measurement)" : String(rc.gridSource) }] : []),
-    ...(rc.signature ? [{ label: "Check it", value: `tidegap verify ${r.taskId}`, copy: true as const }] : []),
+    ...(outcome !== "legacy-unsigned" ? [{ label: "Check it", value: `tidegap verify ${r.taskId}`, copy: true as const }] : []),
   ];
   return { id: "receipt", title: WORDS.pane.receipt, text, mark, numbers_label: WORDS.pane.showNumbers, numbers };
 }
@@ -488,15 +502,15 @@ function detailsRows(ctx: ApiContext, r: TaskRecord<unknown>, events: readonly T
   const rows: Row[] = [
     { label: "Task", value: r.taskId, copy: true },
     { label: "Queued", value: fmt.dayTime(r.enqueuedAt) },
-    ...(provider && provider !== "command" ? [{ label: WORDS.pane.model, value: [RUNNER_NAMES[provider] ?? provider, model].filter(Boolean).join(" · ") }] : []),
+    ...(provider && provider !== "command" ? [{ label: WORDS.pane.model, value: line1([RUNNER_NAMES[provider] ?? provider, model].filter(Boolean).join(" · "), 120) }] : []),
     { label: WORDS.pane.grid, value: regionName(r.region) },
-    ...(r.originCwd ? [{ label: "Folder", value: stripControlChars(r.originCwd), copy: true as const }] : []),
+    ...(r.originCwd ? [{ label: "Folder", value: line1(r.originCwd, 300), copy: true as const }] : []),
     ...(limits ? [{ label: "Time limits", value: `${limits}${ifNow}` }] : []),
     ...(retries ? [{ label: "Retries", value: `${retries}${ifNow}` }] : []),
   ];
   const routing = r.receipt?.routing ?? r.routingDecision;
   if (routing && typeof routing === "object" && typeof (routing as { chosen?: unknown }).chosen === "string") {
-    rows.push({ label: "Routing", value: clipEnd(stripControlChars(String((routing as { chosen: string }).chosen)), 120) });
+    rows.push({ label: "Routing", value: line1(String((routing as { chosen: string }).chosen), 120) });
   }
   return rows;
 }
@@ -539,7 +553,7 @@ function progressSection(events: readonly TaskEvent[], params: URLSearchParams):
   return {
     id: "progress",
     title: WORDS.pane.progress,
-    lines: lines.slice(-TEXT.progress).map((e) => clipEnd(stripControlChars(String(e.details.line)), 200)),
+    lines: lines.slice(-TEXT.progress).map((e) => line1(String(e.details.line), 200)),
     new_lines: fresh > 0 ? `${countText(fresh)} new ${fresh === 1 ? "line" : "lines"}` : null,
     seq: seqOf(last),
   };
@@ -561,17 +575,21 @@ function conversationSection(r: TaskRecord<unknown>, states: ActionStates, resul
       : r.status === "completed" && !states.reply
         ? "Reply works on the page and in the Mac app."
         : null;
-  const keep = shown.slice(-20);
+  const from = Math.max(0, shown.length - 20);
+  const keep = shown.slice(from);
   return {
     id: "conversation",
     title: `${WORDS.pane.conversation} · ${countText(userTurns)} ${userTurns === 1 ? "turn" : "turns"}`,
-    turns: keep.map((t) => ({ who: t.role === "user" ? WORDS.pane.you : WORDS.pane.model, role: t.role, text: bounded(t.content, "conversation").text })),
+    turns: keep.map((t, i) => ({ who: t.role === "user" ? WORDS.pane.you : WORDS.pane.model, role: t.role, ...bounded(t.content, `turn:${from + i}`) })),
     more: shown.length > keep.length ? `${countText(shown.length - keep.length)} earlier messages are not shown.` : null,
     reply,
     note,
     earlier: r.parentTaskId ? { key: "open_task", label: "Open the earlier task", state: ALLOWED, task_id: r.parentTaskId } : null,
   };
 }
+
+/** The line of a file the retention sweep removed (`sweepAttachments`, {@link ATTACH_KEEP_DAYS} days after its run). */
+const EXPIRED = `Expired: files are kept ${ATTACH_KEEP_DAYS} days`;
 
 /** The attachments of a completed run: by name and size, with Open and Save by host. */
 function attachmentsSection(ctx: ApiContext, r: TaskRecord<unknown>): Section | null {
@@ -590,29 +608,39 @@ function attachmentsSection(ctx: ApiContext, r: TaskRecord<unknown>): Section | 
           ]
         : [];
       return {
-        name: stripControlChars(a.name),
+        name: line1(a.name, 120),
         size: formatBytes(a.bytes),
         image: IMAGE_TYPES.has(a.type),
         path,
-        line: a.expired ? "Expired: files are kept 7 days" : null,
+        line: a.expired ? EXPIRED : null,
         acts,
       };
     }),
-    ...skipped.map((s) => ({ name: stripControlChars(s.name), size: "", image: false, path: null, line: `Not attached: ${stripControlChars(s.reason)}`, acts: [] })),
+    ...skipped.map((s) => ({ name: line1(s.name, 120), size: "", image: false, path: null, line: `Not attached: ${line1(s.reason, 200)}`, acts: [] })),
   ];
   return { id: "attachments", title: WORDS.pane.attachments, items };
 }
 
-/** Each section's text a `?full=` asks for. */
-function fullTexts(r: TaskRecord<unknown>): Record<string, string | undefined> {
+/** The text a `?full=` asks for: a section, or `turn:<n>`, a turn of the conversation; undefined when the pane has no such text. */
+function fullText(r: TaskRecord<unknown>, section: string): string | undefined {
   const command = commandOf(r);
-  return {
-    result: command ? undefined : taskResultText(r),
-    output: command ? taskResultText(r) : undefined,
-    summary: taskSummaryText(r),
-    prompt: command ? undefined : taskPrompt(r),
-    error: r.error,
-  };
+  const turn = /^turn:(\d{1,4})$/.exec(section);
+  if (turn) return command ? undefined : taskHistory(r)[Number(turn[1])]?.content;
+  switch (section) {
+    case "result":
+      return command ? undefined : taskResultText(r);
+    case "output":
+      return command ? taskResultText(r) : undefined;
+    case "summary":
+      return taskSummaryText(r);
+    case "prompt":
+      // Hidden while it runs, as the pane says.
+      return command || r.status === "running" ? undefined : taskPrompt(r);
+    case "error":
+      return r.error;
+    default:
+      return undefined;
+  }
 }
 
 const STATE_WORD: Readonly<Record<TaskRecord<unknown>["status"], string>> = {
@@ -645,8 +673,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
 
   const full = params.get("full");
   if (full !== null) {
-    const texts = fullTexts(found);
-    const text = Object.hasOwn(texts, full) ? texts[full] : undefined;
+    const text = fullText(found, full);
     if (text === undefined) return { status: 404, body: { error: "no such section" } };
     return { status: 200, body: { version: ctx.store.ledgerChangeCount(), tz: fmt.zone, task_id: id, section: full, ...bounded(text, full, true) } };
   }
@@ -670,14 +697,16 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   const attempts = attemptsOf(events, provider, fmt, { nextTry: wait, ...(r.error ? { finalError: r.error } : {}) });
 
   const sections: Section[] = [];
-  const copies = new Set<string>(["title"]);
+  /** The sections a Copy act copies, each with whether the pane shows only its start. */
+  const copies = new Map<string, boolean>();
   if (r.status === "failed") {
     const f = classifyFailure(r.error, provider, !!states.retry);
     sections.push({ id: "failure", title: null, sentence: f.sentence, help: f.help, copy: f.copy, tried: attempts.tried });
     if (attempts.lines.length > 1) sections.push({ id: "attempts", title: WORDS.pane.attempts, lines: attempts.lines });
     if (r.error) {
-      sections.push({ id: "error", title: WORDS.pane.providerMessage, folded: true, ...bounded(r.error, "error") });
-      copies.add("error");
+      const block = bounded(r.error, "error");
+      sections.push({ id: "error", title: WORDS.pane.providerMessage, folded: true, ...block });
+      copies.set("error", block.more !== null);
     }
   }
   if (wait) sections.push({ id: "attempts", title: WORDS.pane.attempts, lines: attempts.lines });
@@ -686,19 +715,20 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
     const summary = taskSummaryText(r);
     const summaryError = taskSummaryError(r);
     if (summary !== undefined) sections.push({ id: "summary", title: WORDS.pane.summary, ...bounded(summary, "summary") });
-    else if (summaryError) sections.push({ id: "summary_missing", title: WORDS.pane.summary, text: `No summary: ${clipEnd(stripControlChars(summaryError.split("\n")[0] ?? ""), 120)}` });
+    else if (summaryError) sections.push({ id: "summary_missing", title: WORDS.pane.summary, text: `No summary: ${line1(summaryError.split("\n")[0] ?? "", 120)}` });
     const text = taskResultText(r);
     if (text !== undefined) {
       const id = command ? "output" : "result";
-      sections.push({ id, title: command ? WORDS.pane.output : WORDS.pane.result, ...bounded(text, id) });
-      copies.add(id);
+      const block = bounded(text, id);
+      sections.push({ id, title: command ? WORDS.pane.output : WORDS.pane.result, ...block });
+      copies.set(id, block.more !== null);
       resultShown = !command;
     }
   }
   const why = await whyLine(points, r, fmt, nowMs);
   if (why) sections.push({ id: "why", title: null, text: why.text });
   if (r.status === "submitted") {
-    const name = provider ? (RUNNER_NAMES[provider] ?? provider) : "The provider";
+    const name = provider ? (RUNNER_NAMES[provider] ?? line1(provider, 40)) : "The provider";
     sections.push({ id: "batch", title: null, text: `${name} runs this in its Batch service: about half the price, an answer within 24 hours. Tidegap checks for the answer every 5 minutes; nothing waits on you.` });
   }
   if (r.status === "running") {
@@ -708,8 +738,8 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
     } else sections.push({ id: "hidden", title: WORDS.pane.prompt, text: "The prompt is hidden while the task runs. It shows here when the run ends." });
   }
   if (command) {
-    sections.push({ id: "command", title: WORDS.pane.command, command: stripControlChars(command.run, { multiline: true }), folder: command.cwd ? stripControlChars(command.cwd) : "~" });
-    copies.add("command");
+    sections.push({ id: "command", title: WORDS.pane.command, command: clean(command.run), folder: command.cwd ? line1(command.cwd, 300) : "~" });
+    copies.set("command", false);
   }
   if (r.status === "queued" || r.status === "scheduled" || r.status === "running" || r.status === "submitted") {
     const due = dueAt(r);
@@ -719,7 +749,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
       ...(by ? [{ label: WORDS.pane.mustFinishBy, value: by }] : []),
       ...(r.notBefore && Date.parse(r.notBefore) > nowMs && r.notBefore !== r.scheduledFor ? [{ label: WORDS.pane.notBefore, value: fmt.dayTime(r.notBefore) }] : []),
       { label: WORDS.pane.grid, value: regionName(r.region) },
-      { label: WORDS.pane.runsOn, value: [runnerName(r), runner === "command" ? null : taskProviderModel(r).model].filter(Boolean).join(" · ") || "—" },
+      { label: WORDS.pane.runsOn, value: line1([runnerName(r), runner === "command" ? null : taskProviderModel(r).model].filter(Boolean).join(" · "), 120) || "—" },
     ];
     sections.push({ id: "schedule", title: WORDS.pane.schedule, rows });
   }
@@ -730,8 +760,9 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
     } else {
       const prompt = taskPrompt(r);
       if (prompt !== undefined) {
-        sections.push({ id: "prompt", title: WORDS.pane.prompt, ...bounded(prompt, "prompt") });
-        copies.add("prompt");
+        const block = bounded(prompt, "prompt");
+        sections.push({ id: "prompt", title: WORDS.pane.prompt, ...block });
+        copies.set("prompt", block.more !== null);
       }
     }
   }
@@ -739,7 +770,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   if (from) sections.push(from);
   const files = r.status === "completed" ? attachmentsSection(ctx, r) : null;
   if (files) sections.push(files);
-  const receipt = receiptSection(r, fmt);
+  const receipt = r.status === "completed" && r.receipt ? receiptSection(r, ctx.store.storedReceipt(id), fmt) : null;
   if (receipt) sections.push(receipt);
   const history = historyLines(events, fmt);
   if (history.length > 0) sections.push({ id: "history", title: WORDS.pane.history, lines: history });
