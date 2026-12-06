@@ -71,7 +71,7 @@ export function attachmentsSection(section, { refused, offline }) {
   const rows = section.items.map((item) =>
     h(
       "div",
-      { class: ["att", !item.path && "gone"] },
+      { class: ["att", !item.path && "nofile"] },
       h("span", { class: ["thumb", item.image && "img"], "aria-hidden": "true" }, icon(item.image ? "img" : "file")),
       h("div", { class: "nm" }, h("span", {}, item.name), item.line || item.size ? h("small", {}, item.line ?? item.size) : null),
       item.acts.map((act) => actionButton(act.state, { label: act.label, kind: LOOK[act.key]?.kind ?? "secondary", size: "sm", icon: LOOK[act.key]?.icon, reasonAt: "beside", onClick: () => void run(item, act) })),

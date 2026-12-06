@@ -1,8 +1,6 @@
 // Mockup ids of the shell group for `pnpm ui:shot` (fields: scripts/ui-states/shot.mjs).
 // An entry turns `ready` when its screen is built.
 
-import { unsign } from "./task.mjs";
-
 /** The seeded new result that asks a question (the `narrow` mockup's task). */
 const SEED_RESULT = "seed-reply";
 
@@ -158,8 +156,6 @@ export default [
       { name: "task", window: 1 },
     ],
     note: "420 px: the top bar, the search, the bottom bar; a task opens full width from its Needs you row, with its back bar",
-    // The seeded result's receipt carries a made-up signer key the task view answers 500 for (see states/task.mjs).
-    prepare: (ctx) => unsign(ctx.db, [SEED_RESULT]),
     steps: async ({ page, variant }) => {
       await page.waitForSelector(".app .tabbar a[aria-current=page]", { timeout: 10_000 });
       await page.waitForSelector(".ntop .tpill .pl");

@@ -179,6 +179,9 @@ export function render(root, words, ctx) {
       ownWrite();
       ctx.opened?.();
     }
+    // A result read here leaves the server's "New results" or "Failed": the pane keeps the place it opened with,
+    // as the list keeps its row, until the person opens another task.
+    if (group && !next.head?.position && answer?.head?.position) next = { ...next, head: { ...next.head, position: answer.head.position } };
     answer = next;
     missing = null;
     failure = null;
@@ -327,7 +330,8 @@ export function render(root, words, ctx) {
 
   function sec(s, ...content) {
     const head = s.title ? h("h3", {}, s.title) : null;
-    const copyIt = s.copy ? marked(button({ label: s.copy.label, kind: "quiet", size: "sm", icon: "copy", onClick: () => void onAct(s.copy) }), "pcs") : null;
+    // A section's own Copy act (the prompt's); the From section's `copy` is its chip, drawn in the section.
+    const copyIt = s.copy?.key === "copy" ? marked(button({ label: s.copy.label, kind: "quiet", size: "sm", icon: "copy", onClick: () => void onAct(s.copy) }), "pcs") : null;
     return h("section", { class: "sec", "data-section": s.id }, copyIt ? h("div", { class: "sh" }, head, copyIt) : head, content);
   }
 

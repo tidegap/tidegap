@@ -1,21 +1,6 @@
 // Mockup ids of the task group for `pnpm ui:shot` (fields: scripts/ui-states/shot.mjs).
 // An entry turns `ready` when its screen is built.
 
-import { sql } from "../scenarios.mjs";
-
-/**
- * The seeded receipts of `ids` as an unsigned receipt: ui-seed signs with a
- * made-up signer key, which the task view cannot verify and answers 500 for
- * (an open point of the redesign's task pane PR); the pane then shows
- * "unsigned".
- */
-export function unsign(db, ids) {
-  sql(db, (d) => {
-    const q = d.prepare("UPDATE tasks SET receipt_json = json_remove(receipt_json, '$.signature', '$.signerPublicKey', '$.signedAt') WHERE task_id = ?");
-    for (const id of ids) q.run(id);
-  });
-}
-
 /** Waits until the pane drew its answer: the heading of a task, of a task not here, or of a load that failed. */
 const paneDrawn = (page) => page.waitForSelector("#pane .pnb h2", { timeout: 15_000 });
 
@@ -78,7 +63,6 @@ export default [
     route: "#/journal/task/{question}",
     viewport: "window",
     chrome: "title bar",
-    prepare: (ctx) => unsign(ctx.db, ["seed-reply"]),
     variants: [
       { name: "typing", window: 0 },
       { name: "sent", window: 1 },

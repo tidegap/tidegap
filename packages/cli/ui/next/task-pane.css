@@ -252,7 +252,7 @@
   font-size: var(--fs-meta);
 }
 
-.att.gone {
+.att.nofile {
   color: var(--fg-3);
 }
 

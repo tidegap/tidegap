@@ -273,6 +273,17 @@ describe("Previous and Next", () => {
     expect(win.location.hash).toBe("#/agenda/task/t-f2?group=failed");
   });
 
+  it("keep the place the pane opened with when a later read finds the task gone from its list (read, it left Failed)", async () => {
+    const read = commandAnswer();
+    read.head = { ...read.head, position: null, unread: false };
+    const { root, handle } = setup({ id: "t-cmd", group: "failed", answers: [commandAnswer(), read] });
+    await flush();
+    handle.changed(null);
+    await flush();
+    expect(root.querySelector(".ppos")!.textContent).toBe("1 of 3 failed");
+    expect(root.querySelector(".pnv")!.hidden).toBe(false);
+  });
+
   it("are not drawn when the pane names no list", async () => {
     const { root } = setup({ id: "t-done", group: null, answers: [completedAnswer()] });
     await flush();

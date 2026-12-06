@@ -4,7 +4,9 @@
 // task and Escape gives the focus back to its row; a change of the open task
 // reads it once and keeps the open folds; the reply keeps its draft across
 // tasks and ⌘↵ opens the new task; a task that is not here says so; under
-// 720 px the pane is the whole view with its back bar first.
+// 720 px the pane is the whole view with its back bar first; an answer for
+// a task the person already left is never drawn; every seeded task's pane
+// answers.
 
 export default async function taskPane({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
   const api = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
@@ -21,11 +23,8 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     });
     return reads;
   };
-  /** The first of `ids` whose pane the server answers (a seeded receipt with a made-up signer key answers 500; see the PR's open points). */
-  const answered = async (ids) => {
-    for (const id of ids) if ((await api(`/api/view/task/${encodeURIComponent(id)}`)).ok) return id;
-    return null;
-  };
+  /** The first of `ids`: every pane answers (N4.9), so no id needs skipping. */
+  const answered = async (ids) => ids[0] ?? null;
   const hashId = (p) => p.evaluate(() => decodeURIComponent(/\/task\/([^?]+)/.exec(location.hash)?.[1] ?? ""));
 
   await step("N4.1", "a row opens the pane with the server's head and place in the list; the heading has the focus; no page error", async () => {
@@ -135,7 +134,8 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     expect(Boolean(id && other), `no task to reply to among ${able}`);
     await p.evaluate((x) => (location.hash = `#/journal/task/${encodeURIComponent(x)}`), id);
     await paneDrawn(p);
-    expect(Boolean(await p.$("#pane .reply textarea")), "no reply box on a task that takes a reply");
+    // Closed until Reply (mockup `task-completed`); R opens it with the focus in it (mockup `task-reply`).
+    expect(!(await p.$("#pane .reply textarea")), "the reply box is drawn before Reply");
     await p.keyboard.press("Shift+R");
     await waitFor(() => p.evaluate(() => document.activeElement?.matches("#pane .reply textarea")), 3_000, 50);
     await p.keyboard.type("A draft that waits.");
@@ -152,6 +152,8 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     }, 10_000, 100);
     expect(Boolean(child), "the new task did not open");
     await paneDrawn(p);
+    const toast = await waitFor(() => p.evaluate(() => document.body.innerText.includes("Reply queued · starts within 5 minutes.")), 3_000, 50);
+    expect(toast, "no toast for the queued reply");
     const task = await (await api(`/api/tasks/${encodeURIComponent(child)}`)).json();
     expect(task.parent_task_id === id, `the opened task is no reply: ${task.parent_task_id}`);
     await p.close();
@@ -185,5 +187,57 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     await p.click("#pane .pbk");
     await waitFor(() => p.evaluate(() => !location.hash.includes("/task/")), 5_000, 50);
     await p.close();
+  });
+
+  await step("N4.8", "j twice with a slow first answer: the pane shows the task the person stopped on, never the one they left", async () => {
+    const p = await newPage(link);
+    await drawn(p);
+    const rows = await p.$$eval("#content .row[tabindex][data-kind=task]", (els) => els.map((e) => e.getAttribute("data-id")));
+    expect(rows.length >= 3, `only ${rows.length} task rows`);
+    await p.focus(`#content .row[data-id="${rows[0]}"]`);
+    await p.keyboard.press("Enter");
+    await paneDrawn(p);
+    // From now on the first pane read answers 1.5 s late, every later one at once.
+    let n = 0;
+    await p.route("**/api/view/task/**", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.has("menu") || url.searchParams.has("full")) return route.continue();
+      if (n++ === 0) await new Promise((r) => setTimeout(r, 1_500));
+      try {
+        await route.continue();
+      } catch {
+        // Aborted by the page meanwhile: nothing to answer.
+      }
+    });
+    const drawnTitles = [];
+    await p.exposeFunction("seenTitle", (t) => drawnTitles.push(t));
+    await p.evaluate(() => {
+      new MutationObserver(() => {
+        const t = document.querySelector("#pane .pnb h2")?.textContent;
+        if (t) window.seenTitle(t);
+      }).observe(document.querySelector("#pane"), { subtree: true, childList: true, characterData: true });
+    });
+    await p.focus(`#content .row[data-id="${rows[0]}"]`);
+    await p.keyboard.press("j");
+    await p.keyboard.press("j");
+    const target = await p.evaluate(() => document.activeElement?.getAttribute("data-id"));
+    await p.waitForTimeout(2_500);
+    expect((await hashId(p)) === target, `the pane is on ${await hashId(p)}, not ${target}`);
+    const want = (await (await api(`/api/view/task/${encodeURIComponent(target)}`)).json()).head.title;
+    expect((await p.textContent("#pane .pnb h2")) === want, "the pane shows another task than the one the person stopped on");
+    const left = (await (await api(`/api/view/task/${encodeURIComponent(rows[1])}`)).json()).head.title;
+    expect(rows[1] === target || left === want || !drawnTitles.includes(left), `the slow answer for the task left behind was drawn: ${JSON.stringify(drawnTitles)}`);
+    await p.close();
+  });
+
+  await step("N4.9", "every seeded task's pane answers, with its sections; none is an error", async () => {
+    const all = await (await api("/api/tasks?limit=200")).json();
+    const bad = [];
+    for (const t of all.tasks) {
+      const res = await api(`/api/view/task/${encodeURIComponent(t.task_id)}`);
+      const body = res.ok ? await res.json() : null;
+      if (!res.ok || !Array.isArray(body?.sections) || body.sections.some((x) => x.id === "unreadable")) bad.push(`${t.task_id}: ${res.status}`);
+    }
+    expect(all.tasks.length > 5 && bad.length === 0, `panes that do not answer: ${bad.join(", ")}`);
   });
 }

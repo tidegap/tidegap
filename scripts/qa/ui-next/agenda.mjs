@@ -29,8 +29,8 @@ export default async function agenda({ step, newPage, link, base, token, pageErr
     expect(focused === first, `focus on ${focused}, not ${first}`);
     await p.keyboard.press("Enter");
     await waitFor(() => p.evaluate(() => location.hash.includes("/task/")), 5_000, 50);
-    // The pane takes focus once the route has followed (its heading, once the task is drawn).
-    await waitFor(() => p.evaluate(() => document.getElementById("pane")?.contains(document.activeElement)), 5_000, 50);
+    // The pane takes focus once the route has followed: its heading, once the task is drawn (U27).
+    await waitFor(() => p.evaluate(() => document.activeElement?.matches("#pane .pnb h2")), 5_000, 50);
     await p.keyboard.press("Escape");
     await waitFor(() => p.evaluate(() => !location.hash.includes("/task/")), 5_000, 50);
     const back = await waitFor(() => p.evaluate(() => document.activeElement?.getAttribute("data-id")), 5_000, 50);
