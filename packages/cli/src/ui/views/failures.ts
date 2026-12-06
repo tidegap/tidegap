@@ -41,18 +41,34 @@ export interface Failure {
 
 /** The longest sentence or quoted line, in characters. */
 const FAILURE_LINE_MAX = 200;
-/** Every runner prints a key name; the error of a missing one says "no API key". */
-const NO_KEY = /\bno API key\b/i;
-const LOGGED_OUT = /not logged in|\/login\b/i;
-const RATE = /\b429\b|rate[ _-]?limit|too many requests/i;
-const DOWN = /\b(5\d\d)\b|overloaded|service unavailable|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed|socket hang up/i;
+/**
+ * Every test reads a place the runner writes, never the task's own words
+ * anywhere in the message: a command's stderr or a model's answer could
+ * otherwise steer the cause. A model adapter's missing key (`AnthropicAdapter:
+ * no API key. …`).
+ */
+const NO_KEY = /^\w+Adapter: no API key\b/;
+/** Claude Code's logged-out refusal: the runner appends this hint to it, and only to it. */
+const LOGIN_HINT = "; run `claude` once as this user and complete /login";
+/** The HTTP status a model runner's error starts with (`429 {…}`, `Gemini API 503: …`), or Claude Code's `(API status 529)` at its end. */
+const STATUS_HEAD = /^(?:[A-Z][a-z]+ API )?([45]\d\d)(?=[: ]|$)/;
+const STATUS_TAIL = /\(API status ([45]\d\d)\)$/;
+/** A request that never reached the provider, as Node and the SDKs word it at the start of the message. */
+const UNREACHABLE = /^(?:fetch failed|Connection error\.|(?:connect |read |getaddrinfo )?(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND)\b|socket hang up)/;
 const EXIT = /^command exited with code (\d+)/;
 const SIGNAL = /^command stopped by signal (\S+)/;
 const COMMAND_LIMIT = /^stopped: command time limit ((?:\d+(?:ms|h|m|s))+)/;
-const PROVIDER_LIMIT = /timed out after (\d+(?:\.\d+)?)s/;
+const PROVIDER_LIMIT = /^[\w-]+: timed out after (\d+(?:\.\d+)?)s/;
 const STOPPED_RUN = "task was cancelled while running; its run was stopped";
 /** The core's suffix on a final failure after several attempts, and its no-time reason. */
 const COUNTED = /\s*\(after \d+ attempts\)|\s*\(no time left before the deadline for a retry\)/g;
+/** Bidirectional overrides and line or paragraph separators: they reorder or break a line that is drawn as text. */
+const BIDI_AND_SEPARATORS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\u2028\u2029]/g;
+
+/** Untrusted text as text: control characters, bidirectional overrides and line separators out (newlines and tabs kept with `multiline`). */
+export function plainText(text: string, opts: { multiline?: boolean } = {}): string {
+  return stripControlChars(text.replace(BIDI_AND_SEPARATORS, (c) => (c === "\u2028" || c === "\u2029" ? "\n" : "")), opts);
+}
 
 /** A runner's name as a sentence says it: `OpenAI`, `Claude Code`; `The provider` without one. */
 function providerName(provider: string | undefined): string {
@@ -62,7 +78,7 @@ function providerName(provider: string | undefined): string {
 
 /** One line of untrusted text, control characters removed, cut to `max` with `…`. */
 function oneLine(text: string, max = FAILURE_LINE_MAX): string {
-  const one = stripControlChars(text).replace(/\s+/g, " ").trim();
+  const one = plainText(text).replace(/\s+/g, " ").trim();
   return one.length <= max ? one : `${one.slice(0, max - 1).trimEnd()}…`;
 }
 
@@ -122,7 +138,8 @@ export function classifyFailure(error: string | undefined, provider: string | un
       short: "the run was stopped",
     };
   }
-  if (provider === "claude-code" && LOGGED_OUT.test(raw)) {
+  const model = !!provider && provider !== "command";
+  if (provider === "claude-code" && raw.trimEnd().endsWith(LOGIN_HINT)) {
     return {
       kind: "not_signed_in",
       sentence: `Claude Code is not signed in on this ${where}.`,
@@ -131,7 +148,7 @@ export function classifyFailure(error: string | undefined, provider: string | un
       short: "not signed in",
     };
   }
-  if (NO_KEY.test(raw)) {
+  if (model && NO_KEY.test(first)) {
     return {
       kind: "key_missing",
       sentence: `There is no ${who} key on this ${where}.`,
@@ -164,7 +181,7 @@ export function classifyFailure(error: string | undefined, provider: string | un
     };
   }
   const commandLimit = COMMAND_LIMIT.exec(first);
-  const providerLimit = PROVIDER_LIMIT.exec(first);
+  const providerLimit = model ? PROVIDER_LIMIT.exec(first) : null;
   if (commandLimit || providerLimit) {
     const limit = commandLimit ? limitText(commandLimit[1]!) : durationText(Number(providerLimit![1]) * 1000);
     return {
@@ -175,7 +192,8 @@ export function classifyFailure(error: string | undefined, provider: string | un
       short: "time limit",
     };
   }
-  if (RATE.test(first)) {
+  const status = model ? (STATUS_HEAD.exec(first)?.[1] ?? STATUS_TAIL.exec(raw.trimEnd())?.[1]) : undefined;
+  if (status === "429") {
     return {
       kind: "rate_limit",
       sentence: `${who} refused the request: too many requests this minute.`,
@@ -184,14 +202,13 @@ export function classifyFailure(error: string | undefined, provider: string | un
       short: "too many requests",
     };
   }
-  const down = DOWN.exec(first);
-  if (down) {
+  if (status?.startsWith("5") || (model && UNREACHABLE.test(first))) {
     return {
       kind: "provider_down",
-      sentence: down[1] ? `${who} had a problem on its side (error ${down[1]}).` : `${who} could not be reached.`,
+      sentence: status ? `${who} had a problem on its side (error ${status}).` : `${who} could not be reached.`,
       help: `This is not your task's fault; it often clears within minutes.${retryHelp}`,
       copy: null,
-      short: down[1] ? `the provider had a problem (${down[1]})` : "the provider could not be reached",
+      short: status ? `the provider had a problem (${status})` : "the provider could not be reached",
     };
   }
   const line = firstErrorLine(raw, FAILURE_LINE_MAX) ?? "It stopped without an error message.";

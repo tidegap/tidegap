@@ -34,7 +34,9 @@ describe("classifyFailure", () => {
     const f = classifyFailure("claude-code: Not logged in · Please run /login; run `claude` once as this user and complete /login", "claude-code");
     expect(f).toMatchObject({ kind: "not_signed_in", sentence: `Claude Code is not signed in on this ${where}.`, copy: { value: "claude" } });
     expect(f.help).toBe("Sign in once in a terminal; the next run then works.");
-    expect(classifyFailure("claude-code: Not logged in", "claude-code", true).help).toBe("Sign in once in a terminal, then Retry.");
+    expect(classifyFailure("claude-code: Not logged in · Please run /login; run `claude` once as this user and complete /login", "claude-code", true).help).toBe(
+      "Sign in once in a terminal, then Retry.",
+    );
   });
 
   it("exit code: the code and the command's last line, cut", () => {
@@ -72,6 +74,23 @@ describe("classifyFailure", () => {
     expect(classifyFailure("AnthropicAdapter: no API key. Set ANTHROPIC_API_KEY or pass { apiKey } to the constructor.", "anthropic").sentence).toBe(
       `There is no Anthropic key on this ${where}.`,
     );
+  });
+
+  it("a task's own words never pick the cause: only the place each runner writes counts", () => {
+    // A command whose stderr mentions a key or a login is still a command's exit.
+    expect(classifyFailure("command exited with code 2; stderr: error: no API key set", "command").kind).toBe("exit_code");
+    expect(classifyFailure("command exited with code 1; stderr: 429 Too Many Requests", "command").kind).toBe("exit_code");
+    // Claude Code: "/login" in later output is not the runner's logged-out refusal.
+    expect(classifyFailure("claude-code: timed out after 600s; cwd /tmp/x\nstderr: please /login", "claude-code").kind).toBe("time_limit");
+    expect(classifyFailure("claude-code: Not logged in", "claude-code").kind).toBe("unknown");
+    // A number inside the message is no HTTP status.
+    expect(classifyFailure("Gemini API 400: prompt has 512 tokens", "gemini").kind).toBe("unknown");
+    expect(classifyFailure("400 invalid value 'gpt-500'", "openai").kind).toBe("unknown");
+    expect(classifyFailure("claude-code: Overloaded (API status 529)", "claude-code").sentence).toBe("Claude Code had a problem on its side (error 529).");
+    // A key named only in the answer's text is no missing key.
+    expect(classifyFailure("400 the model said: AnthropicAdapter: no API key", "anthropic").kind).toBe("unknown");
+    // Bidirectional overrides and line separators never reach a sentence.
+    expect(classifyFailure("boom \u202Eevil\u2028next", "anthropic").sentence).toBe("boom evil next");
   });
 
   it("unknown: the error's own first line, nothing after it", () => {

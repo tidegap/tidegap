@@ -33,7 +33,7 @@ function task(status: TaskStatus, provider = "anthropic", extra: Partial<TaskRec
     deadline: iso(T0 + 12 * HOUR),
     bodyJson: body(provider),
     ...(finished ? { completedAt: iso(T0 - HOUR) } : {}),
-    ...(status === "failed" ? { error: "OpenAI refused the request: too many requests this minute.\nstack" } : {}),
+    ...(status === "failed" ? { error: "429 Too Many Requests\nstack" } : {}),
     ...(status === "completed" ? { result: { text: "line one\nline two" } } : {}),
     ...extra,
   };
@@ -80,7 +80,7 @@ describe("presentRow", () => {
       // The failure line is the plain sentence of the error, named for the task's runner.
       "failed/anthropic: Failed | 10:40 | Anthropic refused the request: too many requests this minute. | - | Retry,Dismiss",
       "failed/claude-code: Failed | 10:40 | Claude Code refused the request: too many requests this minute. | - | Retry,Dismiss",
-      "failed/command: Failed | 10:40 | The provider refused the request: too many requests this minute. | - | Retry,Dismiss",
+      "failed/command: Failed | 10:40 | 429 Too Many Requests | - | Retry,Dismiss",
     ]);
   });
 

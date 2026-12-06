@@ -125,7 +125,7 @@ describe("GET /api/view/agenda", () => {
   });
 
   it("day: Needs you, Running, Today and Tomorrow open, later days folded, words of the design", async () => {
-    store.upsert(row("failed", { status: "failed", error: "OpenAI refused the request: too many requests this minute.", completedAt: iso(paris("2026-12-05T07:36:00")) }));
+    store.upsert(row("failed", { status: "failed", error: "429 Too Many Requests", completedAt: iso(paris("2026-12-05T07:36:00")) }));
     store.upsert(row("r1", { status: "completed", completedAt: iso(paris("2026-12-05T10:12:00")), result: { text: "I grouped 31 changes.\nShould the breaking change go first?" } }));
     store.upsert(row("r2", { status: "completed", completedAt: iso(paris("2026-12-05T09:40:00")), result: { text: "1. Five quiet wins" } }));
     store.upsert(row("late", { scheduledFor: iso(paris("2026-12-05T08:40:00")) }));
