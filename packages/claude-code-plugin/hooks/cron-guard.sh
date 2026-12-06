@@ -45,7 +45,7 @@ export LC_ALL
 # time, then 64 of those.
 TB=$(printf '\004')
 input=$(head -c 262144 2>/dev/null | tr -d '\n\r\000')
-if ! raw=$(printf '%s' "$input" | awk '
+if ! raw=$({ printf '%s' "$input" | awk '
 # s with each sep made r. A one-character sep also splits at a line break
 # in some awks, so s holds none unless sep is the line break.
 function tr(s, sep, r,   p, n, i, k, j, b, c, o) {
@@ -103,10 +103,12 @@ END {
     if (t !~ "crontab|launchctl|systemctl|tidegap|jobs|queue|(j|jo|job|q|qu|que|queu)[\"\047]") exit
   }
   printf "%s", s
-}' 2>/dev/null); then
-  # An awk that fails (a crash, or an awk that rejects this program) leaves
-  # the 0.32.0 steps: escaped backslashes and quotes go first, so a command
-  # that holds the field's words cannot pose as the field. No early exit.
+}'; } 2>/dev/null); then
+  # An awk that fails (a crash, an awk that rejects this program, or the
+  # mawk 1.3.3 that aborts on some long inputs; the shell's note on that
+  # goes to /dev/null too) leaves the 0.32.0 steps: escaped backslashes
+  # and quotes go first, so a command that holds the field's words cannot
+  # pose as the field. No early exit.
   mode=$(printf '%s' "$input" | sed -e 's/\\\\//g' -e 's/\\"//g' \
     -n -e 's/.*"permission_mode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
   [ "$mode" = bypassPermissions ] && exit 0
