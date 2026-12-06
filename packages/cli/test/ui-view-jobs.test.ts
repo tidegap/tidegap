@@ -201,8 +201,8 @@ describe("GET /api/view/jobs", () => {
     const res = await handleApi({ ...ctx, scheduler: undefined }, "GET", "/api/jobs", new URLSearchParams("states=1&tz=Europe/Paris"));
     const jobs = (res.body as { jobs: Record<string, any>[] }).jobs;
     const of = (id: string) => jobs.find((j) => j.job_id === id)!;
-    // Not planned yet: the line names the window, as the Next run cell does, never the deadline as an hour.
-    expect([of("cal").group, of("cal").status_line]).toEqual(["needs_you", "2 runs failed · next Mon, 05:00–07:00"]);
+    // Not planned yet: the line names the window's start (design "Jobs ▸"), never the deadline as an hour.
+    expect([of("cal").group, of("cal").status_line]).toEqual(["needs_you", "2 runs failed · next Mon 05:00"]);
     expect([of("ip").group, of("ip").status_line]).toEqual(["needs_you", "paused after 3 failures"]);
     expect([of("night").group, of("night").status_line]).toEqual(["planned", "next Sun 02:00 · last ok 03:00"]);
     expect([of("disk").group, of("disk").status_line]).toEqual(["running", "running now"]);
@@ -380,7 +380,7 @@ describe("GET /api/view/jobs", () => {
     const body = await view();
     expect(row(body, "tk").next.text).toMatch(/^tomorrow, 05:00–07:00 (JST|GMT\+9)$/);
     expect(row(body, "tk").next.sub).toBe("hour picked when the forecast covers it");
-    expect((await statusLines()).get("tk")).toMatch(/^next tomorrow, 05:00–07:00 (JST|GMT\+9)$/);
+    expect((await statusLines()).get("tk")).toMatch(/^next tomorrow 05:00 (JST|GMT\+9)$/);
   });
 
   it("inside a window that crosses midnight the run is due now, until the window's end with its day", async () => {

@@ -318,29 +318,34 @@ export function nextCell(f: JobFacts, state: JobState, w: WordsInput & { store: 
 const PICKED = "hour picked when the forecast covers it";
 
 /**
- * When the next waiting run runs, as the Next run cell and the menu's line
- * say it: its planned hour; else "~Mon 07:00" (every few hours, by its
- * deadline); else its window, one zone for the whole text, the job's, with
- * the zone's note when it is not the caller's ("Mon, 05:00–07:00", or "now
- * until 06:00" once the window has begun); else "by Mon 23:59". Null
- * without a waiting run or a time.
+ * When the next waiting run runs: `text` in the Next run cell's words,
+ * `line` in the menu line's. Its planned hour; else "~Mon 07:00" (every few
+ * hours, by its deadline); else its window, one zone for the whole text, the
+ * job's, with the zone's note when it is not the caller's: the cell says
+ * "Mon, 05:00–07:00" and the line the window's start, "Mon 05:00" (design
+ * "Jobs ▸"); once the window has begun (one that crosses midnight too) both
+ * say "now until 06:00", the end's day when it is not today; else
+ * "by Mon 23:59". Null without a waiting run or a time.
  */
-function upcoming(f: JobFacts, fmt: Formatter, nowMs: number): { text: string; planned: number | null; inside: boolean } | null {
+function upcoming(f: JobFacts, fmt: Formatter, nowMs: number): { text: string; line: string; planned: number | null; inside: boolean } | null {
   const { job, next } = f;
   if (!next) return null;
+  const say = (text: string, line = text, inside = false) => ({ text, line, planned: null, inside });
   const planned = Date.parse(next.scheduledFor ?? "");
-  if (Number.isFinite(planned)) return { text: shortWhen(fmt, planned), planned, inside: false };
+  if (Number.isFinite(planned)) return { text: shortWhen(fmt, planned), line: shortWhen(fmt, planned), planned, inside: false };
   const deadline = Date.parse(next.deadline ?? "");
-  if (job.cadence.kind === "hours" && Number.isFinite(deadline)) return { text: `~${shortWhen(fmt, deadline)}`, planned: null, inside: false };
+  if (job.cadence.kind === "hours" && Number.isFinite(deadline)) return say(`~${shortWhen(fmt, deadline)}`);
   const earliest = Date.parse(next.notBefore ?? next.enqueuedAt);
   if (job.window && Number.isFinite(earliest)) {
     const local = new Formatter(zoneOf(job.timeZone), new Date(nowMs));
     if (earliest <= nowMs && Number.isFinite(deadline) && nowMs < deadline) {
-      return { text: `now until ${local.when(deadline)}${zoneNote(job, fmt, deadline)}`, planned: null, inside: true };
+      const until = `now until ${local.when(deadline)}${zoneNote(job, fmt, deadline)}`;
+      return say(until, until, true);
     }
-    return { text: `${local.day(earliest)}, ${job.window.start}–${job.window.end}${zoneNote(job, fmt, earliest)}`, planned: null, inside: false };
+    const note = zoneNote(job, fmt, earliest);
+    return say(`${local.day(earliest)}, ${job.window.start}–${job.window.end}${note}`, `${local.when(earliest)}${note}`);
   }
-  return Number.isFinite(deadline) ? { text: `by ${shortWhen(fmt, deadline)}`, planned: null, inside: false } : null;
+  return Number.isFinite(deadline) ? say(`by ${shortWhen(fmt, deadline)}`) : null;
 }
 
 /** The Last run cell: "ok today 05:02 · 2.1 g", "failed today 05:12", or "no runs yet". */
@@ -356,9 +361,9 @@ function lastCell(last: TaskRecord<unknown> | undefined, fmt: Formatter): { text
 export function statusLine(f: JobFacts, state: JobState, w: WordsInput & { started?: string | null }): string {
   const { job, next } = f;
   const { fmt } = w;
-  // The Next run cell's words: a run not planned yet names its window, never its deadline as its hour.
+  // A run not planned yet names its window's start, never its deadline as its hour.
   const up = next && (next.status === "queued" || next.status === "scheduled") ? upcoming(f, fmt, w.nowMs) : null;
-  const nextPart = up ? (up.inside ? up.text : `next ${up.text}`) : null;
+  const nextPart = up ? (up.inside ? up.line : `next ${up.line}`) : null;
   switch (state) {
     case "corrupt":
       return "cannot run: remove it and make it again";
