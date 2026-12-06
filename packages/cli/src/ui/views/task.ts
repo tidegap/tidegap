@@ -19,10 +19,12 @@
  */
 
 import {
+  ATTACHMENT_TYPES,
   forkCommand,
   formatBytes,
   isRepeating,
   loadRunLimitSettings,
+  redactPrompt,
   REGION_CATALOG,
   resumeCommand,
   retryPolicyText,
@@ -46,7 +48,7 @@ import {
 import { taskSummary, taskProviderModel } from "../../commands/queue.js";
 import { ATTACH_KEEP_DAYS, attachmentExists, attachmentsRoot } from "../../jobs/attachments.js";
 import { cachedForecast, jobsContext, type ApiContext, type ApiResponse } from "../api.js";
-import { attachmentSaveState, commandOf, jobRunNowState, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
+import { attachmentSaveState, commandOf, jobRunNowState, NOTES, REASONS, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
 import { listPlace } from "./agenda.js";
 import { attemptsOf, classifyFailure, plainText } from "./failures.js";
 import { dueAt, readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
@@ -107,10 +109,20 @@ export interface Row {
 }
 
 export type Section =
-  | { id: "failure"; title: null; sentence: string; help: string | null; copy: { lead: string; value: string } | null; tried: string | null }
+  | {
+      id: "failure";
+      title: null;
+      sentence: string;
+      help: string | null;
+      copy: { lead: string; value: string } | null;
+      tried: string | null;
+      /** What Tidegap did, then what helps, as the callout's second line. */
+      body: string | null;
+    }
   | { id: "attempts"; title: string; lines: string[] }
   | ({ id: "error"; title: string; folded: true } & TextBlock)
-  | ({ id: "result" | "output" | "prompt" | "summary"; title: string } & TextBlock)
+  | ({ id: "result" | "output" | "summary"; title: string } & TextBlock)
+  | ({ id: "prompt"; title: string; copy: PaneAct | null } & TextBlock)
   | { id: "summary_missing"; title: string; text: string }
   | { id: "why"; title: null; text: string }
   | { id: "batch"; title: null; text: string }
@@ -118,10 +130,12 @@ export type Section =
   | { id: "progress"; title: string; lines: string[]; new_lines: string | null; seq: number | null }
   | { id: "schedule"; title: string; rows: Row[] }
   | { id: "from"; title: string; line: string; hint: string | null; copy: { text: string; value: string } | null; acts: PaneAct[] }
-  | { id: "command"; title: string; command: string; folder: string }
+  | ({ id: "command"; title: string; command: string; folder: string } & Pick<TextBlock, "more">)
   | { id: "conversation"; title: string; turns: ({ who: string; role: "user" | "assistant" } & TextBlock)[]; more: string | null; reply: Reply | null; note: string | null; earlier: PaneAct | null }
   | { id: "attachments"; title: string; items: Attachment[] }
-  | { id: "receipt"; title: string; text: string; mark: { text: string; tone: "ok" | "muted" | "warn" }; numbers_label: string; numbers: Row[] }
+  | { id: "receipt"; title: string; text: string; mark: ReceiptMark; numbers_label: string; numbers: Row[] }
+  /** A section whose builder failed: its title and one ready sentence; the rest of the pane still answers. */
+  | { id: "unreadable"; title: string | null; text: string }
   | { id: "history"; title: string; lines: string[] }
   | { id: "details"; title: string; folded: true; rows: Row[] };
 
@@ -131,10 +145,15 @@ export interface Reply {
   send: string;
   key: string;
   state: ActionState;
+  /** The toast once the reply is taken (design "Reply queued · starts within 5 minutes."). */
+  sent: string;
 }
 
 export interface Attachment {
   name: string;
+  /** The file name a download is saved under: the base name only, its type's own extension. */
+  save_name: string;
+  /** `PNG · 84 KB`: the file's kind and size. */
   size: string;
   image: boolean;
   /** The API path of the file, or null when it cannot be opened. */
@@ -145,7 +164,8 @@ export interface Attachment {
 }
 
 const ALLOWED: ActionState = { allowed: true };
-const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+/** The longest title the pane's head shows: the pane is where a long title is read in full. */
+const PANE_TITLE_MAX = 300;
 
 /** Untrusted text as text: control characters and bidirectional overrides out (newlines and tabs kept). */
 function clean(text: string): string {
@@ -195,13 +215,32 @@ export function bounded(raw: string, section: string, full = false): TextBlock {
 /** `France (FR)`, or the code alone for a region the catalogue does not know. */
 function regionName(code: string): string {
   const entry = REGION_CATALOG[code];
-  return entry ? `${entry.name} (${code})` : code;
+  return entry ? `${entry.name} (${code})` : line1(code, 40);
 }
 
 /** The last part of a folder path: a project name a line may show. */
 function folderName(cwd: string | undefined): string | null {
   const name = cwd?.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
   return name ? line1(name, 80) : null;
+}
+
+/**
+ * The pane's title in full (rows show the cut one): the task's own title, or
+ * the first line of its prompt, with what the task asks to redact removed;
+ * one line, cleaned, bounded at {@link PANE_TITLE_MAX} characters.
+ */
+export function paneTitle(r: TaskRecord<unknown>): string {
+  if (r.title) return line1(r.title, PANE_TITLE_MAX);
+  const spec = orElse(() => JSON.parse(r.bodyJson ?? "null") as { prompt?: unknown; redactInReceipt?: unknown } | null, null);
+  if (typeof spec?.prompt === "string") {
+    const patterns = Array.isArray(spec.redactInReceipt) ? spec.redactInReceipt.filter((p): p is string => typeof p === "string") : undefined;
+    const first = redactPrompt(spec.prompt, patterns)
+      .split(/\r?\n/)
+      .map((l) => plainText(l).replace(/\s+/g, " ").trim())
+      .find((l) => l.length > 0);
+    if (first) return clipEnd(first, PANE_TITLE_MAX);
+  }
+  return line1(String(taskSummary(r).display_title), PANE_TITLE_MAX);
 }
 
 /** The runner kind the pane draws by. */
@@ -285,43 +324,89 @@ function triesText(n: number): string {
   return n >= 2 ? ` after ${n === 2 ? "2 tries" : `${countText(n)} tries`}` : "";
 }
 
-/** The status line under the title. */
-function headLine(r: TaskRecord<unknown>, events: readonly TaskEvent[], tries: number, fmt: Formatter, nowMs: number): string {
+/** One part of the head's line: words, the grid band of the hour, or the receipt's mark. */
+export type HeadPart = { text: string } | { band: Band } | { mark: ReceiptMark };
+
+/** The receipt's mark, as the verifier and the grid source say it. */
+export interface ReceiptMark {
+  text: string;
+  tone: "ok" | "muted" | "warn";
+}
+
+/** "OpenAI · gpt-5-mini", "Claude Code", "Command": who runs the task, for the head. */
+function runnerPart(r: TaskRecord<unknown>, runner: Runner): string | null {
+  const name = runnerName(r);
+  if (!name) return null;
+  if (runner !== "model") return line1(name, 40);
+  return line1([name, taskProviderModel(r).model].filter(Boolean).join(" · "), 120);
+}
+
+/**
+ * The line under the title, in parts, as the mockups draw it: when, then the
+ * band of the hour, then what else the person needs (the deadline, the
+ * grams, who runs it, the receipt's mark). Grams show only with a measured
+ * value or the forecast's estimate; the mark is the verifier's.
+ */
+function headParts(
+  r: TaskRecord<unknown>,
+  events: readonly TaskEvent[],
+  tries: number,
+  fmt: Formatter,
+  nowMs: number,
+  extra: { runner: Runner; band: Band | null; mark: ReceiptMark | null },
+): HeadPart[] {
+  const parts: (HeadPart | null)[] = [];
+  const text = (t: string | null | undefined) => (t ? { text: t } : null);
+  const band = extra.band ? { band: extra.band } : null;
   const by = deadlineWords(r, fmt);
+  const finish = by ? (r.deadlineKind === "quota_reset" ? `must finish ${by}` : `must finish by ${by}`) : null;
   switch (r.status) {
     case "queued":
     case "scheduled": {
       const due = dueAt(r);
-      const finish = by ? (r.deadlineKind === "quota_reset" ? ` · must finish ${by}` : ` · must finish by ${by}`) : "";
-      if (!r.scheduledFor || !Number.isFinite(due)) return `not planned yet${finish}`;
-      if (due <= nowMs) return r.parentTaskId ? "a reply starts within 5 minutes, not at a clean hour" : "starts within 5 minutes";
-      return `runs ${fmt.dayTime(due)}${finish}`;
+      if (!r.scheduledFor || !Number.isFinite(due)) parts.push(text("not planned yet"), text(finish));
+      // A due task (Run now, Retry, a reply) starts at the next check: who runs it, not a clean hour (mockup `task-reply`).
+      else if (due <= nowMs) parts.push(text("starts within 5 minutes"), text(runnerPart(r, extra.runner)));
+      else parts.push(text(`runs ${fmt.dayTime(due)}`), band, text(finish));
+      break;
     }
     case "running": {
       const since = newest(events, "dispatched")?.at;
-      return since ? `since ${fmt.time(since)} · ${durationText(nowMs - Date.parse(since))}` : WORDS.states.running;
+      parts.push(text(since ? `since ${fmt.time(since)} · ${durationText(nowMs - Date.parse(since))}` : null), text(finish));
+      break;
     }
     case "submitted": {
       const sent = newest(events, "dispatched")?.at;
-      const answer = r.deadline ? `answer by ${fmt.dayTime(r.deadline)}` : null;
-      return [sent ? `sent ${fmt.time(sent)}` : null, answer].filter(Boolean).join(" · ") || WORDS.states.batch;
+      parts.push(text(sent ? `sent ${fmt.time(sent)}` : null), band, text(r.deadline ? `answer by ${fmt.dayTime(r.deadline)}` : null));
+      break;
     }
     case "completed": {
       const ran = r.receipt?.ranAt ?? newest(events, "dispatched")?.at ?? r.completedAt;
       const took = typeof r.receipt?.durationMs === "number" ? ` · ${durationText(r.receipt.durationMs)}` : "";
-      if (tries >= 2 && r.completedAt) return `${fmt.dayTime(r.completedAt)}${triesText(tries)}`;
-      return ran ? `ran ${fmt.dayTime(ran)}${took}` : WORDS.states.completed;
+      const when = tries >= 2 && r.completedAt ? `${fmt.dayTime(r.completedAt)}${triesText(tries)}` : ran ? `ran ${fmt.dayTime(ran)}${took}` : null;
+      // No number without a measured value or the forecast's estimate.
+      const grams = r.receipt?.actualCarbonGCo2 ?? r.receipt?.estimatedCarbonGCo2;
+      parts.push(text(when), text(typeof grams === "number" ? `${gramsText(grams)} CO₂e` : null), band, extra.mark ? { mark: extra.mark } : null);
+      break;
     }
     case "failed":
-      return r.completedAt ? `failed ${fmt.dayTime(r.completedAt)}${triesText(tries)}` : WORDS.states.failed;
+      parts.push(text(r.completedAt ? `${fmt.dayTime(r.completedAt)}${triesText(tries)}` : null), text(runnerPart(r, extra.runner)));
+      break;
     case "cancelled": {
       const e = newest(events, "cancelled");
       const who = byText(e?.actor);
       const at = e?.at ?? r.completedAt;
-      const ran = r.receipt ? "" : " · nothing ran, no carbon";
-      return `${who ? `${who}, ` : ""}${at ? fmt.dayTime(at) : ""}${ran}`.replace(/^, /, "") || WORDS.states.cancelled;
+      const when = `${who ? `${who}, ` : ""}${at ? fmt.dayTime(at) : ""}`.replace(/^, /, "");
+      parts.push(text(when), text(r.receipt ? null : "nothing ran, no carbon"));
+      break;
     }
   }
+  return parts.filter((p): p is HeadPart => p !== null);
+}
+
+/** The words of the head's parts, one line: the head's `line`, for clients that draw it as text. */
+function partsLine(parts: readonly HeadPart[], state: string): string {
+  return parts.flatMap((p) => ("text" in p ? [p.text] : "mark" in p ? [p.mark.text] : [])).join(" · ") || state;
 }
 
 /** The intensity of the forecast hour that holds `ms`, or undefined. */
@@ -336,10 +421,11 @@ function intensityAt(points: readonly { t: string; g: number }[], ms: number): n
 /** "Why 15:00: …" of a waiting task with a planned time ahead, or null. */
 async function whyLine(points: Promise<{ t: string; g: number }[]>, r: TaskRecord<unknown>, fmt: Formatter, nowMs: number): Promise<{ text: string; band: Band | null } | null> {
   if (r.status !== "queued" && r.status !== "scheduled") return null;
+  // A reply waits for no clean hour, due or not (design `task-reply`).
+  if (r.parentTaskId) return { text: "A reply runs at the next check, not at a clean hour: you are waiting for it.", band: null };
   const due = dueAt(r);
   if (!r.scheduledFor || !Number.isFinite(due) || due <= nowMs) return null;
   const head = `Why ${fmt.time(due)}:`;
-  if (r.parentTaskId) return { text: "A reply runs at the next check, not at a clean hour: you are waiting for it.", band: null };
   if (r.notBefore && r.notBefore === r.scheduledFor) return { text: `${head} you picked this exact time.`, band: null };
   const by = r.deadlineKind === "quota_reset" ? "before the Claude limit resets" : "before the deadline";
   const from = r.notBefore && Date.parse(r.notBefore) > nowMs ? `from ${fmt.when(r.notBefore)}` : "from now";
@@ -352,33 +438,55 @@ async function whyLine(points: Promise<{ t: string; g: number }[]>, r: TaskRecor
   return { text: `${head} it is the cleanest hour ${from} ${by}, ${Math.round(g)} g/kWh${less}.${est}`, band: bandOf(g) };
 }
 
-/** The pane's acts, in the design's order, from the task's action states. */
-function actsOf(r: TaskRecord<unknown>, runner: Runner, states: ActionStates, title: string, job: JobRecord | undefined, jobRunNow: ActionState | undefined, copies: ReadonlyMap<string, boolean>): PaneAct[] {
+/** The copy act of a text section, or null when the pane does not show that section. */
+function copyAct(copies: ReadonlyMap<string, boolean>, section: string, label: string): PaneAct | null {
+  const cut = copies.get(section);
+  return cut === undefined ? null : { key: "copy", label, state: ALLOWED, section, ...(cut ? { full: true } : {}) };
+}
+
+/**
+ * The pane's acts, in the mockups' order, from the task's action states.
+ * One Copy, of the text the pane leads with: the result or output of a
+ * finished task, the error of a failed one, the prompt or command of a
+ * cancelled one (a waiting task copies its prompt at its Prompt section).
+ * Acts that cannot apply while a task runs are not sent as grey twins:
+ * Cancel carries the one line that says why (mockup `task-running`). A task
+ * in a provider batch leads with Cancel, then Run now and Move grey with
+ * their reason (mockup `task-batch`). A job's run has no Retry: the pane's
+ * note says when the job tries again (mockup `task-job-run`).
+ */
+function actsOf(r: TaskRecord<unknown>, runner: Runner, states: ActionStates, job: JobRecord | undefined, jobRunNow: ActionState | undefined, copies: ReadonlyMap<string, boolean>): PaneAct[] {
   const acts: PaneAct[] = [];
-  const add = (key: string, label: string) => {
-    const state = states[key];
+  const add = (key: string, label: string, state: ActionState | undefined = states[key]) => {
     if (state) acts.push({ key, label, state });
   };
-  add("runNow", WORDS.acts.runNow);
-  add("later", WORDS.acts.move);
-  add("retry", runner === "command" ? WORDS.acts.runAgain : WORDS.acts.retry);
-  add("reply", WORDS.acts.reply);
-  if (r.jobId && r.status === "failed" && states.retry?.allowed !== true) {
-    acts.push({ key: "open_job", label: WORDS.acts.openJob, state: ALLOWED, job_id: r.jobId });
-    if (job && jobRunNow) acts.push({ key: "run_job_now", label: WORDS.acts.runJobNow, state: jobRunNow, job_id: r.jobId });
-  }
-  // Cancel's undo toast or question is its action state's, as on the row.
-  add("cancel", cancelLabel(r, WORDS.acts.cancelTask));
-  add("stopSeries", WORDS.acts.stopSeries);
-  const copy = (section: string, label: string) => {
-    const cut = copies.get(section);
-    if (cut !== undefined) acts.push({ key: "copy", label, state: ALLOWED, section, ...(cut ? { full: true } : {}) });
+  const cancel = () => {
+    const state = states.cancel;
+    add("cancel", cancelLabel(r, WORDS.acts.cancelTask), r.status === "running" && state?.allowed ? { ...state, note: REASONS.whileRunning } : state);
   };
-  copy("result", WORDS.acts.copyResult);
-  copy("output", WORDS.acts.copyOutput);
-  copy("error", WORDS.acts.copyError);
-  copy("prompt", WORDS.acts.copyPrompt);
-  copy("command", WORDS.acts.copyCommand);
+  if (r.status === "submitted") cancel();
+  if (r.status !== "running") {
+    add("runNow", WORDS.acts.runNow);
+    add("later", WORDS.acts.move);
+  }
+  const jobRun = !!r.jobId && r.status === "failed" && states.retry?.allowed !== true;
+  if (jobRun) {
+    acts.push({ key: "open_job", label: WORDS.acts.openJob, state: ALLOWED, job_id: r.jobId! });
+    if (job && jobRunNow) acts.push({ key: "run_job_now", label: WORDS.acts.runJobNow, state: jobRunNow, job_id: r.jobId! });
+  } else add("retry", runner === "command" ? WORDS.acts.runAgain : WORDS.acts.retry);
+  add("reply", WORDS.acts.reply);
+  // Cancel's undo toast or question is its action state's, as on the row.
+  if (r.status !== "submitted") cancel();
+  add("stopSeries", WORDS.acts.stopSeries);
+  const lead =
+    r.status === "completed"
+      ? (copyAct(copies, "result", WORDS.acts.copyResult) ?? copyAct(copies, "output", WORDS.acts.copyOutput))
+      : r.status === "failed"
+        ? copyAct(copies, "error", WORDS.acts.copyError)
+        : r.status === "cancelled"
+          ? (copyAct(copies, "prompt", WORDS.acts.copyPrompt) ?? copyAct(copies, "command", WORDS.acts.copyCommand))
+          : null;
+  if (lead) acts.push(lead);
   if (states.markRead) acts.push({ key: r.readAt ? "markUnread" : "markRead", label: r.readAt ? WORDS.acts.markUnread : WORDS.acts.markRead, state: states.markRead });
   return acts;
 }
@@ -421,8 +529,27 @@ function fromSection(r: TaskRecord<unknown>, job: JobRecord | undefined, fmt: Fo
   };
 }
 
+/** The verifier's outcome on the stored receipt, as `tidegap verify` reads it; `unverifiable` when the verifier cannot read it (a malformed signer key). */
+function verifyOutcome(signed: Record<string, unknown> | undefined): string {
+  if (!signed) return "legacy-unsigned";
+  try {
+    return verifyReceipt(signed).outcome;
+  } catch {
+    return "unverifiable";
+  }
+}
+
+/** The receipt's mark: mock grid data first, then the verifier's outcome, never a field's presence. */
+function receiptMark(r: TaskRecord<unknown>, outcome: string): ReceiptMark {
+  if (r.receipt?.gridSource === "mock") return { text: "mock (synthetic, not a measurement)", tone: "warn" };
+  if (outcome === "valid") return { text: "signed ✓", tone: "ok" };
+  if (outcome === "legacy-unsigned") return { text: "unsigned", tone: "muted" };
+  if (outcome === "unverifiable") return { text: "not verified: its signature cannot be read", tone: "warn" };
+  return { text: "changed after it was signed", tone: "warn" };
+}
+
 /** The receipt in one sentence, its mark, and its numbers behind Show numbers. */
-function receiptSection(r: TaskRecord<unknown>, signed: Record<string, unknown> | undefined, fmt: Formatter): Section | null {
+function receiptSection(r: TaskRecord<unknown>, outcome: string, mark: ReceiptMark, fmt: Formatter): Section | null {
   const rc = r.receipt;
   if (!rc || r.status !== "completed") return null;
   const g = rc.intensityGCo2PerKwh;
@@ -438,15 +565,6 @@ function receiptSection(r: TaskRecord<unknown>, signed: Record<string, unknown> 
   const at = typeof g === "number" ? ` at ${Math.round(g)} g/kWh` : "";
   const text = `Ran ${fmt.when(rc.ranAt)} in ${regionName(rc.region)}${at} · ${typeof actual === "number" ? `${gramsText(actual)} CO₂e` : "no carbon figure"}${delta}`;
   const mock = rc.gridSource === "mock";
-  // The mark is the verifier's outcome on the stored receipt (as `tidegap verify`), never a field's presence.
-  const outcome = signed ? verifyReceipt(signed).outcome : "legacy-unsigned";
-  const mark = mock
-    ? { text: "mock (synthetic, not a measurement)", tone: "warn" as const }
-    : outcome === "valid"
-      ? { text: "signed ✓", tone: "ok" as const }
-      : outcome === "legacy-unsigned"
-        ? { text: "unsigned", tone: "muted" as const }
-        : { text: "changed after it was signed", tone: "warn" as const };
   const tokens = typeof rc.totalTokens === "number" ? countText(rc.totalTokens) : null;
   const numbers: Row[] = [
     { label: "Region", value: regionName(rc.region) },
@@ -454,7 +572,7 @@ function receiptSection(r: TaskRecord<unknown>, signed: Record<string, unknown> 
     ...(typeof rc.estimatedCarbonGCo2 === "number" ? [{ label: "Estimated", value: `${gramsText(rc.estimatedCarbonGCo2)} CO₂e` }] : []),
     ...(typeof rc.actualCarbonGCo2 === "number" ? [{ label: "Actual", value: `${gramsText(rc.actualCarbonGCo2)} CO₂e` }] : []),
     ...(tokens ? [{ label: "Tokens", value: tokens }] : []),
-    ...(rc.gridSource ? [{ label: "Grid data", value: mock ? "mock (synthetic, not a measurement)" : String(rc.gridSource) }] : []),
+    ...(rc.gridSource ? [{ label: "Grid data", value: mock ? "mock (synthetic, not a measurement)" : line1(String(rc.gridSource), 40) }] : []),
     ...(outcome !== "legacy-unsigned" ? [{ label: "Check it", value: `tidegap verify ${r.taskId}`, copy: true as const }] : []),
   ];
   return { id: "receipt", title: WORDS.pane.receipt, text, mark, numbers_label: WORDS.pane.showNumbers, numbers };
@@ -508,7 +626,14 @@ function conversationSection(r: TaskRecord<unknown>, states: ActionStates, resul
   const shown = resultShown && turns[turns.length - 1]?.role === "assistant" ? turns.slice(0, -1) : turns;
   const userTurns = turns.filter((t) => t.role === "user").length;
   const reply = states.reply
-    ? { placeholder: WORDS.pane.replyPlaceholder, note: "Same model, with this conversation. Starts within 5 minutes.", send: WORDS.pane.send, key: "⌘↵", state: states.reply }
+    ? {
+        placeholder: WORDS.pane.replyPlaceholder,
+        note: "Same model, with this conversation. Starts within 5 minutes.",
+        send: WORDS.pane.send,
+        key: "⌘↵",
+        state: states.reply,
+        sent: states.reply.allowed && states.reply.note ? "Reply queued · it starts once the background service runs." : "Reply queued · starts within 5 minutes.",
+      }
     : null;
   const note =
     r.status === "failed" || r.status === "cancelled"
@@ -531,8 +656,27 @@ function conversationSection(r: TaskRecord<unknown>, states: ActionStates, resul
 
 /** The line of a file the retention sweep removed (`sweepAttachments`, {@link ATTACH_KEEP_DAYS} days after its run). */
 const EXPIRED = `Expired: files are kept ${ATTACH_KEEP_DAYS} days`;
+/** The skip reasons the run writes (`jobs/attachments.ts`), in the design's words where it has them. */
+const SKIP_WORDS: Readonly<Record<string, string>> = { "unknown type": "this file type is not kept" };
 
-/** The attachments of a completed run: by name and size, with Open and Save by host. */
+/**
+ * The name a download is saved under: the base name (no folder parts),
+ * cleaned, cut so its type's extension stays.
+ */
+function saveName(name: string, ext: string): string {
+  const base = plainText(name).replace(/[\\/:]+/g, "_").replace(/^[.\s]+/, "").trim();
+  const stem = base.toLowerCase().endsWith(`.${ext}`) ? base.slice(0, -(ext.length + 1)) : base;
+  return `${Array.from(stem).slice(0, 100).join("").trim() || "file"}.${ext}`;
+}
+
+/**
+ * The attachments of a completed run: by name, kind and size. Open only for
+ * a file the browser shows itself (an image the server serves inline); Save
+ * by host (KTD13: grey with "Saving works in the browser" in a Mac window
+ * that cannot save yet). One act per target: the design defines no other
+ * place for "Open in browser" than the same tab Open opens, so Open stands
+ * for both.
+ */
 function attachmentsSection(ctx: ApiContext, r: TaskRecord<unknown>): Section | null {
   const files = taskAttachments(r, attachmentExists(attachmentsRoot(ctx.dbPath), r.taskId));
   const skipped = taskAttachmentsSkipped(r);
@@ -540,26 +684,32 @@ function attachmentsSection(ctx: ApiContext, r: TaskRecord<unknown>): Section | 
   const save = attachmentSaveState(ctx.caller, ctx.userAgent);
   const items: Attachment[] = [
     ...files.map((a) => {
+      const kind = ATTACHMENT_TYPES[a.type];
       const path = a.expired ? null : `/api/tasks/${encodeURIComponent(r.taskId)}/attachments/${a.index}`;
       const acts: PaneAct[] = path
-        ? [
-            { key: "open_file", label: WORDS.acts.open, state: ALLOWED },
-            { key: "save_file", label: WORDS.pane.save, state: save },
-            ...(save.allowed ? [] : [{ key: "open_in_browser", label: WORDS.pane.openInBrowser, state: ALLOWED }]),
-          ]
+        ? [...(kind.inline ? [{ key: "open_file", label: WORDS.acts.open, state: ALLOWED }] : []), { key: "save_file", label: WORDS.pane.save, state: save }]
         : [];
       return {
         name: line1(a.name, 120),
-        size: formatBytes(a.bytes),
-        image: IMAGE_TYPES.has(a.type),
+        save_name: saveName(a.name, kind.ext),
+        size: `${kind.ext.toUpperCase()} · ${formatBytes(a.bytes)}`,
+        image: kind.inline,
         path,
         line: a.expired ? EXPIRED : null,
         acts,
       };
     }),
-    ...skipped.map((s) => ({ name: line1(s.name, 120), size: "", image: false, path: null, line: `Not attached: ${line1(s.reason, 200)}`, acts: [] })),
+    ...skipped.map((s) => ({
+      name: line1(s.name, 120),
+      save_name: "",
+      size: "",
+      image: false,
+      path: null,
+      line: `Not attached: ${SKIP_WORDS[s.reason] ?? line1(s.reason, 200)}`,
+      acts: [],
+    })),
   ];
-  return { id: "attachments", title: WORDS.pane.attachments, items };
+  return { id: "attachments", title: `${WORDS.pane.attachments} · ${countText(items.length)}`, items };
 }
 
 /** The text a `?full=` asks for: a section, or `turn:<n>`, a turn of the conversation; undefined when the pane has no such text. */
@@ -579,6 +729,8 @@ function fullText(r: TaskRecord<unknown>, section: string): string | undefined {
       return command || r.status === "running" ? undefined : taskPrompt(r);
     case "error":
       return r.error;
+    case "command":
+      return command?.run;
     default:
       return undefined;
   }
@@ -601,13 +753,56 @@ const NOT_HERE = {
   acts: [{ key: "back", label: WORDS.loading.backToAgenda, state: ALLOWED }],
 } as const;
 
-/** The task's action states for this caller, and its job's Run now on a failed job run (the Jobs view's rule). */
+/**
+ * The task's action states for this caller, its job's Run now on a failed
+ * job run (the Jobs view's rule), and the pane's one line about the acts it
+ * lacks: on a failed run of a job, the job's own retry and its failure count
+ * said together (design "Lines about acts").
+ */
 async function statesOf(ctx: ApiContext, r: TaskRecord<unknown>, job: JobRecord | undefined, now: Date, fmt: Formatter) {
   const off = serviceOff(await readinessOrNone(ctx));
   const nextRun = job && r.status === "failed" ? jobNextRun(ctx, job) : undefined;
   const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: off, fmt, ...(job ? { job } : {}), ...(nextRun ? { nextRun } : {}) });
   const jobRunNow = job && r.status === "failed" ? jobRunNowState(jobsContext(ctx), job, now, fmt) : undefined;
-  return { states, note, jobRunNow };
+  let paneNote = note;
+  const retry = states.retry;
+  if (r.jobId && r.status === "failed" && retry && !retry.allowed) {
+    const why = retry.reason.startsWith(NOTES.jobRetry)
+      ? `No Retry on a job's run: the job retries by itself.${nextRun ? ` Next try ${fmt.when(nextRun.at)}${nextRun.by ? `, before ${fmt.time(nextRun.by)}` : ""}.` : ""}`
+      : `No Retry on a job's run. ${retry.reason}`;
+    paneNote = note ? `${why} ${note}` : why;
+  }
+  return { states, note, paneNote, jobRunNow };
+}
+
+/** The one sentence of a section its builder could not make: the rest of the pane still answers. */
+export const UNREADABLE = "Tidegap could not read this part of the task. The rest of it is shown.";
+
+/**
+ * Builds the sections in order, each on its own: a builder that throws (a
+ * stored value the code cannot read) gives its title and {@link UNREADABLE}
+ * in its place, never an error for the whole pane.
+ */
+class Sections {
+  readonly list: Section[] = [];
+  add(title: string | null, build: () => Section | readonly Section[] | null | undefined): void {
+    try {
+      const out = build();
+      if (Array.isArray(out)) this.list.push(...(out as readonly Section[]));
+      else if (out) this.list.push(out as Section);
+    } catch {
+      this.list.push({ id: "unreadable", title, text: UNREADABLE });
+    }
+  }
+}
+
+/** A value from `read`, or `fallback` when it throws. */
+function orElse<T>(read: () => T, fallback: T): T {
+  try {
+    return read();
+  } catch {
+    return fallback;
+  }
 }
 
 /**
@@ -631,10 +826,12 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   if (params.get("menu") === "1") {
     const job = found.jobId ? ctx.store.getJob(found.jobId) : undefined;
     const { states, jobRunNow } = await statesOf(ctx, found, job, now, fmt);
-    const title = clipEnd(String(taskSummary(found).display_title), 300);
-    return { status: 200, body: { version: ctx.store.ledgerChangeCount(), tz: fmt.zone, task_id: id, menu: taskMenu(found, states, title, job, jobRunNow) } };
+    return { status: 200, body: { version: ctx.store.ledgerChangeCount(), tz: fmt.zone, task_id: id, menu: taskMenu(found, states, paneTitle(found), job, jobRunNow) } };
   }
 
+  // The place in the list comes first: opening an unread result marks it read, and a read result leaves "New results".
+  const group = params.get("group");
+  const position = group ? await listPlace(ctx, params, group, id).catch(() => null) : null;
   let marked = false;
   if (params.get("open") === "1" && (found.status === "completed" || found.status === "failed") && !found.readAt) marked = ctx.store.markRead(id, now);
   const r = marked ? (ctx.store.get(id) ?? found) : found;
@@ -644,97 +841,109 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   const job = r.jobId ? ctx.store.getJob(r.jobId) : undefined;
   const waiting = r.status === "queued" || r.status === "scheduled";
   const points = waiting ? forecastPoints(ctx, r.region) : Promise.resolve([]);
-  const { states, note, jobRunNow } = await statesOf(ctx, r, job, now, fmt);
-  const title = clipEnd(String(taskSummary(r).display_title), 300);
+  const { states, paneNote, jobRunNow } = await statesOf(ctx, r, job, now, fmt);
+  const title = orElse(() => paneTitle(r), r.taskId);
   const command = commandOf(r);
   const provider = taskProvider(r);
   const wait = retryWait(r, events);
-  const attempts = attemptsOf(events, provider, fmt, { nextTry: wait, ...(r.error ? { finalError: r.error } : {}) });
+  const attempts = orElse(() => attemptsOf(events, provider, fmt, { nextTry: wait, ...(r.error ? { finalError: r.error } : {}) }), { lines: [], tried: null, count: 0 });
+  const outcome = r.status === "completed" && r.receipt ? verifyOutcome(orElse(() => ctx.store.storedReceipt(id), undefined)) : "legacy-unsigned";
+  const mark = r.status === "completed" && r.receipt ? receiptMark(r, outcome) : null;
 
-  const sections: Section[] = [];
+  const out = new Sections();
   /** The sections a Copy act copies, each with whether the pane shows only its start. */
   const copies = new Map<string, boolean>();
+  const text = (id: "result" | "output" | "summary" | "error", raw: string) => {
+    const block = bounded(raw, id);
+    if (id !== "summary") copies.set(id, block.more !== null);
+    return block;
+  };
   if (r.status === "failed") {
-    const f = classifyFailure(r.error, provider, !!states.retry);
-    // A job's run takes its time limit from the job, not from Settings.
-    const help = f.kind === "time_limit" && r.jobId ? "Raise the time limit in the job's form, or ask for less in one run." : f.help;
-    sections.push({ id: "failure", title: null, sentence: f.sentence, help, copy: f.copy, tried: attempts.tried });
-    if (attempts.lines.length > 1) sections.push({ id: "attempts", title: WORDS.pane.attempts, lines: attempts.lines });
-    if (r.error) {
-      const block = bounded(r.error, "error");
-      sections.push({ id: "error", title: WORDS.pane.providerMessage, folded: true, ...block });
-      copies.set("error", block.more !== null);
-    }
+    out.add(null, () => {
+      const f = classifyFailure(r.error, provider, states.retry?.allowed === true);
+      // A job's run takes its time limit from the job, not from Settings.
+      const help = f.kind === "time_limit" && r.jobId ? "Raise the time limit in the job's form, or ask for less in one run." : f.help;
+      return { id: "failure", title: null, sentence: f.sentence, help, copy: f.copy, tried: attempts.tried, body: [attempts.tried, help].filter(Boolean).join(" ") || null };
+    });
+    if (attempts.lines.length > 1) out.add(WORDS.pane.attempts, () => ({ id: "attempts", title: WORDS.pane.attempts, lines: attempts.lines }));
+    if (r.error) out.add(WORDS.pane.providerMessage, () => ({ id: "error", title: WORDS.pane.providerMessage, folded: true, ...text("error", r.error!) }));
   }
-  if (wait) sections.push({ id: "attempts", title: WORDS.pane.attempts, lines: attempts.lines });
+  if (wait) out.add(WORDS.pane.attempts, () => ({ id: "attempts", title: WORDS.pane.attempts, lines: attempts.lines }));
   let resultShown = false;
   if (r.status === "completed") {
-    const summary = taskSummaryText(r);
-    const summaryError = taskSummaryError(r);
-    if (summary !== undefined) sections.push({ id: "summary", title: WORDS.pane.summary, ...bounded(summary, "summary") });
-    else if (summaryError) sections.push({ id: "summary_missing", title: WORDS.pane.summary, text: `No summary: ${line1(summaryError.split("\n")[0] ?? "", 120)}` });
-    const text = taskResultText(r);
-    if (text !== undefined) {
-      const id = command ? "output" : "result";
-      const block = bounded(text, id);
-      sections.push({ id, title: command ? WORDS.pane.output : WORDS.pane.result, ...block });
-      copies.set(id, block.more !== null);
+    out.add(WORDS.pane.summary, () => {
+      const summary = taskSummaryText(r);
+      if (summary !== undefined) return { id: "summary", title: WORDS.pane.summary, ...text("summary", summary) };
+      const summaryError = taskSummaryError(r);
+      return summaryError ? { id: "summary_missing", title: WORDS.pane.summary, text: `No summary: ${line1(summaryError.split("\n")[0] ?? "", 120)}` } : null;
+    });
+    out.add(command ? WORDS.pane.output : WORDS.pane.result, () => {
+      const result = taskResultText(r);
+      if (result === undefined) return null;
       resultShown = !command;
-    }
+      return command ? { id: "output", title: WORDS.pane.output, ...text("output", result) } : { id: "result", title: WORDS.pane.result, ...text("result", result) };
+    });
   }
-  const why = await whyLine(points, r, fmt, nowMs);
-  if (why) sections.push({ id: "why", title: null, text: why.text });
+  const why = await whyLine(points, r, fmt, nowMs).catch(() => null);
+  if (why) out.add(null, () => ({ id: "why", title: null, text: why.text }));
   if (r.status === "submitted") {
     const name = provider ? (RUNNER_NAMES[provider] ?? line1(provider, 40)) : "The provider";
-    sections.push({ id: "batch", title: null, text: `${name} runs this in its Batch service: about half the price, an answer within 24 hours. Tidegap checks for the answer every 5 minutes; nothing waits on you.` });
+    out.add(null, () => ({ id: "batch", title: null, text: `${name} runs this in its Batch service: about half the price, an answer within 24 hours. Tidegap checks for the answer every 5 minutes; nothing waits on you.` }));
   }
   if (r.status === "running") {
-    if (command) {
-      const progress = progressSection(events, params);
-      if (progress) sections.push(progress);
-    } else sections.push({ id: "hidden", title: WORDS.pane.prompt, text: "The prompt is hidden while the task runs. It shows here when the run ends." });
+    if (command) out.add(WORDS.pane.progress, () => progressSection(events, params));
+    else out.add(WORDS.pane.prompt, () => ({ id: "hidden", title: WORDS.pane.prompt, text: "The prompt is hidden while the task runs. It shows here when the run ends." }));
   }
   if (command) {
-    sections.push({ id: "command", title: WORDS.pane.command, command: clean(command.run), folder: command.cwd ? line1(command.cwd, 300) : "~" });
-    copies.set("command", false);
+    out.add(WORDS.pane.command, () => {
+      const block = bounded(command.run, "command");
+      copies.set("command", block.more !== null);
+      return { id: "command", title: WORDS.pane.command, command: block.text, more: block.more, folder: command.cwd ? line1(command.cwd, 300) : "~" };
+    });
   }
-  if (r.status === "queued" || r.status === "scheduled" || r.status === "running" || r.status === "submitted") {
-    const due = dueAt(r);
-    const by = deadlineWords(r, fmt);
-    const rows: Row[] = [
-      { label: WORDS.pane.runs, value: r.scheduledFor && Number.isFinite(due) ? (due <= nowMs && r.status !== "running" && r.status !== "submitted" ? "starts within 5 minutes" : fmt.dayTime(due)) : "not planned yet" },
-      ...(by ? [{ label: WORDS.pane.mustFinishBy, value: by }] : []),
-      ...(r.notBefore && Date.parse(r.notBefore) > nowMs && r.notBefore !== r.scheduledFor ? [{ label: WORDS.pane.notBefore, value: fmt.dayTime(r.notBefore) }] : []),
-      { label: WORDS.pane.grid, value: regionName(r.region) },
-      { label: WORDS.pane.runsOn, value: line1([runnerName(r), runner === "command" ? null : taskProviderModel(r).model].filter(Boolean).join(" · "), 120) || "—" },
-    ];
-    sections.push({ id: "schedule", title: WORDS.pane.schedule, rows });
+  const prompt = () =>
+    out.add(WORDS.pane.prompt, () => {
+      if (command || r.status === "running" || r.status === "completed") return null;
+      const raw = taskPrompt(r);
+      if (raw === undefined) return null;
+      const block = bounded(raw, "prompt");
+      copies.set("prompt", block.more !== null);
+      // A waiting task copies its prompt at the section (mockup `task-scheduled`); a cancelled one leads with Copy prompt.
+      return { id: "prompt", title: WORDS.pane.prompt, ...block, copy: waiting ? copyAct(copies, "prompt", WORDS.acts.copy) : null };
+    });
+  // A waiting task reads its prompt first, then when it runs; a batch task the other way round (mockups).
+  if (r.status !== "submitted") prompt();
+  if (waiting || r.status === "submitted") {
+    out.add(WORDS.pane.schedule, () => {
+      const due = dueAt(r);
+      const by = deadlineWords(r, fmt);
+      const rows: Row[] = [
+        { label: WORDS.pane.runs, value: r.scheduledFor && Number.isFinite(due) ? (due <= nowMs && waiting ? "starts within 5 minutes" : fmt.dayTime(due)) : "not planned yet" },
+        ...(by ? [{ label: WORDS.pane.mustFinishBy, value: by }] : []),
+        ...(r.notBefore && Date.parse(r.notBefore) > nowMs && r.notBefore !== r.scheduledFor ? [{ label: WORDS.pane.notBefore, value: fmt.dayTime(r.notBefore) }] : []),
+        { label: WORDS.pane.grid, value: regionName(r.region) },
+        { label: WORDS.pane.runsOn, value: line1([runnerName(r), runner === "command" ? null : taskProviderModel(r).model].filter(Boolean).join(" · "), 120) || "—" },
+      ];
+      return { id: "schedule", title: WORDS.pane.schedule, rows };
+    });
   }
-  if (!command && r.status !== "running") {
-    if (r.status === "completed") {
-      const conv = conversationSection(r, states, resultShown);
-      if (conv) sections.push(conv);
-    } else {
-      const prompt = taskPrompt(r);
-      if (prompt !== undefined) {
-        const block = bounded(prompt, "prompt");
-        sections.push({ id: "prompt", title: WORDS.pane.prompt, ...block });
-        copies.set("prompt", block.more !== null);
-      }
-    }
+  if (r.status === "submitted") prompt();
+  // A finished task: Result, its Conversation and reply box, Attachments, the receipt, then From (mockup `task-completed`).
+  if (r.status === "completed" && !command) out.add(WORDS.pane.conversation, () => conversationSection(r, states, resultShown));
+  if (r.status === "completed") {
+    out.add(WORDS.pane.attachments, () => attachmentsSection(ctx, r));
+    if (r.receipt && mark) out.add(WORDS.pane.receipt, () => receiptSection(r, outcome, mark, fmt));
   }
-  const from = fromSection(r, job, fmt);
-  if (from) sections.push(from);
-  const files = r.status === "completed" ? attachmentsSection(ctx, r) : null;
-  if (files) sections.push(files);
-  const receipt = r.status === "completed" && r.receipt ? receiptSection(r, ctx.store.storedReceipt(id), fmt) : null;
-  if (receipt) sections.push(receipt);
-  const history = historyLines(events, fmt);
-  if (history.length > 0) sections.push({ id: "history", title: WORDS.pane.history, lines: history });
-  sections.push({ id: "details", title: WORDS.pane.details, folded: true, rows: detailsRows(ctx, r, events, fmt) });
+  out.add(WORDS.pane.from, () => fromSection(r, job, fmt));
+  out.add(WORDS.pane.history, () => {
+    const history = historyLines(events, fmt);
+    return history.length > 0 ? { id: "history", title: WORDS.pane.history, lines: history } : null;
+  });
+  out.add(WORDS.pane.details, () => ({ id: "details", title: WORDS.pane.details, folded: true, rows: detailsRows(ctx, r, events, fmt) }));
 
-  const group = params.get("group");
   const band = r.status === "completed" && typeof r.receipt?.intensityGCo2PerKwh === "number" ? bandOf(r.receipt.intensityGCo2PerKwh) : (why?.band ?? null);
+  const state = STATE_WORD[r.status];
+  const parts = orElse(() => headParts(r, events, attempts.count, fmt, nowMs, { runner, band, mark }), []);
   return {
     status: 200,
     ...(marked ? { changedIds: [id] } : {}),
@@ -747,22 +956,22 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
       job_run: !!r.jobId,
       repeats: isRepeating(r),
       head: {
-        state: STATE_WORD[r.status],
+        state,
         title,
-        line: headLine(r, events, attempts.count, fmt, nowMs),
+        line: partsLine(parts, state),
+        parts,
         band,
-        position: group ? await listPlace(ctx, params, group, id) : null,
+        position,
         unread: (r.status === "completed" || r.status === "failed") && !r.readAt,
       },
-      acts: actsOf(r, runner, states, title, job, jobRunNow, copies),
+      acts: actsOf(r, runner, states, job, jobRunNow, copies),
       action_states: states,
-      action_note: note,
+      action_note: paneNote,
       marked_read: marked,
-      sections,
+      sections: out.list,
     },
   };
 }
-
 
 /** The next run of a job that waits, for a failed run's "Next try": its planned time and deadline. */
 function jobNextRun(ctx: ApiContext, job: JobRecord): { at: string; by?: string } | undefined {

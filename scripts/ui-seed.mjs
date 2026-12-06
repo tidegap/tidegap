@@ -55,7 +55,8 @@ function receipt(id, { ranAt, intensity, grams, provider, model, signed = true, 
     totalTokens: 1840,
     intensityGCo2PerKwh: intensity,
     gridSource: "mock",
-    ...(signed ? { signature: "seed-signature-not-real", signerPublicKey: "seed", signedAt: iso(ranAt) } : {}),
+    // Signed when written (`seedUiLedger`), by a key made for this ledger.
+    ...(signed ? { signed: true } : {}),
   };
 }
 
@@ -89,7 +90,8 @@ export function uiSeedTasks(now = Date.now()) {
     scheduledFor: iso(now - 7 * HOUR),
     completedAt: iso(now - 6.5 * HOUR),
     deadline: iso(now - 5 * HOUR),
-    error: "provider error: 429 rate_limit_error — Number of request tokens has exceeded your per-minute rate limit.",
+    // As the OpenAI SDK words a 429, with the scheduler's count on a final failure.
+    error: "429 Rate limit reached for gpt-5-mini in organization org-invented on requests per min (RPM): Limit 3, Used 3, Requested 1. (after 2 attempts)",
     originHost: "openclaw",
     bodyJson: body("openai", "gpt-5-mini", "Summarize the unread GitHub notifications from the last two days and group them by repository."),
   });
@@ -246,7 +248,8 @@ export function uiSeedTasks(now = Date.now()) {
     completedAt: iso(at(-2, 5, 1)),
     deadline: iso(at(-2, 9)),
     readAt: iso(at(-2, 9)),
-    error: "provider error: 400 invalid_request_error — max_tokens is too large for this model.",
+    // As the Anthropic SDK words a refused request.
+    error: '400 {"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens for claude-opus-4-1"}}',
     bodyJson: body("anthropic", "claude-opus-4-1", "Write a long-form design review of the scheduler module."),
   });
   return rows;
@@ -257,12 +260,18 @@ export function uiSeedTasks(now = Date.now()) {
  * `empty`, no rows. Returns the number of tasks written. Needs `pnpm build`.
  */
 export async function seedUiLedger(dbPath, { empty = false, now = Date.now() } = {}) {
-  const { TaskStore, LAST_TICK_META_KEY } = await import(pathToFileURL(coreEntry).href);
+  const { TaskStore, LAST_TICK_META_KEY, loadOrCreateSigningKey, signReceipt } = await import(pathToFileURL(coreEntry).href);
   const store = new TaskStore({ dbPath });
   let count = 0;
   if (!empty) {
+    // A key for this ledger only, beside it: its receipts verify as the scheduler's do.
+    const key = loadOrCreateSigningKey({ privateKeyPath: join(dirname(resolve(dbPath)), "seed-signing-key") });
     for (const r of uiSeedTasks(now)) {
       const { readAt, ...row } = r;
+      if (row.receipt) {
+        const { signed, ...receipt } = row.receipt;
+        row.receipt = signed ? signReceipt(receipt, key) : receipt;
+      }
       store.upsert(row);
       if (readAt) store.markRead(row.taskId, readAt);
       count++;

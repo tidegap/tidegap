@@ -138,9 +138,13 @@ async function dayExtras(ctx) {
       attachments: [
         { name: "carbon-week.png", type: "image/png", file: "1.png", bytes: PNG_1PX.length },
         { name: "carbon-week.csv", type: "text/csv", file: "2.csv", bytes: Buffer.byteLength(CSV) },
+        // Listed, but its file is gone: the retention sweep removed it.
+        { name: "report-draft.pdf", type: "application/pdf", file: "3.pdf", bytes: 48_213 },
       ],
+      attachmentsSkipped: [{ name: "raw-dump.bin", reason: "unknown type" }],
     },
-    bodyJson: prompt("Chart this week's carbon per task and attach the table."),
+    receipt: { taskId: "day-attachments", ranAt: iso(now - 2 * HOUR), region: "FR", estimatedCarbonGCo2: 2.3, actualCarbonGCo2: 2.1, deltaPct: -8.7, provider: "claude-code", model: "default", durationMs: 3 * MIN, intensityGCo2PerKwh: 31, gridSource: "entsoe" },
+    bodyJson: JSON.stringify({ ...JSON.parse(prompt("Chart this week's carbon per task and attach the table.")), origin: { agent: "claude-code" } }),
   });
   s.close();
   const files = join(dirname(ctx.db), "attachments", "day-attachments");
@@ -172,10 +176,50 @@ const SEED_IDS = {
 /** The day scenario's: the ui-seed mix and its own rows. */
 const DAY_IDS = { ...SEED_IDS, "failed-command": "day-command-failed", "job-run": "day-calsync-run", attachments: "day-attachments" };
 
+/** What the OpenAI SDK's rate-limit error says (invented values), and the attempt count the scheduler adds to a final failure. */
+const OPENAI_429 = "429 Rate limit reached for gpt-5-mini in organization org-invented on requests per min (RPM): Limit 3, Used 3, Requested 1.";
+/** What the Anthropic SDK's refusal of a too-large request says (invented values). */
+const ANTHROPIC_400 = '400 {"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens for claude-opus-4-1"}}';
+
+/**
+ * The seeded rows as the runners and the scheduler write them, so the
+ * pictures and the browser flows read real shapes: a model failure is the
+ * provider SDK's message with the attempts before it, a command's is the
+ * command runner's `command exited with code N; stderr: …`, and a signed
+ * receipt is signed by a key made for this scenario in its own folder (never
+ * a made-up signer the verifier cannot read). Receipts of the history read
+ * a live grid source, as the mockups draw them ("signed ✓").
+ */
+async function realShapes(ctx) {
+  const { now } = ctx;
+  await withStore(ctx.db, (s, core) => {
+    const key = core.loadOrCreateSigningKey({ privateKeyPath: join(dirname(ctx.db), "scenario-signing-key") });
+    for (const id of ["seed-done", "seed-reply", "seed-old", "day-attachments"]) {
+      const r = s.get(id);
+      if (!r?.receipt) continue;
+      const { signature, signerPublicKey, signedAt, ...rest } = r.receipt;
+      s.upsert({ ...r, receipt: core.signReceipt({ ...rest, gridSource: "entsoe" }, key) });
+    }
+  });
+  sql(ctx.db, (d) => {
+    const event = d.prepare("INSERT INTO task_events (task_id, at, kind, actor, details) VALUES (?, ?, ?, ?, ?)");
+    const error = d.prepare("UPDATE tasks SET error = ? WHERE task_id = ?");
+    // Two tries 30 minutes apart, then the final failure (scheduler `failRun`).
+    const failedAt = now - 6.5 * HOUR;
+    error.run(`${OPENAI_429} (after 2 attempts)`, "seed-failed");
+    event.run("seed-failed", iso(failedAt - 30 * MIN), "attempt_failed", "tick", JSON.stringify({ attempt: 1, failure_class: "transient", error: OPENAI_429, retry_at: iso(failedAt - MIN) }));
+    event.run("seed-failed", iso(failedAt), "failed", "tick", JSON.stringify({ attempts: 2, failure_class: "transient" }));
+    error.run(ANTHROPIC_400, "seed-failed-old");
+    error.run("command exited with code 1; stderr: calsync: token expired", "day-calsync-run");
+    error.run("command exited with code 2; stderr: index: no such file or directory", "day-command-failed");
+  });
+}
+
 async function day(ctx) {
   await seedUiLedger(ctx.db, { now: ctx.now });
   await serviceChecked(ctx, 2 * MIN);
   const jobs = await dayExtras(ctx);
+  await realShapes(ctx);
   return { ids: { ...DAY_IDS, ...Object.fromEntries(Object.entries(jobs).map(([k, v]) => [`job-${k}`, v])) } };
 }
 

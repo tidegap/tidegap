@@ -114,6 +114,8 @@ export const WORDS = {
   pane: {
     previous: "Previous",
     next: "Next",
+    /** The narrow back bar's name: where it goes back to. */
+    backTo: "Back to {view}",
     openFullWidth: "Open full width",
     prompt: "Prompt",
     schedule: "Schedule",

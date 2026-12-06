@@ -8,7 +8,9 @@
 //   applies. A `tasks` event refetches the sidebar's views (needs-you,
 //   status) and, for the open view, only counts: the view shows "N new
 //   events" and refetches once on Show, so no row moves under the reader
-//   (R9). An event with no ids, and a reconnect's hello, reload everything.
+//   (R9). The open pane hears every `tasks` event with its ids and refetches
+//   its task itself. An event with no ids, and a reconnect's hello, reload
+//   everything.
 //   An `appearance` event sets the theme.
 // - A hidden page refetches nothing: it notes what it missed and catches up
 //   once when shown (the old page's rule since #342). The status and usage
@@ -87,8 +89,10 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
   const queued = new Set();
   /** The views whose last refetch failed. */
   const failed = new Set();
-  const missed = { names: new Set(), view: false };
+  const missed = { names: new Set(), view: false, pane: false };
   let view = null;
+  /** The open pane: `changed(ids)` on each task change (null: anything may have changed). */
+  let pane = null;
   let wake = null;
   let pollTimer = null;
   let midnightTimer = null;
@@ -198,15 +202,23 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
     reloadView();
   }
 
-  /** Everything the shell and the open view hold, once (a reconnect, an unnamed change, midnight). */
+  /** The open pane, or null: it hears the task changes (`changed(ids)`). */
+  function setPane(handle) {
+    pane = handle ?? null;
+    missed.pane = false;
+  }
+
+  /** Everything the shell, the open view and the pane hold, once (a reconnect, an unnamed change, midnight). */
   function reloadAll() {
     if (hidden()) {
       for (const n of SHELL_VIEWS) missed.names.add(n);
       missed.view = true;
+      missed.pane = true;
       return;
     }
     void refetch(SHELL_VIEWS);
     reloadView();
+    pane?.changed?.(null);
   }
 
   function onTasks(data) {
@@ -215,9 +227,11 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
     if (hidden()) {
       for (const n of ON_CHANGE) missed.names.add(n);
       missed.view = true;
+      missed.pane = true;
       return;
     }
     void refetch(ON_CHANGE);
+    pane?.changed?.(ids);
     if (view?.reload) {
       s.pending += 1;
       notify();
@@ -334,13 +348,16 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
   function onVisible() {
     if (hidden()) return;
     retryNow();
-    if (!missed.names.size && !missed.view) return;
+    if (!missed.names.size && !missed.view && !missed.pane) return;
     const names = [...missed.names];
     const reload = missed.view;
+    const paneToo = missed.pane;
     missed.names.clear();
     missed.view = false;
+    missed.pane = false;
     void refetch(names);
     if (reload) reloadView();
+    if (paneToo) pane?.changed?.(null);
   }
 
   function poll() {
@@ -390,6 +407,7 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
     refetch,
     reloadAll,
     setView,
+    setPane,
     showPending,
     retryNow,
     expire,

@@ -29,8 +29,8 @@ export default async function agenda({ step, newPage, link, base, token, pageErr
     expect(focused === first, `focus on ${focused}, not ${first}`);
     await p.keyboard.press("Enter");
     await waitFor(() => p.evaluate(() => location.hash.includes("/task/")), 5_000, 50);
-    // The pane takes focus once the route has followed.
-    await waitFor(() => p.evaluate(() => document.activeElement?.id === "pane"), 5_000, 50);
+    // The pane takes focus once the route has followed: its heading, once the task is drawn (U27).
+    await waitFor(() => p.evaluate(() => document.activeElement?.matches("#pane .pnb h2")), 5_000, 50);
     await p.keyboard.press("Escape");
     await waitFor(() => p.evaluate(() => !location.hash.includes("/task/")), 5_000, 50);
     const back = await waitFor(() => p.evaluate(() => document.activeElement?.getAttribute("data-id")), 5_000, 50);
@@ -158,7 +158,9 @@ export default async function agenda({ step, newPage, link, base, token, pageErr
       const get = (n) => m.find((x) => x.name === n)?.value ?? 0;
       return { heap: get("JSHeapUsedSize"), nodes: get("Nodes"), listeners: get("JSEventListeners") };
     };
-    const someId = (await ids(p)).find((x) => x && !x.startsWith("hour:"));
+    // A finished task: read and unread change it (a waiting one ignores both); earlier flows may have read the first rows.
+    const done = await (await fetch(`${base}/api/tasks?status=completed&limit=1`, { headers: { authorization: `Bearer ${token}` } })).json();
+    const someId = done.tasks[0]?.task_id;
     /** One change from elsewhere (two events), then Show: one refetch, as the person sees it. */
     const refetch = async () => {
       for (const act of ["read", "unread"]) await fetch(`${base}/api/tasks/${encodeURIComponent(someId)}/${act}`, { method: "POST", headers: { authorization: `Bearer ${token}` } });

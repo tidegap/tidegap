@@ -9,13 +9,14 @@ let token = null;
 /** The server answered 401: the link is from another run of the page server, or the token was revoked. */
 export class SessionExpired extends Error {}
 
-/** A non-2xx answer: `message` is the server's one-line sentence, `code` and `field` what failed when the route says. */
+/** A non-2xx answer: `message` is the server's one-line sentence, `code` and `field` what failed when the route says, `body` the answer as sent (a view's own words for its refusal). */
 export class ApiError extends Error {
-  constructor(status, message, { code, field } = {}) {
+  constructor(status, message, { code, field, body } = {}) {
     super(message);
     this.status = status;
     this.code = code;
     this.field = field;
+    this.body = body ?? null;
   }
 }
 
@@ -41,16 +42,25 @@ export async function request(path, init = {}) {
   return res;
 }
 
-async function answer(res) {
-  let body = null;
+/** The JSON body of an answer, or null when it has none. */
+async function bodyOf(res) {
   try {
-    body = await res.json();
+    return await res.json();
   } catch {
-    body = null;
+    return null;
   }
-  if (res.ok) return body;
+}
+
+/** The refusal of a non-2xx answer, with the server's sentence. */
+export async function errorOf(res) {
+  const body = await bodyOf(res);
   const sentence = body && typeof body.error === "string" ? body.error : "";
-  throw new ApiError(res.status, sentence, { code: body?.code, field: body?.field });
+  return new ApiError(res.status, sentence, { code: body?.code, field: body?.field, body });
+}
+
+async function answer(res) {
+  if (res.ok) return bodyOf(res);
+  throw await errorOf(res);
 }
 
 /** GET a JSON answer. */

@@ -1,1 +1,334 @@
-/* Stub: filled by its screen. */
+/* The task pane (task-pane.js, reply.js, attachments.js): the head, the acts,
+   the sections, the reply box and the attachment rows. The frame (.pn, .pnh,
+   .pnb) and the parts it is built of are the kit's (components.css); this
+   file lays out what the kit does not draw. Tokens only. */
+
+/* The bar: Previous, Next and their place in the list; Close. The back bar's
+   button shows only in a narrow window, where the pane is the whole view. */
+.pnh .pbk,
+.pnh .pnv[hidden] {
+  display: none;
+}
+
+.pnv {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.ppos:not(:empty) {
+  margin-right: var(--sp-1);
+}
+
+.pnh .btn[aria-disabled="true"] {
+  color: var(--disabled);
+}
+
+/* The heading takes the focus when the pane opens, as the view's title does: no ring. */
+.pnb h2:focus {
+  outline: none;
+}
+
+.pnb h2.del {
+  text-decoration: line-through;
+}
+
+/* The state, the status line, the grid band. */
+.pnb .meta {
+  color: var(--fg-2);
+  font-size: var(--fs-meta);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-15) var(--sp-2);
+  align-items: center;
+}
+
+/* The head's parts: a dot between two runs of words; none before the band or the mark. */
+.meta .hp ~ .hp::before {
+  content: "·";
+  margin-right: var(--sp-2);
+  color: var(--fg-3);
+}
+
+.meta .tag .spin {
+  width: var(--ic-s);
+  height: var(--ic-s);
+}
+
+.pnb > .call {
+  margin-top: var(--sp-3);
+}
+
+.pnb > .acts {
+  margin: var(--sp-3) 0 var(--sp-05);
+}
+
+/* The ⋯ button sits on the buttons' line; a grey act's reason hangs under its button. */
+.pnb > .acts > .more {
+  margin-top: calc((var(--btn-h) - var(--more)) / 2);
+}
+
+.pnb > .acts.held {
+  align-items: center;
+}
+
+.pnb > .why {
+  margin: var(--sp-1) 0 0;
+}
+
+/* A section and its heading; a fold's heading is its summary. */
+.pnb .sec {
+  margin-top: var(--sp-45);
+}
+
+.pnb .sec h3 {
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--fg-3);
+  margin: 0 0 var(--sp-15);
+}
+
+/* A section heading with its Copy at the right (the prompt of a waiting task). */
+.pnb .sec > .sh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-15);
+}
+
+.pnb .sec > .sh h3 {
+  margin: 0;
+}
+
+.pnb .fold > summary {
+  border-top: 1px solid var(--line);
+  padding: var(--sp-15) 0;
+}
+
+.pnb .fold > summary h3 {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+  font-weight: 500;
+}
+
+.pnb .fold[open] > summary {
+  margin-bottom: var(--sp-05);
+}
+
+.pnb .fold .fold {
+  margin-top: var(--sp-1);
+}
+
+.pnb .fold .fold > summary {
+  border-top: 0;
+}
+
+/* Task text: reading width, as written (newlines kept). */
+.res {
+  font-size: var(--fs-read);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+}
+
+.sec[data-section="prompt"] .res,
+.turn.user .res {
+  font-size: var(--fs-body);
+  color: var(--fg-2);
+}
+
+.pmo,
+.pnl {
+  margin-top: var(--sp-1);
+}
+
+.pln {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+}
+
+.pcp {
+  margin-top: var(--sp-15);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+.fold .hint,
+.sec > .hint {
+  margin: var(--sp-1) 0 0;
+}
+
+.logl {
+  font: var(--fs-small)/1.6 var(--mono);
+  color: var(--fg-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rmk.ok { color: var(--ok); }
+.rmk.muted { color: var(--fg-3); }
+.rmk.warn { color: var(--warn); }
+
+/* The failure on top: its sentence, what helps, the fix as a copy chip. */
+.pfl .pcp {
+  margin-top: var(--sp-2);
+}
+
+/* The conversation, oldest first; the reply box at its end. */
+.turn {
+  display: grid;
+  grid-template-columns: var(--time-col) minmax(0, 1fr);
+  gap: var(--sp-25);
+  margin-bottom: var(--sp-3);
+}
+
+.turn .who {
+  font-size: var(--fs-small);
+  color: var(--fg-3);
+  font-weight: 600;
+  padding-top: var(--sp-05);
+}
+
+.reply {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-card);
+  padding: var(--sp-25) var(--sp-3);
+  background: var(--surface);
+  margin-top: var(--sp-35);
+}
+
+.reply:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 var(--ring) var(--accent-soft);
+}
+
+.reply textarea {
+  width: 100%;
+  min-height: var(--textarea-h);
+  border: 0;
+  padding: 0;
+  resize: vertical;
+  background: transparent;
+  font: var(--fs-body)/1.5 var(--font);
+  color: var(--fg);
+}
+
+.reply textarea:focus {
+  outline: none;
+}
+
+.reply .ft {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  font-size: var(--fs-small);
+  color: var(--fg-3);
+}
+
+.reply .ft .sp {
+  flex: 1;
+}
+
+.reply .btn kbd {
+  background: transparent;
+  color: inherit;
+  border-color: currentColor;
+}
+
+/* Attachments: a row per file; an expired or skipped one is dim. */
+.att {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-25);
+  padding: var(--sp-15) 0;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-meta);
+}
+
+.att.nofile {
+  color: var(--fg-3);
+}
+
+.att .nm {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.att .nm small {
+  display: block;
+  color: var(--fg-3);
+  font-size: var(--fs-small);
+}
+
+.thumb {
+  width: var(--sp-7);
+  height: var(--sp-6);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--fg-3);
+}
+
+.thumb.img {
+  background: var(--accent-soft);
+}
+
+/* Not here; could not load. */
+.pmis .hint {
+  font-size: var(--fs-body);
+  color: var(--fg-2);
+}
+
+/* Open full width: the pane takes the list's place. */
+.app[data-full][data-pane] > .main {
+  display: none;
+}
+
+.app[data-full][data-pane] {
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+}
+
+@media (max-width: 1099.98px) {
+  .app[data-full][data-pane] {
+    grid-template-columns: var(--rail) minmax(0, 1fr);
+  }
+}
+
+/* Under 720 px the pane is the whole view: the back bar first, no Close. */
+@media (max-width: 719.98px) {
+  .pnh .pbk {
+    display: inline-flex;
+    padding-left: 0;
+  }
+
+  .pnh .pcl,
+  .pnh .pfw {
+    display: none;
+  }
+
+  .pnh .pnv {
+    order: 2;
+  }
+
+  .pnh .sp {
+    order: 1;
+  }
+
+  .app[data-full][data-pane] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pnb {
+    padding: var(--sp-35) var(--sp-4);
+  }
+}

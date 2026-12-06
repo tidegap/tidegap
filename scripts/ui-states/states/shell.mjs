@@ -1,6 +1,9 @@
 // Mockup ids of the shell group for `pnpm ui:shot` (fields: scripts/ui-states/shot.mjs).
 // An entry turns `ready` when its screen is built.
 
+/** The seeded new result that asks a question (the `narrow` mockup's task). */
+const SEED_RESULT = "seed-reply";
+
 /** Waits until the page drew its window (the word list and the shell's views are in). */
 const framed = (page) => page.waitForSelector(".app .sbf .stat", { state: "attached", timeout: 10_000 });
 
@@ -152,13 +155,19 @@ export default [
       { name: "agenda", window: 0 },
       { name: "task", window: 1 },
     ],
-    note: "420 px: the top bar, the search, the bottom bar; a task opens full width (its pane is not built yet)",
-    steps: async ({ page, ids, variant }) => {
+    note: "420 px: the top bar, the search, the bottom bar; a task opens full width from its Needs you row, with its back bar",
+    steps: async ({ page, variant }) => {
       await page.waitForSelector(".app .tabbar a[aria-current=page]", { timeout: 10_000 });
       await page.waitForSelector(".ntop .tpill .pl");
       if (variant === "task") {
-        await page.evaluate((id) => (location.hash = `#/agenda/task/${encodeURIComponent(id)}`), ids.completed);
-        await page.waitForSelector(".app[data-pane] .pn > *");
+        await page.waitForSelector("#content .grp");
+        // From its Needs you row when the list draws it (the pane then knows its list), else by its address in the new results.
+        await page.evaluate((id) => {
+          const row = document.querySelector(`#content .row[data-id="${id}"] .tt`);
+          if (row) row.click();
+          else location.hash = `#/agenda/task/${encodeURIComponent(id)}?group=results`;
+        }, SEED_RESULT);
+        await page.waitForSelector("#pane .pnb h2", { timeout: 15_000 });
       }
     },
     ready: true,
