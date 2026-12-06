@@ -80,7 +80,7 @@ describe("the usage view", () => {
 
   it("a fresh reading: Claude 5h · 72%, Resets 16:30; the panel's windows, source and note", async () => {
     const v = await view();
-    expect(v.control).toEqual({ state: "ok", title: "Claude 5h · 72%", line: "Resets 16:30", action: null, pct: 72, tone: "ok" });
+    expect(v.control).toEqual({ state: "ok", title: "Claude 5h · 72%", short: "Claude 72%", line: "Resets 16:30", action: null, pct: 72, tone: "ok" });
     expect(v.panel.title).toBe("Claude limits");
     expect(v.panel.note).toBe("Tidegap only reads these. “After the Claude limit resets” in Move uses the reset time.");
     expect(v.panel.claude).toEqual({
@@ -102,7 +102,7 @@ describe("the usage view", () => {
     usage = doc({ five_hour: { pct: 91, resets_at: "2026-12-05T15:30:00.000Z" } });
     expect((await view()).control).toMatchObject({ title: "Claude 5h · 91%", tone: "amber" });
     usage = doc({ five_hour: { pct: 30, resets_at: "2026-12-05T15:30:00.000Z" }, seven_day: { pct: 96, resets_at: "2026-12-08T13:28:00.000Z" } });
-    expect((await view()).control).toMatchObject({ title: "Claude week · 96%", line: "Resets Tue 14:28", tone: "red" });
+    expect((await view()).control).toMatchObject({ title: "Claude week · 96%", short: "Claude 96%", line: "Resets Tue 14:28", tone: "red" });
     usage = doc({ five_hour: { pct: 84.6, resets_at: "2026-12-05T15:30:00.000Z" } });
     expect((await view()).control.tone).toBe("ok");
   });
@@ -110,14 +110,14 @@ describe("the usage view", () => {
   it("an old reading says old and when it was read", async () => {
     usage = doc({ stale: true, fetched_at: iso(T0 - 52 * MIN), source: "statusline" });
     const v = await view();
-    expect(v.control).toEqual({ state: "old", title: "Claude 5h · 72% · old", line: "Reading from 13:40, 52 min ago", action: null, pct: 72, tone: "old" });
+    expect(v.control).toEqual({ state: "old", title: "Claude 5h · 72% · old", short: "Claude 72% · old", line: "Reading from 13:40, 52 min ago", action: null, pct: 72, tone: "old" });
     expect(v.panel.claude.message).toBe("Last good value; it may be old.");
   });
 
   it("no reading yet: Set up; with setup=1 the panel says what Connect Claude Code does", async () => {
     usage = doc({ status: "unavailable", error: { cause: "no_data", message: "no reading" }, five_hour: undefined, seven_day: undefined, scoped: [], source: undefined, fetched_at: undefined });
     const v = await view();
-    expect(v.control).toEqual({ state: "setup", title: "Claude limits", line: "No reading yet", action: "Set up", pct: null, tone: "none" });
+    expect(v.control).toEqual({ state: "setup", title: "Claude limits", short: "Claude", line: "No reading yet", action: "Set up", pct: null, tone: "none" });
     expect(v.panel.claude.message).toBeNull();
     expect(v.panel.setup).toBeNull();
     const open = await view("&setup=1");
@@ -151,13 +151,13 @@ describe("the usage view", () => {
   it("could not read them: Claude limits ?, the reason in the panel; a failed read is never a 5xx", async () => {
     usage = doc({ status: "unavailable", error: { cause: "keychain_unavailable", message: "The Keychain did not answer." }, five_hour: undefined, seven_day: undefined, scoped: [] });
     const v = await view();
-    expect(v.control).toEqual({ state: "unknown", title: "Claude limits ?", line: "Could not read them", action: null, pct: null, tone: "none" });
+    expect(v.control).toEqual({ state: "unknown", title: "Claude limits ?", short: "Claude ?", line: "Could not read them", action: null, pct: null, tone: "none" });
     expect(v.panel.claude.message).toBe("The Keychain did not answer.");
     usage = new Error("EACCES /private/secret/path");
     const failed = await handleApi(ctx, "GET", "/api/view/usage", new URLSearchParams());
     expect(failed.status).toBe(200);
     expect(JSON.stringify(failed.body)).not.toContain("/private");
-    expect((failed.body as Record<string, any>).control.title).toBe("Claude limits ?");
+    expect((failed.body as Record<string, any>).control).toMatchObject({ title: "Claude limits ?", short: "Claude ?" });
   });
 
   it("limit reads off: no control; every window reset: says so", async () => {
@@ -167,7 +167,7 @@ describe("the usage view", () => {
     expect(off.panel.claude.message).toBe("Limit reads are off (TIDEGAP_USAGE=off).");
     usage = doc({ five_hour: { pct: 72, resets_at: iso(T0 - MIN) }, seven_day: { pct: 40, resets_at: iso(T0 - MIN) }, scoped: [] });
     const reset = await view();
-    expect(reset.control).toMatchObject({ state: "reset", title: "Claude limits", line: "Reset since the last reading" });
+    expect(reset.control).toMatchObject({ state: "reset", title: "Claude limits", short: "Claude", line: "Reset since the last reading" });
     expect(reset.panel.claude.windows[0]).toEqual({ label: "5 hours", pct: null, text: "reset since seen", resets: "", tone: "none" });
   });
 

@@ -14,7 +14,7 @@ import { handleApi, type ApiContext } from "../src/ui/api.js";
 import { ClientRegistry } from "../src/ui/clients.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
 import { VIEW_NAMES } from "../src/ui/views/router.js";
-import { bandOf, countText, durationText, Formatter, gramsText, serverZone, WORDS, WORDS_VERSION, zoneOf } from "../src/ui/views/words.js";
+import { bandOf, countText, durationText, Formatter, gramsText, newEventsText, serverZone, WORDS, WORDS_VERSION, zoneOf } from "../src/ui/views/words.js";
 
 /** Words R29 keeps out of every label, line and toast. */
 const BANNED = [/\btick/i, /dispatcher/i, /daemon/i, /ledger/i, /\bmcp\b/i, /quota reset/i, /enqueued/i, /task id/i];
@@ -124,10 +124,57 @@ describe("formatters", () => {
 
 describe("the word list", () => {
   it("holds no word R29 bans, and every entry is a non-empty string", () => {
-    for (const s of strings(WORDS)) {
-      expect(s.trim().length, s).toBeGreaterThan(0);
-      for (const word of BANNED) expect([s, word.test(s)]).toEqual([s, false]);
-    }
+    // A shortcut line's words between two key caps may be a space alone.
+    const { lines, ...shortcuts } = WORDS.shortcuts;
+    for (const s of strings({ ...WORDS, shortcuts })) expect(s.trim().length, s).toBeGreaterThan(0);
+    for (const s of strings(lines)) expect(s.length, s).toBeGreaterThan(0);
+    for (const s of strings(WORDS)) for (const word of BANNED) expect([s, word.test(s)]).toEqual([s, false]);
+  });
+
+  it("shortcut lines as key caps and words: the dialog's text, with each key as its own part", () => {
+    const flat = (line: ({ key: string } | { text: string })[]) => line.map((p) => ("key" in p ? `[${p.key}]` : p.text)).join("");
+    const { moveAround, selectedTask } = WORDS.shortcuts.lines;
+    expect(moveAround.map(flat)).toEqual([
+      "[j] [k] next, previous row; the pane follows",
+      "[↵] open in the pane · [Esc] close",
+      "[1]–[4] Agenda, Journal, Jobs, Timeline",
+      "[/] search · [f] filter this list",
+      "[.] open the row's menu",
+      "[?] this list",
+    ]);
+    expect(selectedTask.map(flat)).toEqual([
+      "[n] Run now",
+      "[m] Move… (Later or a time)",
+      "[c] Cancel · [⇧C] Stop series…",
+      "[u] mark read or unread",
+      "[R] reply · [⌘↵] send the reply",
+      "[⌘Z] undo the last Cancel or Move",
+    ]);
+    // The old flat words stay for the frame that reads them, and agree with the parts.
+    expect(flat(selectedTask[2]!)).toBe(`[c] ${WORDS.shortcuts.cancel.replace("⇧C", "[⇧C]")}`);
+    expect(flat(moveAround[0]!)).toBe(`[j] [k] ${WORDS.shortcuts.rows}`);
+  });
+
+  it("a load failure has one sentence per view, and the line under it", () => {
+    expect(WORDS.loading.failed).toEqual({
+      agenda: "Could not load the Agenda.",
+      journal: "Could not load finished tasks.",
+      jobs: "Could not load the jobs.",
+      timeline: "Could not load the Timeline.",
+      settings: "Could not load Settings.",
+      task: "Could not load this task.",
+      job: "Could not load this job.",
+    });
+    expect([WORDS.loading.answeredError, WORDS.loading.noAnswer]).toEqual(["Tidegap answered with an error. Nothing changed.", "Tidegap did not answer. Nothing changed."]);
+  });
+
+  it("the new-events pill: the words for each count, one past the most for more", () => {
+    const counts = WORDS.events.counts;
+    expect(counts.length).toBe(101);
+    expect([counts[1], counts[3], counts[99], counts[100]]).toEqual(["1 new event", "3 new events", "99 new events", "99+ new events"]);
+    expect(counts.every((c, n) => c === newEventsText(n))).toBe(true);
+    expect(newEventsText(5_000)).toBe("99+ new events");
+    expect(WORDS.events.show).toBe("Show");
   });
 
   it("its version follows its content", () => {

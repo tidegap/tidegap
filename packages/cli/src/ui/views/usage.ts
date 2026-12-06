@@ -56,28 +56,38 @@ function fullest(c: ClaudeLimitState, nowMs: number): [string, LimitWindow] | un
   return live.length ? [...live.reduce((a, b) => (b[1].pct > a[1].pct ? b : a))] : undefined;
 }
 
-/** The sidebar control, or null when limit reads are off (never applicable: not drawn). */
+/** The narrow bar's label without a current percent. */
+const SHORT_NONE = "Claude";
+const UNKNOWN_CONTROL = { state: "unknown", title: "Claude limits ?", short: "Claude ?", line: "Could not read them", action: null, pct: null, tone: "none" } as const;
+
+/**
+ * The sidebar control, or null when limit reads are off (never applicable:
+ * not drawn). `title` is the full control's heading; `short` the narrow
+ * bar's label (`Claude 72%`).
+ */
 function control(c: ClaudeLimitState, fmt: Formatter, nowMs: number): Record<string, unknown> | null {
   if (c.status === "disabled") return null;
   if (c.status === "unavailable" && c.error?.cause === "no_data") {
-    return { state: "setup", title: "Claude limits", line: "No reading yet", action: "Set up", pct: null, tone: "none" };
+    return { state: "setup", title: "Claude limits", short: SHORT_NONE, line: "No reading yet", action: "Set up", pct: null, tone: "none" };
   }
-  if (c.status === "unavailable") return { state: "unknown", title: "Claude limits ?", line: "Could not read them", action: null, pct: null, tone: "none" };
+  if (c.status === "unavailable") return UNKNOWN_CONTROL;
   const top = fullest(c, nowMs);
-  if (!top) return { state: "reset", title: "Claude limits", line: "Reset since the last reading", action: null, pct: null, tone: "none" };
+  if (!top) return { state: "reset", title: "Claude limits", short: SHORT_NONE, line: "Reset since the last reading", action: null, pct: null, tone: "none" };
   const [name, w] = top;
-  const head = `Claude ${SHORT[name]} · ${Math.round(w.pct)}%`;
+  const pct = `${Math.round(w.pct)}%`;
+  const head = `Claude ${SHORT[name]} · ${pct}`;
   if (c.stale && c.fetched_at) {
     return {
       state: "old",
       title: `${head} · old`,
+      short: `Claude ${pct} · old`,
       line: `Reading from ${fmt.when(c.fetched_at)}, ${fmt.ago(c.fetched_at)}`,
       action: null,
       pct: w.pct,
       tone: "old",
     };
   }
-  return { state: "ok", title: head, line: `Resets ${fmt.when(w.resets_at)}`, action: null, pct: w.pct, tone: toneOf(w.pct) };
+  return { state: "ok", title: head, short: `Claude ${pct}`, line: `Resets ${fmt.when(w.resets_at)}`, action: null, pct: w.pct, tone: toneOf(w.pct) };
 }
 
 /** The panel's Claude part: where the reading comes from, its windows, and what is wrong with it. */
@@ -234,7 +244,7 @@ export async function usageView(ctx: ApiContext, params: URLSearchParams): Promi
     // A scan or read error can name a path; the page needs only the fact.
     return {
       status: 200,
-      body: { tz: fmt.zone, control: { state: "unknown", title: "Claude limits ?", line: "Could not read them", action: null, pct: null, tone: "none" }, panel: null },
+      body: { tz: fmt.zone, control: UNKNOWN_CONTROL, panel: null },
     };
   }
   const c = d.claude;
