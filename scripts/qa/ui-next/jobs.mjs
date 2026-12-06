@@ -65,7 +65,10 @@ export default async function jobs({ step, newPage, link, base, token, pageError
     const row = (await api("/api/view/jobs")).groups.flatMap((g) => g.rows).find((r) => r.job_id === second);
     await p.click(`#content .jr[data-id="${second}"] .jpl .btn >> text=Run now`);
     const toast = await waitFor(() => p.evaluate(() => document.querySelector(".toasts .toast")?.textContent), 10_000, 100);
-    expect(toast?.startsWith(row.run_now_toast), `toast ${toast}`);
+    expect(toast?.startsWith(row.run_now_toast.text), `toast ${toast}`);
+    // With the service off (this QA home) the toast carries the status's fix as its action.
+    const action = await p.evaluate(() => document.querySelector(".toasts .toast button")?.textContent ?? null);
+    if (row.run_now_toast.fix) expect(action === row.run_now_toast.fix.label, `action ${action}`);
     const why = await waitFor(() => p.evaluate((x) => document.querySelector(`#content .jr[data-id="${x}"] .jpl .why`)?.textContent ?? null, second), 10_000, 100);
     const after = (await api("/api/view/jobs")).groups.flatMap((g) => g.rows).find((r) => r.job_id === second);
     expect(why === after.action_states.run_now.reason, `reason ${why}`);
