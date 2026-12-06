@@ -64,6 +64,13 @@ describe("listUnreadFailures", () => {
     expect(store.listUnreadFailures().map(fields)).toEqual(full.map(fields));
   });
 
+  it("with a limit returns the last rows of the full read, in its order, tied times included", () => {
+    const full = store.list({ status: "failed", unread: true });
+    for (const limit of [0, 1, 2, 5, full.length, full.length + 3]) {
+      expect(store.listUnreadFailures(limit).map(fields)).toEqual(full.slice(Math.max(0, full.length - limit)).map(fields));
+    }
+  });
+
   it("reads the body only for a row without a title", () => {
     for (const r of store.listUnreadFailures()) expect([r.taskId, r.bodyJson !== undefined]).toEqual([r.taskId, r.title === undefined && store.get(r.taskId)!.bodyJson !== undefined]);
   });

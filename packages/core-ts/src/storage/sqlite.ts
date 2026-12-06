@@ -1372,18 +1372,22 @@ export class TaskStore {
    * "Needs you" groups read (redesign KTD5): the id, the title (the body
    * only for a row without one, to derive it), the error, the job and the
    * finish time. The rows `list({ status: "failed", unread: true })` returns,
-   * without their result, receipt or events.
+   * without their result, receipt or events. With `limit`, only the last
+   * `limit` of them (the newest queued), still in `list()` order; the count
+   * of all of them is `countUnread({ status: "failed" })`.
    */
-  listUnreadFailures(): TaskRecord<unknown>[] {
-    return this.db
+  listUnreadFailures(limit?: number): TaskRecord<unknown>[] {
+    const bounded = limit !== undefined && Number.isFinite(limit);
+    const rows = this.db
       .prepare(
         `SELECT task_id, enqueued_at, region, title, CASE WHEN title IS NULL THEN body_json END AS body_json,
                 error, completed_at, job_id
            FROM tasks
           WHERE status = 'failed' AND read_at IS NULL
-          ORDER BY enqueued_at ASC, rowid ASC`,
+          ORDER BY enqueued_at ${bounded ? "DESC" : "ASC"}, rowid ${bounded ? "DESC" : "ASC"}${bounded ? " LIMIT ?" : ""}`,
       )
-      .all()
+      .all(...(bounded ? [Math.max(0, Math.floor(limit))] : []));
+    return (bounded ? rows.reverse() : rows)
       .map((r) => ({
         taskId: r.task_id as string,
         status: "failed" as const,

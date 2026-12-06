@@ -108,11 +108,11 @@ export function holdingTask(store: TaskStore, readiness: Readiness | undefined):
   return { task_id: id, title: String(taskSummary(row).display_title), since };
 }
 
-function plural(n: number, one: string, many: string): string {
+export function plural(n: number, one: string, many: string): string {
   return `${countText(n)} ${n === 1 ? one : many}`;
 }
 
-const RUNNER_NAMES: Readonly<Record<string, string>> = {
+export const RUNNER_NAMES: Readonly<Record<string, string>> = {
   anthropic: "Anthropic",
   openai: "OpenAI",
   gemini: "Gemini",
@@ -132,7 +132,7 @@ const RUNNER_MISSING: Readonly<Record<string, string>> = {
 };
 
 /** How long the holding task has run (`95 min`), or null when no dispatch is recorded. */
-function heldFor(holding: HoldingTask, nowMs: number): string | null {
+export function heldFor(holding: HoldingTask, nowMs: number): string | null {
   return holding.since ? durationText(nowMs - Date.parse(holding.since)) : null;
 }
 
@@ -144,7 +144,7 @@ function waitsForText(holding: HoldingTask | null, nowMs: number): string {
 }
 
 /** One sentence for a problem that stops tasks; never an internal word. */
-function problemText(p: ReadinessProblem, readiness: Readiness, holding: HoldingTask | null, fmt: Formatter, nowMs: number): string {
+export function problemText(p: ReadinessProblem, readiness: Readiness, holding: HoldingTask | null, fmt: Formatter, nowMs: number): string {
   switch (p.code) {
     case "no_daemon":
     case "daemon_not_loaded":
@@ -328,9 +328,14 @@ export async function readinessOrNone(ctx: Pick<ApiContext, "readiness">): Promi
   }
 }
 
+/** Most unread failures the view groups: the newest; the count of all stays exact. */
+export const NEEDS_YOU_FAILED_MAX = 100;
+
 /**
  * `GET /api/view/needs-you`: the counts and their groups, failures merged by
- * cause and late tasks by cause, at the ledger change count `version`.
+ * cause and late tasks by cause, at the ledger change count `version`. The
+ * groups hold the newest {@link NEEDS_YOU_FAILED_MAX} unread failures;
+ * `failed_more` counts the rest.
  */
 export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
   const now = ctx.now?.() ?? new Date();
@@ -338,10 +343,12 @@ export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Pr
   const version = ctx.store.ledgerChangeCount();
   const readiness = await readinessOrNone(ctx);
   const pending = [...ctx.store.list({ status: "scheduled" }), ...ctx.store.list({ status: "queued" })];
-  const failures = ctx.store.listUnreadFailures();
+  const failures = ctx.store.listUnreadFailures(NEEDS_YOU_FAILED_MAX);
+  const failed = ctx.store.countUnread({ status: "failed" });
   const causes = lateCauses(pending, now, readiness);
   const holding = holdingTask(ctx.store, readiness);
-  const counts = needsYouCounts({ unread: ctx.store.countUnread(), failed: failures.length, pending, now, readiness });
+  const counts = needsYouCounts({ unread: ctx.store.countUnread(), failed, pending, now, readiness });
+  const more = Math.max(0, failed - failures.length);
   return {
     status: 200,
     body: {
@@ -350,6 +357,8 @@ export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Pr
       ...counts,
       readiness_line: notReadyLine(readiness, holding, fmt, now),
       failed_groups: failedGroups(failures),
+      failed_more: more,
+      failed_more_line: more > 0 ? `${plural(more, "older failure is", "older failures are")} not listed here.` : null,
       late_groups: lateGroups(pending, causes, holding, fmt, now),
     },
   };

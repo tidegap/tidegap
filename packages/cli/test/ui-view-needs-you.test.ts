@@ -160,6 +160,21 @@ describe("needs you through the summary and the view", () => {
     expect((await view()).failed_groups.map((g: { task_ids: string[] }) => g.task_ids)).toEqual([["f2"]]);
   });
 
+  it("groups only the newest 100 unread failures; the count stays exact and the rest are named", async () => {
+    for (let i = 0; i < 130; i++) {
+      store.upsert(row(`f${i}`, { status: "failed", error: `cause ${i % 2}`, enqueuedAt: iso(T0 - (200 - i) * MIN), completedAt: iso(T0 - (130 - i) * MIN), scheduledFor: undefined }));
+    }
+    const v = await view();
+    expect(v).toMatchObject({ failed: 130, count: 130, failed_more: 30, failed_more_line: "30 older failures are not listed here." });
+    const ids = v.failed_groups.flatMap((g: { task_ids: string[] }) => g.task_ids);
+    expect(ids).toHaveLength(100);
+    expect(ids).not.toContain("f29");
+    expect(ids).toContain("f30");
+    expect((await summary()).needs_you.failed).toBe(130);
+    store.markRead("f129", new Date(T0));
+    expect((await view()).failed_more).toBe(29);
+  });
+
   it("no word R29 bans in the tooltip, the readiness line or the groups", async () => {
     readiness = off(T0);
     failed("f1", "boom", 10);
