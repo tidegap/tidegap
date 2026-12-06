@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.32.0] — 2026-12-06
+
 ### Added
 
 - **`pnpm perf` counts the processes that stay up.** The page server, the channels daemon, the waiter and the MCP server are counted over a window of their life: the harness asks each one for its running totals with `SIGUSR2` and reports the difference, so a daemon is measured without stopping it, by its command line, with no product module in the measuring process. New counts: the bytes of the values SQL returns (`rowBytes`), statements prepared, commits and file reads. New workloads: the page server per commit by another process (meta only or a new task, without and with a connected page), the Mac app's minute (`/api/summary` with a cursor, `/api/jobs`), the page's refresh and a task detail, a page open's static files, the channels daemon's code at start, the second idle tick with a paired Telegram chat, the waiter under commits, and one MCP `schedule_task` plus `cancel_all`. Measured on 0.30.0 at 20,000 tasks: one summary poll with a cursor reads 23,715 rows (120 MB of values, 648 ms CPU; at 1,000 tasks 1,235 rows, 38 ms); one commit that changes no task makes the page server re-read 20,100 rows; a page open sends 447 KB; the channels daemon loads 1.0 MB of code. Memory and CPU are reported, never enforced.
@@ -2257,7 +2259,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/tidegap/tidegap/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/tidegap/tidegap/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/tidegap/tidegap/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/tidegap/tidegap/compare/v0.29.0...v0.29.1
