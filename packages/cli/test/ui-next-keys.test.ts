@@ -38,11 +38,26 @@ describe("the key map", () => {
       u: "read",
       R: "reply",
     };
-    for (const [key, action] of Object.entries(map)) expect([key, keys.actionOf(press(key))]).toEqual([key, action]);
+    const shifted = (key: string) => key.length === 1 && key !== key.toLowerCase();
+    for (const [key, action] of Object.entries(map)) expect([key, keys.actionOf(press(key, { shiftKey: shifted(key) }))]).toEqual([key, action]);
     expect(keys.actionOf(press("Enter", { metaKey: true }))).toBe("send");
     expect(keys.actionOf(press("z", { metaKey: true }))).toBe("undo");
     expect(keys.actionOf(press("z", { ctrlKey: true }))).toBe("undo");
     expect(keys.actionOf(press("Z", { metaKey: true }))).toBe("undo");
+  });
+
+  it("reads a letter by its Shift, runs an act once per press, and leaves redo and composing alone", () => {
+    // Caps Lock: the browser sends "C" and "R" without Shift; they are c and r.
+    expect(keys.actionOf(press("C"))).toBe("cancel");
+    expect(keys.actionOf(press("R"))).toBe("move");
+    expect(keys.actionOf(press("c", { shiftKey: true }))).toBe("stopSeries");
+    // A held key repeats moving the selection, never an act.
+    expect(keys.actionOf(press("j", { repeat: true }))).toBe("next");
+    expect(keys.actionOf(press("n", { repeat: true }))).toBeNull();
+    expect(keys.actionOf(press("z", { metaKey: true, repeat: true }))).toBeNull();
+    // ⇧⌘Z is redo, not undo.
+    expect(keys.actionOf(press("z", { metaKey: true, shiftKey: true }))).toBeNull();
+    expect(keys.actionOf(press("Escape", { isComposing: true }))).toBeNull();
   });
 
   it("leaves the browser's own shortcuts and unknown keys alone", () => {

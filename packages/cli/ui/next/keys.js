@@ -42,13 +42,24 @@ export function isField(el) {
   return tag === "input" || tag === "textarea" || tag === "select" || el?.isContentEditable === true;
 }
 
-/** The action a keydown names, or null. */
+/** Actions a held key may repeat: moving the selection. Any other act runs once per press. */
+const REPEATS = new Set(["next", "previous"]);
+
+/**
+ * The action a keydown names, or null. A letter is read by its Shift, so
+ * Caps Lock does not turn `c` into ⇧C; ⇧⌘Z (redo) is not ⌘Z; a key that
+ * composes text (an input method) is not a key of the page.
+ */
 export function actionOf(e) {
-  if (e.altKey) return null;
+  if (e.altKey || e.isComposing) return null;
   const mod = e.metaKey || e.ctrlKey;
-  const key = mod ? `Mod+${e.key.length === 1 ? e.key.toLowerCase() : e.key}` : e.key;
+  const letter = e.key.length === 1 && e.key.toLowerCase() !== e.key.toUpperCase();
+  const typed = letter ? (e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase()) : e.key;
+  if (mod && e.shiftKey && letter) return null;
+  const key = mod ? `Mod+${letter ? typed.toLowerCase() : typed}` : typed;
   const action = Object.hasOwn(KEYMAP, key) ? KEYMAP[key] : null;
   if (!action) return null;
+  if (e.repeat && !REPEATS.has(action)) return null;
   const tag = e.target?.tagName?.toLowerCase();
   if (isField(e.target) && !IN_FIELD.has(action)) return null;
   if (action === "open" && OWN_ENTER.has(tag)) return null;
