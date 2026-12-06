@@ -65,7 +65,7 @@
     }
   },
   "brand": {
-    "inputsSha256": "d444d8e5cb2b7f5982c109ae3b4d19d2bc0dd1be4b72f7142b0a8295e1b04658",
+    "inputsSha256": "30621fca19a8fd6f1c0b0dc225564aa4d8e6ff6481e2f7322e2d732e3e9858f5",
     "outputs": {
       "assets/brand/tidegap-logo-dark.svg": {
         "sha256": "39ea7bf52efd1a6251711deb854ec111e4daaf0195b2020e16e47204020b6116"

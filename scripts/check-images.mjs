@@ -42,6 +42,8 @@ export const BRAND = {
   },
   module: "apps/web/src/lib/brand.generated.ts",
   uiHtml: "packages/cli/ui/index.html",
+  /** The new page (ui/next) carries the same block, written by the same generator. */
+  uiHtmlNext: "packages/cli/ui/next/index.html",
   uiStart: "<!-- brand-mark:start -->",
   uiEnd: "<!-- brand-mark:end -->",
 };
@@ -99,9 +101,9 @@ export function brandInputsSha256() {
   return hashFiles(BRAND_INPUTS);
 }
 
-// The text between the brand-mark markers, or null when a marker is missing.
-export function uiBrandBlock() {
-  const html = readFileSync(join(ROOT, BRAND.uiHtml), "utf8");
+// The text between the brand-mark markers of `path`, or null when a marker is missing.
+export function uiBrandBlock(path = BRAND.uiHtml) {
+  const html = readFileSync(join(ROOT, path), "utf8");
   const start = html.indexOf(BRAND.uiStart);
   const end = html.indexOf(BRAND.uiEnd);
   if (start < 0 || end < start) return null;
@@ -188,6 +190,9 @@ function check() {
     problems.push(`${BRAND.uiHtml}: brand-mark block missing (${BRAND.uiStart} ... ${BRAND.uiEnd})`);
   } else if (lock.brand?.uiBlock?.sha256 !== brand.uiBlock.sha256) {
     problems.push(`${BRAND.uiHtml}: brand-mark block differs from the brand block of ${LOCK_PATH}`);
+  }
+  if (uiBrandBlock(BRAND.uiHtmlNext) !== uiBrandBlock()) {
+    problems.push(`${BRAND.uiHtmlNext}: brand-mark block differs from ${BRAND.uiHtml}'s (run pnpm gen:brand)`);
   }
 
   for (const [path, expected] of Object.entries(OUTPUTS)) {

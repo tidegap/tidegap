@@ -13,6 +13,7 @@
 //   apps/web/public/icon.svg              copy of tidegap-icon.svg
 //   apps/web/src/lib/brand.generated.ts   palette + horizontal header form
 //   packages/cli/ui/index.html            the block between the brand-mark markers
+//   packages/cli/ui/next/index.html       the same block, for the new page
 //
 // Deterministic: fixed attribute order, numbers rounded to 2 decimals, LF
 // endings. Two runs give identical bytes. scripts/check-images.mjs pins the
@@ -264,13 +265,13 @@ function uiBlock() {
   );
 }
 
-function writeUiBlock() {
-  const path = join(ROOT, BRAND.uiHtml);
+function writeUiBlock(file) {
+  const path = join(ROOT, file);
   const html = readFileSync(path, "utf8");
   const start = html.indexOf(BRAND.uiStart);
   const end = html.indexOf(BRAND.uiEnd);
   if (start < 0 || end < start) {
-    console.error(`build-brand: ${BRAND.uiHtml} lacks the ${BRAND.uiStart} / ${BRAND.uiEnd} markers`);
+    console.error(`build-brand: ${file} lacks the ${BRAND.uiStart} / ${BRAND.uiEnd} markers`);
     process.exit(1);
   }
   const next = html.slice(0, start + BRAND.uiStart.length) + uiBlock() + html.slice(end);
@@ -290,5 +291,7 @@ for (const [path, text] of Object.entries(files)) {
   writeFileSync(join(ROOT, path), text);
   console.log(`${path}  ${Buffer.byteLength(text)} bytes`);
 }
-writeUiBlock();
-console.log(`${BRAND.uiHtml}  brand-mark block written`);
+for (const file of [BRAND.uiHtml, BRAND.uiHtmlNext]) {
+  writeUiBlock(file);
+  console.log(`${file}  brand-mark block written`);
+}

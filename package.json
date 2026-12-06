@@ -28,7 +28,7 @@
     "gen:docs:check": "node scripts/build-docs.mjs && git diff --exit-code -- apps/web/src/lib/docs.generated.ts apps/web/public/llms-full.txt",
     "gen:tests": "node scripts/build-test-count.mjs",
     "gen:tests:check": "node scripts/test/tmp-leak-guard.mjs -- node scripts/build-test-count.mjs --check",
-    "gen:brand:check": "node scripts/build-brand.mjs && git diff --exit-code -- assets/brand apps/web/public/icon.svg apps/web/src/lib/brand.generated.ts packages/cli/ui/index.html",
+    "gen:brand:check": "node scripts/build-brand.mjs && git diff --exit-code -- assets/brand apps/web/public/icon.svg apps/web/src/lib/brand.generated.ts packages/cli/ui/index.html packages/cli/ui/next/index.html",
     "build": "pnpm -r --filter=./packages/* build",
     "test": "pnpm -r --filter=./packages/* test",
     "test:leaks": "node scripts/test/tmp-leak-guard.mjs -- pnpm test",
