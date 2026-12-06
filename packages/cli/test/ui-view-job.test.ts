@@ -237,7 +237,7 @@ describe("GET /api/view/job/<id>", () => {
     store.insertJob(jobRecord("c", "Disk check", { template: { runner: "command", command: "df -h /", secrets: [] }, pendingTaskId: "c~1" }));
     const body = await view("c");
     expect(body.state).toBe("running");
-    expect(body.runs.live).toMatchObject({ label: "Running", text: "running now" });
+    expect(body.runs.live).toMatchObject({ label: "Running", text: "running", sub: "running now" });
     expect(body.action_states.run_now).toEqual({ allowed: false, reason: "A run is running now" });
     expect(body.run_now_toast).toBeNull();
     expect(body.command.text).toBe("df -h /");
@@ -246,6 +246,16 @@ describe("GET /api/view/job/<id>", () => {
     const reader = await view("c", "", { ...ctx, canAuthorJobs: false });
     expect(reader.command).toBeNull();
     expect(Object.keys(reader.action_states)).toEqual(["pause", "run_now"]);
+  });
+
+  it("a run whose retry failed too says why in plain words, with what the command printed last (mockup `job-history`)", async () => {
+    const err = "command exited with code 1; stderr: calsync: reading config\ncalsync: token expired";
+    const at = (h: string) => iso(paris(`2026-12-04T${h}:00`));
+    store.upsert(run("k~1", "k", { status: "failed", enqueuedAt: at("05:00"), completedAt: at("05:12"), error: err }));
+    store.upsert(run("k~1r", "k", { status: "failed", enqueuedAt: at("05:12"), completedAt: at("05:42"), error: "command exited with code 2; stderr: calsync: no network" }));
+    store.insertJob(jobRecord("k", "Calendar sync", { template: { runner: "command", command: "calsync --quiet", secrets: [] }, lastTaskId: "k~1r" }));
+    const body = await view("k");
+    expect(body.runs.items.map((r: any) => [r.outcome, r.said, r.note])).toEqual([["failed", "The command stopped with exit code 2: “calsync: no network”.", "retried 05:42, failed again"]]);
   });
 
   it("a job's title, prompt, command and folder come without bidirectional overrides or line separators", async () => {

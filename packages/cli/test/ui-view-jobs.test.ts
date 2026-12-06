@@ -90,7 +90,7 @@ describe("GET /api/view/jobs", () => {
   /** The `jobs` mockup's twelve jobs, one per state. */
   function seedDay(): void {
     // Needs you: failing, paused itself, a secret missing, held by the Claude limit.
-    store.upsert(run("cal~1", "cal", { status: "failed", error: "calsync: token expired\nat line 2", completedAt: iso(paris("2026-12-05T05:12:00")) }));
+    store.upsert(run("cal~1", "cal", { status: "failed", error: "command exited with code 1; stderr: calsync: reading config\ncalsync: token expired", completedAt: iso(paris("2026-12-05T05:12:00")) }));
     store.upsert(run("cal~2", "cal", { scheduledFor: undefined, notBefore: iso(paris("2026-12-07T05:00:00")), deadline: iso(paris("2026-12-07T07:00:00")) }));
     store.insertJob(
       jobRecord("cal", "Sync calendar", {
@@ -598,7 +598,7 @@ describe("GET /api/view/jobs", () => {
     // Run now's toast names the run as the cell does.
     expect(row(body, "cal").run_now_toast.text).toBe("“Sync calendar” runs once more within 5 minutes. Its planned run Mon 05:00 stays.");
     const pane = (await handleApi(ctx, "GET", "/api/view/job/cal", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
-    expect(pane.runs.live).toMatchObject({ text: "Mon, 05:00–07:00", sub: "hour picked when the forecast covers it" });
+    expect(pane.runs.live).toMatchObject({ text: "Mon", sub: "Mon, 05:00–07:00 · hour picked when the forecast covers it" });
   });
 
   it("after Run now the planned run stays the next run, as the toast says, and Run now waits for the extra run", async () => {

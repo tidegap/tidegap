@@ -182,6 +182,12 @@
   line-height: 1.45;
 }
 
+/* A dense row keeps its title whole and cuts its runs first (mockup `jobs-many`); a title wider than the cell ends in "…". */
+.dn .jr .tt > .x {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
 .jru {
   flex-shrink: 100;
   color: var(--fg-3);

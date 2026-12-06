@@ -125,10 +125,24 @@ function wakeText(job: JobRecord): string | null {
   return `${on} Claude Code session ${session.slice(0, 8)} (set from Claude Code)`;
 }
 
-/** The first line of a run's error, cut for a row. */
+/** What a command printed last, else the first line of a run's error, cut for a row. */
 function causeOf(run: TaskRecord<unknown> | undefined): string | null {
-  const line = run ? firstErrorLine(run.error) : undefined;
+  const line = run ? (stderrTail(run.error) ?? firstErrorLine(run.error)) : undefined;
   return line ? clipEnd(plainText(line), 120) : null;
+}
+
+const STDERR = "; stderr: ";
+
+/** What a command printed last before it exited (`command exited with code 1; stderr: …`), or undefined: the mockup quotes that, not the exit. */
+export function stderrTail(error: string | undefined): string | undefined {
+  const at = error?.indexOf(STDERR) ?? -1;
+  if (at < 0 || !error!.startsWith("command exited with code ")) return undefined;
+  return error!
+    .slice(at + STDERR.length)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .at(-1);
 }
 
 /** `“x”` without a trailing full stop inside, so the sentence's own stop ends it. */
