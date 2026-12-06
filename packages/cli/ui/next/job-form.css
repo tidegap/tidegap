@@ -123,6 +123,8 @@
   flex-direction: column;
   gap: var(--sp-3);
   flex: 1;
+  width: 100%;
+  max-width: var(--form);
 }
 
 .jfo-ro > .kv {
