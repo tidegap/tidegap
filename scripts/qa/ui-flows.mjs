@@ -1604,6 +1604,8 @@ try {
     await p.waitForSelector("#view .row, #view .empty", { timeout: 15_000 });
     await p.goto(`http://127.0.0.1:${port}/#/jobs/${encodeURIComponent(id)}`).catch(() => {});
     await p.waitForSelector("#drawer .job-form #jf-prompt:not([disabled])", { timeout: 10_000 });
+    // The form focuses its title one frame after it shows; a fill before that frame types into the title.
+    await jobFormFocused(p);
   };
 
   await step("S15.9", "a 409 with the form open: Reload takes the CLI's change and keeps the typed field; Save then works", async () => {
@@ -1612,6 +1614,7 @@ try {
     try {
       await openForm(p, job.job_id);
       await p.fill("#jf-prompt", "qa: typed in the page");
+      expect((await p.inputValue("#jf-prompt")) === "qa: typed in the page", `the fill missed the prompt; title: ${await p.inputValue("#jf-title")}`);
       const edit = cli(["jobs", "edit", job.job_id, "--title", "qa job stale (cli)", "--db", seed]);
       expect(edit.code === 0, `jobs edit: exit ${edit.code} ${edit.stderr.trim().split("\n")[0] ?? ""}`);
       await waitFor(async () => !(await p.isDisabled("#jf-save")), 10_000, 200);
