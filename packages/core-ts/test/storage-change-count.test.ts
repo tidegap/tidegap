@@ -77,6 +77,7 @@ function expectedSchema(): string[] {
   const bump = `UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = '${KEY}'; INSERT INTO meta (key, value) SELECT '${KEY}', 1 WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = '${KEY}');`;
   const added = [
     "index tasks_status_enqueued_idx: CREATE INDEX tasks_status_enqueued_idx ON tasks(status, enqueued_at)",
+    "index tasks_job_completed_idx: CREATE INDEX tasks_job_completed_idx ON tasks(job_id, completed_at, task_id)",
     ...TABLES.flatMap((t) =>
       OPS.map((op) => `trigger ledger_change_count_${t}_${op.toLowerCase()}: CREATE TRIGGER ledger_change_count_${t}_${op.toLowerCase()} AFTER ${op} ON ${t} BEGIN ${bump} END`),
     ),
@@ -201,7 +202,7 @@ afterEach(() => {
 });
 
 describe("the change counter's schema", () => {
-  it("a fresh ledger has the 0.30.0 schema plus the index and the nine triggers", () => {
+  it("a fresh ledger has the 0.30.0 schema plus the two indexes and the nine triggers", () => {
     new TaskStore({ dbPath }).close();
     expect(schemaOf(dbPath)).toEqual(expectedSchema());
   });

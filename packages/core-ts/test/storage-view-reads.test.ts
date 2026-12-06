@@ -240,11 +240,15 @@ describe("the job pane's reads", () => {
     dir = mkdtempSync(join(tmpdir(), "tidegap-view-reads-"));
     store = new TaskStore({ dbPath: join(dir, "queue.db") });
     for (let i = 0; i < 90; i++) {
+      const status = STATUSES[i % STATUSES.length]!;
+      const finished = status === "completed" || status === "failed" || status === "cancelled";
       store.upsert({
-        taskId: `job-a~${String(i).padStart(3, "0")}`,
-        status: STATUSES[i % STATUSES.length]!,
-        // Every third row ties with the one before.
-        enqueuedAt: new Date(Date.UTC(2026, 11, 1) + Math.floor(i / 3) * 60_000).toISOString(),
+        // Every eighth row is a retry (an attempt of a run, not a run).
+        taskId: i % 8 === 7 ? `job-a~${String(i - 1).padStart(3, "0")}r` : `job-a~${String(i).padStart(3, "0")}`,
+        status,
+        enqueuedAt: new Date(Date.UTC(2026, 11, 1) + i * 60_000).toISOString(),
+        // Finished in another order than enqueued (37 is prime to 90), every third finish tied with two others.
+        ...(finished ? { completedAt: new Date(Date.UTC(2026, 11, 2) + Math.floor(((i * 37) % 90) / 3) * 60_000).toISOString() } : {}),
         region: "FR",
         jobId: i % 10 === 9 ? "job-b" : "job-a",
         receipt: RECEIPTS[i % RECEIPTS.length] as never,
@@ -256,18 +260,24 @@ describe("the job pane's reads", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const finished = (jobId: string) =>
+  /** Every finished attempt of a job, newest finish first (then the id, descending). */
+  const attempts = (jobId: string) =>
     store
       .list({ jobId, status: ["completed", "failed", "cancelled"] })
-      .sort((a, b) => (a.enqueuedAt === b.enqueuedAt ? (a.taskId < b.taskId ? 1 : -1) : a.enqueuedAt < b.enqueuedAt ? 1 : -1));
+      .sort((a, b) => (a.completedAt === b.completedAt ? (a.taskId < b.taskId ? 1 : -1) : a.completedAt! < b.completedAt! ? 1 : -1));
+  /** Its runs: the attempts that are not retries. */
+  const finished = (jobId: string) => attempts(jobId).filter((r) => !/~\d+x?r\d*$/.test(r.taskId));
+  const after = (rows: TaskRecord<unknown>[], at: TaskRecord<unknown>) =>
+    rows.filter((r) => r.completedAt! < at.completedAt! || (r.completedAt === at.completedAt && r.taskId < at.taskId));
   const gramsOf = (r: TaskRecord<unknown>) => {
     const g = r.receipt?.actualCarbonGCo2 ?? r.receipt?.estimatedCarbonGCo2;
     return typeof g === "number" && Number.isFinite(g) ? g : 0;
   };
 
-  it("pages a job's finished runs newest first by cursor, ties included, without a gap or a repeat", () => {
+  it("pages a job's runs, retries left out, newest finish first by cursor, ties included, without a gap or a repeat", () => {
     const all = finished("job-a");
     expect(all.length).toBeGreaterThan(30);
+    expect(attempts("job-a").length).toBeGreaterThan(all.length);
     for (const limit of [1, 4, 20]) {
       const seen: string[] = [];
       let before: { at: string; id: string } | undefined;
@@ -276,7 +286,7 @@ describe("the job pane's reads", () => {
         seen.push(...page.map((r) => r.taskId));
         if (page.length < limit) break;
         const last = page[page.length - 1]!;
-        before = { at: last.enqueuedAt, id: last.taskId };
+        before = { at: last.completedAt!, id: last.taskId };
       }
       expect(seen).toEqual(all.map((r) => r.taskId));
     }
@@ -295,18 +305,18 @@ describe("the job pane's reads", () => {
     expect(store.listTaskEventsOf([], kinds).size).toBe(0);
   });
 
-  it("counts the runs and sums their grams as the full read does, after a cursor too", () => {
+  it("counts the runs (retries left out) and sums the grams of every attempt as the full read does, after a cursor too", () => {
     for (const jobId of ["job-a", "job-b", "job-none"]) {
       const all = finished(jobId);
       const totals = store.jobRunTotals(jobId);
       expect(totals.count).toBe(all.length);
-      expect(totals.grams).toBeCloseTo(all.reduce((n, r) => n + gramsOf(r), 0), 9);
+      expect(totals.grams).toBeCloseTo(attempts(jobId).reduce((n, r) => n + gramsOf(r), 0), 9);
       if (all.length < 5) continue;
       const at = all[4]!;
       const rest = all.slice(5);
-      const after = store.jobRunTotals(jobId, { before: { at: at.enqueuedAt, id: at.taskId } });
-      expect(after.count).toBe(rest.length);
-      expect(after.grams).toBeCloseTo(rest.reduce((n, r) => n + gramsOf(r), 0), 9);
+      const later = store.jobRunTotals(jobId, { before: { at: at.completedAt!, id: at.taskId } });
+      expect(later.count).toBe(rest.length);
+      expect(later.grams).toBeCloseTo(after(attempts(jobId), at).reduce((n, r) => n + gramsOf(r), 0), 9);
     }
   });
 });
