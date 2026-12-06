@@ -39,6 +39,8 @@ import {
   jobFacts,
   jobState,
   jobStatesOfFacts,
+  jobsTotal,
+  LISTED_JOB_STATUSES,
   nextRunKey,
   scheduleText,
   secretNamesOf,
@@ -90,8 +92,8 @@ export function runsText(job: JobRecord): string {
   return where ? `${runner} · ${plainText(where)}` : runner;
 }
 
-/** `today 05:02`, `yesterday 04:00`, `Fri 07:10` within the week, else `2 Dec 01:00`. */
-function pastWhen(fmt: Formatter, at: string | number): string {
+/** `today 05:02`, `yesterday 04:00`, `Fri 07:10` within the week, else `2 Dec 01:00`: a finished run's time, in the list and the pane. */
+export function pastWhen(fmt: Formatter, at: string | number): string {
   const ms = typeof at === "number" ? at : Date.parse(at);
   const offset = fmt.dayOffset(ms);
   if (offset >= -1 && offset <= 1) return fmt.dayTime(ms);
@@ -471,7 +473,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   const now = ctx.now?.() ?? new Date();
   const fmt = formatterFor(params, now);
   const version = ctx.store.ledgerChangeCount();
-  const jobs = ctx.store.listJobs({ status: ["active", "paused", "ended"] });
+  const jobs = ctx.store.listJobs({ status: [...LISTED_JOB_STATUSES] });
   const secrets = secretNamesOf(ctx, jobs);
   const facts = jobFacts(ctx.store, jobs, secrets, now);
   const nowMs = now.getTime();
@@ -508,13 +510,14 @@ function rowsOf(b: Build, items: readonly Classified[]): Record<string, unknown>
   return items.map(({ f, state, group }) => {
     const job = f.job;
     const last = job.lastTaskId ? lasts.get(job.lastTaskId) : undefined;
-    const counts = state === "ended" ? store.countByStatus({ jobId: job.jobId }) : undefined;
+    // The pane's count of the job's runs (one occurrence each, retries in it).
+    const runs = state === "ended" ? store.jobRunTotals(job.jobId).count : undefined;
     const w: WordsInput = {
       fmt: b.fmt,
       nowMs,
       serviceOff: b.serviceOff,
       last: last && runOutcome(last) ? last : undefined,
-      runs: counts ? (counts.completed ?? 0) + (counts.failed ?? 0) : undefined,
+      runs,
       secretsGuarded: b.secrets.guarded,
     };
     const states = actionStatesOf(f, store, b.canAuthor, w, state === "ended" || state === "corrupt");
@@ -583,7 +586,7 @@ export async function jobsView(ctx: ApiContext, params: URLSearchParams): Promis
   const b = await build(ctx, params);
   if (groupParam !== null) return { status: 200, body: { version: b.version, tz: b.fmt.zone, group: groupParam, ...page(b, groupParam, offset) } };
 
-  const total = b.all.length;
+  const total = jobsTotal(b.all.map((c) => c.f.job));
   const needYou = b.all.filter((c) => c.group === "needs_you").length;
   const query = (params.get("q") ?? "").slice(0, JOBS.queryMax);
   const selected = stateParam === null || stateParam === "all" ? null : stateParam;

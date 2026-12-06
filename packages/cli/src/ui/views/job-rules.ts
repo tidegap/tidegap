@@ -61,6 +61,14 @@ export const GROUP_OF: Readonly<Record<JobState, JobGroup>> = {
 
 export const GROUP_ORDER: readonly JobGroup[] = ["needs_you", "running", "planned", "paused", "ended"];
 
+/** The jobs the Jobs list lists, and the one count of jobs its header, the Agenda's jobs line and the extension say. */
+export const LISTED_JOB_STATUSES: readonly JobRecord["status"][] = ["active", "paused", "ended"];
+
+/** How many of `jobs` the Jobs list lists: the one count of jobs every surface says. */
+export function jobsTotal(jobs: readonly JobRecord[]): number {
+  return jobs.filter((j) => LISTED_JOB_STATUSES.includes(j.status)).length;
+}
+
 /** Core's `pauseReason` of a job whose stored template does not parse. */
 export const CORRUPT_TEMPLATE = "corrupt template";
 /** A retry's id: `~<seq>r`, `~<seq>r2`, ..., or an extra run's `~<seq>xr`. */
@@ -190,9 +198,11 @@ export function jobsNeedYouCount(ctx: Pick<ApiContext, "store" | "jobSecretNames
 
 /** The counts the Agenda's jobs line reads. */
 export interface JobsHealth {
+  /** Every listed job (ended ones too): {@link jobsTotal}. */
   total: number;
   active: number;
   paused: number;
+  ended: number;
   needYou: number;
   /** Of `needYou`: jobs that paused themselves. */
   pausedItself: number;
@@ -200,7 +210,7 @@ export interface JobsHealth {
   next: { title: string; at: number } | null;
 }
 
-/** The health of the active and paused jobs, read once; `known` are run rows the caller already read. */
+/** The health of the listed jobs (the active and paused ones read once; the total counts the ended too); `known` are run rows the caller already read. */
 export function jobsHealth(ctx: Pick<ApiContext, "store" | "jobSecretNames" | "guard">, jobs: readonly JobRecord[], now: Date, known: readonly TaskRecord<unknown>[] = []): JobsHealth {
   const open = jobs.filter((j) => j.status === "active" || j.status === "paused");
   const facts = jobFacts(ctx.store, open, secretNamesOf(ctx, open), now, known);
@@ -219,7 +229,8 @@ export function jobsHealth(ctx: Pick<ApiContext, "store" | "jobSecretNames" | "g
     }
   }
   const active = open.filter((j) => j.status === "active").length;
-  return { total: open.length, active, paused: open.length - active, needYou, pausedItself, next };
+  const total = jobsTotal(jobs);
+  return { total, active, paused: open.length - active, ended: total - open.length, needYou, pausedItself, next };
 }
 
 /**

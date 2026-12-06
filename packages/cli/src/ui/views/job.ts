@@ -4,13 +4,14 @@
  * action states, and its runs, newest first, with the count and the grams of
  * all of them; `?cursor=<c>` answers the next older page.
  *
- * Reads: the job, its live runs, its last run, one page of finished runs,
- * their retries (one read), and one count with the grams. A command job's
+ * Reads: the job, its live runs, its last run, one page of runs in index
+ * order (a run is one occurrence; its retries are its note, read by id in
+ * one read), and one count with the grams. A command job's
  * command line is the user's text and may hold a secret: only a caller that
  * may edit jobs gets it, cut to {@link JOB_PANE.textMax} characters.
  */
 
-import { runOutcome, runPreview, type JobRecord, type TaskRecord } from "@tidegap/core";
+import { MAX_RETRIES, runOutcome, runPreview, type JobRecord, type TaskRecord } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams } from "../jobs-api.js";
@@ -18,7 +19,7 @@ import { plainText } from "./failures.js";
 import { readinessOrNone, serviceOff } from "./needs-you.js";
 import { clipEnd, shortWhen } from "./rows.js";
 import { groupOf, guaranteeSentence, jobFacts, jobState, scheduleText, secretNamesOf } from "./job-rules.js";
-import { actionStatesOf, bandLookup, nextCell, problemLine, runNowToast, runsText, type WordsInput } from "./jobs.js";
+import { actionStatesOf, bandLookup, nextCell, pastWhen, problemLine, runNowToast, runsText, type WordsInput } from "./jobs.js";
 import { countText, formatterFor, gramsText, machine, WORDS, type Formatter } from "./words.js";
 
 export const JOB_PANE = {
@@ -63,15 +64,24 @@ export function retryIdOf(taskId: string): string | null {
 /** The time of `at`, with its day when that is not the day of `ref` (the run the line sits under). */
 function timeBeside(fmt: Formatter, at: string, ref: string): string {
   const ms = Date.parse(at);
-  return fmt.dayOffset(ms) === fmt.dayOffset(Date.parse(ref)) ? fmt.time(ms) : shortWhen(fmt, ms);
+  return fmt.dayOffset(ms) === fmt.dayOffset(Date.parse(ref)) ? fmt.time(ms) : pastWhen(fmt, ms);
 }
 
-/** The line under a failed run when a retry followed it, or a late run's line. */
-function runNote(run: TaskRecord<unknown>, retry: TaskRecord<unknown> | undefined, fmt: Formatter): string | null {
+/** The ids of every retry a run may have: `~5r`, `~5r2`, ... up to core's most retries. */
+function retryIdsOf(taskId: string): string[] {
+  const ids: string[] = [];
+  for (let id = retryIdOf(taskId); id && ids.length < MAX_RETRIES; id = retryIdOf(id)) ids.push(id);
+  return ids;
+}
+
+/** The line under a run: its retries in one ("retried 02:30 ✓", "retried 2 times, 03:00, failed again"), or a late run's line. */
+function runNote(run: TaskRecord<unknown>, attempts: readonly TaskRecord<unknown>[], fmt: Formatter): string | null {
   const ref = run.completedAt ?? run.enqueuedAt;
+  const retry = attempts[attempts.length - 1];
   if (run.status === "failed" && retry) {
-    if (retry.status === "completed") return `retried ${retry.completedAt ? `${timeBeside(fmt, retry.completedAt, ref)} ` : ""}✓`;
-    if (retry.status === "failed") return `retried ${retry.completedAt ? `${timeBeside(fmt, retry.completedAt, ref)}, ` : ""}failed again`;
+    const times = attempts.length > 1 ? `${countText(attempts.length)} times, ` : "";
+    if (retry.status === "completed") return `retried ${times}${retry.completedAt ? `${timeBeside(fmt, retry.completedAt, ref)} ` : ""}✓`;
+    if (retry.status === "failed") return `retried ${times}${retry.completedAt ? `${timeBeside(fmt, retry.completedAt, ref)}, ` : ""}failed again`;
     if (retry.status === "cancelled") return "its retry was cancelled";
     const at = retry.scheduledFor ?? retry.notBefore;
     return retry.status === "running" || retry.status === "submitted" ? "its retry runs now" : `retry planned${at ? ` ${shortWhen(fmt, Date.parse(at))}` : ""}`;
@@ -80,37 +90,38 @@ function runNote(run: TaskRecord<unknown>, retry: TaskRecord<unknown> | undefine
   return null;
 }
 
-/** One finished run as the pane lists it. */
-function runItem(run: TaskRecord<unknown>, retry: TaskRecord<unknown> | undefined, fmt: Formatter): Record<string, unknown> {
+/**
+ * One run as the pane lists it: one occurrence of the job, its retries as
+ * its note. Its time is its finish, in the day words of the Last run cell;
+ * its grams are those of every attempt; what it said is its last answer.
+ */
+function runItem(run: TaskRecord<unknown>, attempts: readonly TaskRecord<unknown>[], fmt: Formatter): Record<string, unknown> {
   const outcome = runOutcome(run);
-  const g = runGrams(run);
-  const at = run.completedAt ?? run.enqueuedAt;
-  const said = runPreview(run, 400)?.split("\n").find((l) => l.trim() !== "");
+  const grams = [run, ...attempts].map(runGrams).filter((g): g is number => g !== null);
+  const answered = [...attempts].reverse().find((a) => a.status === "completed") ?? run;
+  const said = runPreview(answered, 400)?.split("\n").find((l) => l.trim() !== "");
   return {
     task_id: run.taskId,
     outcome: outcome === "ok" ? (isLate(run) ? "ok, late" : "ok") : outcome === "failed" ? "failed" : "cancelled",
     tone: outcome === "failed" ? "danger" : outcome === "ok" ? "ok" : "muted",
-    when: shortWhen(fmt, Date.parse(at)),
-    grams: g !== null ? gramsText(g) : null,
+    when: pastWhen(fmt, run.completedAt ?? run.enqueuedAt),
+    grams: grams.length > 0 ? gramsText(grams.reduce((a, b) => a + b, 0)) : null,
     receipt: run.receipt !== undefined,
     said: said ? clipEnd(plainText(said), JOB_PANE.saidMax) : null,
-    note: runNote(run, retry, fmt),
+    note: runNote(run, attempts, fmt),
   };
 }
 
-/** One page of finished runs, older than `before`, with what is left after it. */
+/** One page of runs, older than `before`, with what is left after it: the page's rows, their retries (one read), and one count. */
 function runsPage(ctx: ApiContext, job: JobRecord, before: Cursor | null, fmt: Formatter) {
   const runs = ctx.store.listJobRuns(job.jobId, { before: before ?? undefined, limit: JOB_PANE.page });
-  const retryIds = runs.filter((r) => r.status === "failed").map((r) => retryIdOf(r.taskId)).filter((id): id is string => id !== null);
-  const retries = new Map(ctx.store.getMany(retryIds).map((r) => [r.taskId, r]));
+  const failed = runs.filter((r) => r.status === "failed");
+  const retries = new Map(ctx.store.getMany(failed.flatMap((r) => retryIdsOf(r.taskId))).map((r) => [r.taskId, r]));
   const lastRun = runs[runs.length - 1];
-  const after = lastRun ? { at: lastRun.enqueuedAt, id: lastRun.taskId } : null;
+  const after = lastRun?.completedAt ? { at: lastRun.completedAt, id: lastRun.taskId } : null;
   const older = after && runs.length === JOB_PANE.page ? ctx.store.jobRunTotals(job.jobId, { before: after }).count : 0;
   return {
-    items: runs.map((r) => {
-      const retryId = retryIdOf(r.taskId);
-      return runItem(r, retryId ? retries.get(retryId) : undefined, fmt);
-    }),
+    items: runs.map((r) => runItem(r, r.status === "failed" ? retryIdsOf(r.taskId).flatMap((id) => retries.get(id) ?? []) : [], fmt)),
     more:
       older > 0
         ? { label: `Show ${countText(Math.min(older, JOB_PANE.page))} older`, line: `${countText(older)} older ${older === 1 ? "run" : "runs"}`, cursor: encodeCursor(after!) }

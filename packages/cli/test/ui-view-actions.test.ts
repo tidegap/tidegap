@@ -359,8 +359,19 @@ describe("job action states", () => {
   const states = (job: JobRecord, extra: Partial<Parameters<typeof jobActionStates>[1]> = {}) =>
     jobActionStates(job, { store, canAuthor: true, missingSecrets: [], deferredUntil: null, now: NOW, fmt, ...extra });
 
+  // A finished run has its finish time, as both cores write it.
   const run = (id: string, status: TaskStatus, scheduledFor?: string) =>
-    store.upsert({ taskId: id, status, enqueuedAt: "2026-12-04T10:00:00.000Z", region: "FR", title: "run", jobId: "job-1", bodyJson: body("claude-code"), scheduledFor });
+    store.upsert({
+      taskId: id,
+      status,
+      enqueuedAt: "2026-12-04T10:00:00.000Z",
+      ...(["completed", "failed", "cancelled"].includes(status) ? { completedAt: "2026-12-04T10:05:00.000Z" } : {}),
+      region: "FR",
+      title: "run",
+      jobId: "job-1",
+      bodyJson: body("claude-code"),
+      scheduledFor,
+    });
 
   it("an active job with a planned run: every action; Remove asks first with its counts", () => {
     run("job-1~1", "completed");

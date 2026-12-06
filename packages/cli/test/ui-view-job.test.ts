@@ -71,7 +71,11 @@ describe("GET /api/view/job/<id>", () => {
           receipt: failed ? undefined : ({ estimatedCarbonGCo2: 0.2 } as never),
         }),
       );
-      if (failed) store.upsert(run(`wd~${i}r`, "wd", { status: "completed", enqueuedAt: iso(at + 1), completedAt: iso(at + 90 * MIN), receipt: { estimatedCarbonGCo2: 0.2 } as never }));
+      if (failed) {
+        store.upsert(
+          run(`wd~${i}r`, "wd", { status: "completed", enqueuedAt: iso(at + 1), completedAt: iso(at + 90 * MIN), result: { text: `Retry ${i} said this.` }, receipt: { estimatedCarbonGCo2: 0.2 } as never }),
+        );
+      }
     }
     store.upsert(run("wd~215", "wd", { enqueuedAt: iso(T0 - HOUR), scheduledFor: iso(paris("2026-12-07T03:00:00")) }));
     store.insertJob(jobRecord("wd", "Weekly digest", { pendingTaskId: "wd~215", lastTaskId: "wd~214", lastOutcome: "ok", nextSeq: 216 }));
@@ -90,18 +94,20 @@ describe("GET /api/view/job/<id>", () => {
       throw new Error("the pane must not read every run of the job");
     };
     const body = await view("wd", "", { ...ctx, store: counted });
-    // 214 + 21 retries = 235 finished runs, 214 of them with 0.2 g.
-    expect(body.runs.title).toBe("Runs · 235 · 42.8 g CO₂e in all");
+    // 214 runs (a retry is an attempt of its run, not a run); 193 of them and the 21 retries with 0.2 g each.
+    expect(body.runs.title).toBe("Runs · 214 · 42.8 g CO₂e in all");
     expect(body.runs.items).toHaveLength(20);
     expect(listed).toBe(20);
     expect(body.runs.live).toMatchObject({ label: "Planned", text: "Mon 03:00" });
-    expect(body.runs.more).toMatchObject({ label: "Show 20 older", line: "215 older runs" });
-    expect(body.runs.items[0]).toMatchObject({ outcome: "ok", when: "03:00", grams: "0.2 g", receipt: true, said: "Run 214 said this.", note: null });
+    expect(body.runs.more).toMatchObject({ label: "Show 20 older", line: "194 older runs" });
+    expect(body.runs.items[0]).toMatchObject({ outcome: "ok", when: "today 03:00", grams: "0.2 g", receipt: true, said: "Run 214 said this.", note: null });
+    // The failed run and its retry: one row, the retry as its note, the retry's grams and answer.
     const failed = body.runs.items.find((r: any) => r.outcome === "failed");
-    expect(failed.note).toBe("retried 04:30 ✓");
+    expect(failed).toMatchObject({ task_id: "wd~210", when: "Tue 03:00", note: "retried 04:30 ✓", grams: "0.2 g", said: "Retry 210 said this." });
+    expect(body.runs.items.some((r: any) => /r\d*$/.test(r.task_id))).toBe(false);
     expect(body.run_now_toast).toBe("“Weekly digest” runs once more within 5 minutes. Its planned run Mon 03:00 stays.");
     expect(body.action_states).toMatchObject({ edit: { allowed: true }, pause: { allowed: true }, run_now: { allowed: true }, remove: { allowed: true } });
-    expect(body.action_states.remove.confirm.body).toBe("Its waiting run is cancelled. Its 235 finished runs stay in the Journal. This cannot be undone.");
+    expect(body.action_states.remove.confirm.body).toBe("Its waiting run is cancelled. Its 214 finished runs stay in the Journal. This cannot be undone.");
     // A question only where an act cannot be undone: Remove asks; Pause, Run now and Edit do not.
     expect(Object.keys(body.action_states).filter((k) => "confirm" in body.action_states[k])).toEqual(["remove"]);
     // Every view answer ends with the router's `as_of`.
@@ -115,10 +121,11 @@ describe("GET /api/view/job/<id>", () => {
       more = next.more;
       pages++;
     }
-    expect([ids.size, pages]).toEqual([235, 12]);
+    expect([ids.size, pages]).toEqual([214, 11]);
     expect((await get("wd", "&cursor=nope")).status).toBe(400);
   });
 
+  // The seed is 5,000 commits, seconds on a loaded machine: a longer limit than the default 5 s. Nothing here is timed.
   it("at 5,000 runs the pane still reads one page of 20 and counts every run and gram exactly", async () => {
     for (let i = 1; i <= 5000; i++) {
       const at = T0 - (5001 - i) * 6 * HOUR;
@@ -135,11 +142,72 @@ describe("GET /api/view/job/<id>", () => {
     counted.list = () => {
       throw new Error("the pane must not read every run of the job");
     };
+    // Every statement's text and the rows it returned, so the page's own read can be explained.
+    type Stmt = { all(...a: unknown[]): unknown[]; get(...a: unknown[]): unknown };
+    const db = (store as unknown as { db: { prepare(sql: string): Stmt } }).db;
+    const prepare = db.prepare.bind(db);
+    const reads: Array<{ sql: string; rows: number }> = [];
+    db.prepare = (sql: string) => {
+      const st = prepare(sql);
+      return {
+        all: (...a: unknown[]) => {
+          const rows = st.all(...a);
+          reads.push({ sql, rows: rows.length });
+          return rows;
+        },
+        get: (...a: unknown[]) => {
+          const row = st.get(...a);
+          reads.push({ sql, rows: row === undefined ? 0 : 1 });
+          return row;
+        },
+      };
+    };
     const body = await view("big", "", { ...ctx, store: counted });
+    db.prepare = prepare;
+    // The newest page reads one page of rows plus the counts: in index order, never a sort of every run.
+    const page = reads.find((r) => /ORDER BY completed_at DESC/.test(r.sql))!;
+    const plan = (prepare(`EXPLAIN QUERY PLAN ${page.sql}`) as unknown as { all(...a: unknown[]): Array<{ detail: string }> })
+      .all(...page.sql.split("?").slice(1).map(() => null))
+      .map((r) => r.detail)
+      .join("; ");
+    expect(plan).toContain("tasks_job_completed_idx");
+    expect(plan).not.toContain("TEMP B-TREE");
+    // One page of rows; every other read of the tasks is a count (a row, or one per status) or the last run.
+    expect(page.rows).toBe(20);
+    const others = reads.filter((r) => r !== page && /\bFROM tasks\b/.test(r.sql));
+    expect(others.every((r) => r.rows <= 7 && !/^SELECT \* FROM tasks WHERE job_id/.test(r.sql))).toBe(true);
     // 4,286 completed runs of 0.013 g: 55.718 g, rounded once.
     expect(body.runs.title).toBe("Runs · 5,000 · 55.7 g CO₂e in all");
     expect([body.runs.items.length, listed]).toEqual([20, 20]);
     expect(body.runs.more).toMatchObject({ label: "Show 20 older", line: "4,980 older runs" });
+  }, 30_000);
+
+  it("a run is one occurrence: its retries are its note, a cancelled one is its own row, rows in the order of the time they show; one count everywhere", async () => {
+    const at = (hm: string) => iso(paris(`2026-12-05T${hm}:00`));
+    // Enqueued in the other order than they finished: the pane orders by the finish it shows.
+    store.upsert(run("mx~1", "mx", { status: "completed", enqueuedAt: at("01:00"), completedAt: at("05:00"), result: { text: "one" } }));
+    store.upsert(run("mx~2", "mx", { status: "completed", enqueuedAt: at("02:00"), completedAt: at("03:00"), result: { text: "two" } }));
+    store.upsert(run("mx~3", "mx", { status: "failed", enqueuedAt: at("04:00"), completedAt: at("06:00"), error: "exit 2" }));
+    store.upsert(run("mx~3r", "mx", { status: "failed", enqueuedAt: at("06:00"), completedAt: at("06:30"), error: "exit 2" }));
+    store.upsert(run("mx~3r2", "mx", { status: "completed", enqueuedAt: at("06:30"), completedAt: at("07:00"), result: { text: "three, at last" } }));
+    store.upsert(run("mx~4", "mx", { status: "cancelled", enqueuedAt: at("07:00"), completedAt: at("08:00") }));
+    store.insertJob(jobRecord("mx", "Mixed", { status: "ended", endReason: "count", endedAt: at("09:00"), lastTaskId: "mx~4" }));
+    const body = await view("mx");
+    expect(body.runs.title).toBe("Runs · 4");
+    expect(body.runs.items.map((r: any) => [r.task_id, r.outcome, r.when, r.note])).toEqual([
+      ["mx~4", "cancelled", "today 08:00", null],
+      ["mx~3", "failed", "today 06:00", "retried 2 times, 07:00 ✓"],
+      ["mx~1", "ok", "today 05:00", null],
+      ["mx~2", "ok", "today 03:00", null],
+    ]);
+    expect(body.runs.items[1].said).toBe("three, at last");
+    // The row's line, the pane's line and Remove's question say the same count.
+    expect(body.line.hint).toBe("An ended job can only be removed; its 4 runs stay in the Journal.");
+    expect(body.action_states.remove.confirm.body).toBe("Nothing waits to run. Its 4 finished runs stay in the Journal. This cannot be undone.");
+    const list = (await handleApi(ctx, "GET", "/api/view/jobs", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+    const row = (list.groups as any[]).flatMap((g) => g.rows).find((r: any) => r.job_id === "mx");
+    expect(row.line.hint).toBe(body.line.hint);
+    expect(row.action_states.remove.confirm.body).toBe(body.action_states.remove.confirm.body);
   });
 
   it("no runs yet: the first planned run; a removed job; an unknown one", async () => {

@@ -188,7 +188,8 @@ describe("GET /api/view/jobs", () => {
     const needs = (await handleApi(ctx, "GET", "/api/view/needs-you", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
     expect(needs.jobs_need_you).toBe(4);
     const agenda = (await handleApi(ctx, "GET", "/api/view/agenda", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
-    expect(agenda.jobs_line.text).toBe("Jobs: 11 · 4 need you (1 paused after 3 failures)");
+    // The Jobs header's count: ended jobs too.
+    expect(agenda.jobs_line.text).toBe("Jobs: 12 · 4 need you (1 paused after 3 failures)");
     // Plain words, and never a command line in the list.
     for (const text of strings(body)) for (const word of BANNED) expect([text, word.test(text)]).toEqual([text, false]);
     expect(JSON.stringify(body)).not.toContain("s3cr3t");
@@ -284,7 +285,7 @@ describe("GET /api/view/jobs", () => {
     expect(rows(await view("&q=LABELS.SH")).map((r: any) => r.job_id)).toEqual(["c"]);
   });
 
-  it("the sidebar count, the Jobs list and the Agenda's jobs line count the same jobs over generated ledgers", async () => {
+  it("the sidebar count, the Jobs list, the Agenda's jobs line, the row and the pane count the same jobs and runs over generated ledgers", async () => {
     // A seeded generator: the same 40 ledgers on every run.
     let seed = 7;
     // mulberry32: every bit of the output is mixed, so small ranges are not correlated.
@@ -297,6 +298,7 @@ describe("GET /api/view/jobs", () => {
     const db = () => (store as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).db;
     const seen = new Set<number>();
     const states = new Set<string>();
+    const endedRuns = new Set<number>();
     for (let ledger = 0; ledger < 40; ledger++) {
       db().prepare("DELETE FROM jobs").run();
       db().prepare("DELETE FROM task_events").run();
@@ -326,6 +328,15 @@ describe("GET /api/view/jobs", () => {
           }),
         );
         if (rand(8) === 0) db().prepare("UPDATE jobs SET template_json = '{bad' WHERE job_id = ?").run(id);
+        // Finished runs: some failed and retried (once or twice), some cancelled.
+        for (let k = 0, runs = rand(5); k < runs; k++) {
+          const at = T0 - (k + 1) * DAY;
+          const status = (["completed", "completed", "failed", "cancelled"] as const)[rand(4)];
+          store.upsert(run(`${id}~${10 + k}`, id, { status, enqueuedAt: iso(at - HOUR), completedAt: iso(at) }));
+          for (let r = 0, retries = status === "failed" ? rand(3) : 0; r < retries; r++) {
+            store.upsert(run(`${id}~${10 + k}r${r === 0 ? "" : r + 1}`, id, { status: rand(2) === 0 ? "failed" : "completed", enqueuedAt: iso(at + r * MIN), completedAt: iso(at + (r + 1) * MIN) }));
+          }
+        }
       }
       const list = await view();
       const needsYou = (await handleApi(ctx, "GET", "/api/view/needs-you", new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
@@ -337,9 +348,23 @@ describe("GET /api/view/jobs", () => {
       const line = agenda.jobs_line?.text as string | undefined;
       if (want > 0) expect(line, `ledger ${ledger}`).toContain(`· ${want} need${want === 1 ? "s" : ""} you`);
       else if (line) expect(line, `ledger ${ledger}`).not.toContain("need");
+      // One count of jobs: the header's and the Agenda line's (its parts add up to it when nobody needs you).
+      const total = Number(/^(\d+) jobs?\b/.exec(list.sub)![1]);
+      const said = want > 0 ? Number(/^Jobs: (\d+) ·/.exec(line!)![1]) : [...line!.matchAll(/(\d+) (?:active|paused|ended)/g)].reduce((n, m) => n + Number(m[1]), 0);
+      expect(said, `ledger ${ledger}`).toBe(total);
+      // One count of a job's runs: the ended row's line, the pane's title and Remove's question.
+      for (const r of rows(list).filter((x: any) => x.state === "ended")) {
+        const pane = (await handleApi(ctx, "GET", `/api/view/job/${r.job_id}`, new URLSearchParams("tz=Europe/Paris"))).body as Record<string, any>;
+        const inRow = Number(/its (\d+) runs? stays? in the Journal/.exec(r.line.hint)?.[1] ?? 0);
+        const inRemove = Number(/Its (\d+) finished runs? stays? in the Journal/.exec(r.action_states.remove.confirm.body)?.[1] ?? (/Its finished run stays/.test(r.action_states.remove.confirm.body) ? 1 : 0));
+        expect([r.job_id, inRow, inRemove], `ledger ${ledger}`).toEqual([r.job_id, pane.runs.count, pane.runs.count]);
+        endedRuns.add(pane.runs.count);
+      }
     }
     // The generator reaches healthy ledgers and ledgers with several jobs that need you.
     expect(seen.has(0) && [...seen].some((n) => n >= 3)).toBe(true);
+    // Ended jobs with no run, one run and several.
+    expect([0, 1].every((n) => endedRuns.has(n)) && [...endedRuns].some((n) => n >= 2)).toBe(true);
     expect([...states].sort()).toEqual(["corrupt", "ended", "failing", "held_by_limit", "late", "paused", "paused_itself", "planned", "retry_planned", "running", "secret_missing"]);
   });
 

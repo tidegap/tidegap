@@ -38,7 +38,7 @@ import {
   type NeedsYouRead,
 } from "./needs-you.js";
 import { plainText } from "./failures.js";
-import { jobsHealth, type JobsHealth } from "./job-rules.js";
+import { jobsHealth, LISTED_JOB_STATUSES, type JobsHealth } from "./job-rules.js";
 import { clipEnd, presentRow, projectedNext, runnerName, shortWhen, type Band, type ProjectedRow, type Row, type RowAct, type RowContext, type RowPlace, type Tag } from "./rows.js";
 import { bandOf, countText, formatterFor, WORDS, type Formatter } from "./words.js";
 
@@ -447,6 +447,8 @@ interface Build {
   dense: boolean;
   /** The waiting run of each active job, by job id. */
   jobRuns: Map<string, { at: number; r: TaskRecord<unknown> }>;
+  /** The jobs the Jobs list lists (ended ones too): the jobs line counts them as its header does. */
+  listedJobs: JobRecord[];
 }
 
 const allowed: ActionState = { allowed: true };
@@ -807,7 +809,8 @@ export function jobsLine(h: JobsHealth, fmt: Formatter): { text: string; link: s
     text = `Jobs: ${countText(h.total)} · ${countText(h.needYou)} ${h.needYou === 1 ? "needs" : "need"} you${self}`;
   } else {
     const paused = h.paused > 0 ? `, ${countText(h.paused)} paused` : "";
-    text = `Jobs: ${countText(h.active)} active${paused}${h.next ? ` · next ${plainText(h.next.title)} at ${shortWhen(fmt, h.next.at)}` : ""}`;
+    const ended = h.ended > 0 ? `, ${countText(h.ended)} ended` : "";
+    text = `Jobs: ${countText(h.active)} active${paused}${ended}${h.next ? ` · next ${plainText(h.next.title)} at ${shortWhen(fmt, h.next.at)}` : ""}`;
   }
   return { text, link: WORDS.jobs.title };
 }
@@ -854,7 +857,8 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   const query = (params.get("q") ?? "").slice(0, AGENDA.queryMax);
   const version = ctx.store.ledgerChangeCount();
   const [needs, forecast] = await Promise.all([readNeedsYou(ctx, now), agendaForecast(ctx)]);
-  const jobsList = ctx.store.listJobs({ status: ["active", "paused"] });
+  const listedJobs = ctx.store.listJobs({ status: [...LISTED_JOB_STATUSES] });
+  const jobsList = listedJobs.filter((j) => j.status === "active" || j.status === "paused");
   const jobs = new Map(jobsList.map((j) => [j.jobId, j]));
   const jobRuns = jobPendingRuns(ctx.store, jobsList, now.getTime());
   const match = matcher(query, jobs);
@@ -918,7 +922,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     jobNext: new Map([...jobRuns].map(([id, p]) => [id, new Date(p.at).toISOString()])),
     subheads: dense,
   };
-  return { ctx, fmt, now, version, rows, needs, days: indexDays(entries, fmt, nowMs), source, forecast, points, match, filterCuts, filteredResults, running, waiting, runningN, dense, jobRuns };
+  return { ctx, fmt, now, version, rows, needs, days: indexDays(entries, fmt, nowMs), source, forecast, points, match, filterCuts, filteredResults, running, waiting, runningN, dense, jobRuns, listedJobs };
 }
 
 /** One page of a group: `?group=<id>&cursor=<c>`. */
@@ -1103,7 +1107,6 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
   const query = (params.get("q") ?? "").slice(0, AGENDA.queryMax);
   const shownTasks = groups.reduce((n, g) => n + g.count, 0);
   const empty = !b.match && b.waiting === 0 && b.runningN === 0 && needsYou.count === 0;
-  const jobsList = [...b.rows.jobs.values()];
   return {
     status: 200,
     body: {
@@ -1129,7 +1132,7 @@ export async function agendaView(ctx: ApiContext, params: URLSearchParams): Prom
       jumps,
       groups: empty ? [] : groups,
       // The pending runs the Agenda read for its rows; the rule reads only the others.
-      jobs_line: jobsLine(jobsHealth(ctx, jobsList, now, [...b.jobRuns.values()].map((p) => p.r)), fmt),
+      jobs_line: jobsLine(jobsHealth(ctx, b.listedJobs, now, [...b.jobRuns.values()].map((p) => p.r)), fmt),
       empty: empty ? emptyOf(b.forecast) : null,
     },
   };

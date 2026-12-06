@@ -310,7 +310,8 @@ function removeConfirm(job: JobRecord, store: TaskStore): Confirm {
   const byStatus = store.countByStatus({ jobId: job.jobId });
   const waitingN = (byStatus.queued ?? 0) + (byStatus.scheduled ?? 0);
   const runningN = (byStatus.running ?? 0) + (byStatus.submitted ?? 0);
-  const finished = (byStatus.completed ?? 0) + (byStatus.failed ?? 0);
+  // The job pane's count: one per occurrence, its retries in it.
+  const finished = store.jobRunTotals(job.jobId).count;
   const waiting =
     waitingN === 0 ? (runningN === 0 ? "Nothing waits to run." : "") : waitingN === 1 ? "Its waiting run is cancelled." : `Its ${countText(waitingN)} waiting runs are cancelled.`;
   const running = runningN === 0 ? "" : runningN === 1 ? "Its run that is running now is not stopped; it finishes." : `Its ${countText(runningN)} runs that are running now are not stopped; they finish.`;
