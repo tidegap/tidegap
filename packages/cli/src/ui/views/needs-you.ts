@@ -28,7 +28,10 @@ import {
 import { taskSummary } from "../../commands/queue.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { CleanWindow } from "../summary.js";
-import { jobsHealth } from "./jobs.js";
+import { dueAt, jobsHealth } from "./job-rules.js";
+
+/** The due rule lives with the jobs rule, which reads no other view module; its readers import it from here. */
+export { dueAt };
 import { countText, durationText, formatterFor, machine, type Formatter } from "./words.js";
 
 /** Seconds between two checks when the readiness does not say: the background service's interval. */
@@ -56,13 +59,6 @@ export interface HoldingTask {
   since: string | null;
   /** Its row, for its Cancel question. */
   row: TaskRecord<unknown>;
-}
-
-/** When a pending row becomes due: its planned time, or its earliest start when later; NaN without a planned time. */
-export function dueAt(row: TaskRecord<unknown>): number {
-  const planned = Date.parse(row.scheduledFor ?? "");
-  const earliest = Date.parse(row.notBefore ?? "");
-  return earliest > planned ? earliest : planned;
 }
 
 /** True when the readiness says the background service does not run. */

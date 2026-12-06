@@ -16,21 +16,8 @@ import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams } from "../jobs-api.js";
 import { readinessOrNone, serviceOff } from "./needs-you.js";
 import { clipEnd, shortWhen } from "./rows.js";
-import {
-  actionStatesOf,
-  bandLookup,
-  groupOf,
-  guaranteeSentence,
-  jobFacts,
-  jobState,
-  nextCell,
-  problemLine,
-  runNowToast,
-  runsText,
-  scheduleText,
-  secretNamesOf,
-  type WordsInput,
-} from "./jobs.js";
+import { groupOf, guaranteeSentence, jobFacts, jobState, scheduleText, secretNamesOf } from "./job-rules.js";
+import { actionStatesOf, bandLookup, nextCell, problemLine, runNowToast, runsText, type WordsInput } from "./jobs.js";
 import { countText, formatterFor, gramsText, machine, WORDS, type Formatter } from "./words.js";
 
 export const JOB_PANE = {

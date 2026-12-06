@@ -27,7 +27,7 @@ import {
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { capsFromJson, firstRun, jobView } from "../jobs-api.js";
-import { guaranteeSentence } from "./jobs.js";
+import { guaranteeSentence } from "./job-rules.js";
 import { bandOf, countText, durationText, formatterFor, machine, serverZone, WORDS, type Formatter } from "./words.js";
 
 /** A template of "No jobs yet": opens the form already filled in. */

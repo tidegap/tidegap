@@ -6,9 +6,10 @@
  * Sat 5 Dec 2026 11:40 in Paris.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { assessReadiness, mockGridFeed, TaskStore, type Readiness } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -286,5 +287,27 @@ describe("GET /api/view/jobs", () => {
     const off = { ...ctx, readiness: async () => assessReadiness({ daemon: "not_installed", lastTickAt: null, runners: null, pendingByProvider: {}, now: new Date(now) }) };
     const body = await view("", off);
     expect(row(body, "news").line.text).toBe("Waiting to run: tasks cannot run now. It runs once they can, before 16:00.");
+  });
+});
+
+describe("the view modules", () => {
+  it("import one another without a circle", () => {
+    const dir = join(dirname(fileURLToPath(import.meta.url)), "../src/ui/views");
+    const graph = new Map<string, string[]>();
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".ts"))) {
+      const text = readFileSync(join(dir, file), "utf8");
+      const deps = [...text.matchAll(/^(?:import|export)[^;]*?from "\.\/([a-z-]+)\.js";/gms)].map((m) => `${m[1]}.ts`);
+      graph.set(file, deps);
+    }
+    expect(graph.get("job-rules.ts")).toEqual(["words.ts"]);
+    const circles: string[] = [];
+    const walk = (file: string, path: string[]) => {
+      for (const dep of graph.get(file) ?? []) {
+        if (dep === path[0]) circles.push([...path, dep].join(" → "));
+        else if (!path.includes(dep)) walk(dep, [...path, dep]);
+      }
+    };
+    for (const file of graph.keys()) walk(file, [file]);
+    expect(circles).toEqual([]);
   });
 });

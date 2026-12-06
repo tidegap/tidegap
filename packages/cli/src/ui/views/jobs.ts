@@ -16,27 +16,36 @@
 
 import {
   firstErrorLine,
-  isCalendarAnchored,
   JOB_AUTO_PAUSE_FAILURES,
   jobAutoPauseReason,
   jobWakeSession,
   runOutcome,
   runPreview,
-  validateJobSchedule,
   type JobRecord,
-  type JobSchedule,
   type TaskRecord,
   type TaskStore,
-  type Weekday,
 } from "@tidegap/core";
 
-import { guardedJobSecretNames, type ApiContext, type ApiResponse } from "../api.js";
-import { deferredUntil, isLate, runGrams, type JobsContext, type JobView } from "../jobs-api.js";
-import { GuardedFolderError } from "../../providers/macos-privacy.js";
+import type { ApiContext, ApiResponse } from "../api.js";
+import { isLate, runGrams, type JobsContext, type JobView } from "../jobs-api.js";
 import { jobActionStates, jobStatesFor, type ActionStates } from "./actions.js";
 import { agendaForecast } from "./agenda.js";
 import { JOB_TEMPLATES, JOB_TEMPLATES_ASK } from "./job-form.js";
-import { dueAt, readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
+import {
+  CORRUPT_TEMPLATE,
+  GROUP_OF,
+  GROUP_ORDER,
+  jobFacts,
+  jobState,
+  nextRunKey,
+  scheduleText,
+  secretNamesOf,
+  type JobFacts,
+  type JobGroup,
+  type JobState,
+  type SecretNames,
+} from "./job-rules.js";
+import { readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
 import { clipEnd, shortWhen, type Band } from "./rows.js";
 import { bandOf, countText, durationText, formatterFor, gramsText, machine, WORDS, type Formatter } from "./words.js";
 
@@ -47,248 +56,9 @@ export const JOBS = {
   page: 50,
   /** Longest filter text, in characters. */
   queryMax: 200,
-  /** A planned run this late, and not running, waits for the computer (it was off or asleep). */
-  overdueMs: 10 * 60_000,
   /** Longest "last said" quote, in characters. */
   saidMax: 80,
 } as const;
-
-/** What a job is doing, in the order a row is classified. */
-export type JobState =
-  | "corrupt"
-  | "removed"
-  | "ended"
-  | "paused_itself"
-  | "paused"
-  | "secret_missing"
-  | "held_by_limit"
-  | "running"
-  | "retry_planned"
-  | "failing"
-  | "late"
-  | "planned";
-
-export type JobGroup = "needs_you" | "running" | "planned" | "paused" | "ended";
-
-const GROUP_OF: Readonly<Record<JobState, JobGroup>> = {
-  corrupt: "needs_you",
-  removed: "ended",
-  ended: "ended",
-  paused_itself: "needs_you",
-  paused: "paused",
-  secret_missing: "needs_you",
-  held_by_limit: "needs_you",
-  running: "running",
-  retry_planned: "planned",
-  failing: "needs_you",
-  late: "planned",
-  planned: "planned",
-};
-
-const GROUP_ORDER: readonly JobGroup[] = ["needs_you", "running", "planned", "paused", "ended"];
-
-/** Core's `pauseReason` of a job whose stored template does not parse. */
-const CORRUPT_TEMPLATE = "corrupt template";
-/** A retry's id: `~<seq>r`, `~<seq>r2`, ..., or an extra run's `~<seq>xr`. */
-const RETRY_ID = /~\d+x?r\d*$/;
-const LIVE: ReadonlySet<string> = new Set(["queued", "scheduled", "running", "submitted"]);
-const DAY_SHORT: Readonly<Record<Weekday, string>> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
-
-// Facts and the one rule ───────────────────────────────────────────────
-
-/** What the rule reads of one job. */
-export interface JobFacts {
-  job: JobRecord;
-  /** The live run that runs first: a running one, else the one due first. */
-  next: TaskRecord<unknown> | undefined;
-  /** Every live run of the job (planned and extra). */
-  live: TaskRecord<unknown>[];
-  /** Until when the next run waits for the Claude limit, or null. */
-  deferredUntil: string | null;
-  /** The job's secrets the secrets file lacks. */
-  missing: string[];
-}
-
-/** The secret names, or `guarded` with the refusal when the secrets file sits in a folder macOS guards. */
-export interface SecretNames {
-  names: ReadonlySet<string>;
-  guarded: string | null;
-}
-
-/** The secret names the server knows, read once per answer and only when some job has secrets. */
-export function secretNamesOf(ctx: Pick<ApiContext, "jobSecretNames" | "guard">, jobs: readonly JobRecord[]): SecretNames {
-  if (!jobs.some((j) => j.template.runner === "command" && j.template.secrets.length > 0)) return { names: new Set(), guarded: null };
-  try {
-    return { names: new Set(ctx.jobSecretNames ? ctx.jobSecretNames() : guardedJobSecretNames(ctx.guard)), guarded: null };
-  } catch (err) {
-    return { names: new Set(), guarded: err instanceof GuardedFolderError ? err.message : null };
-  }
-}
-
-function startOf(t: TaskRecord<unknown>): number {
-  if (t.status === "running" || t.status === "submitted") return Number.NEGATIVE_INFINITY;
-  const due = dueAt(t);
-  return Number.isNaN(due) ? Number.POSITIVE_INFINITY : due;
-}
-
-/**
- * The facts of `jobs`: their live runs in one read, the events of a live run
- * only when its earliest start is ahead (a Claude limit sets it; a superset
- * of the rows `deferredUntil` can name).
- */
-export function jobFacts(store: TaskStore, jobs: readonly JobRecord[], secrets: SecretNames, now: Date): JobFacts[] {
-  const ids = jobs.flatMap((j) => [j.pendingTaskId, j.extraTaskId].filter((id): id is string => typeof id === "string"));
-  const rows = new Map(store.getMany(ids).map((r) => [r.taskId, r]));
-  const lives = jobs.map((job) => {
-    const live = [job.pendingTaskId, job.extraTaskId]
-      .map((id) => (id ? rows.get(id) : undefined))
-      .filter((r): r is TaskRecord<unknown> => !!r && LIVE.has(r.status));
-    const next = live.reduce<TaskRecord<unknown> | undefined>((a, r) => (!a || startOf(r) < startOf(a) ? r : a), undefined);
-    return { job, live, next };
-  });
-  // Only these runs can wait for the limit; their deferral and dispatch events in one read.
-  const candidates = lives
-    .map((l) => l.next)
-    .filter((t): t is TaskRecord<unknown> => !!t && (t.status === "queued" || t.status === "scheduled") && Date.parse(t.notBefore ?? "") > now.getTime());
-  const events = store.listTaskEventsOf(
-    candidates.map((t) => t.taskId),
-    ["deferred", "dispatched"],
-  );
-  const source = { listTaskEvents: (taskId: string) => events.get(taskId) ?? [] };
-  return lives.map(({ job, live, next }) => {
-    const held = next && candidates.includes(next) ? deferredUntil(source, next, now) : null;
-    const missing = job.template.runner === "command" && secrets.guarded === null ? job.template.secrets.filter((n) => !secrets.names.has(n)) : [];
-    return { job, next, live, deferredUntil: held, missing };
-  });
-}
-
-/** The state of one job by the rule; `nowMs` decides a late planned run. */
-export function jobState(f: JobFacts, nowMs: number): JobState {
-  const { job, next } = f;
-  if (job.pauseReason === CORRUPT_TEMPLATE) return "corrupt";
-  if (job.status === "removed") return "removed";
-  if (job.status === "ended") return "ended";
-  if (job.status === "paused") return jobAutoPauseReason(job.pauseReason) !== undefined ? "paused_itself" : "paused";
-  if (f.missing.length > 0) return "secret_missing";
-  if (f.deferredUntil) return "held_by_limit";
-  if (next && (next.status === "running" || next.status === "submitted")) return "running";
-  if (next && RETRY_ID.test(next.taskId)) return "retry_planned";
-  if (job.consecutiveFailures > 0 && job.lastOutcome === "failed") return "failing";
-  if (next) {
-    const planned = Date.parse(next.scheduledFor ?? "");
-    const deadline = Date.parse(next.deadline ?? "");
-    if ((Number.isFinite(planned) && planned < nowMs - JOBS.overdueMs) || (Number.isFinite(deadline) && deadline < nowMs)) return "late";
-  }
-  return "planned";
-}
-
-export function groupOf(state: JobState): JobGroup {
-  return GROUP_OF[state];
-}
-
-/** The counts the sidebar, the Jobs header and the Agenda's jobs line share. */
-export interface JobsHealth {
-  total: number;
-  active: number;
-  paused: number;
-  needYou: number;
-  /** Of `needYou`: jobs that paused themselves after {@link JOB_AUTO_PAUSE_FAILURES} failures. */
-  pausedItself: number;
-  /** The next waiting run of an active job after now. */
-  next: { title: string; at: number } | null;
-}
-
-/** The health of the active and paused jobs, read once. */
-export function jobsHealth(ctx: Pick<ApiContext, "store" | "jobSecretNames" | "guard">, jobs: readonly JobRecord[], now: Date): JobsHealth {
-  const open = jobs.filter((j) => j.status === "active" || j.status === "paused");
-  const facts = jobFacts(ctx.store, open, secretNamesOf(ctx, open), now);
-  const nowMs = now.getTime();
-  let needYou = 0;
-  let pausedItself = 0;
-  let next: { title: string; at: number } | null = null;
-  for (const f of facts) {
-    const state = jobState(f, nowMs);
-    if (GROUP_OF[state] === "needs_you") needYou++;
-    if (state === "paused_itself") pausedItself++;
-    if (f.job.status !== "active") continue;
-    for (const r of f.live) {
-      const at = dueAt(r);
-      if ((r.status === "scheduled" || r.status === "queued") && at > nowMs && (!next || at < next.at)) next = { title: f.job.title, at };
-    }
-  }
-  const active = open.filter((j) => j.status === "active").length;
-  return { total: open.length, active, paused: open.length - active, needYou, pausedItself, next };
-}
-
-/**
- * The Agenda's jobs line: "Jobs: 4 active · next Nightly report at Sun
- * 02:00", "Jobs: 200 · 3 need you (1 paused after 3 failures)", or null
- * without jobs. Its need-you count is the sidebar's.
- */
-export function jobsLine(h: JobsHealth, fmt: Formatter): { text: string; link: string } | null {
-  if (h.total === 0) return null;
-  let text: string;
-  if (h.needYou > 0) {
-    const self = h.pausedItself > 0 ? ` (${countText(h.pausedItself)} paused after ${JOB_AUTO_PAUSE_FAILURES} failures)` : "";
-    text = `Jobs: ${countText(h.total)} · ${countText(h.needYou)} ${h.needYou === 1 ? "needs" : "need"} you${self}`;
-  } else {
-    const paused = h.paused > 0 ? `, ${countText(h.paused)} paused` : "";
-    text = `Jobs: ${countText(h.active)} active${paused}${h.next ? ` · next ${h.next.title} at ${shortWhen(fmt, h.next.at)}` : ""}`;
-  }
-  return { text, link: WORDS.jobs.title };
-}
-
-// Words ────────────────────────────────────────────────────────────────
-
-function dayList(days: readonly Weekday[]): string {
-  const names = days.map((d) => DAY_SHORT[d]);
-  return names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
-
-/** The job zone's short name ("EST") when its offset differs from the caller's now, else empty. */
-function zoneNote(job: Pick<JobRecord, "timeZone">, fmt: Formatter, nowMs: number): string {
-  if (job.timeZone === fmt.zone) return "";
-  const name = (zone: string, style: "short" | "longOffset") => {
-    try {
-      return new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: style }).formatToParts(nowMs).find((p) => p.type === "timeZoneName")?.value;
-    } catch {
-      return undefined;
-    }
-  };
-  if (name(job.timeZone, "longOffset") === name(fmt.zone, "longOffset")) return "";
-  return ` ${name(job.timeZone, "short") ?? job.timeZone}`;
-}
-
-/** "Every weekday, 05:00–07:00", "Every Mon and Thu", "Every 6 hours"; the job's zone after the times when it is not the caller's. */
-export function scheduleText(job: Pick<JobRecord, "cadence" | "window" | "timeZone">, fmt: Formatter, nowMs: number): string {
-  const c = job.cadence;
-  const days = c.kind === "daily" ? "Every day" : c.kind === "weekdays" ? "Every weekday" : c.kind === "weekly" ? `Every ${dayList(c.days)}` : `Every ${c.every} hours`;
-  return job.window ? `${days}, ${job.window.start}–${job.window.end}${zoneNote(job, fmt, nowMs)}` : days;
-}
-
-/**
- * The guarantee in one sentence (design "Guarantee", reworded from core's
- * `guaranteeText`): "Runs every weekday between 00:00 and 08:00, at the
- * cleanest hour." Null for a schedule core refuses.
- */
-export function guaranteeSentence(schedule: JobSchedule, fmt: Formatter, nowMs: number): string | null {
-  let s: JobSchedule;
-  try {
-    s = validateJobSchedule(schedule);
-  } catch {
-    return null;
-  }
-  const c = s.cadence;
-  if (!isCalendarAnchored(s)) {
-    const h = c.kind === "hours" ? c.every : 24;
-    const every = c.kind === "hours" ? `every ${h} hours` : "once a day";
-    return `Runs about ${every}: at most ${h} hours apart, at least ${h / 2}, each time at the cleanest hour in between.`;
-  }
-  const days = c.kind === "weekly" ? `every ${dayList(c.days)}` : c.kind === "weekdays" ? "every weekday" : "every day";
-  if (!s.window) return c.kind === "weekdays" ? "Runs once every weekday, Monday to Friday, at the cleanest hour of the day." : `Runs once ${days}, at the cleanest hour of the day.`;
-  const overnight = s.window.end <= s.window.start ? " the next morning" : "";
-  return `Runs ${days} between ${s.window.start} and ${s.window.end}${overnight}${zoneNote(s, fmt, nowMs)}, at the cleanest hour.`;
-}
 
 /** The last part of a folder path, or null for `~` and none. */
 function folderName(cwd: string | undefined): string | null {
@@ -643,11 +413,6 @@ interface Classified {
   sortAt: number;
 }
 
-function sortAt(f: JobFacts): number {
-  if (!f.next) return Number.POSITIVE_INFINITY;
-  return startOf(f.next) === Number.NEGATIVE_INFINITY ? Number.NEGATIVE_INFINITY : Date.parse(f.next.scheduledFor ?? f.next.deadline ?? "") || Number.POSITIVE_INFINITY;
-}
-
 function byNextRun(a: Classified, b: Classified): number {
   return a.sortAt - b.sortAt || a.f.job.title.localeCompare(b.f.job.title) || a.f.job.jobId.localeCompare(b.f.job.jobId);
 }
@@ -689,7 +454,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
   const nowMs = now.getTime();
   const all = facts.map((f) => {
     const state = jobState(f, nowMs);
-    return { f, state, group: GROUP_OF[state], sortAt: sortAt(f) };
+    return { f, state, group: GROUP_OF[state], sortAt: nextRunKey(f) };
   });
   all.sort(byNextRun);
   const match = matcher((params.get("q") ?? "").slice(0, JOBS.queryMax));

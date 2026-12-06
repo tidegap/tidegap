@@ -19,7 +19,7 @@
  * (both cores' form), and every other row is placed in memory by its key.
  */
 
-import { REGION_CATALOG, taskActions, taskProvider, type JobRecord, type TaskRecord, type TaskStore } from "@tidegap/core";
+import { JOB_AUTO_PAUSE_FAILURES, REGION_CATALOG, taskActions, taskProvider, type JobRecord, type TaskRecord, type TaskStore } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
 import { cachedForecast, regionNow, type ApiContext, type ApiResponse, type ForecastBody } from "../api.js";
@@ -37,7 +37,7 @@ import {
   type LateCause,
   type NeedsYouRead,
 } from "./needs-you.js";
-import { jobsHealth, jobsLine } from "./jobs.js";
+import { jobsHealth, type JobsHealth } from "./job-rules.js";
 import { clipEnd, presentRow, projectedNext, runnerName, shortWhen, type Band, type ProjectedRow, type Row, type RowAct, type RowContext, type RowPlace, type Tag } from "./rows.js";
 import { bandOf, countText, formatterFor, WORDS, type Formatter } from "./words.js";
 
@@ -791,6 +791,24 @@ function jobPendingRuns(store: TaskStore, jobs: readonly JobRecord[], nowMs: num
     out.set(r.jobId, { at, r });
   }
   return out;
+}
+
+/**
+ * The Agenda's jobs line: "Jobs: 4 active · next Nightly report at Sun
+ * 02:00", "Jobs: 200 · 3 need you (1 paused after 3 failures)", or null
+ * without jobs. Its need-you count is the sidebar's.
+ */
+export function jobsLine(h: JobsHealth, fmt: Formatter): { text: string; link: string } | null {
+  if (h.total === 0) return null;
+  let text: string;
+  if (h.needYou > 0) {
+    const self = h.pausedItself > 0 ? ` (${countText(h.pausedItself)} paused after ${JOB_AUTO_PAUSE_FAILURES} failures)` : "";
+    text = `Jobs: ${countText(h.total)} · ${countText(h.needYou)} ${h.needYou === 1 ? "needs" : "need"} you${self}`;
+  } else {
+    const paused = h.paused > 0 ? `, ${countText(h.paused)} paused` : "";
+    text = `Jobs: ${countText(h.active)} active${paused}${h.next ? ` · next ${h.next.title} at ${shortWhen(fmt, h.next.at)}` : ""}`;
+  }
+  return { text, link: WORDS.jobs.title };
 }
 
 // Empty ──────────────────────────────────────────────────────────────────
