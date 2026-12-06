@@ -409,6 +409,16 @@ describe("GET /api/view/jobs", () => {
     }
   });
 
+  it("after its deadline a waiting run is late in the Agenda's words, and a time on another day has its day", async () => {
+    store.upsert(run("old~4", "old", { scheduledFor: iso(paris("2026-12-04T23:00:00")), deadline: iso(paris("2026-12-05T08:00:00")) }));
+    store.insertJob(jobRecord("old", "Old scan", { pendingTaskId: "old~4" }));
+    const body = await view();
+    const mac = process.platform === "darwin" ? "Mac" : "computer";
+    expect(row(body, "old").line).toMatchObject({ text: `Waiting to run: the ${mac} was off or asleep at yesterday 23:00.`, hint: "Late 12 h 40 min. It runs at the next chance." });
+    const off = { ...ctx, readiness: async () => assessReadiness({ daemon: "not_installed", lastTickAt: null, runners: null, pendingByProvider: {}, now: new Date(now) }) };
+    expect(row(await view("", off), "old").line).toMatchObject({ text: "Waiting to run: tasks cannot run now.", hint: "Late 12 h 40 min. It runs once they can." });
+  });
+
   it("with the background service off a late run says tasks cannot run, and Run now's toast says so", async () => {
     store.upsert(run("news~4", "news", { scheduledFor: iso(paris("2026-12-05T04:00:00")), deadline: iso(paris("2026-12-05T16:00:00")) }));
     store.insertJob(jobRecord("news", "News scan", { pendingTaskId: "news~4" }));

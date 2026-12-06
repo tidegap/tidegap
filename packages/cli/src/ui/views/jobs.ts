@@ -33,6 +33,7 @@ import { agendaForecast } from "./agenda.js";
 import { JOB_TEMPLATES, JOB_TEMPLATES_ASK } from "./job-form.js";
 import {
   CORRUPT_TEMPLATE,
+  dueAt,
   GROUP_OF,
   GROUP_ORDER,
   jobFacts,
@@ -210,10 +211,15 @@ export function problemLine(f: JobFacts, state: JobState, w: WordsInput): Line |
       return line(`${head}${cause ? `: ${quote(cause)}` : ""}.`, "warn", tail);
     }
     case "late": {
-      const by = deadline ? `, before ${deadline}` : "";
-      if (w.serviceOff) return line("Waiting to run: tasks cannot run now.", "warn", `It runs once they can${by}.`);
-      const at = next?.scheduledFor ? ` at ${fmt.time(next.scheduledFor)}` : "";
-      return line(`Waiting to run: the ${machine()} was off or asleep${at}.`, "warn", `It runs at the next chance${by}.`);
+      // Past its deadline the run is late, in the Agenda's words ("Late 3 h", from when it was due); before it, it still runs in time.
+      const deadlineMs = Date.parse(next?.deadline ?? "");
+      const due = next ? dueAt(next) : NaN;
+      const lateFor = w.nowMs - (Number.isFinite(due) ? due : deadlineMs);
+      const late = deadlineMs < w.nowMs && Number.isFinite(lateFor) ? `${WORDS.tags.late} ${durationText(lateFor)}. ` : "";
+      const by = !late && deadline ? `, before ${deadline}` : "";
+      if (w.serviceOff) return line("Waiting to run: tasks cannot run now.", "warn", `${late}It runs once they can${by}.`);
+      const at = next?.scheduledFor ? ` at ${fmt.when(next.scheduledFor)}` : "";
+      return line(`Waiting to run: the ${machine()} was off or asleep${at}.`, "warn", `${late}It runs at the next chance${by}.`);
     }
     default:
       if (w.secretsGuarded && job.template.runner === "command" && job.template.secrets.length > 0) {
