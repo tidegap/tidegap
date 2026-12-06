@@ -8,7 +8,7 @@
 // from the server's answers, the boot words cover the time before them.
 
 import { BOOT_WORDS } from "./boot-words.js";
-import { button, copyChip, count, errorBlock, h, icon, kbd, loadingBlock, navLink, searchField, spinner } from "./kit.js";
+import { button, copyChip, count, errorCard, h, icon, kbd, loadingBlock, navLink, searchField, spinner } from "./kit.js";
 
 /** The views, in the sidebar's order; the keys 1 to 4 open the first four. */
 export const VIEWS = ["agenda", "journal", "jobs", "timeline", "settings"];
@@ -72,19 +72,28 @@ function brandMark() {
   return mark;
 }
 
-/** What the page shows while it has no word list yet: a skeleton, or the failure with Retry. */
-export function bootFrame(root, { phase, failure, onRetry }) {
+/**
+ * What the page shows while it has no word list yet: the route's view title
+ * (a name of the frame, not a server word), then grey rows, or the failure
+ * card with Retry.
+ */
+export function bootFrame(root, { phase, failure, view, onRetry }) {
   root.dataset.state = phase;
   delete root.dataset.view;
-  const block =
-    phase === "failed"
-      ? errorBlock({
+  const failed = phase === "failed";
+  const head = h("div", { class: "vh" }, h("h1", {}, BOOT_WORDS.views[view] ?? BOOT_WORDS.views.agenda), failed ? null : h("span", { class: "sub", "aria-hidden": "true" }, BOOT_WORDS.loading));
+  const body = failed
+    ? h(
+        "div",
+        { class: "bootc" },
+        errorCard({
           title: BOOT_WORDS.load_failed,
           body: failure === "error" ? BOOT_WORDS.load_failed_body : BOOT_WORDS.load_unreachable_body,
           actions: [button({ label: BOOT_WORDS.retry, icon: "retry", onClick: onRetry })],
-        })
-      : loadingBlock({ label: BOOT_WORDS.loading, lines: [70, 45, 60, 52] });
-  root.replaceChildren(h("div", { class: "boot" }, block));
+        }),
+      )
+    : loadingBlock({ label: BOOT_WORDS.loading, lines: [70, 45, 60, 52] });
+  root.replaceChildren(h("div", { class: "boot" }, head, body));
 }
 
 /**
@@ -98,15 +107,17 @@ export function expiredPage(root, { inApp, reload = () => globalThis.location.re
   const body = inApp
     ? h("div", { class: ["gone", "app"] }, spinner(), h("h1", {}, BOOT_WORDS.reconnecting), h("p", {}, BOOT_WORDS.reconnecting_body), button({ label: BOOT_WORDS.reload, onClick: reload }))
     : h(
-        "div",
+        "main",
         { class: "gone" },
         h("span", { class: "gm" }, brandMark()),
-        h("h1", {}, BOOT_WORDS.link_expired),
+        h("h1", { tabindex: "-1" }, BOOT_WORDS.link_expired),
         h("p", {}, BOOT_WORDS.link_expired_body),
         copyChip({ value: BOOT_WORDS.link_expired_command, label: BOOT_WORDS.copy, copied: BOOT_WORDS.copied, clipboard }),
         h("p", { class: "hint" }, BOOT_WORDS.link_expired_mac),
       );
   root.replaceChildren(body);
+  // The page changed under the reader: its heading says what happened.
+  body.querySelector("[tabindex]")?.focus({ preventScroll: true });
 }
 
 /**
@@ -138,13 +149,15 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
   const title = h("h1", { id: "view-title", tabindex: "-1" });
   const sub = h("span", { class: "sub" });
   const end = h("span", { class: "ve" });
-  const content = h("div", { class: "content", id: "content", tabindex: "-1", "aria-labelledby": "view-title" });
-  const notices = h("div", { class: "notices" });
-  const pill = h("div", { class: "pillw" });
-  const topTitle = h("span", { class: "tt" });
+  const content = h("div", { class: "content", id: "content", role: "region", tabindex: "-1", "aria-labelledby": "view-title" });
+  // The banners and the "N new events" pill are read when they change; focus stays where it is.
+  const notices = h("div", { class: "notices", "aria-live": "polite" });
+  const pill = h("div", { class: "pillw", role: "status" });
+  const topTitle = h("span", { class: "tt", "aria-hidden": "true" });
   const topStatus = h("span", { class: "tpill" });
   const topUsage = h("span", { class: "tpill" });
   const pane = h("section", { class: "pn", id: "pane", tabindex: "-1" });
+  // Outside the frame, so a dialog that quiets the frame does not quiet its refusals.
   const toasts = h("div", { class: "toasts" });
   const skip = h(
     "a",
@@ -179,14 +192,16 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
     content,
   );
   const tabbar = h("nav", { class: "tabbar", "aria-label": nav.app }, VIEWS.map((n) => tabs[n]));
-  const app = h("div", { class: "app" }, sidebar, railEl, main, pane, tabbar, toasts);
+  const app = h("div", { class: "app" }, sidebar, railEl, main, pane, tabbar);
   root.replaceChildren(skip, app);
+  (root.ownerDocument?.body ?? root).append(toasts);
 
-  const countNodes = (map, name, n, tone) => {
+  /** A count after a view's name, named for a screen reader by the word list ("4 Needs you"). */
+  const countNodes = (map, name, n, tone, label) => {
     const a = map[name];
     if (!a) return;
     a.querySelector(".n")?.remove();
-    if (n) a.append(count(String(n), tone));
+    if (n) a.append(count([String(n), h("span", { class: "sr" }, " ", label)], tone));
   };
 
   return {
@@ -201,6 +216,8 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
     notices,
     pill,
     searchInputs: [sideSearch, topSearch].map((l) => l.querySelector("input")),
+    /** The sidebar's Shortcuts button: focus comes back to it when its dialog closes. */
+    shortcutsButton: shortcuts,
     /** Marks the open view in every navigation and names it. */
     setRoute(route) {
       for (const map of [links, rail, tabs]) {
@@ -224,8 +241,8 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
     /** The counts beside Agenda (what needs you) and Journal (new results), from the needs-you view. */
     setCounts(needsYou) {
       for (const map of [links, rail, tabs]) {
-        countNodes(map, "agenda", needsYou?.count, "accent");
-        countNodes(map, "journal", needsYou?.new_results);
+        countNodes(map, "agenda", needsYou?.count, "accent", words.agenda.needsYou);
+        countNodes(map, "journal", needsYou?.new_results, undefined, words.agenda.newResults);
       }
     },
     /** Settings shows to a caller that may read the views (the status view answered). */

@@ -56,6 +56,92 @@ export function allowed(text: string): boolean {
   return KEYS.has(text) || HTTP.has(text);
 }
 
+/** Attributes whose value a screen reader or the eye reads as text. */
+const TEXT_ATTRS = new Set(["aria-label", "aria-description", "aria-roledescription", "aria-valuetext", "title", "placeholder", "alt"]);
+/** DOM methods that put a string argument on the page as text. */
+const TEXT_CALLS = new Set(["createTextNode", "append", "prepend", "replaceChildren", "before", "after", "replaceWith"]);
+/** Properties whose assigned string the page shows. */
+const TEXT_PROPS = new Set(["textContent", "innerText", "nodeValue", "data", "title", "placeholder", "ariaLabel", "ariaDescription"]);
+/** Keys of the kit's option objects that the kit draws as text (button label, banner title, toast text…). */
+const TEXT_KEYS = new Set(["label", "title", "text", "body", "detail", "reason", "line", "hint", "copied", "heading", "note", "placeholder", "sub", "show", "error", "lead", "keep", "go"]);
+
+/** The string literals in `node`, looking through arrays, conditionals and `||`/`??` (what a sink receives as it is written). */
+function stringsIn(node: ts.Node): ts.Node[] {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) return [node];
+  if (ts.isParenthesizedExpression(node) || ts.isSpreadElement(node)) return stringsIn(node.expression);
+  if (ts.isArrayLiteralExpression(node)) return node.elements.flatMap(stringsIn);
+  if (ts.isConditionalExpression(node)) return [...stringsIn(node.whenTrue), ...stringsIn(node.whenFalse)];
+  if (ts.isBinaryExpression(node) && ([ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.PlusToken] as ts.SyntaxKind[]).includes(node.operatorToken.kind)) return [...stringsIn(node.left), ...stringsIn(node.right)];
+  return [];
+}
+
+function textOf(node: ts.Node): string {
+  if (ts.isTemplateExpression(node)) return [node.head.text, ...node.templateSpans.map((s) => s.literal.text)].join("");
+  return (node as ts.StringLiteral).text;
+}
+
+const propName = (n: ts.PropertyName | ts.MemberName): string | null => (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isPrivateIdentifier(n) ? n.text : null);
+
+/**
+ * Every string literal of a module that reaches a text sink of the page as
+ * written: a child of `h(tag, attrs, ...children)`, a text attribute of
+ * `h`'s attrs or of setAttribute, a DOM call that inserts a string, an
+ * assignment to a text property, or a drawn key of a kit option object.
+ * Whatever its shape, such a literal may hold no letter: the words that
+ * reach the page come from the server's answers or from boot-words.js.
+ */
+function sinkLiterals(file: string, text = readFileSync(join(nextDir, file), "utf8")): string[] {
+  const src = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const hits: ts.Node[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if (ts.isIdentifier(callee) && callee.text === "h") {
+        node.arguments.slice(2).forEach((a) => hits.push(...stringsIn(a)));
+        const attrs = node.arguments[1];
+        if (attrs && ts.isObjectLiteralExpression(attrs)) {
+          for (const p of attrs.properties) if (ts.isPropertyAssignment(p) && TEXT_ATTRS.has(propName(p.name) ?? "")) hits.push(...stringsIn(p.initializer));
+        }
+      } else if (ts.isPropertyAccessExpression(callee)) {
+        const name = callee.name.text;
+        if (TEXT_CALLS.has(name)) node.arguments.forEach((a) => hits.push(...stringsIn(a)));
+        if (name === "setAttribute" && node.arguments[0] && ts.isStringLiteral(node.arguments[0]) && TEXT_ATTRS.has(node.arguments[0].text) && node.arguments[1]) hits.push(...stringsIn(node.arguments[1]));
+      }
+    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left) && TEXT_PROPS.has(node.left.name.text)) {
+      hits.push(...stringsIn(node.right));
+    } else if (ts.isPropertyAssignment(node) && TEXT_KEYS.has(propName(node.name) ?? "") && ts.isCallExpression(node.parent.parent)) {
+      // An option object handed to a call (a kit part, a toast): its drawn keys are text.
+      hits.push(...stringsIn(node.initializer));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(src);
+  return hits.map(textOf).filter((t) => /\p{L}/u.test(t));
+}
+
+describe("the literal rule at the sinks", () => {
+  it("finds a word at every kind of text sink, whatever its shape", () => {
+    const probe = [
+      'h("p", {}, "retry");',
+      'h("p", {}, ["ok", x]);',
+      'h("i", { "aria-label": "close" });',
+      'el.setAttribute("title", "more");',
+      'el.textContent = "done";',
+      'host.append(a ? "yes" : b);',
+      'button({ label: "send" });',
+      'toast.show({ text: `saved ${n}` });',
+    ].join("\n");
+    expect(sinkLiterals("probe.js", probe)).toEqual(["retry", "ok", "close", "more", "done", "yes", "send", "saved "]);
+    expect(sinkLiterals("probe.js", 'h("p", { class: "sr" }, " ", "·", label); el.setAttribute("aria-hidden", "true"); kbd("?");')).toEqual([]);
+  });
+
+  it("no module but boot-words.js puts a literal word on the page", () => {
+    const found: string[] = [];
+    for (const f of modules.filter((x) => x !== "boot-words.js")) for (const t of sinkLiterals(f)) found.push(`${f}: ${JSON.stringify(t)}`);
+    expect(found).toEqual([]);
+  });
+});
+
 describe("the literal rule", () => {
   it("knows words from tokens", () => {
     for (const ok of ["row", "aria-current", "new_results", "skipToTasks", "/api/view/", "#/agenda", ".sbf .stat", "j", "R", "Escape", "Mod+z", "POST", "{n}", "·", "–"]) expect([ok, allowed(ok)]).toEqual([ok, true]);
