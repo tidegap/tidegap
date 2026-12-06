@@ -131,6 +131,19 @@ describe("needs you through the summary and the view", () => {
     expect(v.late_groups).toEqual([{ cause: "cannot_run", count: 2, task_ids: ["b", "a"], line: "Late because tasks cannot run · oldest due 09:08" }]);
   });
 
+  it("reads only rows planned by now, and finds the same late tasks as the full read", async () => {
+    readiness = off(T0);
+    const odd = ["", "soon", "2026-12-05", "2026-12-05T13:07:00", "2026-12-05T13:07:00+01:00", iso(T0), iso(T0 + 30_000), iso(T0 - 5 * MIN)];
+    odd.forEach((at, i) => store.upsert(row(`s${i}`, { scheduledFor: at })));
+    odd.forEach((at, i) => store.upsert(row(`q${i}`, { status: "queued", scheduledFor: at, notBefore: iso(T0 - MIN) })));
+    store.upsert(row("none", { scheduledFor: undefined }));
+    store.upsert(row("held", { scheduledFor: iso(T0 - 10 * MIN), notBefore: iso(T0 + 10 * MIN) }));
+    const full = [...store.list({ status: "scheduled" }), ...store.list({ status: "queued" })];
+    const expected = [...lateCauses(full, new Date(T0), readiness).keys()].sort();
+    expect(expected.length).toBeGreaterThan(2);
+    expect((await view()).late_groups.flatMap((g: { task_ids: string[] }) => g.task_ids).sort()).toEqual(expected);
+  });
+
   it("a long run holds due tasks: they wait for it, by name", async () => {
     store.upsert(row("long", { status: "running", title: "Translate the guide" }));
     // The store stamps events with the wall clock: this one is written at the run's start.

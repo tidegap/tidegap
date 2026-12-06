@@ -348,7 +348,9 @@ export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Pr
   const fmt = formatterFor(params, now);
   const version = ctx.store.ledgerChangeCount();
   const readiness = await readinessOrNone(ctx);
-  const pending = [...ctx.store.list({ status: "scheduled" }), ...ctx.store.list({ status: "queued" })];
+  // Only rows planned for now or earlier can be late (a row without a planned time never is): the due sweep's bounded read.
+  const dueBy = now.toISOString();
+  const pending = [...ctx.store.list({ status: "scheduled", scheduledBy: dueBy }), ...ctx.store.list({ status: "queued", scheduledBy: dueBy })];
   const failures = ctx.store.listUnreadFailures(NEEDS_YOU_FAILED_MAX);
   const failed = ctx.store.countUnread({ status: "failed" });
   const causes = lateCauses(pending, now, readiness);
