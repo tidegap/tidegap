@@ -935,7 +935,10 @@ function tickIdleChannel() {
         throw err;
       }
     },
-    beforeRun(ctx, home, _ledger, state) {
+    async beforeRun(ctx, home, _ledger, state) {
+      // Both ticks fall on one UTC day: the second tick of a new day prints the EIA line again (a false --check failure at 00:00 UTC).
+      const toMidnight = 86_400_000 - (Date.now() % 86_400_000);
+      if (toMidnight < 120_000) await sleep(toMidnight + 1_000);
       copyLedger(state.tpl, state.db);
       const argv = overrideArgv(process.env.TIDEGAP_PERF_TICK_CMD) ?? ["node", ctx.cli, "tick", "--once"];
       spawnSync(argv[0], argv.slice(1), { env: home.env, cwd: home.home, encoding: "utf8", timeout: 120_000 });
