@@ -200,7 +200,8 @@ describe("GET /api/view/jobs", () => {
     const res = await handleApi({ ...ctx, scheduler: undefined }, "GET", "/api/jobs", new URLSearchParams("states=1&tz=Europe/Paris"));
     const jobs = (res.body as { jobs: Record<string, any>[] }).jobs;
     const of = (id: string) => jobs.find((j) => j.job_id === id)!;
-    expect([of("cal").group, of("cal").status_line]).toEqual(["needs_you", "2 runs failed · next Mon 07:00"]);
+    // Not planned yet: the line names the window, as the Next run cell does, never the deadline as an hour.
+    expect([of("cal").group, of("cal").status_line]).toEqual(["needs_you", "2 runs failed · next Mon, 05:00–07:00"]);
     expect([of("ip").group, of("ip").status_line]).toEqual(["needs_you", "paused after 3 failures"]);
     expect([of("night").group, of("night").status_line]).toEqual(["planned", "next Sun 02:00 · last ok 03:00"]);
     expect([of("disk").group, of("disk").status_line]).toEqual(["running", "running now"]);
@@ -340,6 +341,44 @@ describe("GET /api/view/jobs", () => {
     // The generator reaches healthy ledgers and ledgers with several jobs that need you.
     expect(seen.has(0) && [...seen].some((n) => n >= 3)).toBe(true);
     expect([...states].sort()).toEqual(["corrupt", "ended", "failing", "held_by_limit", "late", "paused", "paused_itself", "planned", "retry_planned", "running", "secret_missing"]);
+  });
+
+  const statusLines = async () => {
+    const res = await handleApi({ ...ctx, scheduler: undefined }, "GET", "/api/jobs", new URLSearchParams("states=1&tz=Europe/Paris"));
+    return new Map((res.body as { jobs: Record<string, any>[] }).jobs.map((j) => [j.job_id, j.status_line]));
+  };
+
+  it("a window not planned yet reads in the job's zone, its day too, with the zone's note", async () => {
+    // 11:40 in Paris is 19:40 in Tokyo: the Tokyo job's next window opens tomorrow there, today in Paris.
+    store.upsert(run("tk~2", "tk", { scheduledFor: undefined, notBefore: "2026-12-05T20:00:00.000Z", deadline: "2026-12-05T22:00:00.000Z" }));
+    store.insertJob(jobRecord("tk", "Tokyo digest", { timeZone: "Asia/Tokyo", window: { start: "05:00", end: "07:00" }, pendingTaskId: "tk~2" }));
+    const body = await view();
+    expect(row(body, "tk").next.text).toMatch(/^tomorrow, 05:00–07:00 (JST|GMT\+9)$/);
+    expect(row(body, "tk").next.sub).toBe("hour picked when the forecast covers it");
+    expect((await statusLines()).get("tk")).toMatch(/^next tomorrow, 05:00–07:00 (JST|GMT\+9)$/);
+  });
+
+  it("inside a window that crosses midnight the run is due now, until the window's end with its day", async () => {
+    now = paris("2026-12-05T23:30:00");
+    store.upsert(run("nt~2", "nt", { scheduledFor: undefined, notBefore: iso(paris("2026-12-05T22:00:00")), deadline: iso(paris("2026-12-06T06:00:00")) }));
+    store.insertJob(jobRecord("nt", "Night sync", { window: { start: "22:00", end: "06:00" }, pendingTaskId: "nt~2" }));
+    const body = await view();
+    expect(row(body, "nt").state).toBe("planned");
+    expect(row(body, "nt").next.text).toBe("now until tomorrow 06:00");
+    expect((await statusLines()).get("nt")).toBe("now until tomorrow 06:00");
+    now = paris("2026-12-06T01:00:00");
+    expect(row(await view(), "nt").next.text).toBe("now until 06:00");
+  });
+
+  it("the zone note compares the offsets at the time the cell shows, across a change to summer time", async () => {
+    // Paris and Lagos share +01:00 on 27 Mar 2027; from 28 Mar Paris is +02:00 and Lagos stays +01:00.
+    now = Date.parse("2027-03-27T12:00:00+01:00");
+    store.upsert(run("lg~2", "lg", { scheduledFor: undefined, notBefore: "2027-03-29T04:00:00.000Z", deadline: "2027-03-29T06:00:00.000Z" }));
+    store.insertJob(jobRecord("lg", "Lagos report", { timeZone: "Africa/Lagos", window: { start: "05:00", end: "07:00" }, pendingTaskId: "lg~2" }));
+    const body = await view();
+    expect(row(body, "lg").next.text).toMatch(/^Mon, 05:00–07:00 (WAT|GMT\+1)$/);
+    // The schedule is said at now, when the two zones agree.
+    expect(row(body, "lg").schedule).toBe("Every day, 05:00–07:00");
   });
 
   it("a job in another zone names its zone after the window", async () => {

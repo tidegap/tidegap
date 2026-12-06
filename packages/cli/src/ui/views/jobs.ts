@@ -41,6 +41,7 @@ import {
   nextRunKey,
   scheduleText,
   secretNamesOf,
+  zoneNote,
   type JobFacts,
   type JobGroup,
   type JobState,
@@ -49,7 +50,7 @@ import {
 import { plainText } from "./failures.js";
 import { readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
 import { clipEnd, shortWhen, type Band } from "./rows.js";
-import { bandOf, countText, durationText, Formatter, formatterFor, gramsText, machine, WORDS } from "./words.js";
+import { bandOf, countText, durationText, Formatter, formatterFor, gramsText, machine, WORDS, zoneOf } from "./words.js";
 
 export const JOBS = {
   /** From this many jobs the list is dense: one-line rows, state buttons, only Needs you open. */
@@ -299,19 +300,39 @@ export function nextCell(f: JobFacts, state: JobState, w: WordsInput & { store: 
     }
     default: {
       if (!next) return cell("not planned yet");
-      const planned = Date.parse(next.scheduledFor ?? "");
-      if (Number.isFinite(planned)) return cell(shortWhen(fmt, planned), null, w.band(planned));
-      const deadline = Date.parse(next.deadline ?? "");
-      if (job.cadence.kind === "hours" && Number.isFinite(deadline)) return cell(`~${shortWhen(fmt, deadline)}`);
-      const picked = "hour picked when the forecast covers it";
-      const earliest = Date.parse(next.notBefore ?? next.enqueuedAt);
-      if (job.window && Number.isFinite(earliest)) {
-        const day = fmt.dayOffset(earliest) === 0 ? "today" : fmt.date(earliest).split(" ")[0];
-        return cell(`${day}, ${job.window.start}–${job.window.end}`, picked);
-      }
-      return cell(Number.isFinite(deadline) ? `by ${shortWhen(fmt, deadline)}` : "not planned yet", picked);
+      const up = upcoming(f, fmt, w.nowMs);
+      if (!up) return cell("not planned yet", PICKED);
+      return cell(up.text, up.planned === null ? PICKED : null, up.planned === null ? null : w.band(up.planned));
     }
   }
+}
+
+const PICKED = "hour picked when the forecast covers it";
+
+/**
+ * When the next waiting run runs, as the Next run cell and the menu's line
+ * say it: its planned hour; else "~Mon 07:00" (every few hours, by its
+ * deadline); else its window, one zone for the whole text, the job's, with
+ * the zone's note when it is not the caller's ("Mon, 05:00–07:00", or "now
+ * until 06:00" once the window has begun); else "by Mon 23:59". Null
+ * without a waiting run or a time.
+ */
+function upcoming(f: JobFacts, fmt: Formatter, nowMs: number): { text: string; planned: number | null; inside: boolean } | null {
+  const { job, next } = f;
+  if (!next) return null;
+  const planned = Date.parse(next.scheduledFor ?? "");
+  if (Number.isFinite(planned)) return { text: shortWhen(fmt, planned), planned, inside: false };
+  const deadline = Date.parse(next.deadline ?? "");
+  if (job.cadence.kind === "hours" && Number.isFinite(deadline)) return { text: `~${shortWhen(fmt, deadline)}`, planned: null, inside: false };
+  const earliest = Date.parse(next.notBefore ?? next.enqueuedAt);
+  if (job.window && Number.isFinite(earliest)) {
+    const local = new Formatter(zoneOf(job.timeZone), new Date(nowMs));
+    if (earliest <= nowMs && Number.isFinite(deadline) && nowMs < deadline) {
+      return { text: `now until ${local.when(deadline)}${zoneNote(job, fmt, deadline)}`, planned: null, inside: true };
+    }
+    return { text: `${local.day(earliest)}, ${job.window.start}–${job.window.end}${zoneNote(job, fmt, earliest)}`, planned: null, inside: false };
+  }
+  return Number.isFinite(deadline) ? { text: `by ${shortWhen(fmt, deadline)}`, planned: null, inside: false } : null;
 }
 
 /** The Last run cell: "ok today 05:02 · 2.1 g", "failed today 05:12", or "no runs yet". */
@@ -327,8 +348,9 @@ function lastCell(last: TaskRecord<unknown> | undefined, fmt: Formatter): { text
 export function statusLine(f: JobFacts, state: JobState, w: WordsInput & { started?: string | null }): string {
   const { job, next } = f;
   const { fmt } = w;
-  const nextAt = next && (next.status === "queued" || next.status === "scheduled") ? Date.parse(next.scheduledFor ?? next.deadline ?? "") : NaN;
-  const nextPart = Number.isFinite(nextAt) ? `next ${shortWhen(fmt, nextAt)}` : null;
+  // The Next run cell's words: a run not planned yet names its window, never its deadline as its hour.
+  const up = next && (next.status === "queued" || next.status === "scheduled") ? upcoming(f, fmt, w.nowMs) : null;
+  const nextPart = up ? (up.inside ? up.text : `next ${up.text}`) : null;
   switch (state) {
     case "corrupt":
       return "cannot run: remove it and make it again";
