@@ -74,12 +74,15 @@ export default async function timeline({ step, newPage, link, base, token, pageE
   });
 
   await step("N8.3", "a task event reads the Timeline once; nothing flashes", async () => {
-    // An unread result marked read is one `tasks` event; it is marked unread again after.
-    const id = (await api("/api/view/journal")).acts.find((a) => a.key === "bulk")?.bulk.ids[0];
-    expect(id, "the seed gives no unread result to mark read");
+    // An unread result marked read is one `tasks` event. The step makes its own unread result first (an earlier flow may
+    // have read the seed's), and leaves it unread after, so it does not depend on the order of the flows.
+    const id = (await api("/api/view/journal?status=completed")).groups.flatMap((g) => g.items)[0]?.task_id;
+    expect(id, "the seed gives no finished task");
+    await api(`/api/tasks/${encodeURIComponent(id)}/unread`, {});
     const p = await newPage();
     await open(p);
-    await new Promise((r) => setTimeout(r, 1_000));
+    // Counting starts after the server's first catch-up event (5 s after the frame draws).
+    await new Promise((r) => setTimeout(r, 5_500));
     const svg = await p.evaluateHandle(() => document.querySelector("#content .tl-ch svg"));
     let reads = 0;
     p.on("request", (r) => {
