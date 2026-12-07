@@ -79,6 +79,7 @@ export class FakeEl {
   value = "";
   checked = false;
   hidden = false;
+  scrollTop = 0;
   isContentEditable = false;
   constructor(readonly tagName: string) {}
   get children(): FakeEl[] {
@@ -225,6 +226,7 @@ export const doc = {
   documentElement: new FakeEl("html"),
   defaultView: { innerWidth: 1280, innerHeight: 900 },
   createElement: (t: string) => new FakeEl(t),
+  createElementNS: (_ns: string, t: string) => new FakeEl(t),
   createTextNode: (t: string) => new FakeText(t),
   getElementById: (id: string) => doc.body.querySelector(`#${id}`),
   addEventListener(type: string, fn: Listener) {

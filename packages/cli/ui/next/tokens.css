@@ -174,6 +174,7 @@
   --row-h: 32px;
   --row-h2: 46px;
   --time-col: 66px;
+  --title-min: 96px; /* the least a row title keeps beside its tags and chips */
   --field-h: 32px;
   --btn-h: 28px;
   --btn-h-sm: 24px;
@@ -182,7 +183,7 @@
   --sidebar: 208px;
   --rail: 64px;
   --pane-min: 440px;
-  --pane-max: 520px;
+  --pane-max: 480px;
   --form: 480px;
   --bottombar: 58px;
   --dur-1: 120ms;

@@ -396,55 +396,11 @@
   }
 }
 
-/* Beside a pane, and in a list column under 640 px wide: one line per row,
-   the mark, the next run and the title (mockup `job-history`); the acts are
-   in the pane, the menu and the keys. The column is the `list` container
-   (shell.css). */
+/* One line per row only where the full row cannot fit: a list column under
+   640 px wide, beside a pane or not (mockup `job-history`: the mark, the next
+   run and the title); the acts are in the pane, the menu and the keys. The
+   column is the `list` container (shell.css). */
 @media (min-width: 720px) {
-  .app[data-pane] > .main .jr,
-  .app[data-pane] > .main .dn .jr {
-    grid-template-columns: var(--ic) var(--time-col) minmax(0, 1fr);
-    align-items: center;
-    min-height: var(--row-h);
-    padding: var(--sp-1) var(--sp-2);
-  }
-
-  .app[data-pane] > .main .jr > :nth-child(2) {
-    grid-column: 3;
-    grid-row: 1;
-  }
-
-  .app[data-pane] > .main .jr > .jc:nth-last-child(3) {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .app[data-pane] > .main .jr > :is(.jc:not(:nth-last-child(3)), .jac),
-  .app[data-pane] > .main .jr :is(.t2, .jln, .jru, .tag, .jnx > .chip, .jc > small),
-  .app[data-pane] > .main :is(.jr.jhd, .jfb, .jsb) {
-    display: none;
-  }
-
-  .app[data-pane] > .main .jr .tt,
-  .app[data-pane] > .main .jr > .jc,
-  .app[data-pane] > .main .jr .jnx {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .app[data-pane] > .main .jr .jnx {
-    display: none;
-  }
-
-  .app[data-pane] > .main .jr .jns {
-    display: inline;
-  }
-
-  .app[data-pane] > .main .jhe {
-    display: none;
-  }
-
   @container list (max-width: 639.98px) {
     .jr,
     .dn .jr {
@@ -466,8 +422,16 @@
 
     .jr > :is(.jc:not(:nth-last-child(3)), .jac),
     .jr :is(.t2, .jln, .jru, .tag, .jnx, .jc > small),
-    :is(.jr.jhd, .jsb) {
+    :is(.jr.jhd, .jfb, .jsb, .jhe) {
       display: none;
+    }
+
+    .jr .tt,
+    .jr > .jc,
+    .jr .jnx {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .jr .jns {

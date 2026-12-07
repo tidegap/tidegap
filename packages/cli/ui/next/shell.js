@@ -292,6 +292,13 @@ export function buildShell(root, words, { onSearch, onShortcuts }) {
         countNodes(map, "jobs", needsYou?.jobs_need_you, "danger", words.jobs.needsYou);
       }
     },
+    /** The Timeline's word in the sidebar ("clean now"), from the status view's `timeline_hint`. */
+    setTimelineHint(text) {
+      const a = links.timeline;
+      if (!a || (a.querySelector("small")?.textContent ?? null) === (text || null)) return;
+      a.querySelector("small")?.remove();
+      if (text) a.append(h("small", {}, text));
+    },
     /** Settings shows to a caller the status view says may open it (`can_open_settings`). */
     setSettings(visible) {
       settings.hidden = !visible;

@@ -206,6 +206,8 @@ describe("the pane draws the answer", () => {
     // The head's parts in the server's order: when, the band of the hour, the deadline.
     expect(texts(root.querySelector(".meta")!)).toEqual(["Waiting", "runs today 15:00", "very clean", "must finish by today 23:59"]);
     expect(root.querySelector(".ppos")!.textContent).toBe("2 of 14 today");
+    // The mockup's order: Previous, Next, then the place.
+    expect(root.querySelector(".pnv")!.children.map((c) => c.textContent)).toEqual(["Previous", "Next", "2 of 14 today"]);
     expect(root.querySelectorAll(".pnb .acts .btn").map((b) => b.textContent)).toEqual(["Run now", "Move…", "Cancel task"]);
     expect(root.querySelectorAll(".pnb [data-section]").map((s) => s.getAttribute("data-section"))).toEqual(["prompt", "schedule", "from", "history", "details"]);
     // The prompt's Copy sits at its section (mockup `task-scheduled`).
@@ -256,6 +258,12 @@ describe("the pane draws the answer", () => {
         .map((l) => `${f}: ${l.trim()}`),
     );
     expect(hits).toEqual(["attachments.js: if (tab) tab.location.href = url;", "attachments.js: const a = h(\"a\", { href: url, download: name, hidden: true });"]);
+  });
+
+  it("opened from the Journal, it asks for its place with the Journal's filters, never its page or jump", async () => {
+    const { gets } = setup({ group: "journal", route: { view: "journal", pane: { kind: "task", id: "t-wait", group: "journal" }, query: "q=inbox&status=completed&jump=2026-12-01&cursor=abc&x=1" } });
+    await flush();
+    expect(gets).toEqual(["/api/view/task/t-wait?open=1&group=journal&q=inbox&status=completed"]);
   });
 
   it("opens the task once with open=1 and the list it came from; a later read does not open it again", async () => {

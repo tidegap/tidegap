@@ -24,7 +24,7 @@ import { countFinished, type FinishedFilter, type FinishedStatus, listFinishedOd
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { ActionState } from "./actions.js";
-import { dayKey } from "./agenda.js";
+import { dayKey, type ListPlace, POSITION_MAX } from "./agenda.js";
 import { plural, RUNNER_NAMES } from "./needs-you.js";
 import { clipEnd, LINE_MAX, presentFinished, type FinishedRow } from "./rows.js";
 import { countText, formatterFor, plainText, WORDS, type Formatter } from "./words.js";
@@ -32,6 +32,8 @@ import { countText, formatterFor, plainText, WORDS, type Formatter } from "./wor
 export const JOURNAL = {
   /** Rows of one page ("Load 1,000 older"). */
   page: 1_000,
+  /** Rows the page keeps drawn at most: past them the newest pages leave it ("Back to newest" brings them back). */
+  rowsMax: 3_000,
   /** Longest search text. */
   queryMax: 200,
   /** Ids "Mark all read" carries (the bulk act's limit). */
@@ -397,7 +399,7 @@ function betweenOf(fmt: Formatter, q: Query, range: { from: number; to: number }
   const from = q.from || (q.date && range ? dayKey(fmt, range.from) : addDays(today, -6));
   const to = q.to || (q.date && range ? dayKey(fmt, range.to - 1) : today);
   const words = (day: string) => fmt.date(dayStart(fmt.zone, day) + 43_200_000);
-  return { label: "Or between", from, to, from_label: words(from), to_label: words(to) };
+  return { label: "Or between", from, to, from_label: words(from), to_label: words(to), from_name: "From", to_name: "To" };
 }
 
 /** `28 Nov to 5 Dec`, `5 Dec`. */
@@ -408,6 +410,61 @@ function daysLabel(fmt: Formatter, first: string, last: string): string {
 }
 
 // ── The view ───────────────────────────────────────────────────────────
+
+/** What a Journal answer reads from: the filters as one stream of matches, and whether a filter or a search narrows it. */
+function journalReader(ctx: ApiContext, q: Query, fmt: Formatter, nowMs: number) {
+  const version = ctx.store.ledgerChangeCount();
+  const jobs = ctx.store.listJobs().sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
+  const base: FinishedFilter = {
+    ...(q.status ? { statuses: [q.status] } : {}),
+    ...(q.newOnly ? { newResults: true } : {}),
+    ...(q.job ? { jobId: q.job } : {}),
+    ...(q.runner ? { provider: q.runner } : {}),
+  };
+  const text = q.q ? { query: q.q, jobIds: jobs.filter((j) => fold(j.title).includes(fold(q.q))).map((j) => j.jobId) } : null;
+  const range = dateRange(q, fmt, nowMs);
+  const reader = new Reader(ctx, version, base, text, range);
+  // Filters beside the search narrow what it covers: the sentences say so.
+  const narrowed = !!(q.status || q.job || q.runner || q.date || q.from || q.to || q.newOnly);
+  return { version, jobs, range, reader, narrowed, filtered: !!q.q || narrowed };
+}
+
+/**
+ * The task pane's place for a task opened from the Journal (`group=journal`
+ * plus the Journal's own filters): `2 of 14 today`, with the rows before and
+ * after it in the Journal's order. The place is within the task's day, as the
+ * Journal groups it. One bounded read: at most {@link POSITION_MAX} rows of
+ * that day, and one count of the day; null when the task is not in the list.
+ */
+export async function journalPlace(ctx: ApiContext, params: URLSearchParams, taskId: string): Promise<ListPlace | null> {
+  const rest = new URLSearchParams(params);
+  for (const k of ["cursor", "jump", "limit"]) rest.delete(k);
+  const q = parseQuery(rest);
+  if (typeof q === "string") return null;
+  const task = ctx.store.get(taskId);
+  if (!task || !STATUSES.includes(task.status as FinishedStatus)) return null;
+  const key = keyOf(task);
+  if (key === UNKNOWN) return null;
+  const now = ctx.now?.() ?? new Date();
+  const fmt = formatterFor(params, now);
+  const { version, range, reader, filtered } = journalReader(ctx, q, fmt, now.getTime());
+  const day = dayKey(fmt, key);
+  const span = { from: Math.max(dayStart(fmt.zone, day), range?.from ?? UNKNOWN + 1), to: Math.min(dayStart(fmt.zone, addDays(day, 1)), range?.to ?? Number.MAX_SAFE_INTEGER) };
+  if (span.from >= span.to) return null;
+  const ids = reader
+    .after({ k: span.to, id: "" }, POSITION_MAX + 1)
+    .filter((e) => e.key >= span.from)
+    .map((e) => e.r.taskId);
+  const i = ids.indexOf(taskId);
+  if (i < 0 || i >= POSITION_MAX) return null;
+  // Only the day's count is used: no count over the whole range.
+  const countOpts = { ...reader.rangeIso, matches: false, spans: [isoRange(span)] };
+  const counts = remembered(ctx, version, `count ${JSON.stringify([reader.countFilter, countOpts])}`, () => countFinished(ctx.store, reader.countFilter, countOpts));
+  const count = counts.spans[0]! + reader.oddMatches().filter((e) => e.key >= span.from && e.key < span.to).length;
+  const offset = fmt.dayOffset(key);
+  const where = offset === 0 ? " today" : offset === -1 ? " yesterday" : ` on ${fmt.date(key)}`;
+  return { text: `${countText(i + 1)} of ${countText(Math.max(count, ids.length))}${where}`, previous: ids[i - 1] ?? null, next: ids[i + 1] ?? null };
+}
 
 /**
  * `GET /api/view/journal[?q=&status=&job=&date=|from=&to=&runner=&new=1&limit=&cursor=|jump=]`.
@@ -421,21 +478,7 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
   const now = ctx.now?.() ?? new Date();
   const nowMs = now.getTime();
   const fmt = formatterFor(params, now);
-  const version = ctx.store.ledgerChangeCount();
-  const jobs = ctx.store.listJobs().sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
-
-  const base: FinishedFilter = {
-    ...(q.status ? { statuses: [q.status] } : {}),
-    ...(q.newOnly ? { newResults: true } : {}),
-    ...(q.job ? { jobId: q.job } : {}),
-    ...(q.runner ? { provider: q.runner } : {}),
-  };
-  const text = q.q ? { query: q.q, jobIds: jobs.filter((j) => fold(j.title).includes(fold(q.q))).map((j) => j.jobId) } : null;
-  const range = dateRange(q, fmt, nowMs);
-  const reader = new Reader(ctx, version, base, text, range);
-  // Filters beside the search narrow what it covers: the sentences say so.
-  const narrowed = !!(q.status || q.job || q.runner || q.date || q.from || q.to || q.newOnly);
-  const filtered = !!q.q || narrowed;
+  const { version, jobs, range, reader, narrowed, filtered } = journalReader(ctx, q, fmt, nowMs);
 
   // The page: from the top, after a cursor, or from the end of a jump day.
   const start: Cursor | null = q.jump ? { k: dayStart(fmt.zone, addDays(q.jump, 1)), id: "", n: 0, j: q.jump } : q.cursor;
@@ -508,6 +551,7 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
     {
       key: "date",
       label: `Date: ${dateLabel}`,
+      heading: "Date",
       value: q.date,
       on: dateLabel !== "Any",
       options: Object.entries(DATE_PRESETS).map(([value, label]) => ({ value, label, selected: q.date === value })),
@@ -586,12 +630,14 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
       search: {
         query: q.q,
         placeholder: "Search titles, prompts, jobs and results",
+        clear: "Clear the search",
         line: q.q ? `“${q.q}” as written, in titles, prompts and job names, then in results and errors. Upper and lower case match for A to Z.` : null,
       },
       filters: total > 0 ? filters : [],
       clear: filtered ? { label: WORDS.acts.clearFilters } : null,
       groups,
       end,
+      bound: end ? { rows: JOURNAL.rowsMax, line: `Newer tasks left the list: it keeps ${countText(JOURNAL.rowsMax)} rows at most.`, newest: { label: "Back to newest" } } : null,
       jump,
       empty,
       no_match: noMatch,

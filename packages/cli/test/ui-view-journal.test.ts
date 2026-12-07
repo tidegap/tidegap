@@ -147,7 +147,7 @@ describe("GET /api/view/journal", () => {
     expect(body.acts).toEqual([{ key: "bulk", label: "Mark all read", state: { allowed: true }, bulk: { act: "read", group: "results", ids: ["today-1", "today-2"] } }]);
     expect(body.end).toEqual({ line: "That is all 6 finished tasks.", more: null, jump: null });
     expect(body.filters.map((f: any) => f.label)).toEqual(["Status: All", "Job: Any", "Date: Any", "Runner: Any", "New only"]);
-    expect(body.search).toEqual({ query: "", placeholder: "Search titles, prompts, jobs and results", line: null });
+    expect(body.search).toEqual({ query: "", placeholder: "Search titles, prompts, jobs and results", clear: "Clear the search", line: null });
     expect(body.clear).toBeNull();
     for (const s of strings(body)) for (const re of BANNED) expect(re.test(s), s).toBe(false);
 
@@ -202,6 +202,7 @@ describe("GET /api/view/journal", () => {
     expect(none.sub).toBe("0 matches in 3");
     expect(none.groups).toEqual([]);
     expect(none.end).toBeNull();
+    expect(none.bound).toBeNull();
     expect(none.no_match).toEqual({
       title: "No task matches these filters.",
       body: "Nothing failed with “invoice larch” in its title, prompt, job or result. Search covers all finished tasks.",
@@ -222,7 +223,8 @@ describe("GET /api/view/journal", () => {
     expect(body.sub).toBe("1 match in 5 finished tasks");
     expect(body.filters.map((f: any) => f.label)).toEqual(["Status: Completed", "Job: Inbox summary – work", "Date: Last 7 days", "Runner: Anthropic", "New only"]);
     expect(body.filters.map((f: any) => f.on)).toEqual([true, true, true, true, true]);
-    expect(body.filters[2].between).toEqual({ label: "Or between", from: "2026-11-29", to: "2026-12-05", from_label: "Sun 29 Nov", to_label: "Sat 5 Dec" });
+    expect(body.filters[2].between).toEqual({ label: "Or between", from: "2026-11-29", to: "2026-12-05", from_label: "Sun 29 Nov", to_label: "Sat 5 Dec", from_name: "From", to_name: "To" });
+    expect(body.filters[2].heading).toBe("Date");
     // A preset's pickers hold its own days: yesterday is one day.
     expect((await view("date=yesterday")).filters[2].between).toMatchObject({ from: "2026-12-04", to: "2026-12-04", from_label: "Fri 4 Dec" });
     // Mark all read marks the whole Journal's new results: it is not offered under a filter.
@@ -252,6 +254,9 @@ describe("GET /api/view/journal", () => {
     expect(new Set([...ids(p1), ...ids(p2)]).size).toBe(1050);
     expect(p2.groups[0].count).toBe(60);
     expect(p2.end).toEqual({ line: "That is all 1,051 finished tasks.", more: null, jump: null });
+    // The page keeps 3,000 rows drawn at most: the server says how many, and the words of the line and of the way back.
+    expect(p1.bound).toEqual({ rows: 3000, line: "Newer tasks left the list: it keeps 3,000 rows at most.", newest: { label: "Back to newest" } });
+    expect(p2.bound).toEqual(p1.bound);
   });
 
   it("jump to a date: the page starts at that day's end; a day without tasks says so", async () => {
@@ -431,6 +436,32 @@ describe("GET /api/view/journal", () => {
     expect(after.acts[0].bulk.ids).toHaveLength(30);
     expect((await post(act.bulk.ids)).body).toMatchObject({ done: 0 });
     expect((await view()).sub).toBe("230 finished · 30 new");
+  });
+
+  it("the task pane's place in the Journal: its day, its filters, the rows before and after it", async () => {
+    put(done("today-1", paris("2026-12-05T10:12:00")));
+    put(done("today-2", paris("2026-12-05T09:40:00")));
+    put(done("today-3", paris("2026-12-05T07:36:00"), { status: "failed", result: undefined, error: "429 Too Many Requests" }));
+    put(done("today-4", paris("2026-12-05T02:10:00")));
+    put(done("yest-1", paris("2026-12-04T23:10:00")));
+    put(done("old-1", paris("2026-12-01T05:04:00")));
+    put(done("odd-1", "2026-12-01 06:00:00Z"));
+    const place = async (id: string, query = "") => {
+      const res = await handleApi(ctx, "GET", `/api/view/task/${id}`, new URLSearchParams(`tz=Europe/Paris&group=journal${query ? `&${query}` : ""}`));
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return (res.body as Record<string, any>).head.position;
+    };
+    expect(await place("today-2")).toEqual({ text: "2 of 4 today", previous: "today-1", next: "today-3" });
+    expect(await place("today-1")).toEqual({ text: "1 of 4 today", previous: null, next: "today-2" });
+    expect(await place("yest-1")).toEqual({ text: "1 of 1 yesterday", previous: null, next: null });
+    // A row in another stored time form counts in its day, in the Journal's order.
+    expect(await place("old-1")).toEqual({ text: "2 of 2 on Tue 1 Dec", previous: "odd-1", next: null });
+    // The filters the Journal shows narrow the place; a page cursor or a jump does not move it.
+    expect(await place("today-4", "status=completed&cursor=xyz&jump=2026-12-01")).toEqual({ text: "3 of 3 today", previous: "today-2", next: null });
+    expect(await place("today-3", "q=429")).toEqual({ text: "1 of 1 today", previous: null, next: null });
+    // Not in the list it was opened from: no place.
+    expect(await place("today-3", "status=completed")).toBeNull();
+    expect(await place("today-1", "date=yesterday")).toBeNull();
   });
 
   it("refuses what it cannot read, and an extension token", async () => {

@@ -1,1 +1,217 @@
-/* Stub: filled by its screen. */
+/* The Journal (journal.js): the search and the filters, the day groups,
+   the end of the loaded rows and the date pickers. Tokens only; rows are
+   rows.css and the kit's. */
+
+/* The search and the filters stay at the top while the days scroll under them. */
+.jr-ct {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: 0 0 var(--sp-2);
+  background: var(--surface);
+}
+
+.jr-sr {
+  display: flex;
+  align-items: center;
+  position: relative;
+  min-width: 0;
+}
+
+.jr-sr > .i {
+  position: absolute;
+  left: var(--sp-25);
+  color: var(--fg-3);
+  pointer-events: none;
+}
+
+.jr-sr > .inp {
+  width: 100%;
+  padding-left: calc(var(--sp-25) + var(--ic-s) + var(--sp-2));
+}
+
+/* The search's ×: drawn while the field holds words; it empties the search. */
+.jr-sr > .inp {
+  padding-right: calc(var(--sp-2) + var(--ic) + var(--sp-2));
+}
+
+.jr-sx {
+  position: absolute;
+  right: var(--sp-1);
+  display: grid;
+  place-items: center;
+  width: calc(var(--ic) + var(--sp-2));
+  height: calc(var(--ic) + var(--sp-2));
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: transparent;
+  color: var(--fg-3);
+  cursor: pointer;
+}
+
+.jr-sx:hover {
+  background: var(--surface-2);
+  color: var(--fg);
+}
+
+.jr-sx[hidden] {
+  display: none;
+}
+
+/* The search field shows the browser's own × nowhere: the page draws one. */
+.jr-sr > .inp::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.jr-fl {
+  display: flex;
+  gap: var(--sp-15);
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.jr-fl:empty,
+.jr-sl:empty {
+  display: none;
+}
+
+/* A filter that narrows the list is drawn in the accent. */
+.jr-fb.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+.jr-fb > .i {
+  margin-left: var(--sp-1);
+}
+
+/* The list reaches 8 px past the column's edge, as the design draws it. */
+.jr-l {
+  margin: 0 calc(-1 * var(--sp-2));
+}
+
+/* A day off screen skips its layout: a list of thousands of rows scrolls as one of a few. */
+.jr-g {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 600px;
+}
+
+/* The day heads stick under the search and the filters. */
+.jr-g > .gh.stk {
+  background: var(--surface);
+}
+
+.jr-g .ghh {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* The grams beside the band chip. */
+.jr-rm {
+  gap: var(--sp-2);
+}
+
+/* "That is all 4 matches", and the jump line: aligned with the titles. */
+.hh.jr-done,
+.hh.jr-jj {
+  padding-left: calc(var(--sp-2) + var(--ic) + var(--sp-25) + var(--time-col) + var(--sp-25) - var(--sp-2));
+  color: var(--fg-3);
+  font-weight: 400;
+}
+
+/* The end of the loaded rows: how many exist, the next page, a jump. */
+.jr-end.pg,
+.jr-top.pg {
+  text-align: center;
+  padding: var(--sp-4) 0 var(--sp-3);
+}
+
+.jr-end.pg > .acts,
+.jr-top.pg > .acts {
+  display: flex;
+  justify-content: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+/* The date filter: presets, then two day pickers. */
+.jr-dm {
+  display: flex;
+  flex-direction: column;
+}
+
+.jr-dp {
+  padding: var(--sp-1) var(--sp-2) var(--sp-2);
+  box-sizing: border-box;
+}
+
+/* A day picker: the server's words and the calendar icon, the native input over them, unseen, so a click opens the browser's picker. */
+.jr-day {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-15);
+  cursor: pointer;
+}
+
+.jr-day > .i {
+  color: var(--fg-3);
+}
+
+.jr-dv {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jr-di {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  border: 0;
+  padding: 0;
+}
+
+.jr-day:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 var(--halo) var(--accent-soft);
+}
+
+.jr-dp > .inp,
+.jr-jp > .inp {
+  min-width: 0;
+  width: 100%;
+}
+
+.jr-jp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+/* Narrow: every row has a time, so it takes its own column after the lead icon (as the Timeline's). */
+@media (max-width: 719.98px) {
+  .jr-l .row {
+    grid-template-columns: var(--ic) var(--time-col) minmax(0, 1fr);
+  }
+
+  .jr-l .row > .tm:not(:empty) {
+    grid-column: 2;
+  }
+
+  .jr-l .row > .tt,
+  .jr-l .row > .mid,
+  .jr-l .row > :last-child {
+    grid-column: 3;
+  }
+}

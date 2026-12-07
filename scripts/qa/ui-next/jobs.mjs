@@ -4,6 +4,8 @@
 // opened from the pane and Back to it, Remove… asking first, a change from
 // elsewhere read once, and the list beside an open pane at five widths.
 
+import { JOB_ROW_FORMS } from "../ui-next-rows.mjs";
+
 export default async function jobs({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
   const auth = { authorization: `Bearer ${token}` };
   const api = async (path, body) => {
@@ -106,7 +108,7 @@ export default async function jobs({ step, newPage, link, base, token, pageError
     await p.close();
   });
 
-  await step("N5.6", "the list beside an open job pane: one-line rows, titles readable, no overlap, no sideways scroll", async () => {
+  await step("N5.6", "the list beside an open job pane: the full table from a 640 px list column (1,440 and wider), one line under it, titles readable, no overlap, no sideways scroll", async () => {
     const bad = [];
     for (const width of [900, 1100, 1280, 1440, 1920]) {
       const p = await newPage();
@@ -114,7 +116,7 @@ export default async function jobs({ step, newPage, link, base, token, pageError
       await open(p);
       await p.evaluate((x) => (location.hash = `#/jobs/job/${x}`), first);
       await paneDrawn(p);
-      const found = await p.evaluate(() => {
+      const found = await p.evaluate((form) => {
         const out = [];
         const shown = (el) => Boolean(el) && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
         const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
@@ -123,7 +125,8 @@ export default async function jobs({ step, newPage, link, base, token, pageError
           if (!shown(row)) continue;
           const name = row.getAttribute("data-id");
           const r = row.getBoundingClientRect();
-          if (r.height > line) out.push(`${name}: ${Math.round(r.height)} px high`);
+          if (form === "one" && r.height > line) out.push(`${name}: ${Math.round(r.height)} px high, one line expected`);
+          if (form === "full" && ![...row.querySelectorAll(".jac, .t2")].some(shown)) out.push(`${name}: its acts and second line hidden, the full row expected`);
           const tt = row.querySelector(".tt");
           const t = tt.getBoundingClientRect();
           if (t.width < 96) out.push(`${name}: title box ${Math.round(t.width)} px`);
@@ -133,7 +136,7 @@ export default async function jobs({ step, newPage, link, base, token, pageError
         const main = document.querySelector(".main");
         if (main.scrollWidth > main.clientWidth + 1) out.push(`sideways scroll ${main.scrollWidth} > ${main.clientWidth}`);
         return out;
-      });
+      }, JOB_ROW_FORMS[width]);
       for (const f of found) bad.push(`${width}: ${f}`);
       await p.close();
     }

@@ -151,6 +151,7 @@ export const UI_NEXT_MODULES = [
   "row-menu.js",
   "move.js",
   "undo.js",
+  "acts.js",
   "agenda.js",
   "task-pane.js",
   "reply.js",

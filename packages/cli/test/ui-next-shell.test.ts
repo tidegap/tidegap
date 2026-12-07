@@ -39,6 +39,7 @@ const STATUS_RUN = {
   dialog: { title: "Will tasks run? Yes.", line: "Last check 2 minutes ago; the next in 3 minutes.", problems: [], notes: [], details_title: "Details", details: [{ label: "Checks", value: "every 5 minutes" }] },
   can_open_settings: true,
   install: null,
+  timeline_hint: "clean now",
 };
 const STATUS_OFF = {
   ...STATUS_RUN,
@@ -773,11 +774,13 @@ describe("the app", () => {
 
   it("draws the window, the view the route names and follows the route; the token stays out of the address", async () => {
     fakeServer();
-    const root = await startApp("#/timeline");
+    const root = await startApp("#/settings");
     expect(root.dataset.state).toBe("view");
-    expect(root.dataset.view).toBe("timeline");
+    expect(root.dataset.view).toBe("settings");
     expect(texts(root.querySelector(".content")!)).toEqual([BOOT_WORDS.not_built]);
     expect(root.querySelector(".sb a[href=#/settings]")!.hidden).toBe(false);
+    // The Timeline's word in the sidebar is the status view's.
+    expect(root.querySelector(".sb a[href=#/timeline] small")!.textContent).toBe("clean now");
     win.location.hash = "#/journal";
     expect(root.dataset.view).toBe("journal");
     expect(doc.activeElement?.getAttribute("id")).toBe("view-title");
@@ -792,6 +795,22 @@ describe("the app", () => {
     doc.key("Escape");
     expect(win.location.hash).toBe("#/journal");
     expect(root.querySelector(".app")!.dataset.pane).toBeUndefined();
+  });
+
+  it("a Journal search beside an open pane reads the pane's place again with the new query", async () => {
+    const journal = { version: 1, sub: "", acts: [], search: { query: "", placeholder: "Search", clear: "Clear the search", line: null }, filters: [], clear: null, groups: [], end: null, jump: null, empty: null, no_match: null };
+    fakeServer({ ...views(), journal });
+    const set = (_s: unknown, _t: string, h: string) => (win.location._hash = h);
+    const root = await startApp(shell.routeHash({ view: "journal", query: "", pane: { kind: "task", id: "seed-done", group: "journal" } }), { history: { pushState: set, replaceState: set } });
+    const placeReads = () => (globalThis.fetch as Any).mock.calls.map((c: Any) => String(c[0])).filter((p: string) => p.startsWith("/api/view/task/seed-done"));
+    const before = placeReads().length;
+    expect(before).toBeGreaterThan(0);
+    const input = root.querySelector(".content input")!;
+    input.value = "inbox";
+    input.fire("keydown", { key: "Enter" });
+    await flush();
+    expect(win.location.hash).toContain("q=inbox");
+    expect(placeReads().slice(before).some((p: string) => p.includes("group=journal") && p.includes("q=inbox"))).toBe(true);
   });
 
   it("keys: 1 to 4 open the views, / the search, ? toggles the shortcuts dialog", async () => {

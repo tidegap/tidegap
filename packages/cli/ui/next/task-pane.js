@@ -77,7 +77,7 @@ export function paneFrame(root, words, ctx, { close, step, back: backName }) {
   const next = button({ label: words.pane.next, kind: "quiet", size: "sm", icon: "down", onClick: () => step("next") });
   const wide = marked(button({ label: words.pane.openFullWidth, kind: "quiet", size: "sm", onClick: () => setWide((fullWidth = !fullWidth)) }), "pfw");
   const closeButton = marked(button({ label: words.acts.close, kind: "quiet", size: "sm", icon: "x", onClick: close }), "pcl");
-  const nav = h("span", { class: "pnv" }, where, prev, next);
+  const nav = h("span", { class: "pnv" }, prev, next, where);
   nav.hidden = true;
   const bar = h("div", { class: "pnh" }, back, nav, h("span", { class: "sp" }), wide, closeButton);
   const body = h("div", { class: "pnb" });
@@ -147,6 +147,9 @@ function marked(el, cls) {
 }
 
 /** True when the fold `d` is open, in a browser and in a test's DOM. */
+/** The Journal query keys its place reads (a jump or a page cursor moves the list, not the place). */
+const JOURNAL_PLACE_KEYS = ["q", "status", "job", "date", "from", "to", "runner", "new"];
+
 const isOpen = (d) => d.open === true || (d.open === undefined && d.hasAttribute("open"));
 
 /** Draws the pane of task `ctx.id` in `root`; returns the handle the app drives (actions, changed, leave). */
@@ -207,6 +210,8 @@ export function render(root, words, ctx) {
     const params = {};
     if (opening) params.open = "1";
     if (group) params.group = group;
+    // The Journal's place follows its filters: the pane asks with the list's own query.
+    if (group === "journal") for (const [k, v] of new URLSearchParams(ctx.route?.query ?? "")) if (JOURNAL_PLACE_KEYS.includes(k)) params[k] = v;
     if (progress) params.since = String(progress.seq);
     let next;
     try {
@@ -553,7 +558,7 @@ export function render(root, words, ctx) {
     ctx.wrote?.();
     if (sent) ctx.toasts?.show({ text: sent });
     // The new task opens here, unless the person moved on meanwhile.
-    if (!left && child?.task_id) ctx.go(routeHash({ view: ctx.route?.view ?? "agenda", pane: { kind: "task", id: child.task_id } }));
+    if (!left && child?.task_id) ctx.go(routeHash({ ...(ctx.route ?? { view: "agenda", query: "" }), pane: { kind: "task", id: child.task_id } }));
     return true;
   }
 
@@ -566,7 +571,7 @@ export function render(root, words, ctx) {
   async function onAct(act, anchor) {
     if (act.key === "copy") return copySection(act);
     if (act.key === "open_job") return ctx.go(routeHash({ view: "jobs", pane: { kind: "job", id: act.job_id } }));
-    if (act.key === "open_task") return ctx.go(routeHash({ view: ctx.route?.view ?? "agenda", pane: { kind: "task", id: act.task_id } }));
+    if (act.key === "open_task") return ctx.go(routeHash({ ...(ctx.route ?? { view: "agenda", query: "" }), pane: { kind: "task", id: act.task_id } }));
     const state = act.state;
     if (!state) return;
     if (heldNow()) return;
@@ -700,7 +705,7 @@ export function render(root, words, ctx) {
     const to = answer?.head?.position?.[dir];
     if (!to) return;
     navFocus = dir;
-    ctx.go(routeHash({ view: ctx.route?.view ?? "agenda", pane: { kind: "task", id: to, group } }));
+    ctx.go(routeHash({ ...(ctx.route ?? { view: "agenda", query: "" }), pane: { kind: "task", id: to, group } }));
   }
 
   function close() {

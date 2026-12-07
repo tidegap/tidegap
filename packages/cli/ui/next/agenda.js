@@ -19,23 +19,15 @@
 
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS, fill } from "./boot-words.js";
-import { announce, button, confirmDialog, copyChip, emptyBlock, errorCard, h, icon, loadingBlock, ribbon, tag } from "./kit.js";
-import { ACT_POSTS, BANDS, DANGER_ACTS, KEY_ACTS, actButtons, actLabel, bandChip, itemRow, markSelected } from "./row.js";
-import { openMove } from "./move.js";
-import { openRowMenu } from "./row-menu.js";
+import { taskActs } from "./acts.js";
+import { button, copyChip, emptyBlock, errorCard, h, icon, loadingBlock, ribbon } from "./kit.js";
+import { BANDS, actButtons, bandChip, itemRow, markSelected } from "./row.js";
 import { routeHash } from "./shell.js";
-import { openReplyOn } from "./task-pane.js";
-import { pageUndo } from "./undo.js";
 
 /** Waiting this long after the last key before the filter asks the server. */
 export const FILTER_WAIT_MS = 250;
 /** Folds the person changed, by group id: kept while the page is open (the session). */
 const FOLDS = new Map();
-/**
- * The page's second clock (after "Retrying in {n} s"): the whole seconds a
- * held row has left, "Undo in 4 s", redrawn once a second while an act is held.
- */
-let heldTicker = null;
 
 /** Where the empty Agenda's buttons and links go. */
 const EMPTY_ROUTES = { new_job: "#/jobs/new", change_region: "#/settings/region", notifications: "#/settings/notifications", extension: "#/settings/extension" };
@@ -62,6 +54,26 @@ export function render(root, words, ctx) {
   const items = new Map();
   /** The rows drawn last, by what they were drawn from: a refetch keeps a row whose item did not change. */
   let drawnRows = new Map();
+  /** The row acts (acts.js): the held acts' store, Move, the menu, the keys; its hooks are the functions below. */
+  const acts = taskActs({
+    root,
+    words,
+    ctx,
+    left: () => left,
+    rows,
+    selectedRow,
+    focusRow,
+    openTask,
+    run,
+    load,
+    wrote: () => {
+      own++;
+    },
+    menu: { get: () => menu, set: (m) => (menu = m) },
+    popoverClosed,
+    connectClaude: () => openLimits({ preventDefault() {} }),
+  });
+  const { store, refocus, heldLook, tick } = acts;
 
   const list = h("div", { class: "ag-l" });
   const filterInput = h("input", { type: "search", class: "inp" });
@@ -540,17 +552,7 @@ export function render(root, words, ctx) {
 
   async function openMenuFor(item, anchor) {
     if (item.kind !== "task") return;
-    const el = anchor.closest?.(".row") ?? selectedRow();
-    if (el) focusRow(el);
-    // The menu is read from Tidegap when it opens: without the link it cannot be.
-    if (ctx.offline()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
-    if (heldNow(item)) return;
-    menu = null;
-    const handle = await openRowMenu(anchor, item, { api: ctx.api, refused: ctx.refused, words }, {
-      run: (entry) => menuAct(item, entry, el),
-      onClose: () => popoverClosed(handle),
-    });
-    if (handle?.open) menu = handle;
+    return acts.openMenuFor(item, anchor);
   }
 
   /** A menu or Move closed: a refetch that waited for it is drawn now. */
@@ -560,40 +562,6 @@ export function render(root, words, ctx) {
     if (drawWaits) draw();
   }
 
-  /**
-   * The acts held for their 5 seconds (Cancel and Move): the page's one
-   * store (undo.js), which the task pane holds its acts in too. The Agenda
-   * draws them, undoes them with ⌘Z and reads the list again after each send.
-   */
-  function store() {
-    return pageUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body) });
-  }
-
-  /** True when an act on `item` is held: no second act until it is sent or undone (the row says which, with its count). */
-  function heldNow(item) {
-    const held = store()?.holds(item.task_id);
-    if (!held) return false;
-    announce(held.kind === "cancel" ? words.held.cancelling : words.held.moving);
-    return true;
-  }
-
-  /** One item of the row menu, by its key. */
-  async function menuAct(item, entry, el) {
-    if (entry.key === "open") return openTask(item, el);
-    if (entry.copy !== undefined) {
-      // The server's text exactly, nothing added; "Copied." only when it was.
-      try {
-        await globalThis.navigator.clipboard.writeText(entry.copy);
-      } catch (err) {
-        return ctx.refused(entry.label, err);
-      }
-      return ctx.toasts?.show({ text: BOOT_WORDS.copied });
-    }
-    if (entry.key === "open_job") return run({ ...item, job_id: entry.job_id }, "open_job", entry.state);
-    if (entry.key === "run_job_now") return post(item, entry.label, `/api/jobs/${encodeURIComponent(entry.job_id)}/run-now`, undefined, entry.state);
-    return run(item, entry.key, entry.state, { anchor: el?.querySelector(".more") ?? el });
-  }
-
   function openFilter() {
     if (!answer?.filter) return;
     filterOpen = true;
@@ -601,80 +569,12 @@ export function render(root, words, ctx) {
     filterInput.focus();
   }
 
-  // ── acts ───────────────────────────────────────────────────────────────
-  /** Puts focus back on the row of `id` (redrawn meanwhile), else the list. */
-  function refocus(id) {
-    const el = rows().find((r) => r.getAttribute("data-id") === id);
-    if (el) focusRow(el);
-  }
-
-  /**
-   * Carries out one act of `item` by its action key, as its server state
-   * says: not allowed, its reason (the button is grey; a key or a menu item
-   * says it); a question, the server's words first; then the write, and one
-   * refetch. Reply and Move open the task's pane, where they live.
-   */
-  async function run(item, key, state, { anchor } = {}) {
+  // ── acts (acts.js, shared with the Timeline) ──────────────────────────
+  /** One act of `item` by its action key: the opens here; the rest as its server state says (acts.js). */
+  async function run(item, key, state, opts) {
     if (key === "open_task") return openTask({ kind: "task", task_id: item.acts.find((a) => a.key === "open_task")?.task_id ?? item.task_id });
     if (key === "open_job") return ctx.go(routeHash({ view: "jobs", pane: { kind: "job", id: item.job_id } }));
-    if (!state) return;
-    if (heldNow(item)) return;
-    if (!state.allowed) return ctx.toasts?.show({ text: state.reason });
-    if (ctx.offline()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
-    // The pane opens with its reply box focused (design scenario 5).
-    if (key === "reply") {
-      openReplyOn(item.task_id);
-      return openTask(item, selectedRow());
-    }
-    if (key === "later" || key === "reschedule") return move(item, anchor);
-    const req = ACT_POSTS[key];
-    if (!req) return;
-    const path = `/api/tasks/${encodeURIComponent(item.task_id)}/${req.path}`;
-    // A Cancel the server undoes is held 5 seconds and sent as "only if it still waits".
-    if (key === "cancel" && state.undo && !state.confirm) return holdAct(item, { ...state.undo, send: { method: "POST", path, body: { waiting: true } } }, "cancel");
-    if (state.confirm && !(await confirmDialog(state.confirm, { danger: DANGER_ACTS.has(key) })).go) return refocus(item.task_id);
-    await post(item, actLabel(words, key), path, req.body, state);
-  }
-
-  /** Sends one act now, then one refetch; focus comes back to the row. */
-  async function post(item, label, path, body, state = { allowed: true }) {
-    if (!state.allowed) return ctx.toasts?.show({ text: state.reason });
-    try {
-      await ctx.api.post(path, body);
-      own++;
-    } catch (err) {
-      ctx.refused(label, err);
-    }
-    await load();
-    refocus(item.task_id);
-  }
-
-  /** Move at the row: the server's choices; a choice is held 5 seconds, then sent as the server wrote it. */
-  async function move(item, anchor) {
-    const el = rows().find((r) => r.getAttribute("data-id") === item.task_id);
-    const at = anchor ?? [...(el?.querySelectorAll(".ac .btn") ?? [])].find((b) => b.textContent === words.acts.move) ?? el?.querySelector(".more") ?? el;
-    if (!at) return;
-    menu?.close(false);
-    let handle = null;
-    handle = await openMove(at, item.task_id, { api: ctx.api, refused: ctx.refused, words, label: words.acts.move }, {
-      onChoose: (choice) => holdAct(item, choice, "move"),
-      onAct: (act) => act.key === "connect_claude_code" && openLimits({ preventDefault() {} }),
-      onClose: () => popoverClosed(handle),
-    });
-    if (handle?.open) menu = handle;
-  }
-
-  /**
-   * Holds an act for 5 seconds with the server's undo words; the row shows
-   * its after-state meanwhile. Undo (or ⌘Z) puts the row back; when the bar
-   * ends the act is sent, and a refusal (the task started meanwhile) is the
-   * server's sentence in a refusal toast; then one refetch.
-   */
-  function holdAct(item, u, kind) {
-    const label = kind === "cancel" ? words.acts.cancel : words.acts.move;
-    // What follows is drawn by whoever watches the store then (`watching`); the refusal's toast is the holder's.
-    const entry = store().hold({ id: item.task_id, kind, line: u.line, kept: u.kept, send: u.send, onRefused: (err) => ctx.refused(label, err) });
-    if (entry) refocus(item.task_id);
+    return acts.run(item, key, state, opts);
   }
 
   /**
@@ -698,47 +598,6 @@ export function render(root, words, ctx) {
     if (el) heldLook(el, store()?.holds(id) ?? null);
   }
 
-  /**
-   * A held row (mockup `toasts`): dim, struck through when cancelled, the
-   * tag "Cancelling…" or "Moving…" and "Undo in 4 s" where its acts were;
-   * `held` null draws it as it was.
-   */
-  function heldLook(el, held) {
-    const kind = held?.kind ?? null;
-    el.classList[kind ? "add" : "remove"]("dim");
-    el.classList[kind ? "add" : "remove"]("held");
-    el.querySelector(".tt .x")?.classList[kind === "cancel" ? "add" : "remove"]("del");
-    el.querySelector(".tt .hld")?.remove();
-    el.querySelector(".hc")?.remove();
-    if (!kind) return;
-    const mark = tag(kind === "cancel" ? words.held.cancelling : words.held.moving);
-    mark.classList.add("hld");
-    el.querySelector(".tt")?.append(mark);
-    el.append(h("span", { class: ["rm", "hc"], "data-deadline": String(held.deadline) }, countWords(held.deadline)));
-  }
-
-  /** "Undo in 4 s": the whole seconds left put in the server's words. */
-  function countWords(deadline) {
-    return fill(words.held.undoIn, { n: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
-  }
-
-  /** The held rows' counts, once a second while any is shown (the page's second clock, see `heldTicker`). */
-  function tick() {
-    clearTimeout(heldTicker);
-    heldTicker = null;
-    const counts = [...root.querySelectorAll(".row .hc")];
-    if (!counts.length || left) return;
-    let wait = 1000;
-    for (const c of counts) {
-      const deadline = Number(c.getAttribute("data-deadline"));
-      c.replaceChildren(countWords(deadline));
-      // The next whole second of this count, as the toast's own count does.
-      const rest = deadline - Date.now();
-      if (rest > 0) wait = Math.min(wait, rest % 1000 || 1000);
-    }
-    heldTicker = setTimeout(tick, wait);
-  }
-
   /** A group act: the ids as the answer gave them, the server's sentence in a toast, one refetch. */
   async function groupAct(act) {
     if (!act.state?.allowed) return ctx.toasts?.show({ text: act.state?.reason ?? "" });
@@ -758,16 +617,7 @@ export function render(root, words, ctx) {
   function keyAct(action) {
     const sel = selectedItem();
     if (!sel || sel.item?.kind !== "task") return;
-    const states = { ...Object.fromEntries((sel.item.acts ?? []).map((x) => [x.key, x.state])), ...sel.item.action_states };
-    // `u` marks a read task unread: the server's states carry the one read state for both ways.
-    if (action === "read") {
-      const key = sel.item.unread ? "markRead" : "markUnread";
-      const state = states[key] ?? states.markRead;
-      if (state) void run(sel.item, key, state);
-      return;
-    }
-    const key = KEY_ACTS[action].find((k) => states[k]);
-    if (key) void run(sel.item, key, states[key]);
+    acts.keyAct(sel.item, action);
   }
 
   void load();
@@ -854,8 +704,7 @@ export function render(root, words, ctx) {
       left = true;
       watching();
       clearTimeout(filterTimer);
-      clearTimeout(heldTicker);
-      heldTicker = null;
+      acts.stop();
       menu?.close(false);
     },
   };
