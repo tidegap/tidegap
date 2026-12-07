@@ -96,6 +96,8 @@ export function drawRegion(body, { section: r, item, ctx, state, redraw, reload 
   let errEl = null;
   const searchOpen = !why && (fieldMode ? change?.state.allowed : state.open && change?.state.allowed);
   if (searchOpen) parts.push(searchBlock());
+  // The search is this state's only control: offline or not allowed, it stays in view, disabled, with the reason.
+  else if (fieldMode && change) parts.push(closedField(change.state.reason));
   if (d && !d.folded) parts.push(h("p", { class: "rg-d" }, icon("right", "s"), d.label, " · ", h("code", {}, d.value)));
 
   body.append(h("h2", {}, r.title), h("div", { class: "rg" }, parts));
@@ -122,6 +124,14 @@ export function drawRegion(body, { section: r, item, ctx, state, redraw, reload 
       }
     },
   };
+
+  function closedField(reason) {
+    const s = search();
+    const inputId = uid("rq");
+    const whyId = uid("rw");
+    const field = h("input", { id: inputId, class: ["inp", "rg-q"], type: "text", disabled: true, placeholder: s.placeholder, "aria-describedby": reason ? whyId : undefined, "data-k": "rq" });
+    return h("div", { class: ["fld", "rg-f"] }, h("label", { for: inputId }, s.label), h("span", { class: "rg-in" }, icon("search", "s"), field), reason ? h("span", { class: "why", id: whyId }, reason) : null);
+  }
 
   function searchBlock() {
     const s = search();

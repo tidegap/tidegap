@@ -355,6 +355,70 @@ export default async function settings({ step, newPage, base, token, pageErrors,
     expect((await limitsAnswer()).rows[0].cells[0].source === "default", "Use default did not put it back");
     await p.close();
   });
+
+  await step("N9.14", "Run limits as the mockup: the table fills the section at 1280 and 1440; only the cell that stores a value says set here; a narrow card's values start at one left position; a low cell's editor opens at its cell inside a narrow window", async () => {
+    expect((await limit("command_timeout", [], "45m")).ok, "limit set failed");
+    const p = await newPage();
+    try {
+      for (const width of [1280, 1440]) {
+        await p.setViewportSize({ width, height: 860 });
+        await p.goto(at("settings/limits"));
+        await p.waitForSelector("#content .lm-t");
+        const fill = await p.evaluate(() => {
+          const body = document.querySelector("#content .sbody");
+          const cs = getComputedStyle(body);
+          const inner = body.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+          return { table: document.querySelector("#content .lm-t").getBoundingClientRect().width, inner };
+        });
+        expect(Math.abs(fill.table - fill.inner) <= 1, `${width}px: the table is ${Math.round(fill.table)} px in a section of ${Math.round(fill.inner)} px`);
+      }
+      // The command time limit is stored for all runners only: the Commands row reads it from there.
+      const sources = [await cell(p, 0, 0).locator("small").textContent(), await cell(p, 1, 0).locator("small").textContent()].map((t) => t.trim());
+      const words = (await limitsAnswer()).rows.slice(0, 2).map((r) => r.cells[0].source);
+      expect(words[0] === "set here" && words[1] === "all runners" && sources.join("|") === words.join("|"), `sources ${sources.join(" | ")}`);
+
+      await p.setViewportSize({ width: 420, height: 860 });
+      await p.goto(at("settings/limits"));
+      await p.waitForSelector("#content .lm-c .lm-k");
+      // Where each value's text starts, not its box: a right-aligned value starts further right in the same box.
+      const lefts = await p.evaluate(() => [...document.querySelectorAll("#content .lm-k")].map((k) => [...k.querySelectorAll("dd")].map((d) => {
+        const r = document.createRange();
+        r.selectNodeContents(d);
+        return Math.round(r.getBoundingClientRect().left);
+      })));
+      for (const card of lefts) expect(card.every((x) => Math.abs(x - card[0]) <= 1), `a card's values start at ${card.join(", ")}`);
+      const placed = () => p.evaluate((sel) => {
+        const pop = document.querySelector(sel);
+        const r = pop.getBoundingClientRect();
+        const a = document.querySelector(".lm-k button.cell.on").getBoundingClientRect();
+        return { side: pop.getAttribute("data-side"), top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, at: a.top, ab: a.bottom, vw: innerWidth, vh: innerHeight };
+      }, editor);
+      const inside = (b) => b.left >= 0 && b.right <= b.vw && b.width <= b.vw && b.top >= 0 && b.bottom <= b.vh && b.at >= 0 && b.ab <= b.vh;
+      // The mockup's narrow card: the Claude Code model time limit, low in the window; its editor opens under it, the cell in view.
+      await cell(p, 2, 1).click();
+      await p.waitForSelector(`${editor} [data-k=lin]`);
+      let b = await placed();
+      expect(b.side === "below" && b.top >= b.ab - 0.5 && inside(b), `the editor is not under its cell: ${JSON.stringify(b)}`);
+      // The refusal makes it taller: it stays under its cell, inside the window.
+      await p.fill(`${editor} [data-k=lin]`, "0");
+      await p.click(`${editor} [data-k=lsave]`);
+      await p.waitForSelector(`${editor} .err`);
+      b = await placed();
+      expect(b.side === "below" && b.top >= b.ab - 0.5 && inside(b), `after a refusal the editor is not under its cell: ${JSON.stringify(b)}`);
+      await p.keyboard.press("Escape");
+      await p.waitForSelector(editor, { state: "detached" });
+      // The last value of the page cannot scroll up: the editor goes above it, never over it, inside the window.
+      const cards = await p.locator("#content .lm-k").count();
+      await p.locator("#content .lm-k").nth(cards - 1).locator("button.cell").last().click();
+      await p.waitForSelector(`${editor} [data-k=lin]`);
+      b = await placed();
+      expect((b.top >= b.ab - 0.5 || b.bottom <= b.at + 0.5) && inside(b), `the editor hides its cell: ${JSON.stringify(b)}`);
+      await p.keyboard.press("Escape");
+    } finally {
+      await p.close();
+      expect((await limit("command_timeout", [], null)).ok, "limit reset failed");
+    }
+  });
 }
 
 /** The fragment of a page address. */

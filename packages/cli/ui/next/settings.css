@@ -239,10 +239,10 @@
 
 /* Run limits (limits.js; mockup `settings-limits`): runners against the four
    limits; each cell that applies is the button that opens its editor. In a
-   narrow column the table gives way to one card per runner. */
+   narrow column the table gives way to one card per runner. The table fills
+   the section's width, its columns spread over it. */
 .lm {
   container: lm / inline-size;
-  max-width: calc(var(--form) * 1.5);
 }
 
 .lm-t {
@@ -341,14 +341,10 @@
   background: var(--surface);
 }
 
-/* The label keeps its line; a long value (the server's per-runner list) wraps on the right. */
+/* As the mockup's card: the labels fill the line, the values start at one left position. */
 .lm-k > .kv {
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
   margin-top: var(--sp-15);
-}
-
-.lm-k .kv dd {
-  text-align: right;
 }
 
 .lm-k button.cell {

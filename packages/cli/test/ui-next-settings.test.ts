@@ -646,6 +646,23 @@ describe("Settings: Grid region", () => {
     expect(texts(root.querySelector(".rg-acts")!)).toContain(BOOT_WORDS.offline_reason);
   });
 
+  it("automatic, offline or not allowed: the search field stays visible, disabled, with the reason", async () => {
+    for (const [extra, offline, reason] of [
+      [{}, true, BOOT_WORDS.offline_reason],
+      [{ change: { label: "Change region", state: { allowed: false, reason: "The region cannot change now." } } }, false, "The region cannot change now."],
+    ] as const) {
+      const { root, posts } = setup({ section: "region", answers: [regionAnswer(extra)], offline });
+      await flush();
+      const q = root.querySelector(".rg-q")!;
+      expect(q.hasAttribute("disabled")).toBe(true);
+      const why = root.querySelector(".rg-f .why")!;
+      expect(why.textContent).toBe(reason);
+      expect(q.getAttribute("aria-describedby")).toBe(why.getAttribute("id"));
+      expect(root.querySelector(".rg-f label")!.textContent).toBe("Find a region");
+      expect(posts).toEqual([]);
+    }
+  });
+
   it("a blocked or missing answer draws the server's sentence under the label", async () => {
     const { root } = setup({ section: "region", answers: [answer({ region: { blocked: "The config is in a guarded folder." } })] });
     await flush();
@@ -803,7 +820,7 @@ describe("Settings: Run limits", () => {
   });
 
   it("a refused value shows the server's sentence under the field, keeps what was typed, and holds the focus there", async () => {
-    const { root, toasts } = setup({
+    const { root, toasts, posts } = setup({
       section: "limits",
       answers: [limitsAnswer()],
       post: async () => {
@@ -825,6 +842,10 @@ describe("Settings: Run limits", () => {
     expect(doc.activeElement).toBe(field);
     expect(popButton("Save").hasAttribute("disabled")).toBe(true);
     expect(toasts).toEqual([]);
+    // Enter sends the refused value no more than the disabled Save does.
+    doc.key("Enter");
+    await flush();
+    expect(posts).toHaveLength(1);
     // Typing again clears the refusal and turns Save on.
     typeIn("45m");
     expect(pop()!.querySelector(".err")).toBeNull();

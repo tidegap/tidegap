@@ -198,7 +198,7 @@ export function regionSection(inputs: RegionViewInputs, query: string): Record<s
     const stored = catalog.find((z) => z.zone === v.stored);
     notes.push({ text: `${zoneLabel(v.stored, stored?.name)}, chosen here, applies once the start option is gone.`, tone: "info", link: null });
   }
-  if (v.ignored) notes.push({ text: `The stored region ${clip(v.ignored)} is not a grid zone Tidegap knows, so it is ignored.`, tone: "warn", link: null });
+  if (v.ignored) notes.push({ text: `The stored region ${shownValue(v.ignored)} is not a grid zone Tidegap knows, so it is ignored.`, tone: "warn", link: null });
   if (v.approximate) {
     notes.push({ text: `Approximate: ${v.approximate.note} Pick yours if it differs.`, tone: "warn", link: v.requestUrl ? { label: "Not listed? Request your region", href: v.requestUrl } : null });
   } else if (state === "fallback") {
@@ -430,7 +430,8 @@ export function limitsSection(configPath: string = carbonBudgetConfigPath()): Re
         const r = runnerOf(s, group[0]!);
         if (!r) return NOT_APPLY;
         // A setting without per-runner keys (the command time limit) has one runner: its key is the all-runners key.
-        if (!s.per_runner) return { ...cellOf({ setting: s, runners: [], value: r.effective, source: s.all ? "own" : r.source, stored: s.all, fallback: r.default }, label), editable: true };
+        // The All runners cell owns a stored value ("set here"); this row reads it from there ("all runners").
+        if (!s.per_runner) return { ...cellOf({ setting: s, runners: [], value: r.effective, source: s.all ? "setting" : r.source, stored: s.all, fallback: r.default }, label), editable: true };
         const next = s.all ?? r.default;
         // A value not set for this runner that reads as the All runners row's comes from there; its own different default is "default".
         const source = r.source === "default" && sameValue(r.default, allShown[si]) ? "setting" : r.source;
@@ -446,14 +447,20 @@ export function limitsSection(configPath: string = carbonBudgetConfigPath()): Re
     runner_column: "Runner",
     columns: settings.map((s) => ({ setting: s.setting, label: COLUMN_LABEL[s.setting] })),
     rows: [allRow, ...rows],
-    ignored: json.ignored.map((l) => `Ignored line in the settings file: “${l.key}=${clip(l.value)}”: ${l.reason}`),
+    ignored: json.ignored.map((l) => `Ignored line in the settings file: “${l.key}=${shownValue(l.value)}”: ${l.reason}`),
     set_here: setHere,
   };
 }
 
-/** A value typed by hand in the settings file, cut to what identifies it. */
-function clip(value: string): string {
-  return value.length > 32 ? `${value.slice(0, 31)}…` : value;
+/** The longest value of a settings-file line the page shows as written: a limit or a zone is short. */
+const SHOWN_VALUE_MAX = 12;
+
+/**
+ * A value of an ignored settings-file line, as the page shows it. A longer one
+ * may be a key or token pasted into the wrong line, so none of it is shown.
+ */
+function shownValue(value: string): string {
+  return value.length <= SHOWN_VALUE_MAX ? value : `… (${countText(value.length)} characters, not shown)`;
 }
 
 /** The editor's refusal for a typed value, in the page's words (the CLI's own sentences name `none`). */

@@ -127,10 +127,13 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
     const ed = cell.editor ?? {};
     const edit = state.edit;
     anchor.classList.add("on");
+    const win = anchor.ownerDocument?.defaultView ?? globalThis;
     const pop = openPopover(anchor, editorContent(), {
       label: ed.title,
       onClose: () => {
         anchor.classList.remove("on");
+        win.removeEventListener?.("scroll", follow, true);
+        win.removeEventListener?.("resize", follow);
         // Escape, Cancel or a press outside: the editor is done. A redraw keeps `state.edit`.
         if (state.pop === pop) {
           state.pop = null;
@@ -140,11 +143,36 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
     });
     pop.element.classList.add("lm-ed");
     state.pop = pop;
+    fit();
+    // The editor stays at its cell while the page scrolls or the window changes size.
+    win.addEventListener?.("scroll", follow, true);
+    win.addEventListener?.("resize", follow);
     focusIn();
+
+    function follow(e) {
+      if (!pop.element.contains(e?.target)) pop.place();
+    }
+
+    /**
+     * Under its cell, as the mockup. With no room under it (a low cell, a narrow
+     * window) the cell scrolls up as far as that needs and stays in view; where
+     * the page cannot scroll that far, the editor goes above or over the cell.
+     */
+    function fit() {
+      pop.place();
+      if (pop.element.getAttribute("data-side") === "below") return;
+      const box = scroller(anchor);
+      if (!box) return;
+      const a = anchor.getBoundingClientRect();
+      const top = box === box.ownerDocument.scrollingElement ? 0 : box.getBoundingClientRect().top;
+      const short = a.bottom + POP_ROOM + pop.element.offsetHeight - win.innerHeight;
+      box.scrollBy?.(0, Math.min(Math.ceil(short) + 1, a.top - top));
+      pop.place();
+    }
 
     function paint() {
       pop.element.replaceChildren(editorContent());
-      pop.place();
+      fit();
     }
 
     function focusIn() {
@@ -182,7 +210,8 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
         field.addEventListener("keydown", (e) => {
           if (e.key !== "Enter") return;
           e.preventDefault();
-          void save(edit.text);
+          // A refused value stays refused until it is changed, as the disabled Save says.
+          if (!edit.error) void save(edit.text);
         });
         parts.push(field);
         if (edit.error) parts.push(h("span", { class: "err", id: errId, role: "alert" }, icon("alert", "s"), edit.error));
@@ -245,4 +274,17 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
       reload();
     }
   }
+}
+
+/** The room a popover keeps under its anchor and above the window's foot (placePopover's gap and margin). */
+const POP_ROOM = 4 + 8;
+
+/** The nearest box that scrolls `el` up and down: an ancestor with room to scroll, else the page. */
+function scroller(el) {
+  const doc = el.ownerDocument;
+  const view = doc?.defaultView;
+  for (let p = el.parentElement; p && view?.getComputedStyle; p = p.parentElement) {
+    if (p.scrollHeight > p.clientHeight && /auto|scroll/.test(view.getComputedStyle(p).overflowY)) return p;
+  }
+  return doc?.scrollingElement ?? null;
 }

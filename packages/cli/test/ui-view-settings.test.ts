@@ -232,7 +232,9 @@ describe("the settings view", () => {
       expect(cell(body, "anthropic", "retries")).toMatchObject({ value: "2", source: "set here", tone: "accent" });
       expect(cell(body, "openai,gemini", "retries").tone).toBeNull();
       expect(cell(body, "openai,gemini", "retries")).toMatchObject({ value: "3", source: "all runners" });
-      expect(cell(body, "command", "command_timeout")).toMatchObject({ value: "45 min", source: "set here" });
+      // One setting for all runners: only the cell that owns it says "set here".
+      expect(cell(body, "all", "command_timeout")).toMatchObject({ value: "45 min", source: "set here", tone: "accent" });
+      expect(cell(body, "command", "command_timeout")).toMatchObject({ value: "45 min", source: "all runners", tone: null });
       expect(cell(body, "ollama", "llm_timeout")).toMatchObject({ value: "No limit", source: "set here" });
       const editor = cell(body, "openai,gemini", "llm_timeout").editor;
       expect(editor).toMatchObject({
@@ -271,6 +273,17 @@ describe("the settings view", () => {
       const l = (await view()).limits;
       expect(l.ignored).toHaveLength(1);
       expect(l.ignored[0]).toMatch(/^Ignored line in the settings file: “TIDEGAP_RETRIES=ten”: /);
+    });
+
+    it("an ignored line never shows a long value: it may be a key pasted into the wrong line", async () => {
+      const secret = "sk-ant-api03-" + "x".repeat(40);
+      writeFileSync(configPath, `TIDEGAP_LLM_TIMEOUT_ANTHROPIC_API_KEY=${secret}\n`);
+      const body = await view();
+      const said = JSON.stringify(body);
+      expect(said).not.toContain("sk-ant");
+      expect(said).not.toContain("xxxxxxxx");
+      expect(body.limits.ignored).toHaveLength(1);
+      expect(body.limits.ignored[0]).toMatch(/^Ignored line in the settings file: “TIDEGAP_LLM_TIMEOUT_ANTHROPIC_API_KEY=… \(53 characters, not shown\)”: /);
     });
 
     it("a save stores the typed value for each runner of the row, keeps every other line, and says what changes from when", async () => {
