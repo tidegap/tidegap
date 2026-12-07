@@ -379,6 +379,9 @@ export const WORDS = {
 
 export type Words = typeof WORDS;
 
+/** The question before typed text in a Settings form is dropped (design "Confirmations", as the job form). */
+export const TYPED_DISCARD = { title: "Discard what you typed?", body: "Nothing in this form is saved yet.", keep: "Keep editing", discard: "Discard" } as const;
+
 /** The word list's version: changes whenever a word does, so a client caches by it. */
 export const WORDS_VERSION = createHash("sha256").update(JSON.stringify(WORDS)).digest("hex").slice(0, 12);
 

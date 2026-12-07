@@ -20,7 +20,7 @@ import type { ChannelStatus, DigestStatus } from "../../channels/channel-setup.j
 import { SETUP_TEXT, type StatusLookup, type TelegramStatus } from "../../channels/telegram-setup.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { ActionState, Confirm } from "./actions.js";
-import { formatterFor, machine, type Formatter } from "./words.js";
+import { formatterFor, machine, TYPED_DISCARD, type Formatter } from "./words.js";
 
 const DOCS = "https://www.tidegap.com/docs#";
 
@@ -109,9 +109,6 @@ function summaryLine(events: readonly EventKind[], quiet: string, last: string |
   if (last) parts.push(last);
   return parts.join(" · ");
 }
-
-/** The question before typed text is dropped (design "Confirmations", as the job form). */
-const DISCARD = { title: "Discard what you typed?", body: "Nothing in this form is saved yet.", keep: "Keep editing", discard: "Discard" };
 
 /**
  * The email card of the new page (mockup `settings-channels`, design.md "Email
@@ -208,7 +205,7 @@ function formOf(d: KindDescriptorData, status: ChannelStatus | undefined): Recor
     cancel: "Cancel",
     connect: act("Connect", "/api/integrations/channels/connect", { body: { kind: d.kind }, done: `${d.label} connected.` }),
     busy: "Connecting…",
-    discard: DISCARD,
+    discard: TYPED_DISCARD,
     // The email card's steps say it all (design.md "Email form"): no docs link under its intro.
     docs: email ? null : { label: "How to set it up", href: `${DOCS}${d.docsAnchor}` },
   };
@@ -290,7 +287,8 @@ function channelEntry(d: KindDescriptorData, status: ChannelStatus | undefined, 
     state,
     state_label: STATE[state].label,
     tone: STATE[state].tone,
-    summary: summaryLine(status.events, status.quiet, last),
+    // A failing row shows its problem and acts, no event line (mockup `settings-channels`).
+    summary: state === "failing" ? null : summaryLine(status.events, status.quiet, last),
     last,
     problem,
     warning: status.warning === "cleartext" ? "Messages to this address travel unencrypted (plain http)." : null,
@@ -319,7 +317,7 @@ function tokenForm(): Record<string, unknown> {
     then: { method: "POST", path: "/api/integrations/telegram/pair" },
     cancel: "Cancel",
     busy: "Connecting…",
-    discard: DISCARD,
+    discard: TYPED_DISCARD,
   };
 }
 

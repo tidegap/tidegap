@@ -180,6 +180,9 @@ describe("Settings › Notifications: the list", () => {
     expect(hook.querySelector(".sdot.f")!.textContent).toBe(by("webhook").state_label);
     expect(hook.querySelector(".call.f")!.textContent).toBe(`${by("webhook").problem.text} ${by("webhook").problem.hint}`);
     expect(hook.querySelectorAll(".acts .btn").map((b) => b.textContent)).toEqual(Object.values(by("webhook").acts).map((x: Any) => x.label));
+    // No event line on a failing row: only its name, state, problem and acts.
+    expect(hook.querySelector(".nt-b > .hint")).toBeNull();
+    expect(texts(hook).join(" ")).not.toContain("Task finished");
     const ntfy = rowOf(root, "ntfy");
     expect(texts(ntfy)).toContain(by("ntfy").problem.text);
     expect(ntfy.querySelectorAll(".ac .btn").map((b) => b.textContent)).toEqual([by("ntfy").acts.connect.label, by("ntfy").acts.edit.label]);
@@ -1045,10 +1048,10 @@ describe("Settings › Notifications: the page draws the new parts", () => {
     radios[1]!.click();
     expect(adv.querySelector("summary")!.textContent).toBe("Server and port · smtp.mail.me.com:587");
     expect(ctl(root, "host").value).toBe("smtp.mail.me.com");
-    expect(adv.open).toBeFalsy();
+    expect((adv as Any).open).toBeFalsy();
     radios[3]!.click();
     expect(ctl(root, "host").value).toBe("");
-    expect(adv.open).toBe(true);
+    expect((adv as Any).open).toBe(true);
     const show = el.querySelector(".nt-show")!;
     show.click();
     expect(show.textContent).toBe("Hide");
@@ -1212,7 +1215,7 @@ describe("Settings › Browser extension", () => {
           posts.push([path, structuredClone(body)]);
           const out = await handleApi(server, "POST", path, new URLSearchParams(), body ?? {});
           answers.push(out.body);
-          if (out.status >= 400) throw new ApiError(out.status, (out.body as Any).error, { body: out.body });
+          if (out.status >= 400) throw new ApiError(out.status, (out.body as Any).error, { code: (out.body as Any).code, field: (out.body as Any).field, body: out.body });
           return out.body;
         },
       },
@@ -1249,9 +1252,13 @@ describe("Settings › Browser extension", () => {
     expect(texts(rows[2]!.querySelector(".nm")!)).toEqual(["Firefox on the old laptop", "Revoked"]);
     expect(rows[2]!.querySelector("button")).toBeNull();
     expect(root.querySelector(".tk-cn h4")!.textContent).toBe(a.connect.title);
-    expect(root.querySelector(".tk-cn label")!.textContent).toBe(a.connect.name_label);
-    expect(nameField(root).getAttribute("placeholder")).toBe(a.connect.name_placeholder);
-    expect(nameField(root).getAttribute("maxlength")).toBe(String(a.connect.name_max));
+    // The kit's label with its small grey note, as every form of the page draws one.
+    const label = root.querySelector(".tk-cn .fld label")!;
+    expect(texts(label)).toEqual([a.connect.name.label, a.connect.name.note]);
+    expect(label.querySelector("small")!.textContent).toBe(a.connect.name.note);
+    expect(label.getAttribute("for")).toBe(nameField(root).getAttribute("id"));
+    expect(nameField(root).getAttribute("placeholder")).toBe(a.connect.name.placeholder);
+    expect(nameField(root).getAttribute("maxlength")).toBe(String(a.connect.name.max));
     const all = everything(root);
     for (const sha of hashes.match(/[0-9a-f]{64}/g) ?? []) expect(all).not.toContain(sha);
     expect(all).not.toContain("tgc_");
@@ -1313,7 +1320,7 @@ describe("Settings › Browser extension", () => {
     }
   });
 
-  it("a failed copy leaves the token in its box, selected and focused, with no copied word", async () => {
+  it("a failed copy leaves the token in its box, selected and focused, with the server's words and no copied word", async () => {
     registry();
     const { root, restore } = setupTokens({ clipboard: { writeText: async () => Promise.reject(new Error("denied")) } });
     try {
@@ -1328,12 +1335,40 @@ describe("Settings › Browser extension", () => {
       expect(doc.activeElement).toBe(box);
       expect(box.value.startsWith("tgc_")).toBe(true);
       expect(texts(card)).not.toContain("Copied.");
+      const said = card.querySelector(".hint[role=status]")!;
+      expect(said.hidden).toBe(false);
+      expect(said.textContent).toBe("Copy did not work here. The token is selected: copy it with the keyboard.");
     } finally {
       restore();
     }
   });
 
-  it("leaving the route, or a new read of the list, drops the token; while shown the browser's own leave prompt is kept", async () => {
+  it("a shown token stays through a settings event's re-read of the list and of the nav; while shown the browser's own leave prompt is kept", async () => {
+    const reg = registry();
+    const { root, handle, views, answers } = setupTokens();
+    await flush(30);
+    type(nameField(root), "Edge");
+    submit(root);
+    await flush(30);
+    const token = answers[0].token as string;
+    const box = newCard(root)!.querySelector("[data-k=tk-token]")!;
+    const reads = views.filter((v) => v === "tokens").length;
+    // Another page revokes nothing and makes one more: the event re-reads; the token stays in its box.
+    reg.add({ name: "Firefox", kind: "extension" });
+    handle.setting();
+    await flush(30);
+    expect(views.filter((v) => v === "tokens").length).toBeGreaterThan(reads);
+    expect(newCard(root)).not.toBeNull();
+    expect(newCard(root)!.querySelector("[data-k=tk-token]")).toBe(box);
+    expect(box.value).toBe(token);
+    expect(root.querySelectorAll(".tk .chrow")).toHaveLength(2);
+    expect(handle.unsaved()).toBe(true);
+    // A shown token alone does not ask in-page: the route goes and takes it.
+    expect(await handle.mayLeave("#/agenda")).toBe(true);
+    expect(doc.body.querySelector(".dlg")).toBeNull();
+  });
+
+  it("leaving the section or the route drops the shown token: its box is emptied, the card is gone, and a new visit draws none", async () => {
     registry();
     const first = setupTokens();
     await flush(30);
@@ -1342,32 +1377,54 @@ describe("Settings › Browser extension", () => {
     await flush(30);
     const box = newCard(first.root)!.querySelector("[data-k=tk-token]")!;
     const token = first.answers[0].token as string;
-    expect(first.handle.unsaved()).toBe(true);
-    // No server words to ask before an in-page route: the route goes.
-    expect(first.handle.mayLeave).toBeUndefined();
     first.handle.leave();
     expect(box.value).toBe("");
     expect(everything(first.root)).not.toContain(token);
+    expect(JSON.stringify([first.toasts, first.refused, win.location.hash])).not.toContain(token);
     doc.body.replaceChildren();
-
-    const second = setupTokens();
+    // Back to the section (another route, then this one): no card, nothing of the token.
+    const again = setupTokens();
     await flush(30);
-    type(nameField(second.root), "Edge 2");
-    submit(second.root);
-    await flush(30);
-    const box2 = newCard(second.root)!.querySelector("[data-k=tk-token]")!;
-    expect(box2.value.startsWith("tgc_")).toBe(true);
-    // The frame reads the settings answer again (a settings event): the list is read again and the token goes.
-    second.handle.setting();
-    await flush(30);
-    expect(newCard(second.root)).toBeNull();
-    expect(box2.value).toBe("");
-    expect(second.handle.unsaved()).toBe(false);
+    expect(newCard(again.root)).toBeNull();
+    expect(everything(again.root)).not.toContain(token);
+    expect(again.handle.unsaved()).toBe(false);
   });
 
-  it("a refused name shows the server's sentence at the field, marked and focused; nothing is made", async () => {
+  it("a typed name asks the server's question before the route leaves; Keep stays with the text; an untouched card asks nothing", async () => {
+    registry();
+    const { root, handle } = setupTokens();
+    await flush(30);
+    const q = ((await handleApi(server, "GET", "/api/view/tokens", new URLSearchParams())).body as Any).connect.discard;
+    expect(handle.unsaved()).toBe(false);
+    expect(await handle.mayLeave("#/agenda")).toBe(true);
+    expect(doc.body.querySelector(".dlg")).toBeNull();
+    type(nameField(root), "Edge");
+    expect(handle.unsaved()).toBe(true);
+    let asked = handle.mayLeave("#/agenda");
+    await flush();
+    let dlg = doc.body.querySelector(".dlg")!;
+    expect(texts(dlg)).toEqual([q.title, q.body, q.keep, q.discard]);
+    dlg.querySelectorAll("button")[0]!.click();
+    expect(await asked).toBe(false);
+    expect(nameField(root).value).toBe("Edge");
+    // The typed name lives through a redraw (a settings event).
+    handle.setting();
+    await flush(30);
+    expect(nameField(root).value).toBe("Edge");
+    asked = handle.mayLeave("#/agenda");
+    await flush();
+    dlg = doc.body.querySelector(".dlg")!;
+    dlg.querySelectorAll("button").at(-1)!.click();
+    expect(await asked).toBe(true);
+    const input = nameField(root);
+    handle.leave();
+    expect(input.value).toBe("");
+    expect(handle.unsaved()).toBe(false);
+  });
+
+  it("a refused name shows the server's plain sentence at the field, marked, described and focused; nothing is made, no toast", async () => {
     const reg = registry();
-    const { root, posts } = setupTokens();
+    const { root, posts, refused, toasts } = setupTokens();
     await flush(30);
     submit(root);
     await flush(30);
@@ -1375,11 +1432,47 @@ describe("Settings › Browser extension", () => {
     const f = nameField(root);
     expect(f.getAttribute("aria-invalid")).toBe("true");
     const err = root.querySelector(".tk-cn .err")!;
-    expect(err.textContent).toBe("name must be 1 to 64 characters");
+    expect(err.textContent).toBe("Give it a name of 1 to 64 characters.");
     expect(f.getAttribute("aria-describedby")).toContain(err.getAttribute("id"));
     expect(doc.activeElement).toBe(f);
     expect(newCard(root)).toBeNull();
     expect(reg.list()).toEqual([]);
+    expect([refused, toasts]).toEqual([[], []]);
+    // A name that works clears the mark.
+    type(nameField(root), "Edge");
+    submit(root);
+    await flush(30);
+    expect(nameField(root).hasAttribute("aria-invalid")).toBe(false);
+    expect(root.querySelector(".tk-cn .err")).toBeNull();
+  });
+
+  it("a press of Create with an empty name while a token is shown: refused at the field, the shown token stays", async () => {
+    registry();
+    const { root, answers, posts } = setupTokens();
+    await flush(30);
+    type(nameField(root), "Edge");
+    submit(root);
+    await flush(30);
+    const box = newCard(root)!.querySelector("[data-k=tk-token]")!;
+    submit(root);
+    await flush(30);
+    expect(posts).toHaveLength(2);
+    expect(root.querySelector(".tk-cn .err")!.textContent).toBe("Give it a name of 1 to 64 characters.");
+    expect(newCard(root)!.querySelector("[data-k=tk-token]")).toBe(box);
+    expect(box.value).toBe(answers[0].token);
+  });
+
+  it("Create posts where the server says, and the nav item takes the server's count after it", async () => {
+    registry();
+    const { root, posts } = setupTokens();
+    await flush(30);
+    const item = () => root.querySelector(".nav[data-id=extension]");
+    expect(texts(item()!)).not.toContain("1");
+    type(nameField(root), "Edge");
+    submit(root);
+    await flush(30);
+    expect(posts.map((p) => p[0])).toEqual(["/api/clients"]);
+    expect(texts(item()!)).toContain("1");
   });
 
   it("Revoke asks with the server's words; Keep sends nothing; Revoke removes the row, toasts the server's words and moves the focus", async () => {
@@ -1412,9 +1505,10 @@ describe("Settings › Browser extension", () => {
     expect(doc.activeElement?.getAttribute("data-k")).toBe(`rv-${a2.id}`);
   });
 
-  it("the Mac window: Create and Revoke are visible, grey, with the server's reason; pressing them sends nothing", async () => {
+  it("the Mac window: Create and Revoke are visible, grey; the server's reason is drawn once, under Create; no name field; pressing them sends nothing", async () => {
     const reg = registry();
     const { client } = reg.add({ name: "Chrome on this Mac", kind: "extension" });
+    reg.add({ name: "Edge on this Mac", kind: "extension" });
     const { root, posts } = setupTokens({ caller: "macos" });
     await flush(30);
     const reason = "Works in a browser only: this window uses the Mac app's own access. Open the page from tidegap ui in your browser.";
@@ -1422,12 +1516,16 @@ describe("Settings › Browser extension", () => {
     expect(create.getAttribute("aria-disabled")).toBe("true");
     const why = root.querySelector(`#${create.getAttribute("aria-describedby")}`)!;
     expect(why.textContent).toBe(reason);
-    expect(nameField(root).getAttribute("aria-disabled")).toBe("true");
+    expect(root.querySelector(".tk-cn")!.querySelector(`#${create.getAttribute("aria-describedby")}`)).toBe(why);
+    expect(nameField(root)).toBeNull();
+    expect(root.textContent.split(reason)).toHaveLength(2);
     const rv = root.querySelector(`[data-k=rv-${client.id}]`)!;
     expect(rv.getAttribute("aria-disabled")).toBe("true");
-    expect(texts(root.querySelector(`[data-row=${client.id}]`)!)).toContain(reason);
+    // The grey Revoke points at the one reason.
+    expect(rv.getAttribute("aria-describedby")).toBe(create.getAttribute("aria-describedby"));
+    expect(texts(root.querySelector(`[data-row=${client.id}]`)!)).not.toContain(reason);
     create.click();
-    submit(root);
+    root.querySelector(".tk-cn form")!.fire("submit");
     rv.click();
     await flush(30);
     expect(posts).toEqual([]);

@@ -152,6 +152,24 @@ describe("the Settings writes through the server", () => {
     other.close();
   });
 
+  it("Create and Revoke of an access token: an extension event on every open page; a refused name sends none", async () => {
+    await start();
+    const other = await stream(TOKEN);
+    expect((await call("api/clients", "POST", { name: "" })).status).toBe(400);
+    const made = await call("api/clients", "POST", { name: "Edge" });
+    expect(made.status).toBe(201);
+    const { client } = (await made.json()) as { client: { id: string } };
+    await other.until(/event: settings/);
+    expect(other.text.match(/event: settings/g)).toHaveLength(1);
+    expect(other.text).toContain('event: settings\ndata: {"section":"extension"}\n\n');
+    expect((await call(`api/clients/${client.id}/revoke`, "POST")).status).toBe(200);
+    await other.until(/(event: settings[\s\S]*){2}/);
+    // The event names the section only: no name, id or token.
+    expect(other.text).not.toContain(client.id);
+    expect(other.text).not.toContain("Edge");
+    other.close();
+  });
+
   it("opening Settings with a saved bot token asks Telegram nothing; the Notifications section asks once", async () => {
     writeFileSync(join(dir, "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${BOT_TOKEN}\n`, { mode: 0o600 });
     await start();

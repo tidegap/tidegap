@@ -484,10 +484,15 @@ export default async function notifications({ step, newPage, base, token, pageEr
       if (r.request().method() === "POST" && r.url().endsWith("/api/clients") && r.status() === 201) made = (await r.json()).token;
     });
     await p.fill("#content [data-k=tk-name]", "Edge for QA");
-    await p.press("#content [data-k=tk-name]", "Enter");
-    await p.press("#content [data-k=tk-name]", "Enter").catch(() => {});
+    // Both Enters go where the focus is, as a person's would: p.press() would move the focus back to the
+    // (by then empty) name field and, under load after the first answer, make a second, refused request.
+    await p.focus("#content [data-k=tk-name]");
+    await p.keyboard.press("Enter");
+    await p.keyboard.press("Enter");
     await p.waitForSelector("#content .tk-new [data-k=tk-token]", { timeout: 15_000 });
     await waitFor(() => made, 5_000);
+    // A late second request would come within this settle.
+    await p.waitForTimeout(5_000);
     expect(posts === 1, `${posts} create requests`);
     expect(typeof made === "string" && made.length > 10, "no token in the answer");
     const shown = await p.evaluate(() => {
@@ -525,6 +530,15 @@ export default async function notifications({ step, newPage, base, token, pageEr
     await p.goBack();
     await p.waitForSelector("#content .tk .tk-cn", { timeout: 10_000 });
     expect((await p.$("#content .tk-new")) === null, "the token's card came back");
+    // A typed name: the server's question before the route leaves; Keep stays with the text.
+    await p.fill("#content [data-k=tk-name]", "Typed, not made");
+    await p.evaluate(() => (location.hash = "#/agenda"));
+    await p.waitForSelector(".dlg", { timeout: 5_000 });
+    const discard = (await (await api("/api/view/tokens")).json()).connect.discard;
+    expect((await p.textContent(".dlg h3")) === discard.title, `question "${await p.textContent(".dlg h3")}"`);
+    await p.click(".dlg .dft button >> nth=0");
+    await p.waitForSelector(".dlg", { state: "detached" });
+    expect((await p.inputValue("#content [data-k=tk-name]")) === "Typed, not made", "Keep lost the typed name");
     await p.close();
     await tkReset();
     const a = await tkAdd("QA Chrome");
@@ -580,6 +594,36 @@ export default async function notifications({ step, newPage, base, token, pageEr
       expect(bad.length === 0, `${width}px: ${bad.join("; ")}`);
     }
     await p.close();
+    await tkReset();
+  });
+
+  await step("N10.19", "a toast in Settings at 900, 1100, 1280, 1440 and 420 px covers no control of the section list and not the sidebar's status block", async () => {
+    await tkReset();
+    for (const width of [900, 1100, 1280, 1440, 420]) {
+      const t = await tkAdd(`Toast at ${width}`);
+      const p = await tkOpened();
+      await p.setViewportSize({ width, height: 760 });
+      await p.click(`#content [data-k=rv-${t.id}]`);
+      await p.click(".dlg .dft button >> nth=-1");
+      await p.waitForSelector(".toasts .toast", { timeout: 10_000 });
+      const bad = await p.evaluate(() => {
+        const hit = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+        const shown = (el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+        };
+        const out = [];
+        for (const toast of document.querySelectorAll(".toasts .toast")) {
+          const r = toast.getBoundingClientRect();
+          for (const el of document.querySelectorAll(".sbf, .snav a, .snav button")) {
+            if (shown(el) && hit(r, el.getBoundingClientRect())) out.push(`${el.className || el.tagName} "${el.textContent.trim().slice(0, 24)}"`);
+          }
+        }
+        return out;
+      });
+      expect(bad.length === 0, `${width}px: the toast covers ${bad.join("; ")}`);
+      await p.close();
+    }
     await tkReset();
   });
 }

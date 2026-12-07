@@ -2,7 +2,7 @@
 // An entry turns `ready` when its screen is built.
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { FAKE_TG_TOKEN, waitFor, writeEnvFile } from "../../qa/env.mjs";
@@ -203,9 +203,11 @@ function seedClients({ db }) {
 
 /**
  * Each Browser extension picture, reached as a person reaches it: the list
- * as seeded; no token (the registry emptied, the page opened again); a name
- * typed and Create pressed; Revoke pressed; the page opened with the Mac
- * app's token (the server names that caller). At 1440 the section's column,
+ * as seeded; no token (the registry emptied, the page opened again); one
+ * token (the registry cut to Chrome, the page opened again); a name typed and
+ * Create pressed, held or answered; Create pressed with no name (the server's
+ * refusal at the field); Revoke pressed; the page opened with the Mac app's
+ * token (the server names that caller). At 1440 the section's column,
  * the new token's card and the question go on a stage of the mockup block's width.
  */
 async function appsSteps(hook) {
@@ -220,10 +222,22 @@ async function appsSteps(hook) {
     for (const f of ["ui-clients.json", "ui-clients-use.json"]) rmSync(join(dirname(hook.db), f), { force: true });
     await open(hook.token);
     await page.waitForSelector("#content .tk-empty");
-  } else if (variant === "created") {
+  } else if (variant === "one") {
+    const dir = dirname(hook.db);
+    const reg = JSON.parse(readFileSync(join(dir, "ui-clients.json"), "utf8"));
+    reg.clients = reg.clients.filter((c) => c.id === "a1c0ffee0001");
+    writeFileSync(join(dir, "ui-clients.json"), JSON.stringify(reg), { mode: 0o600 });
+    rmSync(join(dir, "ui-clients-use.json"), { force: true });
+    await open(hook.token);
+    await page.waitForFunction(() => document.querySelectorAll("#content .tk .chrow").length === 1);
+  } else if (variant === "create" || variant === "new-token") {
     await page.fill("#content [data-k=tk-name]", "Edge on this Mac");
     await page.click("#content [data-k=tk-create]");
-    await page.waitForSelector("#content .tk-new [data-k=tk-token]", { timeout: 15_000 });
+    if (variant === "create") await page.waitForSelector("#content [data-k=tk-create][aria-busy=true]");
+    else await page.waitForSelector("#content .tk-new [data-k=tk-token]", { timeout: 15_000 });
+  } else if (variant === "create-refused") {
+    await page.click("#content [data-k=tk-create]");
+    await page.waitForSelector("#content .tk-cn .err");
   } else if (variant === "revoke") {
     await page.click("#content [data-k=rv-a1c0ffee0001]");
     await page.waitForSelector(".dlg");
@@ -305,10 +319,19 @@ export default [
     viewport: ["block", "wide", "narrow"],
     // The mockup draws cards, no window: each render's section column, token card and question pair with that block.
     block: "#shot-stage",
-    note: "Browser extension: several tokens with last use and a revoked one; no token; a new token shown once; the Revoke question (mockup: confirmations); the Mac window with Create grey and its reason. Seed data: the new token is the server's own (random).",
+    note: "Browser extension: several tokens with last use and a revoked one; no token; one token; Create pressed and waiting; a refused name at its field; a new token shown once; the Revoke question (mockup: confirmations); the Mac window with Create grey and its reason. Seed data: the new token is the server's own (random).",
     prepare: seedClients,
     steps: appsSteps,
-    variants: [{ name: "several" }, { name: "none" }, { name: "created" }, { name: "revoke" }, { name: "mac" }],
+    variants: [
+      { name: "several" },
+      { name: "none" },
+      { name: "one" },
+      { name: "create", stubs: [{ path: "/api/clients", kind: "hold" }] },
+      { name: "create-refused" },
+      { name: "new-token" },
+      { name: "revoke" },
+      { name: "mac" },
+    ],
     ready: true,
   },
 ];

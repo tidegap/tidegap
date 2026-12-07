@@ -8,20 +8,21 @@
 //
 // The section reads `GET /api/view/tokens` itself (the settings answer has no
 // part for it), again whenever the frame reads the settings answer again and
-// after each write. In the Mac window the server sends Create and Revoke
-// grey with its reason; the page never asks which window it is in.
+// after each write; each answer carries the section's nav item. In the Mac
+// window the server sends no name field and Create and Revoke grey, its
+// reason drawn once under Create; the page never asks which window it is in.
 //
 // The new token lives only in its box (a read-only text field's value): no
 // variable, closure, route, history state, log, toast or error text holds
-// it. Done, a route that leaves, a section switch and any read of the list
-// other than Create's own empty the box and drop the card. While it is shown,
-// unsaved() keeps the browser's own leave prompt; the server gives no words
-// to ask before an in-page route leaves, so the route goes and the token is
-// dropped.
+// it. It stays through every read of the list; Done, a route that leaves and
+// a section switch empty the box and drop the card. While a token is shown or
+// a name typed, unsaved() keeps the browser's own leave prompt; a typed name
+// also asks the server's discard question before an in-page route leaves
+// (the router's leave-guard, as the Notifications cards).
 
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
-import { actionButton, announce, button, callout, confirmDialog, errorCard, h, icon, loadingBlock, spinner, tag, uid } from "./kit.js";
+import { actionButton, announce, button, callout, confirmDialog, errorCard, field, h, icon, loadingBlock, spinner, tag, uid } from "./kit.js";
 
 /** The kind's mark. */
 const MARK = { extension: "plug", macos: "pc" };
@@ -32,7 +33,7 @@ const key = (...parts) => parts.join("-").replace(/[^a-z0-9-]/gi, "-");
 /** Hidden until it has something to say. */
 const hide = (el) => ((el.hidden = true), el);
 
-export function drawTokens(body, { item, words, ctx, state, redraw }) {
+export function drawTokens(body, { item, words, ctx, state, redraw, nav }) {
   const doc = body.ownerDocument ?? globalThis.document;
   // The first draw and every new settings answer: the tokens again.
   if (state.item !== item) {
@@ -60,6 +61,8 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
   }
 
   const tokens = a.tokens ?? [];
+  // Create's reason: drawn once, and the Mac window's grey Revoke buttons point at it.
+  const createWhy = uid("why");
   const main = h(
     "div",
     { class: "nt-main" },
@@ -86,9 +89,8 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
   return handle();
 
   // ── reading ────────────────────────────────────────────────────────────
-  /** The list again; `keep` only for Create's own read, which shows the new token. */
-  async function load(keep = false) {
-    if (!keep) drop();
+  /** The list again; a shown token stays. */
+  async function load() {
     if (state.loading) {
       state.again = true;
       return;
@@ -99,6 +101,7 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
       if (state.gone) return;
       state.answer = next;
       state.failure = null;
+      nav?.(next.nav);
     } catch (err) {
       if (state.gone) return;
       if (err instanceof SessionExpired) return ctx.refused("", err);
@@ -110,7 +113,7 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
     if (state.gone) return;
     if (state.again) {
       state.again = false;
-      return load(true);
+      return load();
     }
     redraw();
   }
@@ -123,11 +126,16 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
     let act = null;
     if (t.revoke) {
       const k = key("rv", t.id);
-      const out = actionButton(live(t.revoke.state), { label: t.revoke.label, kind: "danger", size: "sm", onClick: () => void revoke(t, k) });
+      const st = live(t.revoke.state);
+      // The server's reason is drawn once, under Create: this grey button points at it.
+      const shared = st && !st.allowed && st === t.revoke.state && t.revoke.reason_with === "create";
+      const out = shared
+        ? button({ label: t.revoke.label, kind: "danger", size: "sm", attrs: { "aria-disabled": "true", "aria-describedby": createWhy } })
+        : actionButton(st, { label: t.revoke.label, kind: "danger", size: "sm", onClick: () => void revoke(t, k) });
       const btn = out?.tagName?.toLowerCase() === "button" ? out : out?.querySelector?.("button");
       btn?.setAttribute("data-k", k);
       if (state.busy === k) btn?.setAttribute("aria-busy", "true");
-      // A grey Revoke: its reason under the line, the button in its column.
+      // A grey Revoke with its own reason: the reason under the line, the button in its column.
       const why = out?.querySelector?.(".why");
       if (why) parts.push(why);
       act = btn;
@@ -153,7 +161,7 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
     redraw();
     let ok = false;
     try {
-      await ctx.api.post(`/api/clients/${encodeURIComponent(t.id)}/revoke`);
+      await ctx.api.post(t.revoke.path);
       ok = true;
       if (t.revoke.done) ctx.toasts?.show({ text: t.revoke.done });
     } catch (err) {
@@ -173,47 +181,39 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
   function connectBlock(c) {
     const create = c.create;
     const st = live(create?.state);
-    const id = uid("f");
-    const errId = uid("err");
-    const whyId = st && !st.allowed ? uid("why") : null;
-    const inp = h("input", {
-      type: "text",
-      id,
-      class: "inp",
-      name: "name",
-      autocomplete: "off",
-      spellcheck: "false",
-      maxlength: c.name_max ?? undefined,
-      placeholder: c.name_placeholder ?? undefined,
-      "data-k": "tk-name",
-      readonly: whyId ? true : undefined,
-      "aria-disabled": whyId ? "true" : undefined,
-      "aria-describedby": [state.error && errId, whyId].filter(Boolean).join(" ") || undefined,
-      "aria-invalid": state.error ? "true" : undefined,
-    });
-    inp.value = state.name ?? "";
-    inp.addEventListener("input", () => {
-      state.name = inp.value;
-    });
-    const errEl = state.error ? h("span", { class: "err", id: errId, role: "alert" }, icon("alert", "s"), state.error) : null;
+    const n = c.name;
+    let fieldEl = null;
+    if (n) {
+      const inp = h("input", {
+        type: "text",
+        class: "inp",
+        name: "name",
+        autocomplete: "off",
+        spellcheck: "false",
+        maxlength: n.max ?? undefined,
+        placeholder: n.placeholder ?? undefined,
+        "data-k": "tk-name",
+      });
+      inp.value = state.name ?? "";
+      inp.addEventListener("input", () => {
+        state.name = inp.value;
+      });
+      fieldEl = field({ label: n.label, note: n.note, error: state.error, control: inp });
+      fieldEl.querySelector(".err")?.setAttribute("role", "alert");
+    }
 
     let createEl = null;
     if (create && st) {
       if (st.allowed) {
         createEl = h("button", { type: "submit", class: ["btn", "pri"], "data-k": "tk-create", "aria-busy": state.creating ? "true" : undefined, "aria-disabled": state.creating ? "true" : undefined }, state.creating ? spinner() : null, create.label);
       } else {
-        const btn = h("button", { type: "button", class: "btn", "data-k": "tk-create", "aria-disabled": "true", "aria-describedby": whyId }, create.label);
-        createEl = h("span", { class: ["dw", "bs"] }, btn, h("span", { class: "why", id: whyId }, st.reason));
+        const btn = h("button", { type: "button", class: "btn", "data-k": "tk-create", "aria-disabled": "true", "aria-describedby": createWhy }, create.label);
+        createEl = h("span", { class: ["dw", "bs"] }, btn, h("span", { class: "why", id: createWhy }, st.reason));
       }
     }
 
     const titleId = uid("h");
-    const formEl = h(
-      "form",
-      { class: "form", novalidate: true, autocomplete: "off", "aria-labelledby": titleId },
-      h("div", { class: "fld" }, h("label", { for: id }, c.name_label), inp, errEl),
-      createEl ? h("div", { class: "tk-go" }, createEl) : null,
-    );
+    const formEl = h("form", { class: "form", novalidate: true, autocomplete: "off", "aria-labelledby": titleId }, fieldEl, createEl ? h("div", { class: "tk-go" }, createEl) : null);
     formEl.addEventListener("submit", (e) => {
       e.preventDefault();
       void make(c);
@@ -225,9 +225,7 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
   async function make(c) {
     const create = c.create;
     if (state.creating || offline() || !create?.state?.allowed) return;
-    const field = body.querySelector("[data-k=tk-name]");
-    const name = String(field?.value ?? state.name ?? "");
-    drop();
+    const name = String(body.querySelector("[data-k=tk-name]")?.value ?? state.name ?? "");
     state.creating = true;
     state.error = null;
     state.focus = "tk-create";
@@ -235,27 +233,34 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
     let out = null;
     let failed = null;
     try {
-      out = await ctx.api.post("/api/clients", { ...(create.body ?? {}), name });
+      out = await ctx.api.post(create.path, { ...(create.body ?? {}), name });
     } catch (err) {
       failed = err;
     }
     state.creating = false;
     if (state.gone) return;
-    if (failed instanceof SessionExpired) return ctx.refused(create.label, failed);
+    // A refused name: the server's plain sentence at the field; anything else is a refusal toast.
+    if (failed instanceof ApiError && failed.field === "name") {
+      state.error = failed.body?.line ?? failed.message;
+      state.focus = "tk-name";
+      return redraw();
+    }
     if (failed) {
-      state.error = failed instanceof ApiError && failed.message ? failed.message : BOOT_WORDS.network_error;
+      ctx.refused(create.label, failed);
       state.focus = "tk-name";
       return redraw();
     }
     state.name = "";
-    state.created = createdCard(c.created, out?.client?.name ?? name, out?.token ?? "");
+    // A new token replaces a shown one; a refused press above keeps it.
+    drop();
+    state.created = createdCard(c.created, out?.title ?? "", out?.token ?? "");
     out = null;
     state.focus = "created";
-    await load(true);
+    await load();
   }
 
   /** The new token's card: its box, Copy, the server's steps and Done. The token is the box's value and nowhere else. */
-  function createdCard(w, name, value) {
+  function createdCard(w, title, value) {
     const titleId = uid("tk");
     const hintId = uid("hint");
     const box = h("textarea", { class: ["inp", "ro", "mn", "tk-val"], readonly: true, rows: 1, spellcheck: "false", autocomplete: "off", "aria-labelledby": titleId, "aria-describedby": hintId, "data-k": "tk-token" });
@@ -269,8 +274,9 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
         said.hidden = false;
         announce(w.copied);
       } catch {
-        // The server has no words for a failed copy: the token stays selected to copy by hand.
-        said.hidden = true;
+        // The token stays selected to copy by hand, with the server's words.
+        said.textContent = w.copy_failed ?? "";
+        said.hidden = !w.copy_failed;
         box.focus();
         box.select?.();
       }
@@ -280,7 +286,7 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
     const el = h(
       "section",
       { class: ["card", "nt-card", "tk-new"], "aria-labelledby": titleId, "data-card": "token" },
-      h("h3", { id: titleId }, w.title, " “", name, "”"),
+      h("h3", { id: titleId }, title),
       callout({ tone: "accent", body: h("span", { id: hintId }, w.hint) }),
       h("div", { class: "tk-box" }, box, copy),
       said,
@@ -312,14 +318,24 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
 
   // ── the section's handle ───────────────────────────────────────────────
   function handle() {
+    const typed = () => Boolean(state.name);
     return {
-      unsaved: () => Boolean(state.created),
+      unsaved: () => Boolean(state.created) || typed(),
+      /** A typed name: the server's question; the route that then leaves wipes it. An untouched field asks nothing; a shown token goes with the route. */
+      async mayLeave() {
+        const q = state.answer?.connect?.discard;
+        if (!q || !typed()) return true;
+        const { go } = await confirmDialog({ title: q.title, body: q.body, keep: q.keep, go: q.discard }, { danger: true, root: doc.body });
+        return go;
+      },
       offline: () => redraw(),
       leave(gone) {
         if (!gone) return;
         state.gone = true;
         drop();
         state.name = "";
+        const inp = body.querySelector("[data-k=tk-name]");
+        if (inp) inp.value = "";
       },
     };
   }

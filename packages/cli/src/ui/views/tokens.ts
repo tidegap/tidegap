@@ -14,9 +14,9 @@
 import { createRequire } from "node:module";
 
 import type { ApiContext, ApiResponse } from "../api.js";
-import { ClientRegistryError, type ClientInfo, type ClientKind, type ClientUse } from "../clients.js";
+import { CLIENT_NAME_MAX, ClientRegistryError, type ClientInfo, type ClientKind, type ClientUse } from "../clients.js";
 import type { ActionState, Confirm } from "./actions.js";
-import { countText, formatterFor, machine, type Formatter } from "./words.js";
+import { countText, formatterFor, machine, TYPED_DISCARD, type Formatter } from "./words.js";
 
 /** A use this recent reads "in use now". */
 const IN_USE_MS = 2 * 60_000;
@@ -54,6 +54,14 @@ function addedText(kind: ClientKind, createdAt: string, fmt: Formatter): string 
   return ago === "just now" ? "added just now" : `added ${ago}`;
 }
 
+/** The new token's card title: `POST /api/clients` gives it with the token, as only that answer knows the stored name. */
+export function createdTitle(name: string): string {
+  return `Access token for “${name}”`;
+}
+
+/** A refused name, in the plain words the page shows at the field (the route's `error` keeps its released text). */
+export const NAME_REFUSED = `Give it a name of 1 to ${CLIENT_NAME_MAX} characters.`;
+
 function revokeConfirm(name: string, kind: ClientKind): Confirm {
   return {
     title: `Revoke “${name}”?`,
@@ -75,8 +83,12 @@ export interface TokenLine {
   /** "Revoked" beside the name of a revoked token, else null. */
   state_label: string | null;
   line: string;
-  /** Revoke…, absent on a revoked token. */
-  revoke: { label: string; state: ActionState; done: string } | null;
+  /**
+   * Revoke…, absent on a revoked token. `path` is the request; `reason_with`
+   * `"create"` when the reason is the one drawn once under Create (the Mac
+   * window), so the grey button points at it instead of repeating it.
+   */
+  revoke: { label: string; state: ActionState; path: string; done: string; reason_with: "create" | null } | null;
 }
 
 /** Every token: live ones in the order they were made, then revoked ones, newest first. */
@@ -94,7 +106,9 @@ function tokenLines(ctx: ApiContext, live: readonly ClientInfo[], fmt: Formatter
     revoke: {
       label: "Revoke…",
       state: page ? { allowed: true, confirm: revokeConfirm(c.name, c.kind) } : { allowed: false, reason: browserOnly() },
+      path: `/api/clients/${encodeURIComponent(c.id)}/revoke`,
       done: `Revoked “${c.name}”.`,
+      reason_with: page ? null : "create",
     },
   }));
   const liveIds = new Set(live.map((c) => c.id));
@@ -151,17 +165,20 @@ export function tokensView(ctx: ApiContext, params: URLSearchParams): ApiRespons
       tokens,
       empty: tokens.length === 0 && typeof live !== "string" ? "No access token yet. Connect the browser extension below." : null,
       error: typeof live === "string" ? live : null,
+      // The Settings nav item from the same read, so it follows a Create or a Revoke made here.
+      nav: tokensNav(ctx),
       connect: {
         title: "Connect the browser extension",
-        name_label: "Name so you know it later",
-        name_placeholder: "Chrome on this Mac",
-        name_max: 64,
-        create: { label: "Create access token", state: create, body: { kind: "extension" } },
+        // No name to type in the Mac window: only Create, grey with its reason, is drawn there (mockup `apps`).
+        name: page ? { label: "Name", note: "so you know it later", placeholder: "Chrome on this Mac", max: CLIENT_NAME_MAX } : null,
+        // Asked when the person leaves with a typed name; an untouched field asks nothing.
+        discard: TYPED_DISCARD,
+        create: { label: "Create access token", state: create, method: "POST", path: "/api/clients", body: { kind: "extension" } },
         created: {
-          title: "Access token for",
           hint: "Shown only now. Copy it and paste it into the extension's options, under Access token.",
           copy: "Copy",
           copied: "Copied.",
+          copy_failed: "Copy did not work here. The token is selected: copy it with the keyboard.",
           steps: ["Click the Tidegap icon in the browser toolbar, then Options.", "Paste the token, press Save, then Test connection."],
           done: "Done",
         },

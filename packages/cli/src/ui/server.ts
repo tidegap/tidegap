@@ -358,13 +358,15 @@ function isSettingsRoute(pathname: string): boolean {
  * The Settings section a successful POST changes, or undefined: the region
  * and run limits (`/api/settings/region|limits`, `/api/view/limits`) and
  * the notification channels (`/api/integrations/*`,
- * `/api/view/telegram-events`). The theme has its own `appearance` event.
+ * `/api/view/telegram-events`) and the access tokens (`/api/clients*`:
+ * Create and Revoke). The theme has its own `appearance` event.
  */
 function settingsWriteSection(segments: readonly string[]): SettingsSection | undefined {
   const [a, b] = segments;
   if (a === "settings" && b === "region") return "region";
   if ((a === "settings" || a === "view") && b === "limits") return "limits";
   if (a === "integrations" || (a === "view" && b === "telegram-events")) return "notifications";
+  if (a === "clients") return "extension";
   return undefined;
 }
 

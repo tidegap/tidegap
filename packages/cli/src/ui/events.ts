@@ -17,7 +17,7 @@ export type TaskChangeListener = (ids: string[], jobs?: boolean) => void;
 export type AppearanceListener = (theme: string) => void;
 
 /** A stored setting changed (`settings` event): the Settings section that shows it. Never sent on a ledger commit. */
-export type SettingsSection = "region" | "limits" | "notifications";
+export type SettingsSection = "region" | "limits" | "notifications" | "extension";
 export type SettingsListener = (section: SettingsSection) => void;
 
 /** How long before its subscription a client's own read still counts (a page reads and opens the stream together). */
