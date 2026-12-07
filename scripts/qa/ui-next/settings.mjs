@@ -1,10 +1,13 @@
 // Settings in a real browser: the sections and their routes (reload and Back
 // restore the section), the keyboard path through the section list, the theme
 // (one request per press, repaints at once, survives a reload, follows a
-// change made elsewhere, a refusal at its field), the five widths, and a
-// caller that may not open Settings. Each step sets the theme it needs first.
+// change made elsewhere, a refusal at its field), the five widths, a caller
+// that may not open Settings, and the Grid region (search and pick, Use
+// automatic, locked by start). Each step sets the theme or region it needs.
 
-export default async function settings({ step, newPage, base, token, pageErrors, expect, waitFor }) {
+import { CLI } from "../env.mjs";
+
+export default async function settings({ step, newPage, base, token, pageErrors, expect, waitFor, spawnChild, seedLedger, home, args }) {
   const at = (route) => `${base}/#token=${token}&view=${encodeURIComponent(route)}`;
   const drawn = (p) => p.waitForSelector("#content .snav a[aria-current=page]", { timeout: 10_000 });
   const api = (path, init = {}, bearer = token) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${bearer}`, ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers } });
@@ -114,10 +117,10 @@ export default async function settings({ step, newPage, base, token, pageErrors,
   await step("N9.6", "900, 1100, 1280, 1440, 1920 and 420 px: no overlap, no sideways scroll, nothing cut", async () => {
     expect((await setTheme("system")).ok, "theme reset failed");
     const p = await newPage();
-    for (const width of [900, 1100, 1280, 1440, 1920, 420]) {
+    for (const [width, route] of [900, 1100, 1280, 1440, 1920, 420].flatMap((w) => [[w, "settings/general"], [w, "settings/region"]])) {
       await p.setViewportSize({ width, height: 860 });
-      await p.goto(at("settings/general"));
-      await p.waitForSelector("#content .seg");
+      await p.goto(at(route));
+      await p.waitForSelector(route.endsWith("region") ? "#content .rg-a" : "#content .seg");
       const bad = await p.evaluate(() => {
         const out = [];
         const se = document.scrollingElement;
@@ -128,7 +131,7 @@ export default async function settings({ step, newPage, base, token, pageErrors,
         const body = document.querySelector("#content .sbody").getBoundingClientRect();
         const overlap = !(nav.right <= body.left + 0.5 || nav.bottom <= body.top + 0.5);
         if (overlap) out.push("nav over body");
-        for (const el of document.querySelectorAll("#content .snav .nav, #content .snav .nav > *, #content .seg button, #content .kv dt, #content .kv dd, #content .sbody h2")) {
+        for (const el of document.querySelectorAll("#content .snav .nav, #content .snav .nav > *, #content .seg button, #content .kv dt, #content .kv dd, #content .sbody h2, #content .rg-a > *, #content .rg-acts button, #content .rg-d > *")) {
           if (!el.classList.contains("sr") && el.scrollWidth > el.clientWidth + 1) out.push(`cut ${el.className || el.tagName} "${el.textContent.trim().slice(0, 20)}"`);
         }
         const links = [...document.querySelectorAll("#content .snav .nav")].map((a) => a.getBoundingClientRect());
@@ -137,7 +140,7 @@ export default async function settings({ step, newPage, base, token, pageErrors,
         }));
         return out;
       });
-      expect(bad.length === 0, `${width}px: ${bad.join("; ")}`);
+      expect(bad.length === 0, `${width}px ${route}: ${bad.join("; ")}`);
     }
     await p.close();
   });
@@ -159,6 +162,94 @@ export default async function settings({ step, newPage, base, token, pageErrors,
       await api(`/api/clients/${encodeURIComponent(client.id)}/revoke`, { method: "POST" });
       await setTheme("system");
     }
+  });
+
+  // The flow's page server is started with --region FR (locked); search and pick need one started without it.
+  let open = null;
+  const unlocked = async () => {
+    if (open) return open;
+    const port = args.portBase + 9;
+    const db = `${home}/seed-region.db`;
+    seedLedger(db);
+    const child = spawnChild(process.execPath, [CLI, "ui", "--no-open", "--db", db, "--port", String(port)], { env: { TIDEGAP_UI_NEXT: "1", TZ: "Europe/Paris" } });
+    const link = await waitFor(() => /(http:\/\/127\.0\.0\.1:\d+\/\S*#token=\S+)/.exec(child.output)?.[1], 20_000);
+    expect(Boolean(link), "the page server without --region did not start");
+    const tok = /#token=([\w-]+)/.exec(link)[1];
+    const b2 = `http://127.0.0.1:${port}`;
+    const call = (path, init = {}) => fetch(`${b2}${path}`, { ...init, headers: { authorization: `Bearer ${tok}`, ...(init.body ? { "content-type": "application/json" } : {}) } });
+    open = { child, at: (route) => `${b2}/#token=${tok}&view=${encodeURIComponent(route)}`, setRegion: (zone) => call("/api/settings/region", { method: "POST", body: JSON.stringify({ zone }) }), view: async (q) => (await call(`/api/view/settings${q ? `?q=${encodeURIComponent(q)}` : ""}`)).json() };
+    return open;
+  };
+  const navHint = (p) => p.textContent("#content .snav a[data-id=region] small").then((t) => t?.trim());
+
+  await step("N9.8", "Grid region: search and pick; a double click on Use sends one request; the nav hint follows", async () => {
+    const u = await unlocked();
+    expect((await u.setRegion("auto")).ok, "region reset failed");
+    const p = await newPage(u.at("settings/region"));
+    await p.waitForSelector("#content .rg-q");
+    const searches = [];
+    const saves = [];
+    p.on("request", (r) => {
+      if (r.url().includes("/api/view/settings?")) searches.push(new URL(r.url()).searchParams.get("q"));
+      if (r.url().endsWith("/api/settings/region") && r.method() === "POST") saves.push(r.postData());
+    });
+    await p.click("#content .rg-q");
+    await p.keyboard.type("pol");
+    const answer = (await u.view("pol")).region.search.items.map((i) => i.value);
+    const listed = () => p.$$eval("#content .rg-list [role=option]", (els) => els.map((e) => e.dataset.value).join());
+    await waitFor(async () => (await listed()) === answer.join(), 10_000);
+    expect(searches.at(-1) === "pol", `searches ${JSON.stringify(searches)}`);
+    expect(searches.length <= 2, `typing sent ${searches.length} searches`);
+    expect((await listed()) === answer.join(), `list ${await listed()} is not the server's ${answer}`);
+    await p.keyboard.press("ArrowDown");
+    await p.keyboard.press("Enter");
+    await p.waitForSelector("#content [data-k=ruse]");
+    await p.dblclick("#content [data-k=ruse]");
+    await waitFor(async () => (await navHint(p)) === "PL", 10_000);
+    expect((await navHint(p)) === "PL", `nav hint ${await navHint(p)}`);
+    expect(saves.length === 1, `${saves.length} saves for a double click`);
+    expect((await p.textContent("#content .rg-a b")).trim() === "Poland (PL)", "the answer did not follow");
+    // A new open of the link, not a reload: the token lives only in memory (as in the other flows).
+    const again = await newPage(u.at("settings/region"));
+    await again.waitForSelector("#content [data-k=rchange]");
+    expect((await again.textContent("#content .rg-a b")).trim() === "Poland (PL)", "the choice did not survive a new open");
+    await again.close();
+    expect(pageErrors.length === 0, pageErrors.join("; "));
+    await p.close();
+  });
+
+  await step("N9.9", "Grid region: Change… opens the search, Escape gives it the focus back; Use automatic", async () => {
+    const u = await unlocked();
+    expect((await u.setRegion("PL")).ok, "storing PL failed");
+    const p = await newPage(u.at("settings/region"));
+    await p.waitForSelector("#content [data-k=rchange]");
+    await p.click("#content [data-k=rchange]");
+    await p.waitForSelector("#content .rg-q");
+    expect(await p.evaluate(() => document.activeElement?.classList.contains("rg-q")), "the search has no focus");
+    await p.keyboard.press("Escape");
+    await p.waitForSelector("#content .rg-q", { state: "detached" });
+    expect((await p.evaluate(() => document.activeElement?.dataset.k)) === "rchange", "Escape did not give Change… the focus");
+    const label = (await u.view()).region.use_auto.label;
+    expect((await p.textContent("#content [data-k=rauto]")).trim() === label, "Use automatic is not the server's label");
+    await p.click("#content [data-k=rauto]");
+    await waitFor(async () => (await navHint(p)) === "FR", 10_000);
+    expect((await navHint(p)) === "FR", `nav hint ${await navHint(p)}`);
+    expect((await u.view()).region.state === "automatic", "the server is not automatic");
+    await p.close();
+  });
+
+  await step("N9.10", "Grid region locked by start: Change… visible, disabled, the server's reason beside it, Details", async () => {
+    const want = (await (await api("/api/view/settings")).json()).region;
+    const p = await newPage(at("settings/region"));
+    await p.waitForSelector("#content .rg-acts .why");
+    expect((await p.getAttribute("#content [data-k=rchange]", "aria-disabled")) === "true", "Change… is not disabled");
+    expect(await p.isVisible("#content [data-k=rchange]"), "Change… is hidden");
+    expect((await p.textContent("#content .rg-acts .why")).trim() === want.change.state.reason, "the reason is not the server's");
+    expect(await p.isVisible("#content .rg-acts .why"), "the reason is not on screen");
+    expect((await p.textContent("#content .rg-d code")).trim() === want.details.value, "Details is not the server's");
+    await p.click("#content [data-k=rchange]", { force: true });
+    expect((await p.$("#content .rg-q")) === null, "a locked Change… opened the search");
+    await p.close();
   });
 }
 

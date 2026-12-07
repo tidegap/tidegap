@@ -53,7 +53,8 @@
 // section's content block at the design page's width; or a list), window,
 // chrome, block (selector of the render's block, with viewport block), token
 // (false: open without one), stubs ([{ path, kind: hold
-// | 500 | 500-after-load }]), variants ([{ name, stubs, window }]), note,
+// | 500 | 500-after-load }]), region (the page server's --region: FR when
+// absent, null for none), variants ([{ name, stubs, window, region }]), note,
 // ready; hooks for a screen that needs them: prepare(ctx) after the scenario
 // and before the server starts (extra rows, files; see scenarios.mjs),
 // open(ctx) instead of the route, steps(ctx) after it, snapshot(ctx) for a
@@ -224,8 +225,8 @@ function stop(child, ms = 5000) {
 }
 
 /** Starts the page server on the home; resolves with its link once it prints one. */
-function startServer(ctx, port, env) {
-  const server = spawn(process.execPath, [CLI, "ui", "--no-open", "--db", ctx.db, "--port", String(port), "--region", "FR"], {
+function startServer(ctx, port, env, region = "FR") {
+  const server = spawn(process.execPath, [CLI, "ui", "--no-open", "--db", ctx.db, "--port", String(port), ...(region ? ["--region", region] : [])], {
     env: { ...env, TIDEGAP_UI_NEXT: "1" },
     cwd: ctx.home,
     stdio: ["ignore", "pipe", "pipe"],
@@ -277,11 +278,11 @@ async function startScenario(entry, { port, now, cache, cacheDir }) {
     assertIdsExist(ctx.db, built.ids);
     const env2 = { ...env, ...built.env };
     cpSync(qa.home, seeded, { recursive: true });
-    const serve = async () => {
+    const serve = async (region) => {
       if (server) await stop(server);
       rmSync(qa.home, { recursive: true, force: true });
       cpSync(seeded, qa.home, { recursive: true });
-      const s = startServer(ctx, port, env2);
+      const s = startServer(ctx, port, env2, region);
       server = s.server;
       const link = await s.link;
       return { base: `http://127.0.0.1:${port}`, token: /#token=([\w-]+)/.exec(link)[1], started: s.started };
@@ -438,13 +439,19 @@ export function plan(viewport, win) {
   return { size: v, win: undefined };
 }
 
+/** The page server's `--region`: the variant's, else the entry's, else FR; null starts it without one (the region then resolves as a person's would). */
+function regionOf(entry, variant) {
+  if (variant && "region" in variant) return variant.region;
+  return "region" in entry ? entry.region : "FR";
+}
+
 /** One render of a page entry: opens it, runs its steps, captures the window. */
 async function capturePage(browser, entry, run, { theme, size, variant, path, block }) {
   const context = await browser.newContext({ viewport: size, colorScheme: theme, reducedMotion: "reduce", timezoneId: TIME_ZONE, locale: "en-GB" });
   try {
     await context.clock.setFixedTime(SHOT_NOW);
     const checkStubs = await addStubs(context, variant?.stubs ?? entry.stubs);
-    const srv = run.serve ? await run.serve() : { started: performance.now() };
+    const srv = run.serve ? await run.serve(regionOf(entry, variant)) : { started: performance.now() };
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e.message).split("\n")[0]));

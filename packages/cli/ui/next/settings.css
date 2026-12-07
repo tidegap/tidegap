@@ -130,3 +130,109 @@
     display: inline;
   }
 }
+
+/* Grid region (region.js; mockup `settings-region`): the answer, its notes,
+   one control. The search list hangs under the field in the form's column,
+   one width and one right edge with it; it scrolls inside, never sideways. */
+.sbody .rg-a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-25);
+  margin-top: var(--sp-3);
+}
+.sbody .rg-a > b {
+  font-size: var(--fs-pane);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.sbody .rg-l,
+.sbody .rg-n {
+  margin: var(--sp-05) 0 0;
+  max-width: var(--form);
+}
+.rg > .call {
+  margin-top: var(--sp-25);
+  max-width: var(--form);
+}
+.rg > .call a,
+.sbody .rg-n a {
+  color: var(--accent);
+}
+.sbody .rg-acts {
+  margin-top: var(--sp-3);
+}
+.sbody .rg-f {
+  max-width: var(--form);
+  margin-top: var(--sp-35);
+}
+.rg-in {
+  position: relative;
+  display: block;
+}
+.rg-in > .i {
+  position: absolute;
+  left: var(--sp-25);
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--fg-3);
+  pointer-events: none;
+}
+.rg-in > .inp {
+  padding-left: calc(var(--sp-25) + var(--ic-s) + var(--sp-2));
+}
+.pop.rg-list {
+  position: static;
+  width: 100%;
+  max-width: none;
+  max-height: calc(var(--row-h) * 8);
+  margin: var(--sp-05) 0 0;
+  list-style: none;
+}
+.rg-list .mi {
+  grid-template-columns: var(--mi-icon) minmax(0, 1fr) minmax(0, max-content);
+}
+.rg-list .rg-o {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rg-list .mi > .k {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.rg-list .mi[aria-selected=true] {
+  background: var(--accent-soft);
+}
+.rg-pick:empty {
+  display: none;
+}
+.rg-pick .rg-nm {
+  margin: var(--sp-1) 0 0;
+}
+.rg-use {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+.sbody .rg-d {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-15);
+  max-width: var(--form);
+  margin: var(--sp-3) 0 0;
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line);
+  color: var(--fg-2);
+  font-size: var(--fs-meta);
+}
+.sbody .rg-d > .i {
+  color: var(--fg-3);
+}
+.sbody .rg-d code {
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+  overflow-wrap: anywhere;
+}

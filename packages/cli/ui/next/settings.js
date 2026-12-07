@@ -11,6 +11,8 @@
 // leave(). A section with no draw function shows the frame's "not built" state
 // under the server's label.
 //
+// Grid region: region.js.
+//
 // General: the theme (System, Light, Dark) saves on click through
 // `POST /api/settings/appearance`; the page repaints at once and follows the
 // server's answer. The version, this page, help, and what is where.
@@ -18,9 +20,13 @@
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
 import { applyTheme, button, callout, errorCard, h, icon, keyValues, loadingBlock, segmented, uid } from "./kit.js";
+import { drawRegion } from "./region.js";
 
 /** The built sections, by the server's id. */
-const SECTIONS = new Map([["general", drawGeneral]]);
+const SECTIONS = new Map([
+  ["general", drawGeneral],
+  ["region", drawRegion],
+]);
 
 /** A section's draw function, for the section units that build one. */
 export function registerSection(id, draw) {
@@ -112,7 +118,8 @@ export function render(root, words, ctx) {
     if (!kept.has(at.id)) kept.set(at.id, {});
     if (drawSection) section = drawSection(body, { section: answer[at.id], item: at, words, ctx, state: kept.get(at.id), redraw: draw, reload: () => void load() }) ?? null;
     else body.append(h("h2", {}, at.label), h("p", { class: ["hint", "snb"] }, words.not_built));
-    const box = keep ? root.querySelector(`[data-k=${keep}]`) : null;
+    // A section that moved the focus itself (Change… opens its search) keeps it there.
+    const box = keep && !root.contains(doc.activeElement) ? root.querySelector(`[data-k=${keep}]`) : null;
     (box?.querySelector('[tabindex="0"]') ?? box)?.focus?.({ preventScroll: true });
   }
 

@@ -4,7 +4,10 @@
  * the section is in the route; a section not built yet shows the frame's
  * "not built" state under the server's label; the theme saves on click with
  * one request at a time, repaints at once and follows the server's answer
- * (docs/spec/ui-client-api.md "Settings").
+ * (docs/spec/ui-client-api.md "Settings"). Grid region (ui/next/region.js):
+ * the answer, its notes and Details as the server words them; the search is
+ * the server's (debounced, the older request cancelled, a stale answer
+ * dropped); a pick posts once; locked stays visible with its reason.
  */
 
 import { describe, expect, it } from "vitest";
@@ -19,6 +22,7 @@ type Any = any;
 const settings = (await import("../ui/next/settings.js")) as Any;
 const { BOOT_WORDS } = (await import("../ui/next/boot-words.js")) as Any;
 const { ApiError } = (await import("../ui/next/api.js")) as Any;
+const { SEARCH_WAIT_MS } = (await import("../ui/next/region.js")) as Any;
 
 const flush = async (n = 10) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
@@ -64,7 +68,7 @@ function answer(extra: Any = {}): Any {
   };
 }
 
-function setup({ answers = [answer()], post = async () => appearance(), section = null, offline = false }: Any = {}) {
+function setup({ answers = [answer()], post = async () => appearance(), section = null, offline = false, search = async () => ({}) }: Any = {}) {
   const root = new FakeEl("div");
   doc.body.append(root);
   const queue = [...answers];
@@ -83,8 +87,9 @@ function setup({ answers = [answer()], post = async () => appearance(), section 
     setHeader: () => {},
     shortcuts: () => shortcuts++,
     api: {
-      view: async (name: string) => {
+      view: async (name: string, params?: Any, init?: Any) => {
         views.push(name);
+        if (params?.q !== undefined || init?.signal) return search(params ?? {}, init ?? {});
         const next = queue.length > 1 ? queue.shift() : queue[0];
         if (next instanceof Error) throw next;
         return next;
@@ -119,7 +124,7 @@ describe("Settings: the frame", () => {
   });
 
   it("each section route marks its section; one not built yet shows the frame's not-built state under the server's label", async () => {
-    for (const id of ["region", "limits", "notifications", "extension"]) {
+    for (const id of ["limits", "notifications", "extension"]) {
       doc.body.replaceChildren();
       const { root } = setup({ section: id });
       await flush();
@@ -310,5 +315,268 @@ describe("Settings: General", () => {
     await flush();
     expect(root.querySelector(".fld")).toBeNull();
     expect(root.querySelector(".kv")).not.toBeNull();
+  });
+});
+
+// ---- Grid region ----
+
+const SAMPLE_NOTE = { text: "The hours come from a sample curve: synthetic, not a measurement. Live data needs a free ENTSO-E key.", tone: "warn", link: { label: "How to add the key", href: "https://www.tidegap.com/docs#region" } };
+const AUTO_ITEM = { value: "auto", label: "Automatic: France (FR), from your time zone", detail: "", current: true, use: "Use automatic", done: "Region set to automatic: France (FR)." };
+const PL_ITEM = { value: "PL", label: "Poland (PL)", detail: "PSE · Electricity Maps, sample curve", current: false, use: "Use Poland (PL)", done: "Region set to Poland (PL)." };
+const DE_ITEM = { value: "DE", label: "Germany (DE)", detail: "ENTSO-E, sample curve", current: false, use: "Use Germany (DE)", done: "Region set to Germany (DE)." };
+
+function searchPart(extra: Any = {}): Any {
+  return { label: "Find a region", placeholder: "Country, zone code or grid operator", query: "", auto: AUTO_ITEM, items: [DE_ITEM, PL_ITEM], no_match: null, note: "Waiting tasks keep their hour; new hours use the new region.", ...extra };
+}
+
+function region(extra: Any = {}): Any {
+  return {
+    title: "Grid region",
+    state: "automatic",
+    zone: "FR",
+    answer: "France (FR)",
+    pills: [{ text: "Automatic", tone: "info" }, { text: "Sample curve", tone: "warn" }],
+    line: "From your time zone, Europe/Paris · sample curve",
+    notes: [SAMPLE_NOTE],
+    details: { label: "Details", value: "TIDEGAP_ENTSOE_SECURITY_TOKEN" },
+    change: { label: "Change region", state: { allowed: true } },
+    use_auto: null,
+    search: searchPart(),
+    ...extra,
+  };
+}
+
+const SET_HERE = {
+  state: "set_here",
+  zone: "PL",
+  answer: "Poland (PL)",
+  pills: [{ text: "Set here", tone: "info" }],
+  line: "Sample curve",
+  change: { label: "Change…", state: { allowed: true } },
+  use_auto: { label: "Use automatic", value: "auto", state: { allowed: true }, done: "Region set to automatic: France (FR)." },
+};
+const LOCKED = {
+  state: "set_at_start",
+  zone: "PL",
+  answer: "Poland (PL)",
+  pills: [{ text: "Set at start", tone: "info" }],
+  line: "Set when Tidegap's page started · sample curve",
+  notes: [{ text: "Tidegap's page was started with a region, so this choice is locked until it restarts without one.", tone: "info", link: null }],
+  details: { label: "Details", value: "tidegap ui --region PL" },
+  change: { label: "Change…", state: { allowed: false, reason: "Locked by the start option" } },
+};
+
+const regionAnswer = (extra: Any = {}) => answer({ region: region(extra) });
+const typed = async (root: FakeEl, text: string) => {
+  const q = root.querySelector(".rg-q")!;
+  q.value = text;
+  q.fire("input");
+};
+const waitSearch = () => new Promise((r) => setTimeout(r, SEARCH_WAIT_MS + 30));
+const options = (root: FakeEl) => root.querySelectorAll(".rg-list [role=option]");
+const listShown = (root: FakeEl) => !root.querySelector(".rg-list")!.hasAttribute("hidden");
+
+describe("Settings: Grid region", () => {
+  it("draws the answer, its pills, line, notes and Details from the server", async () => {
+    const { root } = setup({ section: "region", answers: [regionAnswer()] });
+    await flush();
+    const body = root.querySelector(".sbody")!;
+    expect(body.querySelector("h2")!.textContent).toBe("Grid region");
+    expect(texts(body.querySelector(".rg-a")!)).toEqual(["France (FR)", "Automatic", "Sample curve"]);
+    expect(body.querySelector(".rg-l")!.textContent).toBe("From your time zone, Europe/Paris · sample curve");
+    const link = body.querySelector(".call a")!;
+    expect(link.textContent).toBe("How to add the key");
+    expect(link.getAttribute("href")).toBe("https://www.tidegap.com/docs#region");
+    expect(link.getAttribute("rel")).toBe("noopener");
+    expect(texts(body.querySelector(".rg-d")!)).toEqual(["Details", " · ", "TIDEGAP_ENTSOE_SECURITY_TOKEN"]);
+    // Automatic: the control is the search field itself, under the server's label; the list is closed until asked.
+    expect(body.querySelector("[data-k=rchange]")).toBeNull();
+    expect(body.querySelector(".rg-f label")!.textContent).toBe("Find a region");
+    expect(body.querySelector(".rg-q")!.getAttribute("placeholder")).toBe("Country, zone code or grid operator");
+    expect(body.querySelector(".rg-list")!.getAttribute("aria-label")).toBe("Find a region");
+    expect(listShown(root)).toBe(false);
+  });
+
+  it("with nothing typed the list is the answer's own, in its order, the automatic choice first", async () => {
+    const { root } = setup({ section: "region", answers: [regionAnswer()] });
+    await flush();
+    root.querySelector(".rg-q")!.fire("click");
+    expect(listShown(root)).toBe(true);
+    expect(options(root).map((o) => o.getAttribute("data-value"))).toEqual(["auto", "DE", "PL"]);
+    expect(texts(options(root)[2]!)).toEqual(["Poland (PL)", "PSE · Electricity Maps, sample curve"]);
+  });
+
+  it("typing waits, asks the server once for the last text, and shows its list as given", async () => {
+    const asked: Any[] = [];
+    const { root } = setup({
+      section: "region",
+      answers: [regionAnswer()],
+      search: async (params: Any) => (asked.push(params.q), { region: region({ search: searchPart({ query: params.q, auto: null, items: [PL_ITEM, DE_ITEM] }) }) }),
+    });
+    await flush();
+    await typed(root, "p");
+    await typed(root, "po");
+    await typed(root, "pol");
+    expect(asked).toEqual([]);
+    await waitSearch();
+    await flush();
+    expect(asked).toEqual(["pol"]);
+    // The server's order; the page neither filters nor sorts.
+    expect(options(root).map((o) => o.getAttribute("data-value"))).toEqual(["PL", "DE"]);
+  });
+
+  it("a newer request cancels the older one; a stale answer never replaces a newer one", async () => {
+    const pending: Any[] = [];
+    const { root } = setup({
+      section: "region",
+      answers: [regionAnswer()],
+      search: (params: Any, init: Any) => new Promise((resolve) => pending.push({ q: params.q, signal: init.signal, resolve })),
+    });
+    await flush();
+    await typed(root, "ger");
+    await waitSearch();
+    await typed(root, "pol");
+    await waitSearch();
+    expect(pending.map((p) => p.q)).toEqual(["ger", "pol"]);
+    expect(pending[0].signal.aborted).toBe(true);
+    pending[1].resolve({ region: region({ search: searchPart({ query: "pol", auto: null, items: [PL_ITEM] }) }) });
+    await flush();
+    pending[0].resolve({ region: region({ search: searchPart({ query: "ger", auto: null, items: [DE_ITEM] }) }) });
+    await flush();
+    expect(options(root).map((o) => o.getAttribute("data-value"))).toEqual(["PL"]);
+  });
+
+  it("no match: the server's sentence under the field, said to a screen reader", async () => {
+    const sentence = 'No grid zone matches "Atlantis". Try a country, a zone code such as PL, or a grid operator such as PJM.';
+    const { root } = setup({
+      section: "region",
+      answers: [regionAnswer()],
+      search: async () => ({ region: region({ search: searchPart({ query: "Atlantis", auto: null, items: [], no_match: sentence }) }) }),
+    });
+    await flush();
+    await typed(root, "Atlantis");
+    await waitSearch();
+    await flush(20);
+    expect(root.querySelector(".rg-nm")!.textContent).toBe(sentence);
+    expect(listShown(root)).toBe(false);
+    expect(doc.body.querySelector("[role=status]")!.textContent).toBe(sentence);
+  });
+
+  it("arrows and Enter pick; the item's Use button posts once, even on a double click", async () => {
+    let release: (v: Any) => void = () => {};
+    const { root, posts, views, toasts } = setup({ section: "region", answers: [regionAnswer(), answer({ region: region(SET_HERE) })], post: () => new Promise((r) => (release = r)) });
+    await flush();
+    const q = root.querySelector(".rg-q")!;
+    q.focus();
+    doc.key("ArrowDown");
+    doc.key("ArrowDown");
+    doc.key("ArrowDown");
+    const active = root.querySelector(".rg-list .hl")!;
+    expect(active.getAttribute("data-value")).toBe("PL");
+    expect(q.getAttribute("aria-activedescendant")).toBe(active.getAttribute("id"));
+    doc.key("Enter");
+    expect(posts).toEqual([]);
+    expect(options(root)[2]!.getAttribute("aria-selected")).toBe("true");
+    const use = root.querySelector("[data-k=ruse]")!;
+    expect(use.textContent).toBe("Use Poland (PL)");
+    expect(texts(root.querySelector(".rg-use")!)).toContain("Waiting tasks keep their hour; new hours use the new region.");
+    use.fire("click");
+    use.fire("click");
+    expect(posts).toEqual([["/api/settings/region", { zone: "PL" }]]);
+    release({});
+    await flush();
+    expect(toasts.map((t) => t.text)).toEqual(["Region set to Poland (PL)."]);
+    // The answer is read again: the nav hint and the section follow the server.
+    expect(views).toEqual(["settings", "settings"]);
+    expect(root.querySelector(".rg-a b")!.textContent).toBe("Poland (PL)");
+  });
+
+  it("a refused save shows the server's sentence at the field", async () => {
+    const { root, toasts } = setup({
+      section: "region",
+      answers: [regionAnswer()],
+      post: async () => {
+        throw new ApiError(400, "Tidegap knows no grid zone PL.");
+      },
+    });
+    await flush();
+    root.querySelector(".rg-q")!.fire("click");
+    options(root)[2]!.fire("click");
+    root.querySelector("[data-k=ruse]")!.fire("click");
+    await flush();
+    const err = root.querySelector(".rg-f .err")!;
+    expect(err.hasAttribute("hidden")).toBe(false);
+    expect(texts(err)).toContain("Tidegap knows no grid zone PL.");
+    expect(root.querySelector(".rg-q")!.getAttribute("aria-invalid")).toBe("true");
+    expect(toasts).toEqual([]);
+  });
+
+  it("set here: Change… opens the search in place; Escape closes it and gives Change… the focus back", async () => {
+    const { root } = setup({ section: "region", answers: [answer({ region: region(SET_HERE) })] });
+    await flush();
+    expect(root.querySelector(".rg-q")).toBeNull();
+    const change = root.querySelector("[data-k=rchange]")!;
+    expect(change.textContent).toBe("Change…");
+    expect(change.getAttribute("aria-expanded")).toBe("false");
+    change.fire("click");
+    expect(root.querySelector("[data-k=rchange]")!.getAttribute("aria-expanded")).toBe("true");
+    const q = root.querySelector(".rg-q")!;
+    expect(doc.activeElement).toBe(q);
+    doc.key("Escape");
+    expect(root.querySelector(".rg-q")).toBeNull();
+    expect(doc.activeElement).toBe(root.querySelector("[data-k=rchange]"));
+  });
+
+  it("set here: Use automatic posts the server's value once", async () => {
+    const { root, posts, toasts } = setup({ section: "region", answers: [answer({ region: region(SET_HERE) }), regionAnswer()], post: async () => ({}) });
+    await flush();
+    const auto = root.querySelector("[data-k=rauto]")!;
+    expect(auto.textContent).toBe("Use automatic");
+    auto.fire("click");
+    auto.fire("click");
+    await flush();
+    expect(posts).toEqual([["/api/settings/region", { zone: "auto" }]]);
+    expect(toasts.map((t) => t.text)).toEqual(["Region set to automatic: France (FR)."]);
+  });
+
+  it("locked by start: Change… stays visible, disabled, with the server's reason beside it and Details", async () => {
+    const { root, posts } = setup({ section: "region", answers: [answer({ region: region(LOCKED) })] });
+    await flush();
+    const change = root.querySelector("[data-k=rchange]")!;
+    expect(change.getAttribute("aria-disabled")).toBe("true");
+    expect(root.querySelector(".rg-acts .why")!.textContent).toBe("Locked by the start option");
+    expect(root.querySelector(".rg-n")!.textContent).toBe("Tidegap's page was started with a region, so this choice is locked until it restarts without one.");
+    expect(texts(root.querySelector(".rg-d")!)).toEqual(["Details", " · ", "tidegap ui --region PL"]);
+    change.fire("click");
+    expect(root.querySelector(".rg-q")).toBeNull();
+    expect(posts).toEqual([]);
+  });
+
+  it("offline: the control stays visible, disabled, with the offline reason", async () => {
+    const { root } = setup({ section: "region", answers: [answer({ region: region(SET_HERE) })], offline: true });
+    await flush();
+    expect(root.querySelector("[data-k=rchange]")!.getAttribute("aria-disabled")).toBe("true");
+    expect(root.querySelector("[data-k=rauto]")!.getAttribute("aria-disabled")).toBe("true");
+    expect(texts(root.querySelector(".rg-acts")!)).toContain(BOOT_WORDS.offline_reason);
+  });
+
+  it("a blocked or missing answer draws the server's sentence under the label", async () => {
+    const { root } = setup({ section: "region", answers: [answer({ region: { blocked: "The config is in a guarded folder." } })] });
+    await flush();
+    expect(texts(root.querySelector(".sbody")!)).toEqual(["Grid region", "The config is in a guarded folder."]);
+    doc.body.replaceChildren();
+    const other = setup({ section: "region", answers: [answer({ region: null })] });
+    await flush();
+    expect(texts(other.root.querySelector(".sbody")!)).toEqual(["Grid region", "Region France"]);
+  });
+
+  it("puts untrusted text in as text", async () => {
+    const evil = "<img src=x onerror=alert(1)>";
+    const { root } = setup({ section: "region", answers: [regionAnswer({ answer: evil, search: searchPart({ items: [{ ...PL_ITEM, label: evil, detail: evil }] }) })] });
+    await flush();
+    root.querySelector(".rg-q")!.fire("click");
+    expect(root.querySelector(".rg-a b")!.textContent).toBe(evil);
+    expect(root.querySelectorAll("img")).toEqual([]);
+    expect(texts(options(root)[1]!)).toEqual([evil, evil]);
   });
 });
