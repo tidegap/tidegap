@@ -34,54 +34,11 @@ import { guardedJobSecretNames, type ApiContext, type ApiResponse } from "../api
 import { GuardedFolderError } from "../../providers/macos-privacy.js";
 import { capsFromJson, firstRun, jobInputRefusal, jobView } from "../jobs-api.js";
 import { plainText } from "./failures.js";
-import { DAY_SHORT, groupOf, guaranteeSentence, jobFacts, jobState, jobStatesOfFacts, scheduleText, secretNamesOf, type JobGroup } from "./job-rules.js";
+import { DAY_SHORT, groupOf, guaranteeSentence, JOB_TEMPLATES, jobFacts, jobState, jobStatesOfFacts, scheduleText, secretNamesOf, type JobGroup } from "./job-rules.js";
 import { bandLookup, nextCell } from "./jobs.js";
 import { readinessOrNone, RUNNER_MISSING, RUNNER_NAMES, serviceOff } from "./needs-you.js";
 import { COLUMN_LABEL } from "./settings.js";
 import { bandOf, countText, durationText, formatterFor, gramsText, machine, serverZone, WORDS, type Formatter } from "./words.js";
-
-/** A template of "No jobs yet": opens the form already filled in. */
-export interface JobTemplateCard {
-  id: string;
-  title: string;
-  line: string;
-  fields: Record<string, unknown>;
-}
-
-export const JOB_TEMPLATES: readonly JobTemplateCard[] = [
-  {
-    id: "inbox-summary",
-    title: "Morning inbox summary",
-    line: "A prompt to Claude Code · weekdays, 00:00–08:00",
-    fields: {
-      title: "Morning inbox summary",
-      runner: "prompt",
-      provider: "claude-code",
-      prompt: "Summarize the new mail in my inbox: what needs an answer today, and what can wait.",
-      tools: "none",
-      cadence: { kind: "weekdays" },
-      window: { start: "00:00", end: "08:00" },
-      notify: "every_run",
-    },
-  },
-  {
-    id: "nightly-report",
-    title: "Nightly report from a script",
-    line: "A command, then a short summary · every day, 00:00–06:00",
-    fields: {
-      title: "Nightly report",
-      runner: "command",
-      command: "",
-      prompt: "Summarize this output in three short lines.",
-      provider: "claude-code",
-      cadence: { kind: "daily" },
-      window: { start: "00:00", end: "06:00" },
-      notify: "every_run",
-    },
-  },
-];
-
-export const JOB_TEMPLATES_ASK = "Or ask your agent: “check my mail every weekday morning”.";
 
 /** Fixed hints of the form (design "Job form", "Hints"). */
 const HINTS = {
