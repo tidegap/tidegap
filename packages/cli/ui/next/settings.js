@@ -11,7 +11,7 @@
 // leave(). A section with no draw function shows the frame's "not built" state
 // under the server's label.
 //
-// Grid region: region.js.
+// Grid region: region.js. Run limits: limits.js.
 //
 // General: the theme (System, Light, Dark) saves on click through
 // `POST /api/settings/appearance`; the page repaints at once and follows the
@@ -20,12 +20,14 @@
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
 import { applyTheme, button, callout, errorCard, h, icon, keyValues, loadingBlock, segmented, uid } from "./kit.js";
+import { drawLimits } from "./limits.js";
 import { drawRegion } from "./region.js";
 
 /** The built sections, by the server's id. */
 const SECTIONS = new Map([
   ["general", drawGeneral],
   ["region", drawRegion],
+  ["limits", drawLimits],
 ]);
 
 /** A section's draw function, for the section units that build one. */

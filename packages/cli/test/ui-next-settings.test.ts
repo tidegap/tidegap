@@ -7,7 +7,10 @@
  * (docs/spec/ui-client-api.md "Settings"). Grid region (ui/next/region.js):
  * the answer, its notes and Details as the server words them; the search is
  * the server's (debounced, the older request cancelled, a stale answer
- * dropped); a pick posts once; locked stays visible with its reason.
+ * dropped); a pick posts once; locked stays visible with its reason. Run
+ * limits (ui/next/limits.js): the server's table; a cell opens its editor;
+ * Save sends what was typed once; a refusal shows the server's sentence at
+ * the field; No limit warns first; Use default sends null.
  */
 
 import { describe, expect, it } from "vitest";
@@ -23,6 +26,7 @@ const settings = (await import("../ui/next/settings.js")) as Any;
 const { BOOT_WORDS } = (await import("../ui/next/boot-words.js")) as Any;
 const { ApiError } = (await import("../ui/next/api.js")) as Any;
 const { SEARCH_WAIT_MS } = (await import("../ui/next/region.js")) as Any;
+await import("../ui/next/limits.js");
 
 const flush = async (n = 10) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
@@ -124,7 +128,7 @@ describe("Settings: the frame", () => {
   });
 
   it("each section route marks its section; one not built yet shows the frame's not-built state under the server's label", async () => {
-    for (const id of ["limits", "notifications", "extension"]) {
+    for (const id of ["notifications", "extension"]) {
       doc.body.replaceChildren();
       const { root } = setup({ section: id });
       await flush();
@@ -145,13 +149,15 @@ describe("Settings: the frame", () => {
   });
 
   it("a section a built module registers draws in place of the not-built state", async () => {
-    settings.registerSection("limits", (body: Any, { section, item }: Any) => {
+    settings.registerSection("probe", (body: Any, { section, item }: Any) => {
       body.append(doc.createTextNode(`${item.label}:${section.n}`));
       return null;
     });
-    const { root } = setup({ section: "limits", answers: [answer({ limits: { n: 3 } })] });
+    const probe = answer({ probe: { n: 3 } });
+    probe.nav.push({ id: "probe", label: "Probe", hint: null, tone: null, aria: null });
+    const { root } = setup({ section: "probe", answers: [probe] });
     await flush();
-    expect(texts(root.querySelector(".sbody")!)).toEqual(["Run limits:3"]);
+    expect(texts(root.querySelector(".sbody")!)).toEqual(["Probe:3"]);
   });
 
   it("a failed load shows the error card with Retry, which asks again", async () => {
@@ -578,5 +584,263 @@ describe("Settings: Grid region", () => {
     expect(root.querySelector(".rg-a b")!.textContent).toBe(evil);
     expect(root.querySelectorAll("img")).toEqual([]);
     expect(texts(options(root)[1]!)).toEqual([evil, evil]);
+  });
+});
+
+// ---- Run limits ----
+
+const DURATION_HINT = "A duration such as 90s, 30m, 1.5h or 2d.";
+const NO_LIMIT = { label: "No limit", warning: "A run with no time limit holds every other due task while it runs, for hours if it hangs.", save: "Save no limit" };
+const NOT_APPLY = { applies: false, value: "—", source: "does not apply" };
+
+function limitCell(setting: string, value: string, source: string, title: string, extra: Any = {}): Any {
+  const count = setting === "retries";
+  const timeLimit = setting === "command_timeout" || setting === "llm_timeout";
+  return {
+    applies: true,
+    setting,
+    value,
+    source,
+    label: title,
+    editable: true,
+    editor: {
+      title,
+      hint: count ? "A whole number from 0 to 10; 0 turns retries off." : DURATION_HINT,
+      draft: count ? value : "30m",
+      no_limit: timeLimit ? NO_LIMIT : null,
+      use_default: { label: count ? "Use default (1)" : "Use default (30 min)", state: { allowed: false, reason: "It uses the default now." } },
+      cancel: "Cancel",
+      save: "Save",
+      write: { setting, runners: extra.runners ?? [] },
+      done: "saved.",
+    },
+    ...extra.cell,
+  };
+}
+
+function limits(extra: Any = {}): Any {
+  return {
+    title: "Run limits",
+    intro: "What a run gets now. A task's or a job's own value wins over these. Click a value to change it.",
+    columns: [
+      { setting: "command_timeout", label: "Command time limit" },
+      { setting: "llm_timeout", label: "Model time limit" },
+      { setting: "retries", label: "Retries" },
+    ],
+    rows: [
+      { key: "all", label: "All runners", cells: [limitCell("command_timeout", "30 min", "default", "All runners · command time limit"), limitCell("llm_timeout", "10 min", "default", "All runners · model time limit"), limitCell("retries", "1", "default", "All runners · retries")] },
+      { key: "command", label: "Commands", cells: [limitCell("command_timeout", "30 min", "default", "Commands · command time limit"), NOT_APPLY, limitCell("retries", "1", "all runners", "Commands · retries", { runners: ["command"] })] },
+      {
+        key: "claude-code",
+        label: "Claude Code",
+        cells: [NOT_APPLY, limitCell("llm_timeout", "30 min", "default", "Claude Code · model time limit", { runners: ["claude-code"] }), limitCell("retries", "1", "all runners", "Claude Code · retries", { runners: ["claude-code"] })],
+      },
+    ],
+    ignored: [],
+    set_here: 0,
+    ...extra,
+  };
+}
+
+const limitsAnswer = (extra: Any = {}) => answer({ limits: limits(extra) });
+const pop = () => doc.body.querySelector(".pop.lm-ed");
+const cellAt = (root: FakeEl, ri: number, ci: number, view = "t") => root.querySelector(`[data-k=l${view}-${ri}-${ci}]`)!;
+const popButton = (label: string) => pop()!.querySelectorAll("button").find((b) => b.textContent === label)!;
+const typeIn = (text: string) => {
+  const el = pop()!.querySelector("[data-k=lin]")!;
+  el.value = text;
+  el.fire("input");
+};
+
+describe("Settings: Run limits", () => {
+  it("draws the server's table: columns, rows, value and source per cell, a dash that opens nothing", async () => {
+    const { root } = setup({ section: "limits", answers: [limitsAnswer({ ignored: ["Ignored line in the settings file: “ollama.retries=ten”: not a number."] })] });
+    await flush();
+    const body = root.querySelector(".sbody")!;
+    expect(body.querySelector("h2")!.textContent).toBe("Run limits");
+    expect(body.querySelector(".hint")!.textContent).toMatch(/^What a run gets now/);
+    const table = body.querySelector(".lm-t")!;
+    expect(table.querySelectorAll("thead th").map((t) => t.textContent)).toEqual(["Command time limit", "Model time limit", "Retries"]);
+    expect(table.querySelectorAll("tbody th").map((t) => t.textContent)).toEqual(["All runners", "Commands", "Claude Code"]);
+    expect(texts(cellAt(root, 0, 0))).toEqual(["30 min", "default"]);
+    expect(cellAt(root, 0, 0).tagName).toBe("button");
+    // Commands' model time limit does not apply: the server's dash and words, no button.
+    const na = table.querySelectorAll("tbody tr")[1]!.querySelectorAll("td")[1]!;
+    expect(texts(na)).toEqual(["—", "does not apply"]);
+    expect(na.querySelector("button")).toBeNull();
+    expect(body.querySelector(".lm-ig")!.textContent).toBe("Ignored line in the settings file: “ollama.retries=ten”: not a number.");
+  });
+
+  it("the narrow cards hold one runner each, only the limits that apply, each value the button", async () => {
+    const { root } = setup({ section: "limits", answers: [limitsAnswer()] });
+    await flush();
+    const cards = root.querySelectorAll(".lm-c .lm-k");
+    expect(cards.map((c) => c.querySelector("b")!.textContent)).toEqual(["All runners", "Commands", "Claude Code"]);
+    expect(texts(cards[2]!)).toEqual(["Claude Code", "Model time limit", "30 min", " · ", "default", "Retries", "1", " · ", "all runners"]);
+    expect(cellAt(root, 2, 1, "c").tagName).toBe("button");
+  });
+
+  it("a cell opens its editor at the cell with the server's words; the field holds the draft and the focus", async () => {
+    const { root } = setup({ section: "limits", answers: [limitsAnswer()] });
+    await flush();
+    cellAt(root, 2, 1).fire("click");
+    const p = pop()!;
+    expect(p.getAttribute("role")).toBe("dialog");
+    expect(p.getAttribute("aria-label")).toBe("Claude Code · model time limit");
+    expect(p.querySelector(".mh")!.textContent).toBe("Claude Code · model time limit");
+    const field = p.querySelector("[data-k=lin]")!;
+    expect(field.value).toBe("30m");
+    expect(doc.activeElement).toBe(field);
+    expect(p.querySelector(".hint")!.textContent).toBe(DURATION_HINT);
+    expect(p.querySelectorAll("button").map((b) => b.textContent)).toEqual(["No limit", "Use default (30 min)", "Cancel", "Save"]);
+    // Use default is off with the server's reason beside it.
+    expect(texts(p.querySelector(".dw")!)).toEqual(["Use default (30 min)", "It uses the default now."]);
+    expect(cellAt(root, 2, 1).classList.contains("on")).toBe(true);
+  });
+
+  it("Save sends what was typed once, even on a double press; the answer's section is drawn and the focus goes back to the cell", async () => {
+    let release: Any;
+    const next = limits();
+    next.rows[2].cells[1] = limitCell("llm_timeout", "45 min", "set here", "Claude Code · model time limit", { runners: ["claude-code"] });
+    const { root, posts, toasts, views } = setup({ section: "limits", answers: [limitsAnswer(), answer({ limits: next })], post: () => new Promise((r) => (release = r)) });
+    await flush();
+    cellAt(root, 2, 1).fire("click");
+    typeIn("45m");
+    popButton("Save").fire("click");
+    popButton("Save").fire("click");
+    doc.key("Enter");
+    expect(posts).toEqual([["/api/view/limits", { setting: "llm_timeout", runners: ["claude-code"], value: "45m" }]]);
+    expect(popButton("Save").getAttribute("aria-busy")).toBe("true");
+    release({ limits: next, done: "Model time limit for Claude Code is now 45 min. Runs that start from now get it; running tasks keep theirs." });
+    await flush();
+    expect(pop()).toBeNull();
+    expect(toasts.map((t) => t.text)).toEqual(["Model time limit for Claude Code is now 45 min. Runs that start from now get it; running tasks keep theirs."]);
+    expect(texts(cellAt(root, 2, 1))).toEqual(["45 min", "set here"]);
+    expect(doc.activeElement).toBe(cellAt(root, 2, 1));
+    // The view is read again: the nav hint follows.
+    expect(views).toEqual(["settings", "settings"]);
+  });
+
+  it("a refused value shows the server's sentence under the field, keeps what was typed, and holds the focus there", async () => {
+    const { root, toasts } = setup({
+      section: "limits",
+      answers: [limitsAnswer()],
+      post: async () => {
+        throw new ApiError(400, "0 is not a time limit; use No limit instead.", { code: "invalid", field: "value" });
+      },
+    });
+    await flush();
+    cellAt(root, 2, 1).fire("click");
+    typeIn("0");
+    popButton("Save").fire("click");
+    await flush();
+    const p = pop()!;
+    const field = p.querySelector("[data-k=lin]")!;
+    const err = p.querySelector(".err")!;
+    expect(err.textContent).toBe("0 is not a time limit; use No limit instead.");
+    expect(field.value).toBe("0");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.getAttribute("aria-describedby")!.split(" ")).toContain(err.getAttribute("id"));
+    expect(doc.activeElement).toBe(field);
+    expect(popButton("Save").hasAttribute("disabled")).toBe(true);
+    expect(toasts).toEqual([]);
+    // Typing again clears the refusal and turns Save on.
+    typeIn("45m");
+    expect(pop()!.querySelector(".err")).toBeNull();
+    expect(pop()!.querySelector("[data-k=lin]")!.hasAttribute("aria-invalid")).toBe(false);
+    expect(popButton("Save").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("No limit shows the server's warning first and saves only on its own button; Cancel goes back to the field", async () => {
+    const { root, posts } = setup({ section: "limits", answers: [limitsAnswer()], post: async () => ({ limits: limits(), done: "ok" }) });
+    await flush();
+    cellAt(root, 1, 0).fire("click");
+    popButton("No limit").fire("click");
+    expect(posts).toEqual([]);
+    const p = pop()!;
+    expect(p.querySelector(".inp")!.value).toBe("No limit");
+    expect(p.querySelector(".inp")!.hasAttribute("readonly")).toBe(true);
+    expect(p.querySelector(".call")!.textContent).toBe(NO_LIMIT.warning);
+    expect(p.querySelectorAll("button").map((b) => b.textContent)).toEqual(["Cancel", "Save no limit"]);
+    expect(doc.activeElement).toBe(popButton("Save no limit"));
+    popButton("Cancel").fire("click");
+    expect(pop()!.querySelector("[data-k=lin]")).not.toBeNull();
+    popButton("No limit").fire("click");
+    popButton("Save no limit").fire("click");
+    await flush();
+    expect(posts).toEqual([["/api/view/limits", { setting: "command_timeout", runners: [], value: "none" }]]);
+    expect(pop()).toBeNull();
+  });
+
+  it("a count has no No limit; Use default sends null when the server allows it", async () => {
+    const set = limits();
+    set.rows[0].cells[2] = limitCell("retries", "3", "set here", "All runners · retries", { cell: {} });
+    set.rows[0].cells[2].editor.use_default.state = { allowed: true };
+    const { root, posts } = setup({ section: "limits", answers: [answer({ limits: set })], post: async () => ({ limits: limits(), done: "Retries for every runner uses the default again." }) });
+    await flush();
+    cellAt(root, 0, 2).fire("click");
+    expect(pop()!.querySelectorAll("button").map((b) => b.textContent)).toEqual(["Use default (1)", "Cancel", "Save"]);
+    popButton("Use default (1)").fire("click");
+    await flush();
+    expect(posts).toEqual([["/api/view/limits", { setting: "retries", runners: [], value: null }]]);
+  });
+
+  it("Escape or Cancel closes the editor without a request and gives the cell the focus back", async () => {
+    const { root, posts } = setup({ section: "limits", answers: [limitsAnswer()] });
+    await flush();
+    cellAt(root, 0, 0).fire("click");
+    typeIn("2h");
+    doc.key("Escape");
+    expect(pop()).toBeNull();
+    expect(doc.activeElement).toBe(cellAt(root, 0, 0));
+    expect(cellAt(root, 0, 0).classList.contains("on")).toBe(false);
+    cellAt(root, 0, 0).fire("click");
+    // A new opening starts from the server's draft again.
+    expect(pop()!.querySelector("[data-k=lin]")!.value).toBe("30m");
+    popButton("Cancel").fire("click");
+    expect(pop()).toBeNull();
+    expect(doc.activeElement).toBe(cellAt(root, 0, 0));
+    expect(posts).toEqual([]);
+  });
+
+  it("the answer read again (a settings event) keeps the editor open at its cell with what was typed", async () => {
+    const { root, handle } = setup({ section: "limits", answers: [limitsAnswer()] });
+    await flush();
+    cellAt(root, 2, 1).fire("click");
+    typeIn("2h");
+    handle.setting("settings", { section: "limits" });
+    await flush();
+    expect(doc.body.querySelectorAll(".pop.lm-ed").length).toBe(1);
+    expect(pop()!.querySelector("[data-k=lin]")!.value).toBe("2h");
+    expect(cellAt(root, 2, 1).classList.contains("on")).toBe(true);
+  });
+
+  it("offline: the editor's actions stay visible, disabled, with the offline reason", async () => {
+    const { root, posts, state } = setup({ section: "limits", answers: [limitsAnswer()] });
+    await flush();
+    state.offline = true;
+    cellAt(root, 1, 0).fire("click");
+    const p = pop()!;
+    const reasons = p.querySelectorAll(".dw .why").map((w) => w.textContent);
+    expect(reasons).toEqual([BOOT_WORDS.offline_reason, BOOT_WORDS.offline_reason, BOOT_WORDS.offline_reason]);
+    popButton("Save").fire("click");
+    doc.key("Enter");
+    await flush();
+    expect(posts).toEqual([]);
+  });
+
+  it("a blocked answer draws the server's sentence under the label", async () => {
+    const { root } = setup({ section: "limits", answers: [answer({ limits: { blocked: "macOS keeps Tidegap out of this folder." } })] });
+    await flush();
+    expect(texts(root.querySelector(".sbody")!)).toEqual(["Run limits", "macOS keeps Tidegap out of this folder."]);
+  });
+
+  it("puts untrusted text in as text", async () => {
+    const odd = limits();
+    odd.rows[1].label = "<img src=x onerror=alert(1)>";
+    const { root } = setup({ section: "limits", answers: [answer({ limits: odd })] });
+    await flush();
+    expect(root.querySelector(".lm-t tbody")!.querySelectorAll("th")[1]!.textContent).toBe("<img src=x onerror=alert(1)>");
+    expect(root.querySelector("img")).toBeNull();
   });
 });
