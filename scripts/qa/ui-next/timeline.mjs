@@ -72,9 +72,9 @@ export default async function timeline({ step, newPage, link, base, token, pageE
   });
 
   await step("N8.3", "a task event reads the Timeline once; nothing flashes", async () => {
-    const journal = await api("/api/view/journal");
-    const unread = journal.groups.flatMap((g) => g.items).find((i) => i.unread);
-    expect(unread, "the seed gives no unread result to mark read");
+    // An unread result marked read is one `tasks` event; it is marked unread again after.
+    const id = (await api("/api/view/journal")).acts.find((a) => a.key === "bulk")?.bulk.ids[0];
+    expect(id, "the seed gives no unread result to mark read");
     const p = await newPage();
     await open(p);
     await new Promise((r) => setTimeout(r, 1_000));
@@ -83,12 +83,12 @@ export default async function timeline({ step, newPage, link, base, token, pageE
     p.on("request", (r) => {
       if (new URL(r.url()).pathname === "/api/view/timeline") reads++;
     });
-    await api(`/api/tasks/${encodeURIComponent(unread.task_id)}/read`, {});
+    await api(`/api/tasks/${encodeURIComponent(id)}/read`, {});
     await new Promise((r) => setTimeout(r, 5_000));
     expect(reads === 1, `reads after one event: ${reads}`);
     expect(await p.evaluate((el) => el === document.querySelector("#content .tl-ch svg") && el.isConnected, svg), "the chart was drawn as a new element");
     await p.close();
-    await api(`/api/tasks/${encodeURIComponent(unread.task_id)}/unread`, {});
+    await api(`/api/tasks/${encodeURIComponent(id)}/unread`, {});
   });
 
   await step("N8.4", "the Timeline beside an open pane: rows one line, time and title apart, the chart inside the column, no sideways scroll", async () => {
