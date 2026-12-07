@@ -285,6 +285,11 @@
   --sw-h: 18px;
   --sw-knob: 14px;
   --chip-h: 26px;
+  /* Telegram's card: the pairing QR code on its white plate, the code's size and spacing, the QR's plate colour in both themes. */
+  --tg-qr: 112px;
+  --tg-code: 24px;
+  --ls-code: .12em;
+  --qr-plate: #fff;
   /* The marks of two services in their own colours, as the design draws them. */
   --mark-telegram: #2aa3df;
   --mark-slack: #4a154b;

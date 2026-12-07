@@ -180,8 +180,89 @@
   white-space: nowrap;
 }
 
-.nt-tg .snb {
-  margin: 0;
+/* Telegram's card: its state at the header's right edge, the QR code on a
+   white plate beside the code, the command and the link. */
+.nt-tgc .nt-ch > .sdot {
+  flex: none;
+  white-space: nowrap;
+}
+
+.nt-tgc .nt-ch > h3 {
+  flex: 1;
+}
+
+.nt-tgc > .kv,
+.nt-tgc > .call,
+.nt-tgc > .nt-ev,
+.nt-tgc > .nt-q,
+.nt-tgc > .acts,
+.nt-tgc > .nt-av,
+.nt-tgc > .nt-pair,
+.nt-tgc > .hint {
+  margin-top: var(--sp-25);
+}
+
+.nt-tgc .call .acts {
+  margin-top: var(--sp-2);
+}
+
+.nt-tgc .acts .sp {
+  flex: 1;
+}
+
+.nt-tgc .acts .btn .i {
+  margin-right: var(--sp-15);
+}
+
+.nt-pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  align-items: flex-start;
+}
+
+.nt-pair .qr {
+  width: var(--tg-qr);
+  height: var(--tg-qr);
+  flex: none;
+  padding: var(--sp-1);
+  border-radius: var(--r-ctl);
+  background: var(--qr-plate);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.nt-pair .qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.nt-pcol {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.nt-code {
+  font: 600 var(--tg-code)/1.2 var(--mono);
+  letter-spacing: var(--ls-code);
+  white-space: nowrap;
+}
+
+/* A link or a command in full: it wraps, never cut. */
+.nt-tgc .cpy > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.nt-tgc .cpy {
+  align-items: flex-start;
+}
+
+.nt-av {
+  margin-bottom: 0;
 }
 
 /* Events as chips; an event that is on carries its tick. */

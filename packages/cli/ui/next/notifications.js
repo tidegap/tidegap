@@ -17,11 +17,13 @@
 // prompt and mayLeave() asks the card's discard question when the server
 // gives one (the router's leave-guard, as the job form).
 //
-// Telegram's row shows its state; its own place is drawn by telegram.js.
+// Telegram's row shows its state; its card (the token, pairing, paired, a
+// problem) is drawn by telegram.js in the card's place.
 
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
 import { actionButton, button, callout, confirmDialog, disclosure, errorCard, h, icon, loadingBlock, segmented, spinner, statusDot, uid } from "./kit.js";
+import { stopTelegram, telegramCard, wipeTelegram } from "./telegram.js";
 
 /** The answer's tones as the state dot's. */
 const DOT = { ok: "ok", danger: "failed", warn: "warn", muted: "off" };
@@ -35,6 +37,10 @@ const key = (...parts) => parts.join("-").replace(/[^a-z0-9-]/gi, "-");
 export function drawNotifications(body, { item, words, ctx, state, redraw }) {
   const doc = body.ownerDocument ?? globalThis.document;
   state.open ??= new Set();
+  state.tg ??= {};
+  const tg = state.tg;
+  // Telegram's countdown starts again with this draw, from the answer it draws.
+  stopTelegram(tg);
   // The first draw and every new settings answer: the channels again.
   if (state.item !== item) {
     state.item = item;
@@ -68,6 +74,7 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
   // A card whose kind left the answer closes.
   if (state.card && !channels.some((c) => c.kind === state.card.kind && (c.form || c.kind === "telegram"))) state.card = null;
   const firstNew = channels.find((c) => c.state === "not_set_up")?.kind;
+  const telegram = state.open.has("telegram") ? channels.find((c) => c.kind === "telegram") : null;
 
   const main = h(
     "div",
@@ -79,14 +86,23 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
     a.desktop ? h("p", { class: ["hint", "nt-desk"] }, a.desktop) : null,
   );
   body.classList.add("nt");
-  body.append(h("div", { class: "nt-wrap" }, main, state.card ? state.card.el : null));
+  const tgCard = telegram ? telegramCard(telegram, { ctx, tg, offline, actButton, eventChips, quietSwitch, load, redraw, close: closeTelegram }) : null;
+  body.append(h("div", { class: "nt-wrap" }, main, tgCard ?? state.card?.el ?? null));
   syncCard();
 
   // Focus the section asked for: the card's first field once it opens, the row's control once it closes or its channel changed.
+  // Telegram's card asks for its field ("f-token") or the card itself.
+  if (tg.focus) {
+    state.focus = tg.focus === "card" ? "card" : { k: tg.focus };
+    tg.focus = null;
+  }
   if (state.focus) {
     const want = state.focus;
     state.focus = null;
-    const el = want === "card" ? state.card?.first?.() : body.querySelector(`[data-k=${want.k}]`) ?? body.querySelector(`[data-row=${want.row}]`)?.querySelector("button");
+    const el =
+      want === "card"
+        ? (tgCard ? (tgCard.querySelector("input") ?? tgCard.querySelector("button")) : state.card?.first?.())
+        : body.querySelector(`[data-k=${want.k}]`) ?? body.querySelector(`[data-row=${want.row}]`)?.querySelector("button");
     el?.focus?.({ preventScroll: want === "card" ? false : true });
   }
   return handle();
@@ -191,9 +207,9 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
     const parts = [h("div", { class: "nm" }, name, c.line ? h("small", {}, c.line) : null)];
 
     if (isTelegram) {
+      // Its card holds the rest; closed, the row says what is wrong.
+      if (!open) for (const p of c.problems ?? []) parts.push(callout({ tone: "failed", body: [p.text, p.hint ? ` ${p.hint}` : ""].join("") }));
       if (c.summary) parts.push(h("div", { class: "hint" }, c.summary));
-      // Telegram's own place (token, pairing, its events): drawn by telegram.js.
-      if (open) parts.push(h("div", { class: "nt-tg", "data-kind": "telegram" }, h("p", { class: ["hint", "snb"] }, words.not_built)));
     } else {
       if (c.problem && c.state !== "off") parts.push(callout({ tone: "failed", body: [c.problem.text, c.problem.hint ? ` ${c.problem.hint}` : ""].join("") }));
       else if (c.problem) parts.push(h("div", { class: "hint" }, c.problem.text));
@@ -219,42 +235,70 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
   }
 
   function toggle(kind) {
+    if (kind === "telegram") return state.open.has(kind) ? closeTelegram() : openTelegram(false);
     if (state.open.has(kind)) state.open.delete(kind);
     else state.open.add(kind);
     redraw();
   }
 
-  function actButton(c, k, act, { primary, quiet } = {}) {
-    const danger = k === "remove";
+  /** Telegram's card in the card's place (an open form card closes); `token` opens its token step. */
+  function openTelegram(token) {
+    if (state.card) {
+      state.card.wipe();
+      state.card = null;
+    }
+    tg.token = token;
+    tg.error = null;
+    state.open.add("telegram");
+    state.focus = "card";
+    redraw();
+  }
+
+  /** Closes Telegram's card, empties its token field, and puts the focus back on the row. */
+  function closeTelegram() {
+    wipeTelegram(tg);
+    tg.token = false;
+    tg.error = null;
+    tg.step = undefined;
+    state.open.delete("telegram");
+    state.focus = { k: key("telegram", "open"), row: "telegram" };
+    redraw();
+  }
+
+  function actButton(c, k, act, { primary, quiet, danger: dng, dataK } = {}) {
+    const danger = dng ?? k === "remove";
     const opens = Boolean(act.opens);
     const st = opens ? act.state : live(act.state);
     const kind = primary ? "primary" : danger || quiet ? "quiet" : "secondary";
     const out = actionButton(st, { label: act.label, kind, size: "sm", reasonAt: "beside", onClick: (s, e) => void run(c, k, act, s, e) });
     const btn = out?.tagName?.toLowerCase() === "button" ? out : out?.querySelector?.("button");
-    btn?.setAttribute("data-k", key(c.kind, k));
+    const name = dataK ?? key(c.kind, k);
+    btn?.setAttribute("data-k", name);
     if (danger) btn?.classList.add("dng");
-    if (state.busy === key(c.kind, k)) btn?.setAttribute("aria-busy", "true");
+    if (state.busy === name) btn?.setAttribute("aria-busy", "true");
     return out;
   }
 
-  /** One act of a channel: open its card, or ask (when the server asks), send, toast the server's words, read again. */
+  /**
+   * One act of a channel: ask first when the server asks (its option, ticked,
+   * goes into the body), then open its card or form, read again (`refetch`),
+   * or send, toast the server's words and read again.
+   */
   async function run(c, k, act) {
-    if (act.opens) {
-      if (c.kind === "telegram") {
-        state.open.add(c.kind);
-        return redraw();
-      }
-      return openCard(c, key(c.kind, k));
-    }
-    if (offline() || state.busy || !act.path) return;
+    if (act.refetch) return load();
+    if (act.opens && c.kind !== "telegram") return openCard(c, key(c.kind, k));
+    if (!act.opens && (offline() || state.busy || !act.path)) return;
+    let body = act.body;
     if (act.state?.confirm) {
-      const { go } = await confirmDialog(act.state.confirm, { danger: true, root: doc.body });
+      const { go, option } = await confirmDialog({ ...act.state.confirm, option: act.option }, { danger: true, root: doc.body });
       if (!go || state.gone) return;
+      if (option && act.option?.key) body = { ...body, [act.option.key]: true };
     }
+    if (act.opens) return openTelegram(true);
     state.busy = key(c.kind, k);
     redraw();
     try {
-      await ctx.api.post(act.path, act.body);
+      await ctx.api.post(act.path, body);
       if (act.done) ctx.toasts?.show({ text: act.done });
     } catch (err) {
       ctx.refused(act.label, err);
@@ -347,6 +391,10 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
   function openCard(c, opener) {
     const f = c.form;
     if (!f) return;
+    if (state.open.has("telegram")) {
+      wipeTelegram(tg);
+      state.open.delete("telegram");
+    }
     state.card = buildCard(c, f, opener);
     state.focus = "card";
     redraw();
@@ -568,7 +616,7 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
   // ── the section's handle ───────────────────────────────────────────────
   function handle() {
     return {
-      unsaved: () => Boolean(state.card?.typed()),
+      unsaved: () => Boolean(state.card?.typed() || tg.input?.value),
       async mayLeave() {
         const card = state.card;
         if (!card?.typed() || !card.discard) return true;
@@ -578,8 +626,12 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
       },
       offline: () => redraw(),
       leave(gone) {
+        // A redraw starts the countdown again; a route that left keeps no timer.
+        stopTelegram(tg);
         if (!gone) return;
         state.gone = true;
+        tg.gone = true;
+        wipeTelegram(tg);
         state.card?.wipe();
         state.card = null;
       },

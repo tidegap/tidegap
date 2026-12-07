@@ -9,15 +9,16 @@
  * Disconnect keeps the settings; Send test toasts the server's words.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { mockGridFeed, TaskStore } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { writeLast } from "../src/channels/emit.js";
 import { writeSecrets } from "../src/channels/secrets.js";
+import { LISTENER_META_KEY } from "../src/channels/serve.js";
 import { handleApi, type ApiContext } from "../src/ui/api.js";
 import { Integrations } from "../src/ui/integrations.js";
 import { WORDS } from "../src/ui/views/words.js";
@@ -31,6 +32,8 @@ type Any = any;
 const settings = (await import("../ui/next/settings.js")) as Any;
 const { BOOT_WORDS } = (await import("../ui/next/boot-words.js")) as Any;
 const { ApiError } = (await import("../ui/next/api.js")) as Any;
+const { qrSvg } = (await import("../ui/next/telegram.js")) as Any;
+const { QrCode } = (await import("../ui/next/qr.js")) as Any;
 
 const VIEW_WORDS = { ...WORDS, not_built: BOOT_WORDS.not_built };
 const BOT_TOKEN = "123456:AAbbCCddEEffGGhhIIjjKKllMMnnOOwXyZ";
@@ -293,14 +296,13 @@ describe("Settings › Notifications: the list", () => {
     expect(doc.activeElement).toBe(now);
   });
 
-  it("Telegram's row shows its state and opens the place its own section fills", async () => {
+  it("Telegram's row shows its state; Set up opens Telegram's card in the card's place", async () => {
     const { root } = setup();
     await flush();
     const row = rowOf(root, "telegram");
     expect(row.querySelector(".nm")!.textContent).toContain("Telegram");
     row.querySelector(".ac .btn")!.click();
-    expect(texts(rowOf(root, "telegram").querySelector(".nt-tg")!)).toEqual([BOOT_WORDS.not_built]);
-    expect(card(root)).toBeNull();
+    expect(card(root)!.getAttribute("data-card")).toBe("telegram");
   });
 });
 
@@ -473,5 +475,350 @@ describe("Settings › Notifications: the one-step card", () => {
     root.querySelector("[data-k=retry]")!.click();
     await flush();
     expect(root.querySelector(".nt-list")).not.toBeNull();
+  });
+});
+
+// ── Telegram ─────────────────────────────────────────────────────────────
+
+/** The page's requests answered by the real server (handleApi), refusals as the page's ApiError. */
+async function realPost(path: string, body: Any) {
+  const out = await handleApi(server, "POST", path, new URLSearchParams(), body ?? {});
+  if (out.status >= 400) {
+    const b = out.body as Any;
+    throw new ApiError(out.status, typeof b?.error === "string" ? b.error : "", { code: b?.code, field: b?.field, body: b });
+  }
+  return out.body;
+}
+
+const CHAT_ID = 777001;
+/** A paired chat with its token and, when given, the listener's heartbeat. */
+function pairTelegram(listener?: Record<string, unknown>) {
+  writeFileSync(join(dir, "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${BOT_TOKEN}\n`);
+  store.insertChannel({ id: `telegram-${CHAT_ID}`, kind: "telegram", enabled: true, events: ["task_done", "task_failed", "not_ready"], config: { chat_id: CHAT_ID, label: "@lena_k", quiet: "night" }, createdAt: new Date().toISOString() });
+  if (listener) store.setMeta(LISTENER_META_KEY, JSON.stringify(listener));
+}
+const running = () => ({ at: new Date().toISOString(), state: "ok" });
+const tgCard = (root: FakeEl) => root.querySelector("[data-card=telegram]");
+const tgEntry = async () => (await channelsAnswer()).channels.find((c: Any) => c.kind === "telegram");
+const openTg = (root: FakeEl) => rowOf(root, "telegram").querySelector("[data-k=telegram-open]")!.click();
+
+/** The SVG's dark rects back into a grid of modules (quiet zone of 4 taken off). */
+function modulesOf(svg: FakeEl, n: number): boolean[][] {
+  const grid = Array.from({ length: n }, () => Array<boolean>(n).fill(false));
+  for (const r of svg.querySelectorAll("rect")) {
+    if (r.getAttribute("fill") !== "#000000") continue;
+    const x = Number(r.getAttribute("x")) - 4;
+    const y = Number(r.getAttribute("y")) - 4;
+    for (let i = 0; i < Number(r.getAttribute("width")); i++) grid[y]![x + i] = true;
+  }
+  return grid;
+}
+
+describe("Settings › Notifications: Telegram", () => {
+  it("the QR code is drawn in the page from the link: every module of the encoder, the quiet zone and a white plate, no image", () => {
+    // Known codes at level M: a 37-character link is a version 3 symbol (29 modules a side), a 44-character one version 4 (33).
+    for (const [link, version, size] of [["https://t.me/tg_test_bot?start=123456", 3, 29], ["https://t.me/river_tidegap_bot?start=482913", 4, 33]] as const) {
+      const qr = QrCode.encodeText(link, QrCode.Ecc.MEDIUM);
+      expect([qr.version, qr.size]).toEqual([version, size]);
+      const svg = qrSvg(link) as FakeEl;
+      expect(svg.tagName.toLowerCase()).toBe("svg");
+      expect(svg.getAttribute("viewBox")).toBe(`0 0 ${size + 8} ${size + 8}`);
+      const plate = svg.querySelectorAll("rect")[0]!;
+      expect([plate.getAttribute("width"), plate.getAttribute("fill")]).toEqual([String(size + 8), "#ffffff"]);
+      const grid = modulesOf(svg, qr.size);
+      for (let y = 0; y < qr.size; y++) for (let x = 0; x < qr.size; x++) expect(grid[y]![x], `${x},${y}`).toBe(qr.getModule(x, y));
+      // The three finders: a dark 7x7 ring, a light ring, a dark 3x3 centre.
+      for (const [ox, oy] of [[0, 0], [qr.size - 7, 0], [0, qr.size - 7]] as const)
+        for (let y = 0; y < 7; y++) for (let x = 0; x < 7; x++) expect(grid[oy + y]![ox + x]).toBe(Math.max(Math.abs(x - 3), Math.abs(y - 3)) !== 2);
+      expect(svg.querySelectorAll("image").length).toBe(0);
+    }
+  });
+
+  it("the token step: the three steps as a named list with Copy on @BotFather, one native password field; Connect sends the token once, then pairing; nothing typed stays", async () => {
+    const { root, posts, toasts, views } = setup({ post: realPost });
+    await flush();
+    rowOf(root, "telegram").querySelector("[data-k=telegram-set-up]")!.click();
+    const el = tgCard(root)!;
+    const a = await tgEntry();
+    expect(el.querySelector("h3")!.textContent).toBe("Telegram");
+    const ol = el.querySelector("ol")!;
+    expect(ol.getAttribute("aria-labelledby")).toBe(el.querySelector("h3")!.getAttribute("id"));
+    expect(ol.querySelectorAll("li").map((li) => li.textContent.replace("Copy", ""))).toEqual(a.token.steps.map((s: Any) => s.text));
+    expect(ol.querySelector("li .cpy")!.textContent).toContain("@BotFather");
+    const inp = el.querySelector("[data-k=f-token]")!;
+    expect([inp.getAttribute("type"), inp.getAttribute("autocomplete")]).toEqual(["password", "off"]);
+    expect(el.querySelector(`label[for=${inp.getAttribute("id")}]`)!.textContent).toBe(a.token.field.label);
+    expect(doc.activeElement).toBe(inp);
+    type(inp, BOT_TOKEN);
+    el.querySelector("form")!.fire("submit");
+    el.querySelector("form")!.fire("submit");
+    await flush(40);
+    expect(posts.map((p) => p[0])).toEqual(["/api/integrations/telegram/token", "/api/integrations/telegram/pair"]);
+    expect(posts[0]![1]).toEqual({ token: BOT_TOKEN });
+    expect(toasts.map((t) => t.text)).toEqual([a.token.connect.done]);
+    expect(views.filter((v) => v === "channels").length).toBeGreaterThanOrEqual(2);
+    // Pairing now; the token is nowhere on the page, in a field or a toast.
+    expect(tgCard(root)!.querySelector("[data-k=tg-code]")!.textContent).toBe("482 913");
+    expect(inp.value).toBe("");
+    const left = [...texts(root), ...root.querySelectorAll("input").map((i) => i.value), ...toasts.map((t) => t.text)].join(" ");
+    expect(left).not.toContain(BOT_TOKEN);
+    expect(left).toContain("token ends in");
+  });
+
+  it("a refused token shows the server's sentence at the field, marks it and takes the focus; what was typed stays to be fixed", async () => {
+    const { root, posts } = setup({ post: realPost });
+    await flush();
+    rowOf(root, "telegram").querySelector("[data-k=telegram-set-up]")!.click();
+    type(tgCard(root)!.querySelector("[data-k=f-token]")!, "999999:ZZwrongWrongWrongWrongWrongWrong12");
+    tgCard(root)!.querySelector("form")!.fire("submit");
+    await flush(40);
+    expect(posts.map((p) => p[0])).toEqual(["/api/integrations/telegram/token"]);
+    const inp = tgCard(root)!.querySelector("[data-k=f-token]")!;
+    expect(inp.getAttribute("aria-invalid")).toBe("true");
+    const err = tgCard(root)!.querySelector(".err")!;
+    expect(err.textContent).toBe("Token not accepted by Telegram. Copy it again from @BotFather.");
+    expect(inp.getAttribute("aria-describedby")!.split(" ")).toContain(err.getAttribute("id"));
+    expect(doc.activeElement).toBe(inp);
+    expect(inp.value).toBe("999999:ZZwrongWrongWrongWrongWrongWrong12");
+    // Cancel closes the card and empties the field.
+    tgCard(root)!.querySelector("[data-k=tg-cancel]")!.click();
+    expect(tgCard(root)).toBeNull();
+    expect(inp.value).toBe("");
+  });
+
+  it("pairing: the QR code, the code, the command and the link with Copy, Open in Telegram and Cancel, the time left as a timer that is not read out", async () => {
+    writeFileSync(join(dir, "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${BOT_TOKEN}\n`);
+    await realPost("/api/integrations/telegram/pair", {});
+    const { root, posts } = setup({ post: realPost });
+    await flush(30);
+    openTg(root);
+    const a = await tgEntry();
+    const el = tgCard(root)!;
+    const p = a.pairing;
+    expect(el.querySelector(".sdot")!.textContent).toMatch(new RegExp(`^${a.state_label} · (10:00|9:5\\d) left$`));
+    const timer = el.querySelector("[role=timer]")!;
+    expect(timer.getAttribute("aria-live")).toBeNull();
+    expect(el.querySelector(".qr svg")).not.toBeNull();
+    const chips = el.querySelectorAll(".nt-pcol .cpy").map((c) => c.firstElementChild!.textContent);
+    expect(chips).toEqual([p.command.value, p.link.text]);
+    expect(el.querySelector("[data-k=tg-open]")!.getAttribute("href")).toBe(p.open.href);
+    el.querySelector("[data-k=telegram-cancel]")!.click();
+    await flush(30);
+    expect(posts.map((x) => x[0])).toEqual(["/api/integrations/telegram/pair/cancel"]);
+  });
+
+  it("the countdown counts to the server's deadline and at zero reads the answer again once; leaving the section and the route clears its timer", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      const expires = new Date(Date.now() + 3_000).toISOString();
+      const pairing = { intro: "i", code: { label: "Code", value: "482913", text: "482 913" }, command: { label: "Command", value: "/pair 482913" }, link: { label: "Link", value: "https://t.me/b?start=482913", text: "t.me/b?start=482913" }, open: { label: "Open in Telegram", href: "https://t.me/b?start=482913" }, copy: "Copy", countdown: { expires_at: expires, seconds_left: 3, line: "{t} left" } };
+      const answer = async () => {
+        const a = await channelsAnswer();
+        const i = a.channels.findIndex((c: Any) => c.kind === "telegram");
+        a.channels[i] = { ...a.channels[i], state: "pairing", state_label: "Waiting for Telegram", tone: "warn", token: null, pairing, acts: { cancel: { label: "Cancel", state: { allowed: true }, method: "POST", path: "/api/integrations/telegram/pair/cancel" } } };
+        return a;
+      };
+      const { root, views, handle } = setup({ view: answer });
+      await flush();
+      openTg(root);
+      const timer = () => tgCard(root)!.querySelector("[role=timer]")!.textContent;
+      expect(timer()).toBe("0:03 left");
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(1_000);
+      expect(timer()).toBe("0:02 left");
+      const before = views.length;
+      vi.advanceTimersByTime(2_000);
+      await flush();
+      // One read at zero; the page draws what the server says (still waiting here), not "expired" of its own.
+      expect(views.length).toBe(before + 1);
+      // While the server still holds that deadline: a read every 3 s, five in all.
+      vi.advanceTimersByTime(3_000);
+      await flush();
+      expect(views.length).toBe(before + 2);
+      for (let i = 0; i < 10; i++) {
+        vi.advanceTimersByTime(3_000);
+        await flush();
+      }
+      expect(views.length).toBe(before + 5);
+      expect(tgCard(root)!.querySelector(".sdot")!.textContent).toBe("Waiting for Telegram · 0:00 left");
+      // A new deadline: the timer runs again; the route leaves (as the app stops): no timer is left.
+      pairing.countdown = { expires_at: new Date(Date.now() + 60_000).toISOString(), seconds_left: 60, line: "{t} left" };
+      handle.setting();
+      await flush();
+      expect(vi.getTimerCount()).toBe(1);
+      handle.leave();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("another settings section drops the countdown's timer", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      writeFileSync(join(dir, "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${BOT_TOKEN}\n`);
+      await realPost("/api/integrations/telegram/pair", {});
+      const { root, ctx, handle } = setup();
+      await flush(30);
+      openTg(root);
+      expect(vi.getTimerCount()).toBe(1);
+      ctx.route.section = "general";
+      handle.setting();
+      await flush(30);
+      expect(tgCard(root)).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pairing that expired on the server: at zero the page reads the answer and shows the server's sentence with Connect", async () => {
+    await server.integrations!.close();
+    server.integrations = new Integrations({ store, dbPath: join(dir, "queue.db"), envFile: join(dir, "env"), secretsFile: join(dir, "channel-secrets.json"), apiBase: tg.baseUrl, installListener: () => {}, platform: "linux", home: dir, uiPorts: () => [], pair: { code: "482913", pollTimeoutS: 1, timeoutMs: 1_200 } } as Any);
+    writeFileSync(join(dir, "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${BOT_TOKEN}\n`);
+    await realPost("/api/integrations/telegram/pair", {});
+    const { root, views } = setup({ post: realPost });
+    await flush(30);
+    openTg(root);
+    expect(tgCard(root)!.querySelector("[role=timer]")).not.toBeNull();
+    const before = views.length;
+    await new Promise((r) => setTimeout(r, 4_000));
+    await flush(30);
+    expect(views.length).toBeGreaterThan(before);
+    const el = tgCard(root)!;
+    expect(el.querySelector(".call b")!.textContent).toBe("No code arrived within 10 minutes. Press Connect to get a new code.");
+    expect(el.querySelector("[data-k=telegram-pair]")!.textContent).toBe("Connect");
+    expect(el.querySelector("[role=timer]")).toBeNull();
+  });
+
+  it("paired: who with, commands and the last message as the server words them, its events and quiet hours, its acts, the avatar link", async () => {
+    pairTelegram(running());
+    const { root } = setup();
+    await flush(30);
+    const a = await tgEntry();
+    expect(rowOf(root, "telegram").querySelector(".sdot.o")!.textContent).toBe("Connected");
+    openTg(root);
+    const el = tgCard(root)!;
+    expect(texts(el.querySelector(".kv")!)).toEqual([a.bot.label, a.bot.value, a.paired_with.label, a.paired_with.value, a.commands.label, a.commands.value, a.last.label, a.last.value]);
+    expect(el.querySelectorAll(".evc button").map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual(a.events.map((e: Any) => [e.label, String(e.on)]));
+    expect(el.querySelector("input[role=switch]")!.checked).toBe(true);
+    expect(el.querySelectorAll(".nt-acts .btn").map((b) => b.textContent)).toEqual(["Send test message", "Change token…", "Disconnect…"]);
+    expect(el.querySelector("[data-k=telegram-disconnect]")!.classList.contains("dng")).toBe(true);
+    const av = el.querySelector(".nt-av a")!;
+    expect([av.getAttribute("href"), av.textContent]).toEqual([a.avatar.href, a.avatar.link]);
+    expect(el.querySelector(".nt-av")!.textContent).toBe(`${a.avatar.before} ${a.avatar.link}${a.avatar.after}`);
+  });
+
+  it("Disconnect asks with the server's words and its option, not ticked; Keep sends nothing; ticked, the body asks to delete the token", async () => {
+    pairTelegram(running());
+    const { root, posts } = setup({ post: async () => ({}) });
+    await flush(30);
+    openTg(root);
+    tgCard(root)!.querySelector("[data-k=telegram-disconnect]")!.click();
+    await flush();
+    let dlg = doc.body.querySelector(".dlg")!;
+    expect(texts(dlg)).toEqual(["Disconnect Telegram?", "Tidegap stops sending to @river_tidegap_bot and stops reading its commands.", "Also delete the bot token", "You will need a token from @BotFather to connect again.", "Keep", "Disconnect"]);
+    const box = dlg.querySelector("input[type=checkbox]")!;
+    expect(box.checked).toBe(false);
+    dlg.querySelectorAll("button")[0]!.click();
+    await flush();
+    expect(posts).toEqual([]);
+    tgCard(root)!.querySelector("[data-k=telegram-disconnect]")!.click();
+    await flush();
+    doc.body.querySelector(".dlg")!.querySelectorAll("button").at(-1)!.click();
+    await flush();
+    expect(posts.at(-1)).toEqual(["/api/integrations/telegram/disconnect", {}]);
+    tgCard(root)!.querySelector("[data-k=telegram-disconnect]")!.click();
+    await flush();
+    dlg = doc.body.querySelector(".dlg")!;
+    dlg.querySelector("input[type=checkbox]")!.checked = true;
+    dlg.querySelectorAll("button").at(-1)!.click();
+    await flush();
+    expect(posts.at(-1)).toEqual(["/api/integrations/telegram/disconnect", { forget_token: true }]);
+  });
+
+  it("Change token asks first on a paired bot (Keep keeps the card as it was, Change token opens the token step); Remove token asks with its words", async () => {
+    pairTelegram(running());
+    const { root, posts } = setup();
+    await flush(30);
+    openTg(root);
+    tgCard(root)!.querySelector("[data-k=telegram-change-token]")!.click();
+    await flush();
+    expect(texts(doc.body.querySelector(".dlg")!)).toEqual(["Change the bot token?", "A token of another bot ends the pairing with this chat; you then pair again.", "Keep", "Change token"]);
+    doc.body.querySelector(".dlg")!.querySelectorAll("button")[0]!.click();
+    await flush();
+    expect(tgCard(root)!.querySelector("[data-k=f-token]")).toBeNull();
+    tgCard(root)!.querySelector("[data-k=telegram-change-token]")!.click();
+    await flush();
+    doc.body.querySelector(".dlg")!.querySelectorAll("button").at(-1)!.click();
+    await flush();
+    expect(tgCard(root)!.querySelector("[data-k=f-token]")).not.toBeNull();
+    expect(posts).toEqual([]);
+  });
+
+  it("a saved token with no chat: Connect (pair), Change token without a question, Remove token asks with the server's words", async () => {
+    writeFileSync(join(dir, "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${BOT_TOKEN}\n`);
+    const { root, posts } = setup({ post: async () => ({}) });
+    await flush(30);
+    openTg(root);
+    const el = tgCard(root)!;
+    expect(el.querySelectorAll(".nt-acts .btn").map((b) => b.textContent)).toEqual(["Connect", "Change token…", "Remove token…"]);
+    el.querySelector("[data-k=telegram-remove-token]")!.click();
+    await flush();
+    expect(texts(doc.body.querySelector(".dlg")!)).toEqual(["Remove the bot token?", "Tidegap deletes the saved token. You will need a token from @BotFather to connect again.", "Keep", "Remove token"]);
+    doc.body.querySelector(".dlg")!.querySelectorAll("button").at(-1)!.click();
+    await flush();
+    expect(posts).toEqual([["/api/integrations/telegram/disconnect", { forget_token: true }]]);
+    tgCard(root)!.querySelector("[data-k=telegram-change-token]")!.click();
+    await flush();
+    expect(doc.body.querySelector(".dlg")).toBeNull();
+    expect(tgCard(root)!.querySelector("[data-k=f-token]")).not.toBeNull();
+  });
+
+  it("another reader: the problem in the row and in the card with Check again (reads again, sends nothing) and Change token", async () => {
+    pairTelegram({ at: new Date().toISOString(), state: "ok", conflict_at: new Date().toISOString() });
+    const { root, posts, views } = setup();
+    await flush(30);
+    const row = rowOf(root, "telegram");
+    expect(row.querySelector(".sdot.f")!.textContent).toBe("Problem");
+    expect(texts(row).join(" ")).toContain("Another program reads this bot's messages.");
+    openTg(root);
+    const call = tgCard(root)!.querySelector(".call")!;
+    expect(call.querySelector("b")!.textContent).toBe("Another program reads this bot's messages.");
+    expect(call.querySelectorAll(".btn").map((b) => b.textContent)).toEqual(["Check again", "Change token…"]);
+    const before = views.length;
+    call.querySelector("[data-k=telegram-p0-check_again]")!.click();
+    await flush(30);
+    expect(views.length).toBe(before + 1);
+    expect(posts).toEqual([]);
+  });
+
+  it("listener off: Start listener sends its request and toasts the server's words; refused token and the manual case show their sentences", async () => {
+    pairTelegram({ at: new Date(Date.now() - 60 * 60_000).toISOString(), state: "ok" });
+    const { root, posts, toasts } = setup({ post: async () => ({}) });
+    await flush(30);
+    openTg(root);
+    const call = tgCard(root)!.querySelector(".call")!;
+    expect(call.querySelector("b")!.textContent).toBe("Commands do not work: the listener is not running.");
+    call.querySelector("[data-k=telegram-p0-start_listener]")!.click();
+    await flush(30);
+    expect(posts).toEqual([["/api/integrations/telegram/listener/start", undefined]]);
+    expect(toasts.at(-1)).toEqual({ text: "Listener started." });
+    store.setMeta(LISTENER_META_KEY, JSON.stringify({ at: new Date().toISOString(), state: "unauthorized" }));
+    const unauthorized = await tgEntry();
+    expect(unauthorized.problems[0].text).toBe("Telegram refused this token.");
+  });
+
+  it("offline: Telegram's writes are visible, disabled, with the offline reason; nothing is sent", async () => {
+    pairTelegram(running());
+    const { root, posts } = setup({ offline: true });
+    await flush(30);
+    openTg(root);
+    const test = tgCard(root)!.querySelector("[data-k=telegram-test]")!;
+    expect(test.getAttribute("aria-disabled")).toBe("true");
+    expect(texts(test.parentNode!)).toContain(BOOT_WORDS.offline_reason);
+    test.click();
+    await flush();
+    expect(posts).toEqual([]);
   });
 });
