@@ -276,7 +276,7 @@
   --ribbon-w: 340px;
   --move-w: 330px;
   --pick-w: 320px;
-  /* Settings › Notifications: the channel card beside the list, a channel's mark, the time field, the switch and an event chip. */
+  /* Settings › Notifications: the channel card beside the list, a channel's mark, the least width of the daily summary's line, the switch and an event chip. */
   --ch-card: 400px;
   --ch-mark: 28px;
   --ch-at: 96px;

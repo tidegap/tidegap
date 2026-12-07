@@ -1,13 +1,31 @@
 /* Settings › Notifications (notifications.js; mockup `settings-channels`):
    the list beside the open channel card (400 px). The daily summary on one
    card, the channels as rows of one card. A card's fields are the kit's: one
-   column, one width and one right edge. Under 1100 px the card goes above
-   the list. Tokens only. */
+   column, one width and one right edge. In a column too narrow for both
+   (under the card's width twice) the card goes above the list. Tokens only. */
+
+.sbody.nt {
+  container: nt / inline-size;
+}
 
 .sbody.nt .nt-wrap {
   display: flex;
+  flex-direction: column;
   gap: var(--sp-6);
-  align-items: flex-start;
+}
+
+@container nt (min-width: 800px) {
+  .sbody.nt .nt-wrap {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+
+  .sbody.nt .nt-card {
+    order: 0;
+    width: var(--ch-card);
+    max-width: none;
+    margin-top: var(--ch-top);
+  }
 }
 
 .nt-main {
@@ -33,10 +51,12 @@
 
 .nt-dg > label {
   font-weight: 550;
+  flex: 0 1 auto;
 }
 
+/* The native time field at its own width, so its parts are never cut. */
 .nt-dg > .inp {
-  width: var(--ch-at);
+  width: auto;
   flex: none;
 }
 
@@ -45,6 +65,12 @@
 .nt-dg > .err {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The line stays beside the time while it has room for a few words. */
+.nt-dg > .hint {
+  flex: 1 1 0;
+  min-width: var(--ch-at);
 }
 
 .nt-dg > .err {
@@ -104,7 +130,8 @@
   font-weight: 600;
   min-width: 0;
   overflow-wrap: anywhere;
-  line-height: var(--ch-mark);
+  /* The first line sits level with the mark; a long one wraps at the text's own height. */
+  padding-top: var(--sp-1);
 }
 
 .chrow .nm small {
@@ -252,10 +279,11 @@
 }
 
 /* The open channel card. */
+/* Above the list in a narrow column, beside it in a wide one. */
 .nt-card {
-  width: var(--ch-card);
+  order: -1;
+  max-width: var(--form);
   flex: none;
-  margin-top: var(--ch-top);
   padding: var(--sp-4);
   min-width: 0;
 }
@@ -360,21 +388,6 @@
   display: flex;
   gap: var(--sp-2);
   margin-left: auto;
-}
-
-/* Under 1100 px the card goes above the list, the full column wide. */
-@media (max-width: 1099.98px) {
-  .sbody.nt .nt-wrap {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .nt-card {
-    order: -1;
-    width: auto;
-    max-width: var(--form);
-    margin-top: 0;
-  }
 }
 
 /* Narrow: a row's state and acts go under its name. */
