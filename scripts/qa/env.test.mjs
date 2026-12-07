@@ -3,13 +3,13 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 
-import { afternoonZone, assertNotRealHome, compareProof, CORE, createQaEnv, settingsFingerprint, launchdFingerprint, ledgerFingerprint, parseArgs, REAL_HOME, snapshotRealState, stepSelected } from "./env.mjs";
+import { afternoonZone, assertNotRealHome, assertPortBase, compareProof, CORE, createQaEnv, settingsFingerprint, launchdFingerprint, ledgerFingerprint, parseArgs, REAL_HOME, snapshotRealState, stepSelected } from "./env.mjs";
 
 test("refuses the real home, its parents and the root", () => {
   assert.throws(() => assertNotRealHome(REAL_HOME), /refusing/);
@@ -62,6 +62,24 @@ test("createQaEnv: temp HOME, no secrets, shimmed launchctl", () => {
 
 test("createQaEnv refuses the real default port", () => {
   assert.throws(() => createQaEnv({ stream: "t", portBase: 47821, baseDir: tmpdir() }), /47821/);
+});
+
+test("a port base whose derived ports reach the real default port is refused before anything starts", () => {
+  const base = mkdtempSync(join(tmpdir(), "tg-qa-ports-"));
+  try {
+    // +50 (fake Telegram), +70 (SMTP), +9 (Settings flow), +100 (MCP fake API) land on 47821.
+    for (const [portBase, what] of [[47771, "tg"], [47751, "smtp"], [47812, "settingsFlow"], [47811, "notificationsSink"], [47761, "sink"], [47721, "mcpApi"]]) {
+      assert.throws(() => createQaEnv({ stream: "t", portBase, baseDir: base }), (err) => err.message.includes(`the ${what} port`) && err.message.includes("47821"), String(portBase));
+    }
+    // Nothing was made for a refused base.
+    assert.deepEqual(readdirSync(base), []);
+    assert.throws(() => assertPortBase(80), /not a usable port/);
+    assert.throws(() => assertPortBase(Number.NaN), /not a usable port/);
+    // The defaults pass: the flows' 47701, the shots' 47690, the CLI streams' 47901.
+    for (const ok of [47701, 47690, 47901, 47822]) assert.doesNotThrow(() => assertPortBase(ok));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 const PRINT = (args, extra = "") => `gui/501/com.tidegap.tick = {
@@ -210,6 +228,40 @@ test("ledger fingerprint sees a harness row written to the WAL, ignores other ro
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("proof: the owner's own write to the real ledger is not a breach; a harness row there still is", (t) => {
+  const sqlite = process.getBuiltinModule?.("node:sqlite");
+  if (!sqlite?.DatabaseSync) return t.skip("node:sqlite is unavailable");
+  const home = mkdtempSync(join(tmpdir(), "tidegap-qa-owner-"));
+  mkdirSync(join(home, ".tidegap"));
+  const db = new sqlite.DatabaseSync(join(home, ".tidegap", "queue.db"));
+  const launchctl = () => ({ status: 113, stdout: "" });
+  const ledger = (before, after) => Object.fromEntries(compareProof(before, after).map((p) => [p.item, p.status]))["~/.tidegap/queue.db"];
+  try {
+    db.exec("CREATE TABLE tasks (task_id TEXT PRIMARY KEY, title TEXT, origin_cwd TEXT); CREATE TABLE channels (id TEXT PRIMARY KEY, config_json TEXT NOT NULL);");
+    const before = snapshotRealState({ home, uid: 501, launchctl });
+    // The owner's tick writes its own row: the file changes, the harness rows do not.
+    db.exec("INSERT INTO tasks VALUES ('owner-1', 'nightly report', '/work')");
+    const later = new Date(Date.now() + 5_000);
+    utimesSync(join(home, ".tidegap", "queue.db"), later, later);
+    const owner = snapshotRealState({ home, uid: 501, launchctl });
+    assert.notEqual(owner["~/.tidegap/queue.db"], before["~/.tidegap/queue.db"]);
+    assert.equal(ledger(before, owner), "owner");
+    assert.ok(compareProof(before, owner).every((p) => p.status !== "changed"));
+    // A harness task in the real ledger is a breach, whoever else wrote.
+    db.exec("INSERT INTO tasks VALUES ('leak-1', 'qa later', '/tmp/tidegap-qa/x')");
+    const leak = snapshotRealState({ home, uid: 501, launchctl });
+    assert.equal(ledger(before, leak), "changed");
+    assert.equal(compareProof(before, leak).find((p) => p.item === "~/.tidegap/queue.db harness rows").status, "changed");
+    // Rows that cannot be read prove nothing: the file change stays a breach.
+    assert.equal(ledger({ ...before, "~/.tidegap/queue.db harness rows": "unreadable" }, { ...owner, "~/.tidegap/queue.db harness rows": "unreadable" }), "changed");
+    // A ledger that appears is a breach.
+    assert.equal(ledger({ ...before, "~/.tidegap/queue.db": "absent" }, owner), "changed");
+  } finally {
+    db.close();
+    rmSync(home, { recursive: true, force: true });
   }
 });
 
