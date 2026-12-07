@@ -545,6 +545,8 @@ describe("Settings: Grid region", () => {
     await flush(20);
     expect(root.querySelector(".rg-nm")!.textContent).toBe(sentence);
     expect(listShown(root)).toBe(false);
+    // The live region speaks after its own 50 ms timer, set before this one.
+    await new Promise((r) => setTimeout(r, 80));
     expect(doc.body.querySelector("[role=status]")!.textContent).toBe(sentence);
   });
 
