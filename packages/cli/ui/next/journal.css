@@ -33,6 +33,39 @@
   padding-left: calc(var(--sp-25) + var(--ic-s) + var(--sp-2));
 }
 
+/* The search's ×: drawn while the field holds words; it empties the search. */
+.jr-sr > .inp {
+  padding-right: calc(var(--sp-2) + var(--ic) + var(--sp-2));
+}
+
+.jr-sx {
+  position: absolute;
+  right: var(--sp-1);
+  display: grid;
+  place-items: center;
+  width: calc(var(--ic) + var(--sp-2));
+  height: calc(var(--ic) + var(--sp-2));
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: transparent;
+  color: var(--fg-3);
+  cursor: pointer;
+}
+
+.jr-sx:hover {
+  background: var(--surface-2);
+  color: var(--fg);
+}
+
+.jr-sx[hidden] {
+  display: none;
+}
+
+/* The search field shows the browser's own × nowhere: the page draws one. */
+.jr-sr > .inp::-webkit-search-cancel-button {
+  appearance: none;
+}
+
 .jr-fl {
   display: flex;
   gap: var(--sp-15);
@@ -115,6 +148,41 @@
 .jr-dp {
   padding: var(--sp-1) var(--sp-2) var(--sp-2);
   box-sizing: border-box;
+}
+
+/* A day picker: the server's words and the calendar icon, the native input over them, unseen, so a click opens the browser's picker. */
+.jr-day {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-15);
+  cursor: pointer;
+}
+
+.jr-day > .i {
+  color: var(--fg-3);
+}
+
+.jr-dv {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jr-di {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  border: 0;
+  padding: 0;
+}
+
+.jr-day:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 var(--halo) var(--accent-soft);
 }
 
 .jr-dp > .inp,

@@ -397,7 +397,7 @@ function betweenOf(fmt: Formatter, q: Query, range: { from: number; to: number }
   const from = q.from || (q.date && range ? dayKey(fmt, range.from) : addDays(today, -6));
   const to = q.to || (q.date && range ? dayKey(fmt, range.to - 1) : today);
   const words = (day: string) => fmt.date(dayStart(fmt.zone, day) + 43_200_000);
-  return { label: "Or between", from, to, from_label: words(from), to_label: words(to) };
+  return { label: "Or between", from, to, from_label: words(from), to_label: words(to), from_name: "From", to_name: "To" };
 }
 
 /** `28 Nov to 5 Dec`, `5 Dec`. */
@@ -548,6 +548,7 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
     {
       key: "date",
       label: `Date: ${dateLabel}`,
+      heading: "Date",
       value: q.date,
       on: dateLabel !== "Any",
       options: Object.entries(DATE_PRESETS).map(([value, label]) => ({ value, label, selected: q.date === value })),
@@ -626,6 +627,7 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
       search: {
         query: q.q,
         placeholder: "Search titles, prompts, jobs and results",
+        clear: "Clear the search",
         line: q.q ? `“${q.q}” as written, in titles, prompts and job names, then in results and errors. Upper and lower case match for A to Z.` : null,
       },
       filters: total > 0 ? filters : [],

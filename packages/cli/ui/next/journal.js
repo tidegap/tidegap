@@ -132,9 +132,14 @@ export function render(root, words, ctx) {
   const items = new Map();
 
   const searchInput = h("input", { type: "search", class: "inp", autocomplete: "off", spellcheck: "false" });
-  const searchBox = h("label", { class: "jr-sr" }, icon("search", "s"), searchInput);
+  // The × empties the search; its name is the server's.
+  const searchClear = h("button", { type: "button", class: "jr-sx", onclick: () => clearSearch() }, icon("x", "s"));
+  const searchBox = h("label", { class: "jr-sr" }, icon("search", "s"), searchInput, searchClear);
+  const showClear = () => (searchClear.hidden = !searchInput.value);
   searchInput.value = params.q ?? "";
+  showClear();
   searchInput.addEventListener("input", () => {
+    showClear();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => setParams({ ...params, q: searchInput.value.trim() || undefined, jump: undefined }), FILTER_WAIT_MS);
   });
@@ -146,12 +151,17 @@ export function render(root, words, ctx) {
     if (e.key !== "Escape") return;
     e.preventDefault();
     e.stopPropagation();
-    if (searchInput.value) {
-      searchInput.value = "";
-      clearTimeout(searchTimer);
-      setParams({ ...params, q: undefined });
-    } else focusRow(selectedRow() ?? rows()[0]);
+    if (searchInput.value) clearSearch();
+    else focusRow(selectedRow() ?? rows()[0]);
   });
+
+  function clearSearch() {
+    searchInput.value = "";
+    showClear();
+    clearTimeout(searchTimer);
+    setParams({ ...params, q: undefined });
+    searchInput.focus();
+  }
 
   /** New parameters: the address follows (`push`: Back returns to the ones before), then the first page is read. */
   function setParams(next, { push = false } = {}) {
@@ -226,6 +236,9 @@ export function render(root, words, ctx) {
     searchInput.setAttribute("placeholder", first.search.placeholder);
     searchInput.setAttribute("aria-label", first.search.placeholder);
     if (doc.activeElement !== searchInput) searchInput.value = first.search.query ?? params.q ?? "";
+    searchClear.setAttribute("aria-label", first.search.clear);
+    searchClear.setAttribute("title", first.search.clear);
+    showClear();
     const buttons = first.filters.map(filterButton);
     if (first.clear) buttons.push(button({ label: first.clear.label, kind: "quiet", size: "sm", onClick: clearAll }));
     filterRow.replaceChildren(...buttons);
@@ -431,10 +444,10 @@ export function render(root, words, ctx) {
       f.options.map((o) => h("button", { type: "button", class: ["mi", o.selected && "hl"], role: "menuitemradio", "aria-checked": String(o.selected), onclick: () => choose(o.selected ? undefined : o.value) }, o.selected ? icon("check", "s") : h("span", {}), h("span", {}, o.label))),
     );
     const between = f.between;
-    const content = [presets];
+    const content = [...(f.heading ? [h("div", { class: "mh" }, f.heading)] : []), presets];
     if (between) {
-      const from = h("input", { type: "date", class: "inp", value: between.from, "aria-label": between.from_label, title: between.from_label });
-      const to = h("input", { type: "date", class: "inp", value: between.to, "aria-label": between.to_label, title: between.to_label });
+      const from = dayInput(between.from, between.from_name, between.from_label);
+      const to = dayInput(between.to, between.to_name, between.to_label);
       const pick = () => {
         if (!from.value || !to.value) return;
         menu?.close(true);
@@ -442,9 +455,29 @@ export function render(root, words, ctx) {
       };
       from.addEventListener("change", pick);
       to.addEventListener("change", pick);
-      content.push(h("div", { class: "msep", role: "separator" }), h("div", { class: "mh" }, between.label), h("div", { class: ["pair", "jr-dp"] }, from, to));
+      content.push(h("div", { class: "msep", role: "separator" }), h("div", { class: "mh" }, between.label), h("div", { class: ["pair", "jr-dp"] }, from.parentNode, to.parentNode));
     }
     menu = openPopover(anchor, h("div", { class: "jr-dm" }, content), { label: f.label, onClose: popoverClosed });
+  }
+
+  /**
+   * A day picker: the native date input, drawn over by the server's words for
+   * the day (`Sat 28 Nov`) and the calendar icon; a click opens the browser's
+   * own picker. Returns the input (its `.jr-day` label holds it).
+   */
+  function dayInput(value, name, words) {
+    const input = h("input", { type: "date", class: "jr-di", value, "aria-label": `${name}: ${words}` });
+    input.value = value;
+    const shown = h("span", { class: "jr-dv" }, words);
+    h("label", { class: ["inp", "jr-day"], title: words }, icon("cal", "s"), shown, input);
+    input.addEventListener("click", () => {
+      try {
+        input.showPicker?.();
+      } catch {
+        // A browser without showPicker opens its picker on the click itself.
+      }
+    });
+    return input;
   }
 
   /** "Jump to a date…": one day picker; the list starts at the end of that day. */

@@ -147,7 +147,7 @@ describe("GET /api/view/journal", () => {
     expect(body.acts).toEqual([{ key: "bulk", label: "Mark all read", state: { allowed: true }, bulk: { act: "read", group: "results", ids: ["today-1", "today-2"] } }]);
     expect(body.end).toEqual({ line: "That is all 6 finished tasks.", more: null, jump: null });
     expect(body.filters.map((f: any) => f.label)).toEqual(["Status: All", "Job: Any", "Date: Any", "Runner: Any", "New only"]);
-    expect(body.search).toEqual({ query: "", placeholder: "Search titles, prompts, jobs and results", line: null });
+    expect(body.search).toEqual({ query: "", placeholder: "Search titles, prompts, jobs and results", clear: "Clear the search", line: null });
     expect(body.clear).toBeNull();
     for (const s of strings(body)) for (const re of BANNED) expect(re.test(s), s).toBe(false);
 
@@ -222,7 +222,8 @@ describe("GET /api/view/journal", () => {
     expect(body.sub).toBe("1 match in 5 finished tasks");
     expect(body.filters.map((f: any) => f.label)).toEqual(["Status: Completed", "Job: Inbox summary – work", "Date: Last 7 days", "Runner: Anthropic", "New only"]);
     expect(body.filters.map((f: any) => f.on)).toEqual([true, true, true, true, true]);
-    expect(body.filters[2].between).toEqual({ label: "Or between", from: "2026-11-29", to: "2026-12-05", from_label: "Sun 29 Nov", to_label: "Sat 5 Dec" });
+    expect(body.filters[2].between).toEqual({ label: "Or between", from: "2026-11-29", to: "2026-12-05", from_label: "Sun 29 Nov", to_label: "Sat 5 Dec", from_name: "From", to_name: "To" });
+    expect(body.filters[2].heading).toBe("Date");
     // A preset's pickers hold its own days: yesterday is one day.
     expect((await view("date=yesterday")).filters[2].between).toMatchObject({ from: "2026-12-04", to: "2026-12-04", from_label: "Fri 4 Dec" });
     // Mark all read marks the whole Journal's new results: it is not offered under a filter.

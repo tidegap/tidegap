@@ -53,7 +53,7 @@ function filters(on: Any = {}): Any[] {
   return [
     { key: "status", label: on.status ? "Status: Failed" : "Status: All", value: on.status ?? null, on: Boolean(on.status), options: opts("status", [["completed", "Completed"], ["failed", "Failed"], ["cancelled", "Cancelled"]]) },
     { key: "job", label: on.job ? "Job: Inbox summary" : "Job: Any", value: on.job ?? null, on: Boolean(on.job), options: opts("job", [["job-inbox", "Inbox summary"]]) },
-    { key: "date", label: "Date: Any", value: null, on: false, options: opts("date", [["today", "Today"], ["7d", "Last 7 days"]]), between: { label: "Or between", from: "2026-11-28", to: "2026-12-05", from_label: "From", to_label: "To" } },
+    { key: "date", label: "Date: Any", value: null, on: false, options: opts("date", [["today", "Today"], ["7d", "Last 7 days"]]), heading: "Date", between: { label: "Or between", from: "2026-11-28", to: "2026-12-05", from_label: "Sat 28 Nov", to_label: "Sat 5 Dec", from_name: "From", to_name: "To" } },
     { key: "runner", label: "Runner: Any", value: null, on: false, options: opts("runner", [["claude", "Claude Code"]]) },
     { key: "new", label: "New only", value: on.new ?? null, on: Boolean(on.new), options: [] },
   ];
@@ -70,7 +70,7 @@ function answer(extra: Any = {}): Any {
     new_results: 11,
     matches: null,
     acts: [{ key: "bulk", label: "Mark all read", state: { allowed: true }, bulk: { act: "read", group: "results", ids: ["t-notes"] } }],
-    search: { query: "", placeholder: "Search titles, prompts, jobs and results", line: null },
+    search: { query: "", placeholder: "Search titles, prompts, jobs and results", clear: "Clear the search", line: null },
     filters: filters(),
     clear: null,
     groups: [
@@ -242,6 +242,38 @@ describe("the Journal: search and filters live in the route", () => {
     b.querySelector(".i-x")!.click();
     await flush();
     expect(queries).toEqual([["", true]]);
+  });
+
+  it("the date popover: the server's heading, then each day picker with its words and name over the native input", async () => {
+    const { root, queries } = setup();
+    await flush();
+    filterButton(root, "date").click();
+    const pop = doc.body.querySelector(".jr-dm")!;
+    expect(texts(pop.querySelectorAll(".mh"))).toEqual(["Date", "Or between"]);
+    const days = pop.querySelectorAll(".jr-day");
+    expect(texts(days)).toEqual(["Sat 28 Nov", "Sat 5 Dec"]);
+    expect(days.map((d) => !!d.querySelector(".i-cal"))).toEqual([true, true]);
+    const inputs = pop.querySelectorAll("input");
+    expect(inputs.map((i) => [i.getAttribute("type"), i.value, i.getAttribute("aria-label")])).toEqual([
+      ["date", "2026-11-28", "From: Sat 28 Nov"],
+      ["date", "2026-12-05", "To: Sat 5 Dec"],
+    ]);
+    inputs[0]!.value = "2026-11-30";
+    inputs[0]!.fire("change");
+    await flush();
+    expect(queries).toEqual([["from=2026-11-30&to=2026-12-05", true]]);
+  });
+
+  it("the search's ×, named by the server, shows with words and empties the search", async () => {
+    const searched = answer({ search: { query: "inbox", placeholder: "Search titles, prompts, jobs and results", clear: "Clear the search", line: "“inbox” as written." } });
+    const { root, queries } = setup({ answers: [searched, answer()], route: { view: "journal", pane: null, query: "q=inbox" } });
+    await flush();
+    const x = root.querySelector(".jr-sx")!;
+    expect([x.getAttribute("aria-label"), x.hidden]).toEqual(["Clear the search", false]);
+    x.click();
+    await flush();
+    expect(queries).toEqual([["", false]]);
+    expect([root.querySelector("input")!.value, x.hidden]).toEqual(["", true]);
   });
 
   it("an option of a filter writes the route; the chosen one again clears it", async () => {
