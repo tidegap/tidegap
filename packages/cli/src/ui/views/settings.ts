@@ -28,7 +28,7 @@ import {
   type RunLimitName,
 } from "@tidegap/core";
 
-import { limitDefaultGroups, limitRunners, limitsJson, setLimitForRunners, type LimitJsonValue, type LimitRunnerJson, type LimitSettingJson } from "../../limits.js";
+import { limitRunners, limitsJson, setLimitForRunners, type LimitJsonValue, type LimitRunnerJson, type LimitSettingJson } from "../../limits.js";
 import { guardedFolderResponse, guardedLinkError } from "../../providers/macos-privacy.js";
 import { regionCatalog, regionView, type RegionCatalogItem, type RegionView, type RegionViewInputs } from "../../region.js";
 import type { ApiContext, ApiResponse } from "../api.js";
@@ -40,6 +40,9 @@ import { generalSection, tokensNav } from "./tokens.js";
 import { countText } from "./words.js";
 
 const DOCS = "https://www.tidegap.com/docs#";
+
+/** The 403 sentence an extension token gets for Settings: it never sees them. */
+export const SETTINGS_FORBIDDEN = "Settings open on the page that tidegap ui opens and in the Mac app.";
 
 /** One item of Settings' own navigation: the section, its name and its state in a word or a number. */
 export interface NavItem {
@@ -68,6 +71,12 @@ export interface RegionItem {
   /** The button that stores it, and the sentence to show once it is stored. */
   use: string;
   done: string;
+}
+
+/** A pill beside the answer: `accent` for a region set here, `warn` for a locked one or sample data, `info` otherwise. */
+export interface RegionPill {
+  text: string;
+  tone: "info" | "warn" | "accent";
 }
 
 export interface RegionNote {
@@ -127,6 +136,15 @@ function regionState(v: RegionView): RegionState {
   }
 }
 
+const PILL_TONE: Readonly<Record<RegionState, RegionPill["tone"]>> = {
+  automatic: "info",
+  approximate: "info",
+  fallback: "info",
+  set_here: "accent",
+  set_at_start: "warn",
+  set_by_key_file: "warn",
+};
+
 const PILL: Readonly<Record<RegionState, string>> = {
   automatic: "Automatic",
   approximate: "Approximate",
@@ -164,8 +182,9 @@ export function regionSection(inputs: RegionViewInputs, query: string): Record<s
   const state = regionState(v);
   const locked = state === "set_at_start" || state === "set_by_key_file";
   const lockReason = state === "set_by_key_file" ? LOCKED_BY_KEY_FILE : LOCKED_AT_START;
-  const answer = zoneLabel(v.effective, v.name);
-  const pills: { text: string; tone: "info" | "warn" }[] = [{ text: PILL[state], tone: "info" }];
+  // Approximate: the grid's name, and its zone code as the tag ("Mid-Atlantic US" · US-MIDA-PJM).
+  const answer = state === "approximate" ? (v.name ?? v.effective) : zoneLabel(v.effective, v.name);
+  const pills: RegionPill[] = [state === "approximate" ? { text: v.effective, tone: "info" } : { text: PILL[state], tone: PILL_TONE[state] }];
   if (!v.dataSource.live) pills.push({ text: "Sample curve", tone: "warn" });
 
   const notes: RegionNote[] = [];
@@ -179,7 +198,7 @@ export function regionSection(inputs: RegionViewInputs, query: string): Record<s
     const stored = catalog.find((z) => z.zone === v.stored);
     notes.push({ text: `${zoneLabel(v.stored, stored?.name)}, chosen here, applies once the start option is gone.`, tone: "info", link: null });
   }
-  if (v.ignored) notes.push({ text: `The stored region ${clip(v.ignored)} is not a grid zone Tidegap knows, so it is ignored.`, tone: "warn", link: null });
+  if (v.ignored) notes.push({ text: `The stored region ${shownValue(v.ignored)} is not a grid zone Tidegap knows, so it is ignored.`, tone: "warn", link: null });
   if (v.approximate) {
     notes.push({ text: `Approximate: ${v.approximate.note} Pick yours if it differs.`, tone: "warn", link: v.requestUrl ? { label: "Not listed? Request your region", href: v.requestUrl } : null });
   } else if (state === "fallback") {
@@ -190,7 +209,7 @@ export function regionSection(inputs: RegionViewInputs, query: string): Record<s
     notes.push({
       text: `The hours come from a sample curve: synthetic, not a measurement.${key ? ` Live data needs a free ${v.dataSource.label} key.` : ""}`,
       tone: "warn",
-      link: key ? { label: "How to add the key", href: `${DOCS}region` } : null,
+      link: null,
     });
   }
 
@@ -200,7 +219,14 @@ export function regionSection(inputs: RegionViewInputs, query: string): Record<s
       : state === "set_by_key_file"
         ? { label: "Details", value: `${KEY_FILE_VAR}=${v.effective}` }
         : !v.dataSource.live && v.dataSource.keyVar
-          ? { label: "Details", value: v.dataSource.keyVar }
+          ? {
+              // The one way to the instructions: a folded part under the sample note.
+              label: "How to add the key",
+              folded: true,
+              text: `Add ${v.dataSource.keyVar}=<your key> to Tidegap's key file. The next read of the grid uses it; nothing restarts.`,
+              value: v.dataSource.keyVar,
+              link: { label: "Where to get a key", href: `${DOCS}region` },
+            }
           : null;
 
   const lockedState: ActionState = { allowed: false, reason: lockReason };
@@ -233,8 +259,10 @@ export function regionSection(inputs: RegionViewInputs, query: string): Record<s
       label: "Change region",
       placeholder: "Search a country, a zone code or a grid operator",
       query: q,
-      auto: q ? null : { value: "auto", label: autoLabel, detail: "", current: !setHere && !locked, use: "Use automatic", done: autoDone },
+      // The automatic choice stays first in the list, whatever is typed.
+      auto: { value: "auto", label: autoLabel, detail: "", current: !setHere && !locked, use: "Use automatic", done: autoDone },
       items,
+      count: q && items.length > 0 ? `${countText(items.length)} grid ${items.length === 1 ? "zone matches" : "zones match"} “${q}”.` : null,
       no_match: q && items.length === 0 ? `No grid zone matches “${q}”. Try a country, a zone code such as PL, or a grid operator such as PJM.` : null,
       note: CHANGE_NOTE,
     },
@@ -308,6 +336,8 @@ interface CellFacts {
   source: string;
   stored: LimitJsonValue | null;
   fallback: LimitJsonValue | null;
+  /** A sentence the editor's hint adds (the runners whose own default differs from the row's). */
+  note?: string;
 }
 
 /** One cell: its value and source, and its editor's words. */
@@ -317,17 +347,22 @@ function cellOf(f: CellFacts, rowLabel: string): Record<string, unknown> {
   const label = `${rowLabel} · ${column.charAt(0).toLowerCase()}${column.slice(1)}`;
   const timeLimit = f.setting.kind === "time_limit";
   const subject = f.runners.length === 0 ? "every runner" : f.runners.map((r) => ROW_LABEL[r] ?? r).join(", ");
+  const source = sourceWord(f.source);
+  const hint = f.setting.kind === "count" ? RETRIES_HINT : DURATION_HINT;
   return {
     applies: true,
     setting: f.setting.setting,
     value: limitText(f.value),
-    source: sourceWord(f.source),
+    source,
+    // A value set here reads in the accent tone.
+    tone: source === "set here" ? "accent" : null,
     label,
     editor: {
       title: label,
-      hint: f.setting.kind === "count" ? RETRIES_HINT : DURATION_HINT,
+      hint: f.note ? `${hint} ${f.note}` : hint,
       draft: draftText(def, f.stored ?? f.value),
-      no_limit: timeLimit ? { label: "No limit", warning: NO_LIMIT_WARNING, save: "Save no limit" } : null,
+      // `value` is what Save no limit sends: the word of the limits grammar.
+      no_limit: timeLimit ? { label: "No limit", warning: NO_LIMIT_WARNING, save: "Save no limit", value: "none" } : null,
       use_default: {
         label: f.fallback ? `Use default (${limitText(f.fallback)})` : "Use default",
         state: f.stored ? { allowed: true } : { allowed: false, reason: "It uses the default now." },
@@ -340,36 +375,38 @@ function cellOf(f: CellFacts, rowLabel: string): Record<string, unknown> {
   };
 }
 
-/** "Claude Code 30 min · Anthropic, OpenAI, Gemini, Ollama 10 min": the defaults grouped by value. */
-export function perRunnerDefaults(def: Readonly<RunLimitDefinition>): string {
-  return limitDefaultGroups(def)
-    .map(({ value, runners }) => {
-      const text = limitText(def.kind === "count" ? { value } : { value_s: Math.round(value / 1000) });
-      return `${runners.map((r) => ROW_LABEL[r] ?? r).join(", ")} ${text}`;
-    })
-    .join(" · ");
-}
-
 const NOT_APPLY = { applies: false, value: "—", source: "does not apply" } as const;
 
-/** The value every runner of a setting falls back to, when they share one. */
-function sharedDefault(s: LimitSettingJson): LimitJsonValue | null {
-  const first = s.runners[0]?.default ?? null;
-  return s.runners.every((r) => sameValue(r.default, first)) ? first : null;
+/** The default most runners of a setting share (the first such in runner order), and the runners whose own default differs. */
+function commonDefault(s: LimitSettingJson): { value: LimitJsonValue; others: LimitRunnerJson[] } {
+  const counts = new Map<string, number>();
+  const count = (r: LimitRunnerJson): number => counts.get(JSON.stringify(r.default)) ?? 0;
+  for (const r of s.runners) counts.set(JSON.stringify(r.default), count(r) + 1);
+  let best = s.runners[0]!;
+  for (const r of s.runners) if (count(r) > count(best)) best = r;
+  return { value: best.default, others: s.runners.filter((r) => !sameValue(r.default, best.default)) };
+}
+
+/** "Without a value here, Claude Code uses its own default, 30 min.", or undefined when every runner shares the default. */
+function ownDefaultsNote(others: readonly LimitRunnerJson[]): string | undefined {
+  if (others.length === 0) return undefined;
+  return `Without a value here, ${others.map((r) => `${ROW_LABEL[r.runner] ?? r.runner} uses its own default, ${limitText(r.default)}`).join("; ")}.`;
 }
 
 /** The Run limits section: the all-runners row, then one row per runner, model APIs that read alike merged. */
 export function limitsSection(configPath: string = carbonBudgetConfigPath()): Record<string, unknown> {
   const json = limitsJson(configPath);
   const settings = json.settings;
+  // The All runners row shows one value per limit: what is set there, else the default most runners share.
+  // A runner with its own default (Claude Code's model time limit) is named in the editor's hint and in its own row.
   const allCells = settings.map((s) => {
-    const shared = sharedDefault(s);
-    if (s.all) return cellOf({ setting: s, runners: [], value: s.all, source: "setting:all", stored: s.all, fallback: shared }, "All runners");
-    if (shared) return cellOf({ setting: s, runners: [], value: shared, source: "default", stored: null, fallback: shared }, "All runners");
-    // Defaults differ per runner (the model time limit): the row names each, as the CLI's help groups them.
-    const cell = cellOf({ setting: s, runners: [], value: s.runners[0]!.default, source: "default", stored: null, fallback: null }, "All runners");
-    return { ...cell, value: perRunnerDefaults(jsonDef(s)), source: "default" };
+    const common = commonDefault(s);
+    const note = ownDefaultsNote(common.others);
+    if (s.all) return cellOf({ setting: s, runners: [], value: s.all, source: "setting:all", stored: s.all, fallback: common.value, note }, "All runners");
+    return cellOf({ setting: s, runners: [], value: common.value, source: "default", stored: null, fallback: common.value, note }, "All runners");
   });
+  /** Each limit's value in the All runners row, to tell which runner cells read it. */
+  const allShown = settings.map((s) => s.all ?? commonDefault(s).value);
   const runners: string[] = [];
   for (const s of settings) for (const r of s.runners) if (!runners.includes(r.runner)) runners.push(r.runner);
   const runnerOf = (s: LimitSettingJson, runner: string): LimitRunnerJson | undefined => s.runners.find((r) => r.runner === runner);
@@ -389,13 +426,16 @@ export function limitsSection(configPath: string = carbonBudgetConfigPath()): Re
     return {
       key: group.join(","),
       label,
-      cells: settings.map((s) => {
+      cells: settings.map((s, si) => {
         const r = runnerOf(s, group[0]!);
         if (!r) return NOT_APPLY;
         // A setting without per-runner keys (the command time limit) has one runner: its key is the all-runners key.
-        if (!s.per_runner) return { ...cellOf({ setting: s, runners: [], value: r.effective, source: s.all ? "own" : r.source, stored: s.all, fallback: r.default }, label), editable: true };
+        // The All runners cell owns a stored value ("set here"); this row reads it from there ("all runners").
+        if (!s.per_runner) return { ...cellOf({ setting: s, runners: [], value: r.effective, source: s.all ? "setting" : r.source, stored: s.all, fallback: r.default }, label), editable: true };
         const next = s.all ?? r.default;
-        return { ...cellOf({ setting: s, runners: group, value: r.effective, source: r.source, stored: r.stored, fallback: next }, label), editable: true };
+        // A value not set for this runner that reads as the All runners row's comes from there; its own different default is "default".
+        const source = r.source === "default" && sameValue(r.default, allShown[si]) ? "setting" : r.source;
+        return { ...cellOf({ setting: s, runners: group, value: r.effective, source, stored: r.stored, fallback: next }, label), editable: true };
       }),
     };
   });
@@ -404,16 +444,23 @@ export function limitsSection(configPath: string = carbonBudgetConfigPath()): Re
   return {
     title: "Run limits",
     intro: "What a run gets now. A task's or a job's own value wins over these. Click a value to change it.",
+    runner_column: "Runner",
     columns: settings.map((s) => ({ setting: s.setting, label: COLUMN_LABEL[s.setting] })),
     rows: [allRow, ...rows],
-    ignored: json.ignored.map((l) => `Ignored line in the settings file: “${l.key}=${clip(l.value)}”: ${l.reason}`),
+    ignored: json.ignored.map((l) => `Ignored line in the settings file: “${l.key}=${shownValue(l.value)}”: ${l.reason}`),
     set_here: setHere,
   };
 }
 
-/** A value typed by hand in the settings file, cut to what identifies it. */
-function clip(value: string): string {
-  return value.length > 32 ? `${value.slice(0, 31)}…` : value;
+/** The longest value of a settings-file line the page shows as written: a limit or a zone is short. */
+const SHOWN_VALUE_MAX = 12;
+
+/**
+ * A value of an ignored settings-file line, as the page shows it. A longer one
+ * may be a key or token pasted into the wrong line, so none of it is shown.
+ */
+function shownValue(value: string): string {
+  return value.length <= SHOWN_VALUE_MAX ? value : `… (${countText(value.length)} characters, not shown)`;
 }
 
 /** The editor's refusal for a typed value, in the page's words (the CLI's own sentences name `none`). */

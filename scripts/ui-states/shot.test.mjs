@@ -85,7 +85,9 @@ test("each entry names the chrome its mockup window draws around the page, and e
   for (const e of await loadRegistry()) {
     const windows = designWindows(e.id);
     assert.equal(e.chrome, windows[e.window ?? 0]?.chrome, `${e.id}: chrome`);
-    for (const v of e.variants ?? []) assert.ok(windows[v.window ?? e.window ?? 0], `${e.id} ${v.name}: window ${v.window}`);
+    // A variant of a windowless section pairs by the block, as its entry does.
+    const byBlock = windows.length === 0 && [e.viewport].flat().includes(BLOCK);
+    for (const v of e.variants ?? []) assert.ok(byBlock || windows[v.window ?? e.window ?? 0], `${e.id} ${v.name}: window ${v.window}`);
     if ([e.viewport].flat().includes(WINDOW)) assert.ok(windows.length > 0, `${e.id}: viewport window without a window`);
     // A section without a window pairs by its content block: the entry names the render's block.
     if ([e.viewport].flat().includes(BLOCK)) {

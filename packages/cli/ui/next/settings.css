@@ -1,1 +1,398 @@
-/* Stub: filled by its screen. */
+/* Settings (settings.js; mockup `settings`): its own short navigation beside
+   the section. The view header stays for a screen reader and the focus; the
+   navigation's heading names the view on screen, as the mockup draws it.
+   The fields are the kit's (components.css: one 480 px column, one right
+   edge). Tokens only. */
+
+#app[data-view=settings] .main > .vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#app[data-view=settings] .main > .content {
+  padding: 0;
+}
+
+.set {
+  display: flex;
+  min-height: 100%;
+}
+
+.snav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: none;
+  width: calc(var(--sidebar) - var(--sp-45));
+  padding: var(--sp-3) var(--sp-2);
+  border-right: 1px solid var(--line);
+}
+
+.snav .nav {
+  height: var(--btn-h);
+  font-size: var(--fs-label);
+  gap: var(--sp-2);
+}
+
+.snav .nav .nl {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.snav .nav small {
+  flex: none;
+}
+
+.sbody {
+  flex: 1;
+  min-width: 0;
+  padding: var(--sp-45) var(--sp-6) var(--sp-5);
+}
+
+.sbody h2 {
+  font-size: var(--fs-pane);
+  font-weight: 650;
+  letter-spacing: var(--ls-pane);
+  margin: 0 0 var(--sp-1);
+}
+
+.sbody > .hint {
+  margin: 0 0 var(--sp-35);
+}
+
+.sbody > .form {
+  margin-top: var(--sp-3);
+}
+
+.sbody > .call {
+  margin-top: var(--sp-5);
+  max-width: var(--form);
+}
+
+.sbody .kv dd {
+  min-width: 0;
+}
+
+/* The Help line's shortcuts link: a button that reads as a link. */
+.sbody .lnk {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+/* Under 720 px: the section list wraps above the section, nothing scrolls sideways. */
+@media (max-width: 719.98px) {
+  .set {
+    flex-direction: column;
+  }
+
+  .snav {
+    width: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-3);
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .snav .mh {
+    display: none;
+  }
+
+  .snav .nav {
+    height: var(--touch);
+  }
+
+  .sbody {
+    padding: var(--sp-35) var(--sp-3) var(--sp-5);
+  }
+}
+
+/* The server's two "System follows…" sentences: the one of the Mac's appearance now shows. */
+.sbody .sys-d {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  .sbody .sys-l {
+    display: none;
+  }
+
+  .sbody .sys-d {
+    display: inline;
+  }
+}
+
+/* Grid region (region.js; mockup `settings-region`): the answer, its notes,
+   one control. The search list hangs under the field in the form's column,
+   one width and one right edge with it; it scrolls inside, never sideways. */
+.sbody .rg-a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-25);
+  margin-top: var(--sp-3);
+}
+.sbody .rg-a > b {
+  font-size: var(--fs-pane);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.sbody .rg-l,
+.sbody .rg-n {
+  margin: var(--sp-05) 0 0;
+  max-width: var(--form);
+}
+.rg > .call {
+  margin-top: var(--sp-25);
+  max-width: var(--form);
+}
+.rg > .call a,
+.sbody .rg-n a {
+  color: var(--accent);
+}
+.sbody .rg-acts {
+  margin-top: var(--sp-3);
+}
+.sbody .rg-f {
+  max-width: var(--form);
+  margin-top: var(--sp-35);
+}
+.rg-in {
+  position: relative;
+  display: block;
+}
+.rg-in > .i {
+  position: absolute;
+  left: var(--sp-25);
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--fg-3);
+  pointer-events: none;
+}
+.rg-in > .inp {
+  padding-left: calc(var(--sp-25) + var(--ic-s) + var(--sp-2));
+}
+.pop.rg-list {
+  position: static;
+  width: 100%;
+  max-width: none;
+  max-height: calc(var(--row-h) * 8);
+  margin: var(--sp-05) 0 0;
+  list-style: none;
+}
+.rg-list .mi {
+  grid-template-columns: var(--mi-icon) minmax(0, 1fr) minmax(0, max-content);
+}
+.rg-list .rg-o {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rg-list .mi > .k {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.rg-list .mi[aria-selected=true] {
+  background: var(--accent-soft);
+}
+.rg-pick:empty {
+  display: none;
+}
+.rg-pick .rg-nm {
+  margin: var(--sp-1) 0 0;
+}
+.rg-use {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+.sbody .rg-d {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-15);
+  max-width: var(--form);
+  margin: var(--sp-3) 0 0;
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line);
+  color: var(--fg-2);
+  font-size: var(--fs-meta);
+}
+.sbody .rg-d > .i {
+  color: var(--fg-3);
+}
+.sbody .rg-d code {
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+  overflow-wrap: anywhere;
+}
+
+/* Run limits (limits.js; mockup `settings-limits`): runners against the four
+   limits; each cell that applies is the button that opens its editor. In a
+   narrow column the table gives way to one card per runner. The table fills
+   the section's width, its columns spread over it. */
+.lm {
+  container: lm / inline-size;
+}
+
+.lm-t {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-label);
+}
+
+.lm-t thead th {
+  text-align: left;
+  vertical-align: bottom;
+  font-weight: 550;
+  color: var(--fg-3);
+  padding: var(--sp-15) var(--sp-2);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.lm-t thead td {
+  border-bottom: 1px solid var(--line);
+}
+
+.lm-t tbody th {
+  text-align: left;
+  font-weight: 550;
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.lm-t td {
+  padding: var(--sp-1);
+  border-bottom: 1px solid var(--line);
+}
+
+.lm .cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: var(--sp-1) var(--sp-15);
+  border: 0;
+  border-radius: var(--r-btn);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  line-height: 1.3;
+  text-align: left;
+}
+
+.lm button.cell {
+  cursor: pointer;
+}
+
+.lm button.cell:hover,
+.lm .cell.on {
+  background: var(--surface-2);
+}
+
+.lm .cell small {
+  color: var(--fg-3);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.lm .cell.na {
+  color: var(--fg-3);
+}
+
+/* A value set here: the value and its source in the accent tone. */
+.lm .cell.set,
+.lm .cell.set small {
+  color: var(--accent);
+}
+
+.lm-c {
+  display: none;
+}
+
+/* A narrow column: one card per runner; each value is the button, its source after it. */
+@container lm (max-width: 559.98px) {
+  .lm-t {
+    display: none;
+  }
+
+  .lm-c {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-25);
+  }
+}
+
+.lm-k {
+  padding: var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+
+/* As the mockup's card: the labels fill the line, the values start at one left position. */
+.lm-k > .kv {
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+  margin-top: var(--sp-15);
+}
+
+.lm-k button.cell {
+  display: inline;
+  width: auto;
+  padding: 0;
+  color: var(--accent);
+}
+
+.lm-k button.cell:hover {
+  background: transparent;
+  text-decoration: underline;
+}
+
+.sbody .lm-ig {
+  margin: var(--sp-3) 0 0;
+  max-width: calc(var(--form) * 1.5);
+  overflow-wrap: anywhere;
+}
+
+/* The editor at the cell: the server's title, one field, its sentence and hint, the buttons. */
+.pop.lm-ed {
+  padding: var(--sp-3);
+}
+
+.lm-e {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.lm-e > .mh {
+  padding: 0 0 var(--sp-15);
+}
+
+.lm-e > .inp {
+  width: 100%;
+}
+
+.lm-e > .call {
+  margin-top: var(--sp-1);
+  font-size: var(--fs-meta);
+}
+
+.lm-a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-15);
+  margin-top: var(--sp-25);
+}

@@ -20,6 +20,7 @@ const shell = (await import("../ui/next/shell.js")) as Any;
 const status = (await import("../ui/next/status.js")) as Any;
 const api = (await import("../ui/next/api.js")) as Any;
 const app = (await import("../ui/next/app.js")) as Any;
+const { CHECK_PAUSE_MS } = (await import("../ui/next/job-form.js")) as Any;
 const { BOOT_WORDS, fill } = (await import("../ui/next/boot-words.js")) as Any;
 
 const enc = new TextEncoder();
@@ -277,6 +278,15 @@ describe("state: live feed", () => {
     s2.handle('event: appearance\ndata: {"theme":"dark"}', false);
     s2.handle('event: novel\ndata: {"x":1}', false);
     expect(onTheme).toHaveBeenCalledExactlyOnceWith("dark");
+  });
+
+  it("an appearance or settings event reaches the open view's setting()", () => {
+    const s2 = state.createState({ api: f, doc });
+    const setting = vi.fn();
+    s2.setView({ setting, changed() {} });
+    s2.handle('event: appearance\ndata: {"theme":"dark"}', false);
+    s2.handle('event: settings\ndata: {"section":"region"}', false);
+    expect(setting.mock.calls).toEqual([["appearance", { theme: "dark" }], ["settings", { section: "region" }]]);
   });
 
   it("parses a message and finds the next midnight", () => {
@@ -758,7 +768,7 @@ function fakeServer(answers = views(), posts: Record<string, () => Response> = {
 describe("the app", () => {
   let running: Any = null;
   afterEach(async () => {
-    running?.store.stop();
+    running?.stop();
     running = null;
     vi.unstubAllGlobals();
   });
@@ -773,11 +783,13 @@ describe("the app", () => {
   }
 
   it("draws the window, the view the route names and follows the route; the token stays out of the address", async () => {
-    fakeServer();
-    const root = await startApp("#/settings");
+    // A Settings section not built yet: the frame's not-built state under the server's label.
+    const nav = [{ id: "general", label: "General", hint: null, tone: null, aria: "" }, { id: "notifications", label: "Notifications", hint: null, tone: null, aria: "" }];
+    fakeServer({ ...views(), settings: { title: "Settings", nav, general: null, region: null, limits: null } });
+    const root = await startApp("#/settings/notifications");
     expect(root.dataset.state).toBe("view");
     expect(root.dataset.view).toBe("settings");
-    expect(texts(root.querySelector(".content")!)).toEqual([BOOT_WORDS.not_built]);
+    expect(texts(root.querySelector(".content .sbody")!)).toEqual(["Notifications", BOOT_WORDS.not_built]);
     expect(root.querySelector(".sb a[href=#/settings]")!.hidden).toBe(false);
     // The Timeline's word in the sidebar is the status view's.
     expect(root.querySelector(".sb a[href=#/timeline] small")!.textContent).toBe("clean now");
@@ -864,6 +876,19 @@ describe("the app", () => {
       scrim()!.querySelectorAll("button").find((b) => b.textContent === label)!.click();
       await flush();
     };
+
+    it("stopping the app clears the form's check timer: no check is asked after the stop", async () => {
+      const server = formServer();
+      const root = await startApp("#/jobs/new");
+      await new Promise((r) => setTimeout(r, CHECK_PAUSE_MS + 50));
+      const title = root.querySelector("[data-k=title]")!;
+      title.value = "x";
+      title.fire("input");
+      const before = server.calls.filter((c) => c.endsWith("/check")).length;
+      running.stop();
+      await new Promise((r) => setTimeout(r, CHECK_PAUSE_MS + 100));
+      expect(server.calls.filter((c) => c.endsWith("/check")).length).toBe(before);
+    });
 
     it("an unchanged form never asks: a view key leaves at once, and the tab closes without the browser's prompt", async () => {
       formServer();

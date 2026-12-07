@@ -144,6 +144,8 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     setHeader: (parts) => shell?.setHeader(parts),
     refetch: (names) => store.refetch(names),
     runFix: (fix) => runFix(fix),
+    /** Opens the shortcuts dialog (Settings' Help link). */
+    shortcuts: () => openShortcuts(),
     /**
      * The open view's query changed in place (a filter, a search): the
      * address follows without drawing the view again. `push`: a new history
@@ -533,5 +535,17 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
   doc.addEventListener?.("visibilitychange", () => drawStatus());
   draw();
   await boot();
-  return { store, ctx };
+
+  /** Stops the page: the stream and its timers, and the open view and pane, so no timer of theirs fires later. */
+  function stop() {
+    store.stop();
+    if (countdown) clearInterval(countdown);
+    countdown = null;
+    leave(mounted);
+    leave(paneMounted);
+    mounted = { key: null, handle: null };
+    paneMounted = { key: null, handle: null };
+  }
+
+  return { store, ctx, stop };
 }
