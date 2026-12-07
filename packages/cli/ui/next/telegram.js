@@ -274,7 +274,8 @@ export function telegramCard(c, env) {
       c.lookup_error ? callout({ tone: "warn", body: c.lookup_error }) : null,
       c.profile_error ? callout({ tone: "warn", body: c.profile_error }) : null,
       c.events ? env.eventChips(c) : null,
-      c.quiet ? env.quietSwitch(c) : null,
+      // The last message is a row of its own here, not a hint beside the switch.
+      c.quiet ? env.quietSwitch({ ...c, last: null }) : null,
       acts.length ? h("div", { class: ["acts", "nt-acts"] }, acts.map(([k, act]) => env.actButton(c, k, act, { primary: k === "pair", danger: k === "disconnect" || k === "remove_token" }))) : null,
       c.avatar ? h("p", { class: ["hint", "nt-av"] }, c.avatar.before, " ", h("a", { href: c.avatar.href, download: "" }, c.avatar.link), c.avatar.after) : null,
     ];

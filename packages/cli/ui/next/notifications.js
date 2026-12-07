@@ -269,7 +269,8 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
     const danger = dng ?? k === "remove";
     const opens = Boolean(act.opens);
     const st = opens ? act.state : live(act.state);
-    const kind = primary ? "primary" : danger || quiet ? "quiet" : "secondary";
+    // A remove is a quiet word; a danger the caller names (Telegram's Disconnect) keeps its frame.
+    const kind = primary ? "primary" : quiet || (danger && dng === undefined) ? "quiet" : "secondary";
     const out = actionButton(st, { label: act.label, kind, size: "sm", reasonAt: "beside", onClick: (s, e) => void run(c, k, act, s, e) });
     const btn = out?.tagName?.toLowerCase() === "button" ? out : out?.querySelector?.("button");
     const name = dataK ?? key(c.kind, k);

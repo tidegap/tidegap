@@ -187,10 +187,6 @@
   white-space: nowrap;
 }
 
-.nt-tgc .nt-ch > h3 {
-  flex: 1;
-}
-
 .nt-tgc > .kv,
 .nt-tgc > .call,
 .nt-tgc > .nt-ev,

@@ -6,11 +6,15 @@
 // settings, Remove asks with the server's words, events and quiet hours, the
 // daily summary, the keyboard path, leaving with a card open, and the widths.
 // Each step removes the channels it finds first and scripts the receiver it
-// needs, so no step depends on another or on the clock.
+// needs, so no step depends on another or on the clock. Telegram's steps run
+// against the fake Telegram API (packages/core-ts/test/fixtures/fake-telegram.ts
+// on the stream's Telegram port), with a fake token; each one clears Telegram
+// first and writes the chat or the listener's heartbeat it needs.
 
-import { FAKE_SINK } from "../env.mjs";
+import { pathToFileURL } from "node:url";
+import { CORE, FAKE_SINK, FAKE_TELEGRAM, FAKE_TG_TOKEN, writeEnvFile } from "../env.mjs";
 
-export default async function notifications({ step, newPage, base, token, pageErrors, expect, waitFor, spawnChild, args }) {
+export default async function notifications({ step, newPage, base, token, pageErrors, expect, waitFor, spawnChild, args, qa, home, seed }) {
   const at = (route) => `${base}/#token=${token}&view=${encodeURIComponent(route)}`;
   const api = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...(init.body ? { "content-type": "application/json" } : {}) } });
   const view = async () => (await api("/api/view/channels")).json();
@@ -206,7 +210,7 @@ export default async function notifications({ step, newPage, base, token, pageEr
     await p.waitForSelector("#content .nt-card", { state: "detached" });
     expect((await active(p)) === "webhook-set-up", `focus on ${await active(p)}`);
     await p.click(`${row("telegram")} .ac .btn`);
-    await p.waitForSelector(`${row("telegram")} .nt-tg`, { timeout: 5_000 });
+    await p.waitForSelector("#content .nt-card[data-card=telegram]", { timeout: 5_000 });
     await p.close();
   });
 
@@ -264,5 +268,169 @@ export default async function notifications({ step, newPage, base, token, pageEr
     }
     await p.close();
     await reset();
+  });
+
+  // ── Telegram ────────────────────────────────────────────────────────────
+  const tgChild = spawnChild(process.execPath, [FAKE_TELEGRAM, String(qa.ports.tg), FAKE_TG_TOKEN]);
+  const tgBase = await waitFor(() => /(http:\/\/127\.0\.0\.1:\d+)/.exec(tgChild.output)?.[1], 15_000);
+  expect(Boolean(tgBase), "the fake Telegram API did not start");
+  const tgCard = "#content .nt-card[data-card=telegram]";
+  const telegram = async () => (await view()).channels.find((c) => c.kind === "telegram");
+  const CHAT = 5_550_002;
+  /** No pairing, no chat, no token, no heartbeat. */
+  const tgReset = async () => {
+    await api("/api/integrations/telegram/pair/cancel", { method: "POST", body: "{}" });
+    await api("/api/integrations/telegram/disconnect", { method: "POST", body: JSON.stringify({ forget_token: true }) });
+    writeEnvFile(home, []);
+    expect((await telegram()).state === "not_set_up", `telegram after reset: ${(await telegram()).state}`);
+  };
+  /** A paired chat with the fake token and the listener's heartbeat `beat`. */
+  const paired = async (beat) => {
+    writeEnvFile(home, [`TIDEGAP_TELEGRAM_BOT_TOKEN=${FAKE_TG_TOKEN}`]);
+    const { TaskStore } = await import(pathToFileURL(CORE).href);
+    const store = new TaskStore({ dbPath: seed });
+    try {
+      store.insertChannel({ id: `telegram-${CHAT}`, kind: "telegram", enabled: true, events: ["task_done", "task_failed", "not_ready"], config: { chat_id: CHAT, label: "@qa_reader" }, createdAt: new Date().toISOString() });
+      store.setMeta("telegram_listener", JSON.stringify(beat));
+    } finally {
+      store.close();
+    }
+  };
+  const openTelegram = async (p) => {
+    await p.click(`${row("telegram")} [data-k=telegram-open]`);
+    await p.waitForSelector(tgCard);
+  };
+  const reads = (p) => {
+    const box = { n: 0, posts: 0 };
+    p.on("request", (r) => {
+      if (r.url().includes("/api/view/channels")) box.n++;
+      if (r.method() === "POST" && r.url().includes("/api/integrations/")) box.posts++;
+    });
+    return box;
+  };
+
+  await step("N10.11", "Telegram: a refused token shows the server's sentence at the field, marked and focused; what was typed stays; nothing is paired", async () => {
+    await tgReset();
+    const p = await opened();
+    await p.click(`${row("telegram")} [data-k=telegram-set-up]`);
+    await p.fill(`${tgCard} [data-k=f-token]`, "100000002:AAwrongTokenForTheQaFlowOnly0000000");
+    await p.click(`${tgCard} [data-k=tg-connect]`);
+    await p.waitForSelector(`${tgCard} [data-k=f-token][aria-invalid=true]`, { timeout: 15_000 });
+    const err = (await p.textContent(`${tgCard} .err`))?.trim() ?? "";
+    expect(err.length > 0 && !err.includes("AAwrong"), `refusal "${err}"`);
+    expect((await active(p)) === "f-token", `focus on ${await active(p)}`);
+    expect((await p.inputValue(`${tgCard} [data-k=f-token]`)).startsWith("100000002:"), "what was typed is gone");
+    expect((await telegram()).state === "not_set_up", "a refused token was saved");
+    await p.close();
+  });
+
+  await step("N10.12", "Telegram: pairing with the code and link; at zero the page asks the server and draws its answer; the server's end shows its sentence with Connect", async () => {
+    await tgReset();
+    const p = await newPage();
+    // The page's clock only: the countdown reaches zero without waiting ten minutes; the server keeps its own.
+    await p.clock.install();
+    await p.goto(at("settings/notifications"));
+    await p.waitForSelector("#content .nt-list", { timeout: 15_000 });
+    const seen = reads(p);
+    await p.click(`${row("telegram")} [data-k=telegram-set-up]`);
+    await p.fill(`${tgCard} [data-k=f-token]`, FAKE_TG_TOKEN);
+    await p.click(`${tgCard} [data-k=tg-connect]`);
+    await p.waitForSelector(`${tgCard} [data-k=tg-code]`, { timeout: 15_000 });
+    const a = (await telegram()).pairing;
+    expect((await p.textContent(`${tgCard} [data-k=tg-code]`)) === a.code.text, "code");
+    expect(await p.$(`${tgCard} .qr svg`), "no QR code");
+    expect((await p.getAttribute(`${tgCard} [data-k=tg-open]`, "href")) === a.open.href, "Open in Telegram");
+    expect((await p.getAttribute(`${tgCard} [role=timer]`, "aria-live")) === null, "the countdown is read out");
+    expect(!(await p.content()).includes(FAKE_TG_TOKEN), "the token is left in the page");
+    const before = seen.n;
+    await p.clock.fastForward(a.countdown.seconds_left * 1000 + 1_000);
+    await waitFor(() => seen.n > before, 10_000);
+    expect(seen.n > before, "no read at zero");
+    // The server still waits (its own deadline): the page draws that, not an end of its own.
+    expect((await p.textContent(`${tgCard} .sdot`)).includes(a.countdown.line.replace("{t}", "0:00")), "countdown at zero");
+    // The server's end: five wrong codes from a chat; the page's next read shows it.
+    for (let i = 0; i < 5; i++) await fetch(`${tgBase}/_control/message`, { method: "POST", body: JSON.stringify({ chat_id: CHAT, text: "/pair 000000" }) });
+    await waitFor(async () => (await telegram()).state !== "pairing", 15_000, 200);
+    const ended = await telegram();
+    await p.clock.fastForward(3_500);
+    await p.waitForSelector(`${tgCard} .call`, { timeout: 10_000 });
+    expect((await p.textContent(`${tgCard} .call b`)) === ended.problems[0].text, "the server's sentence");
+    expect((await p.textContent(`${tgCard} [data-k=telegram-pair]`)).trim() === ended.acts.pair.label, "Connect");
+    expect((await p.$(`${tgCard} [role=timer]`)) === null, "a countdown is left");
+    await p.close();
+    await tgReset();
+  });
+
+  await step("N10.13", "Telegram: another reader of the bot shows the server's problem in the row and the card; Check again reads again and sends nothing", async () => {
+    await tgReset();
+    await paired({ at: new Date().toISOString(), state: "ok", conflict_at: new Date().toISOString() });
+    const p = await opened();
+    const t = await telegram();
+    expect(t.problems?.[0]?.acts?.check_again, `no Check again: ${JSON.stringify(t.problems)}`);
+    expect((await p.textContent(row("telegram"))).includes(t.problems[0].text), "the row shows the problem");
+    await openTelegram(p);
+    const seen = reads(p);
+    await p.click(`${tgCard} [data-k=telegram-p0-check_again]`);
+    await waitFor(() => seen.n > 0, 10_000);
+    expect(seen.n === 1 && seen.posts === 0, `${seen.n} reads, ${seen.posts} requests`);
+    await p.close();
+    await tgReset();
+  });
+
+  await step("N10.14", "Telegram: the listener off shows the server's sentence; Start listener sends one request and toasts the server's words", { allowLaunchctl: true }, async () => {
+    await tgReset();
+    await paired({ at: new Date(Date.now() - 60 * 60_000).toISOString(), state: "ok" });
+    const p = await opened();
+    const t = await telegram();
+    const start = t.problems?.[0]?.acts?.start_listener;
+    expect(start, `no Start listener: ${JSON.stringify(t.problems)}`);
+    await openTelegram(p);
+    expect((await p.textContent(`${tgCard} .call b`)) === t.problems[0].text, "the server's sentence");
+    const seen = reads(p);
+    await p.click(`${tgCard} [data-k=telegram-p0-start_listener]`);
+    await p.waitForSelector(".toasts .toast", { timeout: 10_000 });
+    expect((await toast(p)) === start.done, `toast "${await toast(p)}"`);
+    expect(seen.posts === 1, `${seen.posts} requests`);
+    await p.close();
+    await tgReset();
+  });
+
+  await step("N10.15", "Telegram's pairing and paired cards at 900, 1100, 1280, 1440, 1920 and 420 px: no overlap, no sideways scroll, nothing cut", async () => {
+    const check = async (p, what) => {
+      for (const width of [900, 1100, 1280, 1440, 1920, 420]) {
+        await p.setViewportSize({ width, height: 860 });
+        await p.waitForSelector(tgCard);
+        const bad = await p.evaluate(() => {
+          const out = [];
+          const se = document.scrollingElement;
+          if (se.scrollWidth > se.clientWidth) out.push(`page ${se.scrollWidth}>${se.clientWidth}`);
+          const body = document.querySelector("#content .sbody").getBoundingClientRect();
+          const list = document.querySelector("#content .nt-main").getBoundingClientRect();
+          const card = document.querySelector("#content .nt-card[data-card=telegram]").getBoundingClientRect();
+          if (card.right > body.right + 0.5) out.push("card past the body");
+          if (list.left < card.right - 0.5 && card.left < list.right - 0.5 && list.top < card.bottom - 0.5 && card.top < list.bottom - 0.5) out.push("card over the list");
+          for (const el of document.querySelectorAll("#content .nt-tgc .btn, #content .nt-tgc .cpy, #content .nt-tgc .nt-code, #content .nt-tgc .sdot, #content .nt-tgc .kv > *, #content .nt-tgc .evc button")) {
+            if (el.scrollWidth > el.clientWidth + 1) out.push(`cut ${el.className || el.tagName} "${el.textContent.trim().slice(0, 20)}"`);
+          }
+          return out;
+        });
+        expect(bad.length === 0, `${what} ${width}px: ${bad.join("; ")}`);
+      }
+    };
+    await tgReset();
+    let p = await opened();
+    await p.click(`${row("telegram")} [data-k=telegram-set-up]`);
+    await p.fill(`${tgCard} [data-k=f-token]`, FAKE_TG_TOKEN);
+    await p.click(`${tgCard} [data-k=tg-connect]`);
+    await p.waitForSelector(`${tgCard} [data-k=tg-code]`, { timeout: 15_000 });
+    await check(p, "pairing");
+    await p.close();
+    await tgReset();
+    await paired({ at: new Date().toISOString(), state: "ok" });
+    p = await opened();
+    await openTelegram(p);
+    await check(p, "paired");
+    await p.close();
+    await tgReset();
   });
 }

@@ -1,6 +1,10 @@
 // Mockup ids of the notifications group for `pnpm ui:shot` (fields: scripts/ui-states/shot.mjs).
 // An entry turns `ready` when its screen is built.
 
+import { FAKE_TG_TOKEN, waitFor, writeEnvFile } from "../../qa/env.mjs";
+import { SHOT_NOW } from "../clock.mjs";
+import { withStore } from "../scenarios.mjs";
+
 /** Scripts the scenario's fake receiver: `status` for the webhook's path, or every path back to 200. */
 async function sinkAnswers(sink, status) {
   await fetch(`${sink}/_script`, { method: "POST", body: JSON.stringify({ path: "/hook", steps: [{ status: status ?? 200 }] }) });
@@ -69,6 +73,103 @@ async function channelsSteps({ page, built, variant }) {
   }
 }
 
+const TG_CHAT = 5_550_001;
+
+/** A paired chat as the pairing leaves it, with the listener's heartbeat `listener` (none: no listener). */
+async function pairedChat({ home, db }, listener) {
+  writeEnvFile(home, [`TIDEGAP_TELEGRAM_BOT_TOKEN=${FAKE_TG_TOKEN}`]);
+  await withStore(db, (s) => {
+    s.insertChannel({ id: `telegram-${TG_CHAT}`, kind: "telegram", enabled: true, events: ["task_done", "task_failed", "not_ready"], config: { chat_id: TG_CHAT, label: "@lena_k", quiet: "night" }, createdAt: new Date(SHOT_NOW - 86_400_000).toISOString() });
+    if (listener) s.setMeta("telegram_listener", JSON.stringify(listener));
+  });
+}
+
+/**
+ * Each Telegram picture, reached as a person reaches it (the token typed,
+ * Connect, the code sent from the chat), or with the paired chat and its
+ * listener's heartbeat written into the home the picture starts from.
+ */
+async function telegramSteps(hook) {
+  await reachTelegram(hook);
+  if (hook.size.width !== 1440) return;
+  // The block render: the state's row, card and question on a stage of the mockup block's width.
+  await hook.page.evaluate(() => {
+    const stage = document.createElement("div");
+    stage.id = "shot-stage";
+    // The section's classes, so the clones keep their card frames.
+    stage.className = "sbody nt";
+    Object.assign(stage.style, { position: "fixed", inset: "0 auto auto 0", width: "1376px", display: "flex", gap: "28px", alignItems: "flex-start", padding: "8px 0 24px", zIndex: "99", background: "var(--bg)" });
+    const parts = [document.querySelector("#content .nt-card[data-card=telegram]"), document.querySelector("#content [data-row=telegram]"), document.querySelector(".dlg")];
+    for (const live of parts.filter(Boolean)) {
+      const part = live.cloneNode(true);
+      Object.assign(part.style, { position: "static", flex: "none", width: `${live.getBoundingClientRect().width}px`, margin: "0" });
+      if (live.matches("[data-row]")) {
+        const list = document.createElement("div");
+        list.className = "card nt-list";
+        Object.assign(list.style, { flex: "none", width: `${live.getBoundingClientRect().width}px` });
+        list.append(part);
+        stage.append(list);
+      } else stage.append(part);
+    }
+    for (const el of document.querySelectorAll("#app, .scrim")) el.style.visibility = "hidden";
+    document.body.append(stage);
+  });
+}
+
+async function reachTelegram(hook) {
+  const { page, built, variant } = hook;
+  const card = "#content .nt-card[data-card=telegram]";
+  const list = () => page.waitForSelector("#content .sbody .nt-list", { timeout: 15_000 });
+  // Opened again with the token, as the shot opened it (the page drops the token from its address).
+  const reopen = async () => {
+    await page.goto(`${hook.base}/#token=${hook.token}&view=${encodeURIComponent(hook.route.replace(/^#\/?/, ""))}`, { waitUntil: "load" });
+    await list();
+  };
+  const openCard = async () => {
+    await page.click("#content [data-row=telegram] [data-k=telegram-open]");
+    await page.waitForSelector(card);
+  };
+  const typeToken = async (value) => {
+    await page.click("#content [data-row=telegram] [data-k=telegram-set-up]");
+    await page.fill(`${card} [data-k=f-token]`, value);
+    await page.click(`${card} [data-k=tg-connect]`);
+  };
+  const beat = (agoMs, extra = {}) => ({ at: new Date(SHOT_NOW - agoMs).toISOString(), state: "ok", ...extra });
+  const paired = { connected: beat(0), disconnect: beat(0), "another-reader": beat(0, { conflict_at: new Date(SHOT_NOW).toISOString() }), "listener-off": beat(60 * 60_000) };
+  if (variant in paired) {
+    await pairedChat(hook, paired[variant]);
+    await reopen();
+    await openCard();
+    if (variant === "disconnect") {
+      await page.click(`${card} [data-k=telegram-disconnect]`);
+      await page.waitForSelector(".dlg input[type=checkbox]");
+    }
+    return;
+  }
+  await list();
+  if (variant === "token") {
+    await page.click("#content [data-row=telegram] [data-k=telegram-set-up]");
+    await page.waitForSelector(`${card} [data-k=f-token]`);
+  } else if (variant === "token-refused") {
+    await typeToken("100000001:AAwrongTokenForTheShotsOnly00000000");
+    await page.waitForSelector(`${card} [aria-invalid=true]`, { timeout: 15_000 });
+  } else if (variant === "pairing" || variant === "pairing-expired") {
+    await typeToken(FAKE_TG_TOKEN);
+    await page.waitForSelector(`${card} [data-k=tg-code]`, { timeout: 15_000 });
+    if (variant === "pairing") return;
+    // Five wrong codes from a chat end the pairing on the server; the page reads it again.
+    for (let i = 0; i < 5; i++) await fetch(`${built.telegram}/_control/message`, { method: "POST", body: JSON.stringify({ chat_id: TG_CHAT, text: "/pair 000000" }) });
+    const ended = await waitFor(async () => {
+      const a = await (await fetch(`${hook.base}/api/view/channels`, { headers: { authorization: `Bearer ${hook.token}` } })).json();
+      return a.channels.find((c) => c.kind === "telegram")?.state !== "pairing";
+    }, 15_000, 250);
+    if (!ended) throw new Error("telegram: pairing did not end");
+    await reopen();
+    await openCard();
+    await page.waitForSelector(`${card} .call`);
+  }
+}
+
 export default [
   {
     id: "settings-channels",
@@ -97,9 +198,23 @@ export default [
     surface: "page",
     scenario: "telegram",
     route: "#/settings/notifications",
-    viewport: "wide",
-    note: "Telegram, each of the four steps",
-    ready: false,
+    viewport: ["block", "wide", "narrow"],
+    // The mockup draws the four states as cards, no window: each render's row, card and question pair with that block.
+    block: "#shot-stage",
+    note: "Telegram: not set up; the token step; a refused token; pairing; pairing ended; another reader; connected; the listener off; the Disconnect question. Seed data: the pairing code is the server's own (random); pairing ends here by five wrong codes, the 10-minute end cannot be reached in a picture; the bot is the fake API's.",
+    steps: telegramSteps,
+    variants: [
+      { name: "not-set-up" },
+      { name: "token" },
+      { name: "token-refused" },
+      { name: "pairing" },
+      { name: "pairing-expired" },
+      { name: "another-reader" },
+      { name: "connected" },
+      { name: "listener-off" },
+      { name: "disconnect" },
+    ],
+    ready: true,
   },
   {
     id: "apps",
