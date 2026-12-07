@@ -506,7 +506,7 @@ export function render(root, words, ctx) {
   function openTask(item, el) {
     if (el) focusRow(el);
     if (!item) return;
-    ctx.go(routeHash({ view: "journal", query: writeQuery(params), pane: { kind: "task", id: item.task_id } }));
+    ctx.go(routeHash({ view: "journal", query: writeQuery(params), pane: { kind: "task", id: item.task_id, group: "journal" } }));
   }
 
   async function openMenuFor(item, anchor) {

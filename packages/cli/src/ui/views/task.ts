@@ -15,7 +15,8 @@
  * `?open=1` marks an unread finished task read in the same request (once:
  * the second open finds it read). `?group=<id>`, the Agenda group the pane
  * was opened from, gives where it sits there (`2 of 14 today`) and the
- * previous and next task ids, in the Agenda's order.
+ * previous and next task ids, in the Agenda's order; `group=journal` with
+ * the Journal's filters gives the place in the Journal's order instead.
  */
 
 import {
@@ -51,6 +52,7 @@ import { cachedForecast, type ApiContext, type ApiResponse } from "../api.js";
 import { attachmentSaveState, commandOf, NOTES, REASONS, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
 import { jobRunNowState } from "./job-rules.js";
 import { listPlace } from "./agenda.js";
+import { journalPlace } from "./journal.js";
 import { attemptsOf, classifyFailure, plainText } from "./failures.js";
 import { dueAt, readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
 import { cancelLabel, clipEnd, runnerName, taskMenu, type Band } from "./rows.js";
@@ -832,7 +834,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
 
   // The place in the list comes first: opening an unread result marks it read, and a read result leaves "New results".
   const group = params.get("group");
-  const position = group ? await listPlace(ctx, params, group, id).catch(() => null) : null;
+  const position = group === "journal" ? await journalPlace(ctx, params, id).catch(() => null) : group ? await listPlace(ctx, params, group, id).catch(() => null) : null;
   let marked = false;
   if (params.get("open") === "1" && (found.status === "completed" || found.status === "failed") && !found.readAt) marked = ctx.store.markRead(id, now);
   const r = marked ? (ctx.store.get(id) ?? found) : found;

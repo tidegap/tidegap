@@ -433,6 +433,32 @@ describe("GET /api/view/journal", () => {
     expect((await view()).sub).toBe("230 finished · 30 new");
   });
 
+  it("the task pane's place in the Journal: its day, its filters, the rows before and after it", async () => {
+    put(done("today-1", paris("2026-12-05T10:12:00")));
+    put(done("today-2", paris("2026-12-05T09:40:00")));
+    put(done("today-3", paris("2026-12-05T07:36:00"), { status: "failed", result: undefined, error: "429 Too Many Requests" }));
+    put(done("today-4", paris("2026-12-05T02:10:00")));
+    put(done("yest-1", paris("2026-12-04T23:10:00")));
+    put(done("old-1", paris("2026-12-01T05:04:00")));
+    put(done("odd-1", "2026-12-01 06:00:00Z"));
+    const place = async (id: string, query = "") => {
+      const res = await handleApi(ctx, "GET", `/api/view/task/${id}`, new URLSearchParams(`tz=Europe/Paris&group=journal${query ? `&${query}` : ""}`));
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return (res.body as Record<string, any>).head.position;
+    };
+    expect(await place("today-2")).toEqual({ text: "2 of 4 today", previous: "today-1", next: "today-3" });
+    expect(await place("today-1")).toEqual({ text: "1 of 4 today", previous: null, next: "today-2" });
+    expect(await place("yest-1")).toEqual({ text: "1 of 1 yesterday", previous: null, next: null });
+    // A row in another stored time form counts in its day, in the Journal's order.
+    expect(await place("old-1")).toEqual({ text: "2 of 2 on Tue 1 Dec", previous: "odd-1", next: null });
+    // The filters the Journal shows narrow the place; a page cursor or a jump does not move it.
+    expect(await place("today-4", "status=completed&cursor=xyz&jump=2026-12-01")).toEqual({ text: "3 of 3 today", previous: "today-2", next: null });
+    expect(await place("today-3", "q=429")).toEqual({ text: "1 of 1 today", previous: null, next: null });
+    // Not in the list it was opened from: no place.
+    expect(await place("today-3", "status=completed")).toBeNull();
+    expect(await place("today-1", "date=yesterday")).toBeNull();
+  });
+
   it("refuses what it cannot read, and an extension token", async () => {
     for (const q of ["status=running", "runner=nobody", "date=week", "from=2026-02-30", "from=2026-12-05&to=2026-12-01", "limit=0", "limit=1001", "cursor=xyz", "jump=yesterday", "date=7d&from=2026-12-01"]) {
       expect((await get(q)).status, q).toBe(400);

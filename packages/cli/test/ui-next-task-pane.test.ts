@@ -258,6 +258,12 @@ describe("the pane draws the answer", () => {
     expect(hits).toEqual(["attachments.js: if (tab) tab.location.href = url;", "attachments.js: const a = h(\"a\", { href: url, download: name, hidden: true });"]);
   });
 
+  it("opened from the Journal, it asks for its place with the Journal's filters, never its page or jump", async () => {
+    const { gets } = setup({ group: "journal", route: { view: "journal", pane: { kind: "task", id: "t-wait", group: "journal" }, query: "q=inbox&status=completed&jump=2026-12-01&cursor=abc&x=1" } });
+    await flush();
+    expect(gets).toEqual(["/api/view/task/t-wait?open=1&group=journal&q=inbox&status=completed"]);
+  });
+
   it("opens the task once with open=1 and the list it came from; a later read does not open it again", async () => {
     const { handle, gets } = setup();
     await flush();

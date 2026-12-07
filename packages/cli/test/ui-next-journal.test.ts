@@ -298,7 +298,9 @@ describe("the Journal: pages, rows and acts", () => {
     const { root, handle, gone, ctx } = setup({ route: { view: "journal", pane: null, query: "status=completed" } });
     await flush();
     root.querySelectorAll(".row")[1]!.click();
-    expect(gone).toEqual([routeHash({ view: "journal", query: "status=completed", pane: { kind: "task", id: "t-subj" } })]);
+    expect(gone).toEqual([routeHash({ view: "journal", query: "status=completed", pane: { kind: "task", id: "t-subj", group: "journal" } })]);
+    // The pane asks for its place in the Journal's order.
+    expect(gone[0]).toContain("group=journal");
     expect(gone[0]).toContain("t-subj");
     expect(gone[0]).toContain("status=completed");
     ctx.route = { ...ctx.route, pane: { kind: "task", id: "t-subj" } };

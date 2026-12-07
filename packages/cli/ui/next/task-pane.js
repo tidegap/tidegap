@@ -147,6 +147,9 @@ function marked(el, cls) {
 }
 
 /** True when the fold `d` is open, in a browser and in a test's DOM. */
+/** The Journal query keys its place reads (a jump or a page cursor moves the list, not the place). */
+const JOURNAL_PLACE_KEYS = ["q", "status", "job", "date", "from", "to", "runner", "new"];
+
 const isOpen = (d) => d.open === true || (d.open === undefined && d.hasAttribute("open"));
 
 /** Draws the pane of task `ctx.id` in `root`; returns the handle the app drives (actions, changed, leave). */
@@ -207,6 +210,8 @@ export function render(root, words, ctx) {
     const params = {};
     if (opening) params.open = "1";
     if (group) params.group = group;
+    // The Journal's place follows its filters: the pane asks with the list's own query.
+    if (group === "journal") for (const [k, v] of new URLSearchParams(ctx.route?.query ?? "")) if (JOURNAL_PLACE_KEYS.includes(k)) params[k] = v;
     if (progress) params.since = String(progress.seq);
     let next;
     try {
