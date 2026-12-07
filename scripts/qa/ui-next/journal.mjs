@@ -37,9 +37,13 @@ export default async function journal({ step, newPage, link, base, token, pageEr
   await step("N7.2", "typing a search sends one request after the typing stops; the address keeps it; the server's marks are drawn; a reload draws the same", async () => {
     const p = await newPage();
     await open(p);
+    // A feed event (the shell refetches needs-you) re-reads the list at the top by design: reads after one are not the typing's.
     const asked = [];
+    let fed = false;
     p.on("request", (r) => {
-      if (r.url().includes("/api/view/journal")) asked.push(new URL(r.url()).searchParams.get("q"));
+      const url = new URL(r.url());
+      if (url.pathname === "/api/view/needs-you") fed = true;
+      else if (url.pathname === "/api/view/journal" && !fed) asked.push(url.searchParams.get("q"));
     });
     await p.click("#content .jr-sr input");
     await p.keyboard.type("release", { delay: 40 });
@@ -52,11 +56,13 @@ export default async function journal({ step, newPage, link, base, token, pageEr
     const want = answer.groups.flatMap((g) => g.items).reduce((n, i) => n + (i.marks?.title?.length ?? 0) + (i.marks?.line?.length ?? 0), 0);
     expect(marks > 0 && marks <= want, `marks ${marks}, the answer has ${want}`);
     const ids = await rowIds(p);
-    await p.reload();
-    await drawn(p);
-    expect((await p.inputValue("#content .jr-sr input")) === "release", "the search field is empty after a reload");
-    expect(JSON.stringify(await rowIds(p)) === JSON.stringify(ids), "a reload drew other rows");
+    // The link's token is good for one load, so "a reload" is a new page opened at the same address.
     await p.close();
+    const again = await newPage();
+    await open(again, hash);
+    expect((await again.inputValue("#content .jr-sr input")) === "release", "the search field is empty after a reload");
+    expect(JSON.stringify(await rowIds(again)) === JSON.stringify(ids), "a reload drew other rows");
+    await again.close();
   });
 
   await step("N7.3", "a Status option narrows the list and writes the address; Back draws the whole list again", async () => {
