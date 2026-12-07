@@ -77,7 +77,7 @@ export function paneFrame(root, words, ctx, { close, step, back: backName }) {
   const next = button({ label: words.pane.next, kind: "quiet", size: "sm", icon: "down", onClick: () => step("next") });
   const wide = marked(button({ label: words.pane.openFullWidth, kind: "quiet", size: "sm", onClick: () => setWide((fullWidth = !fullWidth)) }), "pfw");
   const closeButton = marked(button({ label: words.acts.close, kind: "quiet", size: "sm", icon: "x", onClick: close }), "pcl");
-  const nav = h("span", { class: "pnv" }, where, prev, next);
+  const nav = h("span", { class: "pnv" }, prev, next, where);
   nav.hidden = true;
   const bar = h("div", { class: "pnh" }, back, nav, h("span", { class: "sp" }), wide, closeButton);
   const body = h("div", { class: "pnb" });

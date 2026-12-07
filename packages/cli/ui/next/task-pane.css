@@ -17,7 +17,7 @@
 }
 
 .ppos:not(:empty) {
-  margin-right: var(--sp-1);
+  margin-left: var(--sp-1);
 }
 
 .pnh .btn[aria-disabled="true"] {

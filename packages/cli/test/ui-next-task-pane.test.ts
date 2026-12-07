@@ -206,6 +206,8 @@ describe("the pane draws the answer", () => {
     // The head's parts in the server's order: when, the band of the hour, the deadline.
     expect(texts(root.querySelector(".meta")!)).toEqual(["Waiting", "runs today 15:00", "very clean", "must finish by today 23:59"]);
     expect(root.querySelector(".ppos")!.textContent).toBe("2 of 14 today");
+    // The mockup's order: Previous, Next, then the place.
+    expect(root.querySelector(".pnv")!.children.map((c) => c.textContent)).toEqual(["Previous", "Next", "2 of 14 today"]);
     expect(root.querySelectorAll(".pnb .acts .btn").map((b) => b.textContent)).toEqual(["Run now", "Move…", "Cancel task"]);
     expect(root.querySelectorAll(".pnb [data-section]").map((s) => s.getAttribute("data-section"))).toEqual(["prompt", "schedule", "from", "history", "details"]);
     // The prompt's Copy sits at its section (mockup `task-scheduled`).
