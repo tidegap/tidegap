@@ -319,7 +319,7 @@ export default [
     viewport: ["block", "wide", "narrow"],
     // The mockup draws cards, no window: each render's section column, token card and question pair with that block.
     block: "#shot-stage",
-    note: "Browser extension: several tokens with last use and a revoked one; no token; one token; Create pressed and waiting; a refused name at its field; a new token shown once; the Revoke question (mockup: confirmations); the Mac window with Create grey and its reason. Seed data: the new token is the server's own (random).",
+    note: "Browser extension: several tokens with last use and a revoked one; no token; one token; Create pressed and waiting; a refused name at its field; a new token shown once; the Revoke question (mockup: confirmations); the Mac window with Create and Revoke grey under one reason above the list. Seed data: the new token is the server's own (random).",
     prepare: seedClients,
     steps: appsSteps,
     variants: [

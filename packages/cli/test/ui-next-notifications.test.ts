@@ -1505,28 +1505,33 @@ describe("Settings › Browser extension", () => {
     expect(doc.activeElement?.getAttribute("data-k")).toBe(`rv-${a2.id}`);
   });
 
-  it("the Mac window: Create and Revoke are visible, grey; the server's reason is drawn once, under Create; no name field; pressing them sends nothing", async () => {
+  it("the Mac window: Create and Revoke are visible, grey; the server's one reason stands once above the rows, every grey control points at it; no name field; pressing them sends nothing", async () => {
     const reg = registry();
     const { client } = reg.add({ name: "Chrome on this Mac", kind: "extension" });
-    reg.add({ name: "Edge on this Mac", kind: "extension" });
+    const { client: edge } = reg.add({ name: "Edge on this Mac", kind: "extension" });
     const { root, posts } = setupTokens({ caller: "macos" });
     await flush(30);
-    const reason = "Works in a browser only: this window uses the Mac app's own access. Open the page from tidegap ui in your browser.";
+    const reason = "Create and Revoke work in a browser only: this window uses the Mac app's own access. Open the page from tidegap ui in your browser.";
     const create = root.querySelector("[data-k=tk-create]")!;
     expect(create.getAttribute("aria-disabled")).toBe("true");
     const why = root.querySelector(`#${create.getAttribute("aria-describedby")}`)!;
     expect(why.textContent).toBe(reason);
-    expect(root.querySelector(".tk-cn")!.querySelector(`#${create.getAttribute("aria-describedby")}`)).toBe(why);
     expect(nameField(root)).toBeNull();
     expect(root.textContent.split(reason)).toHaveLength(2);
-    const rv = root.querySelector(`[data-k=rv-${client.id}]`)!;
-    expect(rv.getAttribute("aria-disabled")).toBe("true");
-    // The grey Revoke points at the one reason.
-    expect(rv.getAttribute("aria-describedby")).toBe(create.getAttribute("aria-describedby"));
+    const rvs = [client, edge].map((c) => root.querySelector(`[data-k=rv-${c.id}]`)!);
+    for (const rv of rvs) {
+      expect(rv.getAttribute("aria-disabled")).toBe("true");
+      // Each grey Revoke points at the one reason, and its row repeats nothing.
+      expect(rv.getAttribute("aria-describedby")).toBe(why.getAttribute("id"));
+    }
     expect(texts(root.querySelector(`[data-row=${client.id}]`)!)).not.toContain(reason);
+    // The reason comes before the grey controls it explains, in reading order.
+    const order = root.all();
+    expect(order.indexOf(why)).toBeLessThan(order.indexOf(rvs[0]!));
+    expect(order.indexOf(why)).toBeLessThan(order.indexOf(create));
     create.click();
     root.querySelector(".tk-cn form")!.fire("submit");
-    rv.click();
+    rvs[0]!.click();
     await flush(30);
     expect(posts).toEqual([]);
     expect(doc.body.querySelector(".dlg")).toBeNull();

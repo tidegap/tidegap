@@ -510,6 +510,12 @@
   margin: var(--sp-3) var(--sp-1);
 }
 
+/* The Mac window's one reason for every grey Create and Revoke, above the rows it covers. */
+.tk-why {
+  margin: var(--sp-3) var(--sp-1) var(--sp-1);
+  overflow-wrap: anywhere;
+}
+
 .tk .chrow .nm {
   display: flex;
   flex-wrap: wrap;

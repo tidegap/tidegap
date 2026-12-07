@@ -36,9 +36,9 @@ function cliVersion(): string {
   return version;
 }
 
-/** The reason Create and Revoke are grey in the Mac window. */
+/** The reason Create and Revoke are grey in the Mac window: one sentence for both, drawn once above the list. */
 function browserOnly(): string {
-  return `Works in a browser only: this window uses the Mac app's own access. Open the page from tidegap ui in your browser.`;
+  return `Create and Revoke work in a browser only: this window uses the Mac app's own access. Open the page from tidegap ui in your browser.`;
 }
 
 /** "last used 5 min ago", "in use now", "never used". */
@@ -85,10 +85,10 @@ export interface TokenLine {
   line: string;
   /**
    * Revoke…, absent on a revoked token. `path` is the request; `reason_with`
-   * `"create"` when the reason is the one drawn once under Create (the Mac
-   * window), so the grey button points at it instead of repeating it.
+   * `"browser_only"` when its reason is the answer's `browser_only` sentence,
+   * drawn once above the list (the Mac window), so the grey button points at it.
    */
-  revoke: { label: string; state: ActionState; path: string; done: string; reason_with: "create" | null } | null;
+  revoke: { label: string; state: ActionState; path: string; done: string; reason_with: "browser_only" | null } | null;
 }
 
 /** Every token: live ones in the order they were made, then revoked ones, newest first. */
@@ -108,7 +108,7 @@ function tokenLines(ctx: ApiContext, live: readonly ClientInfo[], fmt: Formatter
       state: page ? { allowed: true, confirm: revokeConfirm(c.name, c.kind) } : { allowed: false, reason: browserOnly() },
       path: `/api/clients/${encodeURIComponent(c.id)}/revoke`,
       done: `Revoked “${c.name}”.`,
-      reason_with: page ? null : "create",
+      reason_with: page ? null : "browser_only",
     },
   }));
   const liveIds = new Set(live.map((c) => c.id));
@@ -139,10 +139,9 @@ function liveTokens(ctx: ApiContext): ClientInfo[] | string {
   }
 }
 
-/** The Browser extension item of Settings' navigation: the number of connected extensions. */
-export function tokensNav(ctx: ApiContext): { hint: string | null; tone: null; aria: string } {
+/** The Browser extension item of Settings' navigation: the number of connected extensions (from `live` when the caller read it already). */
+export function tokensNav(ctx: ApiContext, live: ClientInfo[] | string = ctx.clients ? liveTokens(ctx) : ""): { hint: string | null; tone: null; aria: string } {
   if (!ctx.clients) return { hint: null, tone: null, aria: "Not available" };
-  const live = liveTokens(ctx);
   if (typeof live === "string") return { hint: null, tone: null, aria: live };
   const n = live.filter((c) => c.kind === "extension").length;
   if (n === 0) return { hint: null, tone: null, aria: "No browser extension connected" };
@@ -162,18 +161,20 @@ export function tokensView(ctx: ApiContext, params: URLSearchParams): ApiRespons
     body: {
       title: "Browser extension",
       intro: "The extension shows your queue in the browser toolbar. It can move, cancel and run tasks and pause jobs; it cannot reply, edit jobs or open Settings.",
+      // The Mac window's one reason for every grey Create and Revoke, drawn once above the list; null in a browser.
+      browser_only: page ? null : browserOnly(),
       tokens,
       empty: tokens.length === 0 && typeof live !== "string" ? "No access token yet. Connect the browser extension below." : null,
       error: typeof live === "string" ? live : null,
       // The Settings nav item from the same read, so it follows a Create or a Revoke made here.
-      nav: tokensNav(ctx),
+      nav: tokensNav(ctx, live),
       connect: {
         title: "Connect the browser extension",
         // No name to type in the Mac window: only Create, grey with its reason, is drawn there (mockup `apps`).
         name: page ? { label: "Name", note: "so you know it later", placeholder: "Chrome on this Mac", max: CLIENT_NAME_MAX } : null,
         // Asked when the person leaves with a typed name; an untouched field asks nothing.
         discard: TYPED_DISCARD,
-        create: { label: "Create access token", state: create, method: "POST", path: "/api/clients", body: { kind: "extension" } },
+        create: { label: "Create access token", state: create, reason_with: page ? null : "browser_only", method: "POST", path: "/api/clients", body: { kind: "extension" } },
         created: {
           hint: "Shown only now. Copy it and paste it into the extension's options, under Access token.",
           copy: "Copy",

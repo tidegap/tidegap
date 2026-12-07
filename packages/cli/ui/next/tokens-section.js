@@ -61,8 +61,10 @@ export function drawTokens(body, { item, words, ctx, state, redraw, nav }) {
   }
 
   const tokens = a.tokens ?? [];
-  // Create's reason: drawn once, and the Mac window's grey Revoke buttons point at it.
-  const createWhy = uid("why");
+  // The Mac window's one reason for Create and Revoke: drawn once above the list, every grey control points at it.
+  const whyId = uid("why");
+  /** Whether a grey control shows the answer's shared reason (not the offline one). */
+  const sharedWhy = (st, raw, reasonWith) => Boolean(a.browser_only && st && !st.allowed && st === raw && reasonWith === "browser_only");
   const main = h(
     "div",
     { class: "nt-main" },
@@ -72,6 +74,7 @@ export function drawTokens(body, { item, words, ctx, state, redraw, nav }) {
       "div",
       { class: ["card", "tk-list"] },
       a.error ? callout({ tone: "failed", body: a.error }) : null,
+      a.browser_only ? h("p", { class: ["why", "tk-why"], id: whyId }, a.browser_only) : null,
       tokens.length ? h("div", { class: "tk-rows" }, tokens.map(rowOf)) : a.empty ? h("p", { class: ["hint", "tk-empty"] }, a.empty) : null,
       a.connect ? connectBlock(a.connect) : null,
     ),
@@ -127,10 +130,9 @@ export function drawTokens(body, { item, words, ctx, state, redraw, nav }) {
     if (t.revoke) {
       const k = key("rv", t.id);
       const st = live(t.revoke.state);
-      // The server's reason is drawn once, under Create: this grey button points at it.
-      const shared = st && !st.allowed && st === t.revoke.state && t.revoke.reason_with === "create";
-      const out = shared
-        ? button({ label: t.revoke.label, kind: "danger", size: "sm", attrs: { "aria-disabled": "true", "aria-describedby": createWhy } })
+      // The server's reason is drawn once above the list: this grey button points at it.
+      const out = sharedWhy(st, t.revoke.state, t.revoke.reason_with)
+        ? button({ label: t.revoke.label, kind: "danger", size: "sm", attrs: { "aria-disabled": "true", "aria-describedby": whyId } })
         : actionButton(st, { label: t.revoke.label, kind: "danger", size: "sm", onClick: () => void revoke(t, k) });
       const btn = out?.tagName?.toLowerCase() === "button" ? out : out?.querySelector?.("button");
       btn?.setAttribute("data-k", k);
@@ -206,9 +208,12 @@ export function drawTokens(body, { item, words, ctx, state, redraw, nav }) {
     if (create && st) {
       if (st.allowed) {
         createEl = h("button", { type: "submit", class: ["btn", "pri"], "data-k": "tk-create", "aria-busy": state.creating ? "true" : undefined, "aria-disabled": state.creating ? "true" : undefined }, state.creating ? spinner() : null, create.label);
+      } else if (sharedWhy(st, create.state, create.reason_with)) {
+        createEl = h("button", { type: "button", class: "btn", "data-k": "tk-create", "aria-disabled": "true", "aria-describedby": whyId }, create.label);
       } else {
-        const btn = h("button", { type: "button", class: "btn", "data-k": "tk-create", "aria-disabled": "true", "aria-describedby": createWhy }, create.label);
-        createEl = h("span", { class: ["dw", "bs"] }, btn, h("span", { class: "why", id: createWhy }, st.reason));
+        const own = uid("why");
+        const btn = h("button", { type: "button", class: "btn", "data-k": "tk-create", "aria-disabled": "true", "aria-describedby": own }, create.label);
+        createEl = h("span", { class: ["dw", "bs"] }, btn, h("span", { class: "why", id: own }, st.reason));
       }
     }
 

@@ -139,11 +139,14 @@ describe("the tokens view", () => {
     add("Chrome on this Mac", "extension", T0 - DAY);
     ctx.caller = "macos";
     const v = await view();
-    const reason = "Works in a browser only: this window uses the Mac app's own access. Open the page from tidegap ui in your browser.";
+    // One sentence for both, worded for both.
+    const reason = "Create and Revoke work in a browser only: this window uses the Mac app's own access. Open the page from tidegap ui in your browser.";
+    expect(v.browser_only).toBe(reason);
     expect(v.connect.create.state).toEqual({ allowed: false, reason });
     expect(v.tokens[0].revoke.state).toEqual({ allowed: false, reason });
-    // The reason is drawn once, under Create; no name to type there.
-    expect(v.tokens[0].revoke.reason_with).toBe("create");
+    // The reason is drawn once, above the list; each grey control points at it. No name to type there.
+    expect(v.tokens[0].revoke.reason_with).toBe("browser_only");
+    expect(v.connect.create.reason_with).toBe("browser_only");
     expect(v.connect.name).toBeNull();
   });
 
