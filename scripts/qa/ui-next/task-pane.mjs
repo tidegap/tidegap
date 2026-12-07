@@ -9,6 +9,8 @@
 // answers; beside an open pane the list keeps one readable line per row and the
 // navigation keeps Settings and the status.
 
+import { ROW_FORMS, rowProblems } from "../ui-next-rows.mjs";
+
 export default async function taskPane({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
   const api = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
   const drawn = (p) => p.waitForSelector("#content .grp", { timeout: 10_000 });
@@ -245,7 +247,7 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     expect(all.tasks.length > 5 && bad.length === 0, `panes that do not answer: ${bad.join(", ")}`);
   });
 
-  await step("N4.10", "the list beside an open pane: one-line rows, time and title apart, titles readable, no sideways scroll; Settings and the status stay in the navigation", async () => {
+  await step("N4.10", "the list beside an open pane: full rows from a 560 px list column (1,280 and wider), one line under it, time and title apart, titles readable, no sideways scroll; Settings and the status stay in the navigation", async () => {
     const bad = [];
     for (const width of [900, 1100, 1280, 1440, 1920]) {
       const p = await newPage();
@@ -255,31 +257,10 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
       const id = (await dayRows(p))[0];
       await p.evaluate((x) => document.querySelector(`#content .row[data-id="${x}"] .tt`).click(), id);
       await paneDrawn(p);
-      const found = await p.evaluate(() => {
+      const found = await p.evaluate(rowProblems, { selector: "#content .row", form: ROW_FORMS[width] });
+      found.push(...(await p.evaluate(() => {
         const out = [];
         const shown = (el) => Boolean(el) && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
-        const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
-        const line = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row-h")) + 1;
-        for (const row of document.querySelectorAll("#content .row")) {
-          if (!shown(row)) continue;
-          const name = row.getAttribute("data-id") ?? row.textContent.slice(0, 30);
-          const r = row.getBoundingClientRect();
-          if (r.height > line) out.push(`${name}: ${Math.round(r.height)} px high`);
-          const tt = row.querySelector(".tt");
-          if (!tt) continue;
-          const t = tt.getBoundingClientRect();
-          const x = tt.querySelector(".x");
-          if (t.width < 96) out.push(`${name}: title box ${Math.round(t.width)} px`);
-          if (x && x.clientWidth < Math.min(96, x.scrollWidth)) out.push(`${name}: title cut to ${x.clientWidth} px`);
-          const tm = row.querySelector(":scope > .tm");
-          if (!shown(tm) || !tm.textContent) continue;
-          const m = tm.getBoundingClientRect();
-          if (meet(m, t)) out.push(`${name}: time over the title`);
-          // The row's end (its meta, acts or "Undo in 4 s"), where it shows.
-          if ([...row.children].slice(3).some((el) => shown(el) && meet(m, el.getBoundingClientRect()))) out.push(`${name}: time over the row's end`);
-        }
-        const content = document.querySelector("#content");
-        if (content.scrollWidth > content.clientWidth + 1) out.push(`the list scrolls sideways (${content.scrollWidth} > ${content.clientWidth})`);
         const nav = [...document.querySelectorAll(".app > .rail, .app > .sb")].find(shown);
         if (!nav) out.push("no navigation shown");
         else {
@@ -287,7 +268,7 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
           if (![...nav.querySelectorAll(".sdot, .stat")].some(shown)) out.push(`no status in the ${nav.className}`);
         }
         return out;
-      });
+      })));
       bad.push(...found.map((f) => `${width}: ${f}`));
       await p.close();
     }

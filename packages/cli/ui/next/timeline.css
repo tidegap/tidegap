@@ -158,12 +158,6 @@
   padding: var(--sp-2);
 }
 
-/* A long title keeps most of its cell beside its chips and reason line. */
-.tl-l .row .tt > .x {
-  flex-shrink: 0;
-  max-width: 60%;
-}
-
 /* Narrow: every row has a time, so it takes its own column after the lead icon. */
 @media (max-width: 719.98px) {
   .tl-l .row {

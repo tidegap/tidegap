@@ -269,4 +269,22 @@ describe("style sheets", () => {
       expect(css).not.toMatch(/data-theme|prefers-color-scheme/);
     }
   });
+
+  it("beside a pane the rows stay full: one line only in a list column under 560 px (Jobs: 640 px), the pane 440 to 480 px", () => {
+    const read = (name: string) => readFileSync(join(next, name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const rows = read("rows.css");
+    const jobs = read("jobs.css");
+    const tokens = read("tokens.css");
+    // The one-line rule (the row's end and preview hidden) lives in the container query, never under a bare pane selector.
+    const oneLine = /@container list \(max-width: 559\.98px\)\s*\{[\s\S]*?\.row > :nth-child\(4\):not\(\.hc\)[\s\S]*?display: none/;
+    expect(rows).toMatch(oneLine);
+    expect(rows).not.toMatch(/\.app\[data-pane\][^{]*\.row/);
+    expect(jobs).toMatch(/@container list \(max-width: 639\.98px\)/);
+    expect(jobs).not.toMatch(/\.app\[data-pane\][^{]*\.jr/);
+    // A full row's title keeps --title-min beside its tags; its end takes at most 40%.
+    expect(rows).toMatch(/flex: 1 1 var\(--title-min\)/);
+    expect(rows).toMatch(/fit-content\(40%\)/);
+    expect(tokens).toMatch(/--pane-min: 440px;/);
+    expect(tokens).toMatch(/--pane-max: 480px;/);
+  });
 });

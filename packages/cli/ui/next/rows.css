@@ -17,6 +17,55 @@
   text-overflow: ellipsis;
 }
 
+/* A full row's end (meta or acts) takes at most 40% of the row: the title
+   keeps the rest and takes the ellipsis, the meta is cut after it. */
+@media (min-width: 720px) {
+  .row {
+    grid-template-columns: var(--ic) var(--time-col) minmax(0, 1fr) fit-content(40%);
+  }
+
+  .re > .rm,
+  .row > .rm {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .rm > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Acts that do not fit their share wrap to a second line, never over the title. */
+  .row > .ac,
+  .re > .ac {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+}
+
+/* A title beside its tags and chips: the title keeps at least 96 px and takes
+   the ellipsis; a tag or chip is never cut, it moves under the title when it
+   cannot sit beside 96 px of it. One-line rows hide the tags (below). */
+@media (min-width: 720px) {
+  @container list (min-width: 560px) {
+    .row .tt {
+      flex-wrap: wrap;
+      row-gap: var(--sp-05);
+    }
+
+    .row .tt > .x {
+      flex: 1 1 var(--title-min);
+      min-width: 0;
+      max-width: max-content;
+      white-space: nowrap;
+    }
+
+    .row .tt > :not(.x) {
+      flex: none;
+    }
+  }
+}
+
 /* In a day: the meta at rest; the acts when the row is hovered, selected or holds focus. */
 .re {
   display: flex;
@@ -151,29 +200,15 @@
   text-align: right;
 }
 
-/* Beside a pane, and in a list column under 640 px wide without one (a
-   window under about 850 px): one line per row, the mark, the time and the
-   title (mockup `task-scheduled`); its acts are in the pane, its menu and
-   the keys. A held act keeps its tag and "Undo in 4 s". The column is the
-   `list` container (shell.css). */
+/* One line per row only where a full row cannot fit: a list column under
+   560 px wide (mockup `task-scheduled`: the rail's 380 px list; a window
+   under 1,100 px with a pane; under about 770 px without one). Then a row is
+   the mark, the time and the title; its acts are in the pane, its menu and
+   the keys. A held act keeps its tag and "Undo in 4 s". Beside a pane in a
+   wider column the rows stay full (mockup `journal` at 1,280 px: two lines,
+   the band and the grams). The column is the `list` container (shell.css). */
 @media (min-width: 720px) {
-  .app[data-pane] > .main .row.two {
-    min-height: var(--row-h);
-    align-items: center;
-    padding: var(--sp-1) var(--sp-2);
-  }
-
-  .app[data-pane] > .main .row.two > :is(.si, .tm) {
-    margin-top: 0;
-    white-space: nowrap;
-  }
-
-  .app[data-pane] > .main .row > :nth-child(4):not(.hc),
-  .app[data-pane] > .main .row :is(.pv, .tt > :not(.x, .hld, .sr)) {
-    display: none;
-  }
-
-  @container list (max-width: 639.98px) {
+  @container list (max-width: 559.98px) {
     .row.two {
       min-height: var(--row-h);
       align-items: center;
