@@ -206,12 +206,15 @@ export default async function settings({ step, newPage, base, token, pageErrors,
     });
     await p.click("#content .rg-q");
     await p.keyboard.type("pol");
-    const answer = (await u.view("pol")).region.search.items.map((i) => i.value);
+    // The automatic choice stays first while something is typed, then the server's matches.
+    const found = (await u.view("pol")).region.search;
+    const answer = [found.auto.value, ...found.items.map((i) => i.value)];
     const listed = () => p.$$eval("#content .rg-list [role=option]", (els) => els.map((e) => e.dataset.value).join());
     await waitFor(async () => (await listed()) === answer.join(), 10_000);
     expect(searches.at(-1) === "pol", `searches ${JSON.stringify(searches)}`);
     expect(searches.length <= 2, `typing sent ${searches.length} searches`);
     expect((await listed()) === answer.join(), `list ${await listed()} is not the server's ${answer}`);
+    await p.keyboard.press("ArrowDown");
     await p.keyboard.press("ArrowDown");
     await p.keyboard.press("Enter");
     await p.waitForSelector("#content [data-k=ruse]");
