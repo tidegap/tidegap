@@ -272,6 +272,8 @@ export class TelegramSetup {
   /** The env file that holds the bot token. */
   readonly envFile: string;
   private readonly apiBase: string;
+  /** The pairing deadline the test double's env asks for (see `readTelegramEnv`); none against the real Bot API. */
+  private readonly pairTimeoutMs: number | undefined;
   private readonly hook: InstallListenerHook;
   private readonly now: () => number;
   private session: PairSession | undefined;
@@ -286,7 +288,9 @@ export class TelegramSetup {
   constructor(private readonly opts: TelegramSetupOptions) {
     this.store = opts.store;
     this.envFile = opts.envFile ?? envFilePath();
-    this.apiBase = opts.apiBase ?? readTelegramEnv().apiBase;
+    const env = opts.apiBase === undefined ? readTelegramEnv() : undefined;
+    this.apiBase = opts.apiBase ?? env!.apiBase;
+    this.pairTimeoutMs = env?.pairTimeoutMs;
     this.hook = opts.installListener ?? createInstallListener({ platform: opts.platform, home: opts.home, dbPath: opts.dbPath, out: () => {} });
     this.now = opts.now ?? Date.now;
   }
@@ -456,7 +460,7 @@ export class TelegramSetup {
       signal: controller.signal,
       installListener: this.hook,
       code: this.opts.pair?.code,
-      timeoutMs: this.opts.pair?.timeoutMs,
+      timeoutMs: this.opts.pair?.timeoutMs ?? this.pairTimeoutMs,
       pollTimeoutS: this.opts.pair?.pollTimeoutS,
     }).catch((): { exitCode: number; reason: PairFailure } => ({ exitCode: 1, reason: "error" }));
     const firstOf = Promise.race([codeShown, run]);

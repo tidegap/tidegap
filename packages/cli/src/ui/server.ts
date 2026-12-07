@@ -358,13 +358,15 @@ function isSettingsRoute(pathname: string): boolean {
  * The Settings section a successful POST changes, or undefined: the region
  * and run limits (`/api/settings/region|limits`, `/api/view/limits`) and
  * the notification channels (`/api/integrations/*`,
- * `/api/view/telegram-events`). The theme has its own `appearance` event.
+ * `/api/view/telegram-events`) and the access tokens (`/api/clients*`:
+ * Create and Revoke). The theme has its own `appearance` event.
  */
 function settingsWriteSection(segments: readonly string[]): SettingsSection | undefined {
   const [a, b] = segments;
   if (a === "settings" && b === "region") return "region";
   if ((a === "settings" || a === "view") && b === "limits") return "limits";
   if (a === "integrations" || (a === "view" && b === "telegram-events")) return "notifications";
+  if (a === "clients") return "extension";
   return undefined;
 }
 
@@ -626,9 +628,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
   /**
    * The change stream. For a client token (`clientBearer`), the bearer is
    * checked again before each event and on each keep-alive: once it is
-   * revoked the stream ends, and a reconnect gets 401.
+   * revoked the stream ends, and a reconnect gets 401. `settings` events go
+   * only to callers that may open Settings (the page and the Mac window): an
+   * extension learns nothing of Settings, not even that a section changed.
    */
-  const openStream = (req: IncomingMessage, res: ServerResponse, clientBearer?: string): void => {
+  const openStream = (req: IncomingMessage, res: ServerResponse, clientBearer: string | undefined, settingsEvents: boolean): void => {
     res.writeHead(200, {
       ...SECURITY_HEADERS,
       "content-type": "text/event-stream; charset=utf-8",
@@ -656,10 +660,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       res.write(`event: appearance\ndata: ${JSON.stringify({ theme })}\n\n`);
     });
     // A stored setting changed: open Settings pages read the section again; nothing in it is secret.
-    const unsubscribeSettings = events.subscribeSettings((section) => {
-      if (!valid()) return end();
-      res.write(`event: settings\ndata: ${JSON.stringify({ section })}\n\n`);
-    });
+    const unsubscribeSettings = settingsEvents
+      ? events.subscribeSettings((section) => {
+          if (!valid()) return end();
+          res.write(`event: settings\ndata: ${JSON.stringify({ section })}\n\n`);
+        })
+      : () => {};
     const keepAlive = setInterval(() => (valid() ? res.write(`: keep-alive\n\n`) : end()), 15_000);
     keepAlive.unref();
     req.on("close", end);
@@ -718,7 +724,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
         }
         if (url.pathname === "/api/events") {
           return method === "GET"
-            ? openStream(req, res, who === "client" ? bearer : undefined)
+            ? openStream(req, res, who === "client" ? bearer : undefined, pageOrMac)
             : send(res, 405, { error: "method not allowed" });
         }
         let body: Record<string, unknown> = {};

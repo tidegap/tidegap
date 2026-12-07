@@ -278,11 +278,12 @@ async function startScenario(entry, { port, now, cache, cacheDir }) {
     assertIdsExist(ctx.db, built.ids);
     const env2 = { ...env, ...built.env };
     cpSync(qa.home, seeded, { recursive: true });
-    const serve = async (region) => {
+    /** `extraEnv`: a variant's own server settings (the test double's short pairing deadline). */
+    const serve = async (region, extraEnv = {}) => {
       if (server) await stop(server);
       rmSync(qa.home, { recursive: true, force: true });
       cpSync(seeded, qa.home, { recursive: true });
-      const s = startServer(ctx, port, env2, region);
+      const s = startServer(ctx, port, { ...env2, ...extraEnv }, region);
       server = s.server;
       const link = await s.link;
       return { base: `http://127.0.0.1:${port}`, token: /#token=([\w-]+)/.exec(link)[1], started: s.started };
@@ -451,7 +452,7 @@ async function capturePage(browser, entry, run, { theme, size, variant, path, bl
   try {
     await context.clock.setFixedTime(SHOT_NOW);
     const checkStubs = await addStubs(context, variant?.stubs ?? entry.stubs);
-    const srv = run.serve ? await run.serve(regionOf(entry, variant)) : { started: performance.now() };
+    const srv = run.serve ? await run.serve(regionOf(entry, variant), variant?.env) : { started: performance.now() };
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e.message).split("\n")[0]));

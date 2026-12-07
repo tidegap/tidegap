@@ -276,6 +276,29 @@
   --ribbon-w: 340px;
   --move-w: 330px;
   --pick-w: 320px;
+  /* Settings › Notifications: the channel card beside the list, a channel's mark, the least width of the daily summary's line, the switch and an event chip. */
+  --ch-card: 400px;
+  --ch-mark: 28px;
+  --ch-at: 96px;
+  --ch-top: 58px;
+  --sw-w: 30px;
+  --sw-h: 18px;
+  --sw-knob: 14px;
+  --chip-h: 26px;
+  /* Settings › Browser extension: the token list's column and the new token's card (mockup apps). */
+  --tk-list: 520px;
+  --tk-card: 440px;
+  /* Telegram's card: the pairing QR code on its white plate, the code's size and spacing, the QR's plate colour in both themes. */
+  --tg-qr: 112px;
+  /* Notifications: the daily summary's select of times (mockup). */
+  --dg-sel: 96px;
+  --tg-code: 24px;
+  --ls-code: .12em;
+  --qr-plate: #fff;
+  /* The marks of two services in their own colours, as the design draws them. */
+  --mark-telegram: #2aa3df;
+  --mark-slack: #4a154b;
+  --mark-fg: #fff;
   /* States: disabled button 42 %, dim row 55 % (design.md "States"). */
   --disabled: .42;
   --dim: .55;

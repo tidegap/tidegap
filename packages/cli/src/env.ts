@@ -212,6 +212,11 @@ export interface TelegramEnv {
   apiBase: string;
   /** True when `TIDEGAP_TELEGRAM_API_BASE` was set but not loopback, and was ignored. */
   apiBaseRejected: boolean;
+  /**
+   * `TIDEGAP_TELEGRAM_PAIR_TIMEOUT_MS` (1 000 to 600 000), only while the API base is the loopback test double:
+   * QA and the pictures reach the end of pairing without waiting 10 minutes. Never set against the real Bot API.
+   */
+  pairTimeoutMs?: number;
 }
 
 /**
@@ -223,7 +228,9 @@ export function readTelegramEnv(): TelegramEnv {
   const token = val(process.env.TIDEGAP_TELEGRAM_BOT_TOKEN) ?? val(process.env.TELEGRAM_BOT_TOKEN);
   const base = val(process.env.TIDEGAP_TELEGRAM_API_BASE);
   const ok = base !== undefined && isLoopbackApiBase(base);
-  return { token, apiBase: ok ? base : TELEGRAM_API_BASE, apiBaseRejected: base !== undefined && !ok };
+  const pairMs = Number(val(process.env.TIDEGAP_TELEGRAM_PAIR_TIMEOUT_MS));
+  const pairTimeoutMs = ok && Number.isInteger(pairMs) && pairMs >= 1_000 && pairMs <= 600_000 ? pairMs : undefined;
+  return { token, apiBase: ok ? base : TELEGRAM_API_BASE, apiBaseRejected: base !== undefined && !ok, ...(pairTimeoutMs ? { pairTimeoutMs } : {}) };
 }
 
 /** Host settings of the channel drivers (all-channels plan KTD8, KTD16). */

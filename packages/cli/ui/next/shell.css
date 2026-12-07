@@ -267,9 +267,11 @@ button.nav > kbd {
   margin-right: var(--sp-1);
 }
 
+/* Toasts at the foot of the content, past the sidebar (or the rail): they never
+   cover its status block, Settings or the rows' acts at the right. */
 body > .toasts {
   position: fixed;
-  left: var(--sp-2);
+  left: calc(var(--sidebar) + var(--sp-2));
   bottom: var(--sp-2);
 }
 
@@ -417,6 +419,10 @@ body > .toasts {
 
 /* 720 to 1,100 px with a pane open: the rail, the list, the pane. */
 @media (max-width: 1099.98px) {
+  body:has(.app[data-pane]) > .toasts {
+    left: calc(var(--rail) + var(--sp-2));
+  }
+
   .app[data-pane] {
     grid-template-columns: var(--rail) var(--rail-list) minmax(0, 1fr);
   }
@@ -518,6 +524,7 @@ body > .toasts {
   }
 
   body > .toasts {
+    left: var(--sp-2);
     bottom: calc(var(--bottombar) + var(--sp-2));
   }
 

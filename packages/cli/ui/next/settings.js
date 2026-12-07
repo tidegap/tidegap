@@ -11,7 +11,8 @@
 // leave(gone) (`gone` when the route left, not for a redraw). A section with no draw function shows the frame's "not built" state
 // under the server's label.
 //
-// Grid region: region.js. Run limits: limits.js.
+// Grid region: region.js. Run limits: limits.js. Notifications: notifications.js.
+// Browser extension: tokens-section.js.
 //
 // General: the theme (System, Light, Dark) saves on click through
 // `POST /api/settings/appearance`; the page repaints at once and follows the
@@ -21,13 +22,17 @@ import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
 import { applyTheme, button, callout, errorCard, h, icon, keyValues, loadingBlock, segmented, uid } from "./kit.js";
 import { drawLimits } from "./limits.js";
+import { drawNotifications } from "./notifications.js";
 import { drawRegion } from "./region.js";
+import { drawTokens } from "./tokens-section.js";
 
 /** The built sections, by the server's id. */
 const SECTIONS = new Map([
   ["general", drawGeneral],
   ["region", drawRegion],
   ["limits", drawLimits],
+  ["notifications", drawNotifications],
+  ["extension", drawTokens],
 ]);
 
 /** A section's draw function, for the section units that build one. */
@@ -98,6 +103,19 @@ export function render(root, words, ctx) {
     );
   }
 
+  /** A section's own answer carries its navigation item: the item is redrawn in place when it changed (a channel failing after Send test). */
+  function setNav(id, next) {
+    const items = answer?.nav ?? [];
+    const i = items.findIndex((n) => n.id === id);
+    if (left || i < 0 || !next || ["hint", "tone", "aria"].every((k) => items[i][k] === next[k])) return;
+    // In place: the item stays the same object, so the section does not take it for a new settings answer.
+    Object.assign(items[i], { hint: next.hint, tone: next.tone, aria: next.aria });
+    const old = root.querySelector(".snav");
+    if (!old) return;
+    old.before(navEl(items, current()));
+    old.remove();
+  }
+
   function draw() {
     if (left) return;
     section?.leave?.();
@@ -122,7 +140,7 @@ export function render(root, words, ctx) {
     if (!at) return;
     const drawSection = SECTIONS.get(at.id);
     if (!kept.has(at.id)) kept.set(at.id, {});
-    if (drawSection) section = drawSection(body, { section: answer[at.id], item: at, words, ctx, state: kept.get(at.id), redraw: draw, reload: () => void load() }) ?? null;
+    if (drawSection) section = drawSection(body, { section: answer[at.id], item: at, words, ctx, state: kept.get(at.id), redraw: draw, reload: () => void load(), nav: (next) => setNav(at.id, next) }) ?? null;
     else body.append(h("h2", {}, at.label), h("p", { class: ["hint", "snb"] }, words.not_built));
     // A section that moved the focus itself (Change… opens its search, a cell its editor) keeps it there.
     const now = doc.activeElement;

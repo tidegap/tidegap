@@ -591,7 +591,7 @@ export function confirmBox(confirm, { danger = true, size = "lg", onKeep, onGo }
   const titleId = uid("dlg");
   const bodyId = uid("dlg");
   const codeId = confirm.command ? uid("dlg") : undefined;
-  const option = confirm.option ? checkbox({ label: confirm.option.label, hint: confirm.option.hint }) : null;
+  const option = confirm.option ? checkbox({ label: confirm.option.label, hint: confirm.option.hint, checked: Boolean(confirm.option.checked) }) : null;
   const keep = button({ label: confirm.keep, size, onClick: () => onKeep?.() });
   const go = button({ label: confirm.go, kind: danger ? "confirm-danger" : "primary", size, onClick: () => onGo?.(option ? option.firstElementChild.checked : false) });
   return h(

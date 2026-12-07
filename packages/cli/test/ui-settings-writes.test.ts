@@ -152,6 +152,43 @@ describe("the Settings writes through the server", () => {
     other.close();
   });
 
+  it("Create and Revoke of an access token: an extension event on every open page; a refused name sends none", async () => {
+    await start();
+    const other = await stream(TOKEN);
+    expect((await call("api/clients", "POST", { name: "" })).status).toBe(400);
+    const made = await call("api/clients", "POST", { name: "Edge" });
+    expect(made.status).toBe(201);
+    const { client } = (await made.json()) as { client: { id: string } };
+    await other.until(/event: settings/);
+    expect(other.text.match(/event: settings/g)).toHaveLength(1);
+    expect(other.text).toContain('event: settings\ndata: {"section":"extension"}\n\n');
+    expect((await call(`api/clients/${client.id}/revoke`, "POST")).status).toBe(200);
+    await other.until(/(event: settings[\s\S]*){2}/);
+    // The event names the section only: no name, id or token.
+    expect(other.text).not.toContain(client.id);
+    expect(other.text).not.toContain("Edge");
+    other.close();
+  });
+
+  it("an extension's stream gets no settings event, of any section; the page and the Mac window do", async () => {
+    await start();
+    const page = await stream(TOKEN);
+    const window = await stream(mac);
+    const extension = await stream(ext);
+    const made = await call("api/clients", "POST", { name: "Edge" });
+    expect(made.status).toBe(201);
+    await page.until(/event: settings/);
+    await window.until(/event: settings/);
+    // The theme's event reaches every stream after the settings ones: by then the extension's would have come.
+    expect((await call("api/settings/appearance", "POST", { theme: "dark" })).status).toBe(200);
+    await extension.until(/event: appearance/);
+    expect(extension.text).not.toContain("event: settings");
+    expect(page.text).toContain('data: {"section":"extension"}');
+    page.close();
+    window.close();
+    extension.close();
+  });
+
   it("opening Settings with a saved bot token asks Telegram nothing; the Notifications section asks once", async () => {
     writeFileSync(join(dir, "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${BOT_TOKEN}\n`, { mode: 0o600 });
     await start();

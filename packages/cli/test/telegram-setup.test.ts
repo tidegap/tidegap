@@ -130,6 +130,41 @@ describe("TelegramSetup", () => {
     expect(hook).toEqual(["unload", "load"]);
   });
 
+  it("TIDEGAP_TELEGRAM_PAIR_TIMEOUT_MS shortens pairing only against the loopback test double; against the real API base it has no effect", async () => {
+    saveToken();
+    vi.stubEnv("TIDEGAP_TELEGRAM_PAIR_TIMEOUT_MS", "4000");
+    try {
+      // The real API base, the variable set: the deadline stays 10 minutes. Requests are carried to the double, never out.
+      vi.stubEnv("TIDEGAP_TELEGRAM_API_BASE", "");
+      const asked: string[] = [];
+      const real = setup({
+        apiBase: undefined,
+        fetch: ((url: string | URL, init?: RequestInit) => {
+          asked.push(String(url));
+          return fetch(String(url).replace("https://api.telegram.org", tg.baseUrl), init);
+        }) as typeof fetch,
+      });
+      let before = Date.now();
+      expect(await real.startPairing()).toBe(true);
+      let left = Date.parse((await status(real)).pairing!.expires_at) - before;
+      expect(left).toBeGreaterThan(9.9 * 60_000);
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked.every((u) => u.startsWith("https://api.telegram.org/"))).toBe(true);
+      await real.cancelPairing();
+      // The loopback double named by the env: the shorter deadline counts.
+      vi.stubEnv("TIDEGAP_TELEGRAM_API_BASE", tg.baseUrl);
+      const loopback = setup({ apiBase: undefined });
+      before = Date.now();
+      expect(await loopback.startPairing()).toBe(true);
+      left = Date.parse((await status(loopback)).pairing!.expires_at) - before;
+      expect(left).toBeGreaterThan(3000);
+      expect(left).toBeLessThanOrEqual(5000);
+      await loopback.cancelPairing();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("a stored offset of another bot is cleared before the first getUpdates; the same bot keeps it", async () => {
     saveToken();
     store.setMeta(OFFSET_META_KEY, "9000000");

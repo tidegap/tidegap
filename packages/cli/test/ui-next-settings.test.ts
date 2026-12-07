@@ -127,16 +127,15 @@ describe("Settings: the frame", () => {
     expect(root.querySelector(".snav")!.getAttribute("aria-label")).toBe("Settings");
   });
 
-  it("each section route marks its section; one not built yet shows the frame's not-built state under the server's label", async () => {
-    for (const id of ["notifications", "extension"]) {
-      doc.body.replaceChildren();
-      const { root } = setup({ section: id });
-      await flush();
-      const at = navLinks(root).find((a) => a.getAttribute("aria-current") === "page")!;
-      expect(at.getAttribute("data-id")).toBe(id);
-      const label = at.querySelector(".nl")!.textContent;
-      expect(texts(root.querySelector(".sbody")!)).toEqual([label, BOOT_WORDS.not_built]);
-    }
+  it("a section the page does not know yet shows the frame's not-built state under the server's label", async () => {
+    // Every section the server names today is built: a later one stands in.
+    const later = answer();
+    later.nav.push({ id: "later", label: "Later", hint: null, tone: null, aria: "" });
+    const { root } = setup({ answers: [later], section: "later" });
+    await flush();
+    const at = navLinks(root).find((a) => a.getAttribute("aria-current") === "page")!;
+    expect(at.getAttribute("data-id")).toBe("later");
+    expect(texts(root.querySelector(".sbody")!)).toEqual(["Later", BOOT_WORDS.not_built]);
   });
 
   it("no section or an unknown one in the route is the first section", async () => {

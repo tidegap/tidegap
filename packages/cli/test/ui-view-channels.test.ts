@@ -151,6 +151,8 @@ describe("the channels view", () => {
     ]);
     const slack = entry(v, "slack");
     expect(slack.summary).toBe("Task finished, Task failed, Tasks cannot run · last message 14:02 ✓");
+    // A failing row shows its problem and acts, no event line (mockup `settings-channels`).
+    expect(entry(v, "webhook").summary).toBeNull();
     expect(Object.keys(slack.acts)).toEqual(["test", "edit", "disconnect", "remove"]);
     expect(slack.acts.test).toMatchObject({ label: "Send test", method: "POST", path: "/api/integrations/channels/slack/test", done: "Test message sent." });
     expect(slack.acts.remove.state.confirm).toMatchObject({ title: "Remove Slack?", keep: "Keep", go: "Remove" });
@@ -165,7 +167,7 @@ describe("the channels view", () => {
     ]);
     const hook = entry(v, "webhook");
     expect(hook.problem.text).toMatch(/^The last message did not arrive\. .+ Retrying in 1 min\.$/);
-    expect(hook.problem.hint).toBe("Press Send test to check, or Edit to fix the settings.");
+    expect(hook.problem.hint).toBe("Press Send test to check, or Edit to fix the address.");
     const ntfy = entry(v, "ntfy");
     expect(ntfy.problem).toEqual({ text: "Disconnected; its settings are kept.", hint: null });
     expect(Object.keys(ntfy.acts)).toEqual(["connect", "edit", "remove"]);
@@ -209,11 +211,11 @@ describe("the channels view", () => {
     expect(t.paired_with).toEqual({ label: "Paired with", value: "@lena_k" });
     expect(t.commands.value).toBe("Listening ✓ · /queue, /later, /cancel work");
     expect(t.bot.value).toBe("@river_tidegap_bot · token ends in wXyZ");
-    expect(t.summary).toBe("Task finished, Task failed, Tasks cannot run · quiet 22:00–09:00");
+    expect(t.summary).toBe("Listening for commands · Task finished, Task failed, Tasks cannot run · quiet 22:00–09:00");
     expect(t.settings.path).toBe("/api/view/telegram-events");
     expect(t.acts.test).toMatchObject({ label: "Send test message", done: "Test message sent." });
     expect(t.acts.disconnect.state.confirm).toEqual({ title: "Disconnect Telegram?", body: "Tidegap stops sending to @river_tidegap_bot and stops reading its commands.", keep: "Keep", go: "Disconnect" });
-    expect(t.acts.disconnect.option).toEqual({ label: "Also delete the bot token", hint: "You will need a token from @BotFather to connect again.", key: "forget_token" });
+    expect(t.acts.disconnect.option).toEqual({ label: "Also delete the bot token", hint: "You will need a token from @BotFather to connect again.", key: "forget_token", checked: false });
     expect(t.problems).toEqual([]);
   });
 

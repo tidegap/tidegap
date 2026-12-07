@@ -81,6 +81,7 @@ import { commandOf, taskActionStates } from "./views/actions.js";
 import { jobRouteStates } from "./views/jobs.js";
 import { badgeOf, holdingTask, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, tooltipLines } from "./views/needs-you.js";
 import { handleView } from "./views/router.js";
+import { createdTitle, NAME_REFUSED } from "./views/tokens.js";
 import { formatterFor } from "./views/words.js";
 import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
 import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
@@ -1116,12 +1117,13 @@ function clientsAdd(ctx: ApiContext, body: Body): ApiResponse {
   if (bad) return error(400, bad);
   // Input errors are 400 with their rule; a registry failure is a fixed 500.
   const name = cleanClientName(body.name);
-  if (name instanceof ClientRegistryError) return error(400, name.message);
+  // `field` and `line` are additions for the new page; `error` keeps the released text the old page shows.
+  if (name instanceof ClientRegistryError) return { status: 400, body: { error: name.message, code: "invalid", field: "name", line: NAME_REFUSED } };
   const kind = body.kind ?? "extension";
   if (!isClientKind(kind)) return error(400, `kind must be one of ${CLIENT_KINDS.join(", ")}`);
   try {
     const { client, token } = ctx.clients.add({ name, kind }, ctx.now?.());
-    return { status: 201, body: { client, token } };
+    return { status: 201, body: { client, token, title: createdTitle(client.name) } };
   } catch {
     return error(500, "could not add the client");
   }

@@ -93,11 +93,41 @@ describe("the tokens view", () => {
           go: "Revoke",
         },
       },
+      path: `/api/clients/${chrome.client.id}/revoke`,
       done: "Revoked “Chrome on this Mac”.",
+      reason_with: null,
     });
     expect(v.tokens[2].revoke).toBeNull();
-    expect(v.connect).toMatchObject({ title: "Connect the browser extension", name_label: "Name so you know it later", create: { label: "Create access token", state: { allowed: true }, body: { kind: "extension" } } });
+    expect(v.connect).toMatchObject({
+      title: "Connect the browser extension",
+      name: { label: "Name", note: "so you know it later", placeholder: "Chrome on this Mac", max: 64 },
+      discard: { title: "Discard what you typed?", body: "Nothing in this form is saved yet.", keep: "Keep editing", discard: "Discard" },
+      create: { label: "Create access token", state: { allowed: true }, method: "POST", path: "/api/clients", body: { kind: "extension" } },
+    });
     expect(v.connect.created.hint).toBe("Shown only now. Copy it and paste it into the extension's options, under Access token.");
+    expect(v.connect.created.copy_failed).toBe("Copy did not work here. The token is selected: copy it with the keyboard.");
+    // The section's nav item from the same read: one connected extension.
+    expect(v.nav).toEqual({ hint: "1", tone: null, aria: "1 browser extension connected" });
+  });
+
+  it("each live token's Revoke names its request; the page window has its reason nowhere to share", async () => {
+    const chrome = add("Chrome on this Mac", "extension", T0 - DAY);
+    const v = await view();
+    expect(v.tokens[0].revoke).toMatchObject({ path: `/api/clients/${chrome.client.id}/revoke`, reason_with: null });
+  });
+
+  it("Create: the answer carries the card's title with the stored name; a refused name says so in plain words at the field, and the released error text stays", async () => {
+    const made = await handleApi(ctx, "POST", "/api/clients", new URLSearchParams(), { name: "  Edge on this Mac  " });
+    expect(made.status).toBe(201);
+    const body = made.body as { token: string; title: string; client: { name: string } };
+    secrets.push(body.token);
+    expect(body.title).toBe("Access token for “Edge on this Mac”");
+    expect(body.title).not.toContain(body.token);
+    for (const name of ["", " ", "x".repeat(65)]) {
+      const out = await handleApi(ctx, "POST", "/api/clients", new URLSearchParams(), { name });
+      expect(out).toEqual({ status: 400, body: { error: "name must be 1 to 64 characters", code: "invalid", field: "name", line: "Give it a name of 1 to 64 characters." } });
+    }
+    expect(reg.list()).toHaveLength(1);
   });
 
   it("a token never used says so", async () => {
@@ -109,9 +139,15 @@ describe("the tokens view", () => {
     add("Chrome on this Mac", "extension", T0 - DAY);
     ctx.caller = "macos";
     const v = await view();
-    const reason = "Works in a browser only: this window uses the Mac app's own access. Open the page from tidegap ui in your browser.";
+    // One sentence for both, worded for both.
+    const reason = "Create and Revoke work in a browser only: this window uses the Mac app's own access. Open the page from tidegap ui in your browser.";
+    expect(v.browser_only).toBe(reason);
     expect(v.connect.create.state).toEqual({ allowed: false, reason });
     expect(v.tokens[0].revoke.state).toEqual({ allowed: false, reason });
+    // The reason is drawn once, above the list; each grey control points at it. No name to type there.
+    expect(v.tokens[0].revoke.reason_with).toBe("browser_only");
+    expect(v.connect.create.reason_with).toBe("browser_only");
+    expect(v.connect.name).toBeNull();
   });
 
   it("no token yet; an unreadable registry says why", async () => {
@@ -123,6 +159,18 @@ describe("the tokens view", () => {
     v = await view();
     expect(v.error).toBe("Tidegap cannot read its list of access tokens. Run tidegap clients list in a terminal to see why.");
     expect(v.empty).toBeNull();
+  });
+
+  it("the section's nav item follows a Create and a Revoke, in the shape of the Settings nav", async () => {
+    expect((await view()).nav).toEqual({ hint: null, tone: null, aria: "No browser extension connected" });
+    const a1 = add("Chrome", "extension", T0 - DAY);
+    add("Edge", "extension", T0 - DAY);
+    expect((await view()).nav).toEqual({ hint: "2", tone: null, aria: "2 browser extensions connected" });
+    reg.revoke(a1.client.id, new Date(T0));
+    const settings = await handleApi(ctx, "GET", "/api/view/settings", new URLSearchParams("tz=Europe/Paris"));
+    const item = (settings.body as { nav: { id: string }[] }).nav.find((n) => n.id === "extension")!;
+    expect(item).toEqual({ id: "extension", label: "Browser extension", ...(await view()).nav });
+    expect(item).toMatchObject({ hint: "1" });
   });
 
   it("the Settings navigation counts the connected extensions", async () => {

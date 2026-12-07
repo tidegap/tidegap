@@ -193,10 +193,25 @@ export function snapshotRealState({ home = REAL_HOME, uid = process.getuid?.() ?
   return items;
 }
 
-/** `[{ item, status: "unchanged" | "changed" }]` for every item of either snapshot. */
+const LEDGER = "~/.tidegap/queue.db";
+const LEDGER_ROWS = `${LEDGER} harness rows`;
+
+/**
+ * `[{ item, status: "unchanged" | "changed" | "owner" }]` for every item of
+ * either snapshot. The real ledger's file changes whenever the owner's own
+ * tick or app writes it, so a change of its mtime or size alone is `owner`,
+ * not a breach, when its harness rows were read in both snapshots and are the
+ * same; a harness write there changes those rows. When the rows could not be
+ * read (`unreadable`, `unsupported`) or the file came or went, it stays `changed`.
+ */
 export function compareProof(before, after) {
   const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])];
-  return keys.map((item) => ({ item, status: before[item] === after[item] ? "unchanged" : "changed" }));
+  const rowsHeld = String(before[LEDGER_ROWS]).startsWith("rows:") && before[LEDGER_ROWS] === after[LEDGER_ROWS];
+  return keys.map((item) => {
+    if (before[item] === after[item]) return { item, status: "unchanged" };
+    if (item === LEDGER && rowsHeld && before[item] !== "absent" && after[item] !== "absent") return { item, status: "owner" };
+    return { item, status: "changed" };
+  });
 }
 
 const SECRET_ENV = /API_KEY|TOKEN|SECRET|PASSWORD|WATTTIME|ELECTRICITY|EIA_|OLLAMA|^EBB_|^TIDEGAP_|^CLAUDE|ANTHROPIC|OPENAI|GEMINI|^GOOGLE_|^NODE_ENV$|^VITEST/i;
@@ -257,8 +272,25 @@ export function afternoonZone(now = Date.now()) {
  * SMTP server `portBase + 70`. Pushover goes to the sink
  * (TIDEGAP_PUSHOVER_API_BASE), Shortcuts to the fake bin.
  */
+/** The real `tidegap ui` default port: no harness port may be it. */
+export const REAL_UI_PORT = 47821;
+
+/**
+ * Every port a stream derives from its base: the page and the doubles above
+ * (fake Telegram +50, sink +60, SMTP +70), the flows' own (settings +9,
+ * notifications' second sink +10) and the MCP flow's fake API (+100).
+ */
+export const PORT_OFFSETS = Object.freeze({ ui: 0, settingsFlow: 9, notificationsSink: 10, tg: 50, sink: 60, smtp: 70, mcpApi: 100 });
+
+/** Refuses, before anything starts, a base whose derived ports include the real default port. */
+export function assertPortBase(portBase) {
+  if (!Number.isInteger(portBase) || portBase < 1024 || portBase + PORT_OFFSETS.mcpApi > 65535) throw new Error(`qa env: --port-base ${portBase} is not a usable port; pick one from 1024 to ${65535 - PORT_OFFSETS.mcpApi}`);
+  const hit = Object.entries(PORT_OFFSETS).find(([, off]) => portBase + off === REAL_UI_PORT);
+  if (hit) throw new Error(`qa env: --port-base ${portBase} puts the ${hit[0]} port (base + ${hit[1]}) on ${REAL_UI_PORT}, the real tidegap ui port; pick a base outside ${REAL_UI_PORT - PORT_OFFSETS.mcpApi}..${REAL_UI_PORT}`);
+}
+
 export function createQaEnv({ stream, portBase, baseDir = join(tmpdir(), "tidegap-qa"), realHome = REAL_HOME, name }) {
-  if (portBase === 47821) throw new Error("qa env: port 47821 is the real default; pick another --port-base");
+  assertPortBase(portBase);
   // `name`: a fixed folder name (the shot harness, whose pictures may show paths); else a random one.
   const home = join(baseDir, name ?? `${stream}-${randomBytes(4).toString("hex")}`);
   assertNotRealHome(home, realHome);
