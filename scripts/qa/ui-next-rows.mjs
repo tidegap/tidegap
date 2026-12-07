@@ -42,6 +42,8 @@ export function rowProblems({ selector, form, skipSelected = false }) {
     if (t.width < 96) out.push(`${name}: title box ${Math.round(t.width)} px`);
     if (x && x.clientWidth < Math.min(96, x.scrollWidth)) out.push(`${name}: title cut to ${x.clientWidth} px`);
     if (shown(end) && meet(end.getBoundingClientRect(), t)) out.push(`${name}: the row's end over the title`);
+    // A part of the end that spills out of its box (a reason line, a chip) may not lie over the title or its chips either.
+    if (shown(end) && [...end.querySelectorAll("*")].some((el) => shown(el) && el.textContent && meet(el.getBoundingClientRect(), t))) out.push(`${name}: a part of the row's end over the title`);
     const tm = row.querySelector(":scope > .tm");
     if (!shown(tm) || !tm.textContent) continue;
     const m = tm.getBoundingClientRect();

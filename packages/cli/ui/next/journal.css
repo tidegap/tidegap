@@ -198,3 +198,20 @@
   flex-direction: column;
   gap: var(--sp-1);
 }
+
+/* Narrow: every row has a time, so it takes its own column after the lead icon (as the Timeline's). */
+@media (max-width: 719.98px) {
+  .jr-l .row {
+    grid-template-columns: var(--ic) var(--time-col) minmax(0, 1fr);
+  }
+
+  .jr-l .row > .tm:not(:empty) {
+    grid-column: 2;
+  }
+
+  .jr-l .row > .tt,
+  .jr-l .row > .mid,
+  .jr-l .row > :last-child {
+    grid-column: 3;
+  }
+}
