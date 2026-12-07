@@ -1,1 +1,395 @@
-/* Stub: filled by its screen. */
+/* Settings › Notifications (notifications.js; mockup `settings-channels`):
+   the list beside the open channel card (400 px). The daily summary on one
+   card, the channels as rows of one card. A card's fields are the kit's: one
+   column, one width and one right edge. Under 1100 px the card goes above
+   the list. Tokens only. */
+
+.sbody.nt .nt-wrap {
+  display: flex;
+  gap: var(--sp-6);
+  align-items: flex-start;
+}
+
+.nt-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.nt .card {
+  background: var(--surface);
+  border-radius: var(--r-card);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+/* The daily summary: its label, the time and the line, wrapping as one line of text. */
+.nt-dg {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  margin-bottom: var(--sp-35);
+}
+
+.nt-dg > label {
+  font-weight: 550;
+}
+
+.nt-dg > .inp {
+  width: var(--ch-at);
+  flex: none;
+}
+
+.nt-dg > .hint,
+.nt-dg > .why,
+.nt-dg > .err {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nt-dg > .err {
+  flex-basis: 100%;
+}
+
+/* The channels. */
+.nt-list {
+  padding: var(--sp-1) var(--sp-35);
+}
+
+.chrow {
+  display: grid;
+  grid-template-columns: var(--ch-mark) minmax(0, 1fr) auto;
+  gap: var(--sp-3);
+  align-items: start;
+  padding: var(--sp-3) var(--sp-1);
+  border-top: 1px solid var(--line);
+}
+
+.chrow:first-child {
+  border-top: 0;
+}
+
+.chic {
+  width: var(--ch-mark);
+  height: var(--ch-mark);
+  border-radius: var(--r-ctl);
+  background: var(--surface-3);
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: var(--fs-meta);
+  line-height: 1;
+  color: var(--fg-2);
+  flex: none;
+}
+
+.chic.k-telegram {
+  background: var(--mark-telegram);
+  color: var(--mark-fg);
+}
+
+.chic.k-slack {
+  background: var(--mark-slack);
+  color: var(--mark-fg);
+}
+
+.nt-b {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-15);
+}
+
+.chrow .nm {
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: var(--ch-mark);
+}
+
+.chrow .nm small {
+  font-weight: 400;
+  color: var(--fg-3);
+  margin-left: var(--sp-15);
+  font-size: var(--fs-body);
+}
+
+/* The name opens the channel: a button that reads as the name. */
+.chrow .nm-t {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--fg);
+  cursor: pointer;
+  text-align: left;
+}
+
+.chrow .nm-t:hover {
+  text-decoration: underline;
+}
+
+.chrow .nm + .hint,
+.chrow .nm + .call {
+  margin-top: calc(var(--sp-15) * -1);
+}
+
+.chrow .call {
+  font-size: var(--fs-label);
+  padding: var(--sp-2) var(--sp-25);
+}
+
+.chrow .ac {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--ch-mark);
+}
+
+.chrow .ac .sdot {
+  white-space: nowrap;
+}
+
+.nt-tg .snb {
+  margin: 0;
+}
+
+/* Events as chips; an event that is on carries its tick. */
+.evc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-15);
+}
+
+.evc .chipb {
+  height: var(--chip-h);
+  padding: 0 var(--sp-25);
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-15);
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+  cursor: pointer;
+}
+
+.evc .chipb.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+  font-weight: 550;
+}
+
+.evc .chipb.on::before {
+  content: "✓";
+}
+
+.evc .chipb[aria-disabled=true] {
+  opacity: var(--disabled);
+  cursor: not-allowed;
+}
+
+/* Quiet hours: a switch (a native check box) with its label and the last message. */
+.nt-q {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-label);
+}
+
+.nt-q .tg {
+  appearance: none;
+  margin: 0;
+  width: var(--sw-w);
+  height: var(--sw-h);
+  border-radius: var(--r-pill);
+  background: var(--line-strong);
+  position: relative;
+  flex: none;
+  cursor: pointer;
+  transition: background-color var(--dur-1);
+}
+
+.nt-q .tg::after {
+  content: "";
+  position: absolute;
+  top: var(--sp-05);
+  left: var(--sp-05);
+  width: var(--sw-knob);
+  height: var(--sw-knob);
+  border-radius: 50%;
+  background: var(--mark-fg);
+  box-shadow: var(--shadow-on);
+  transition: left var(--dur-1);
+}
+
+.nt-q .tg:checked {
+  background: var(--accent-bg);
+}
+
+.nt-q .tg:checked::after {
+  left: calc(var(--sw-w) - var(--sw-knob) - var(--sp-05));
+}
+
+.nt-q .tg:focus-visible {
+  outline: var(--ring) solid var(--accent);
+  outline-offset: var(--ring);
+}
+
+.nt-q.dis .tg {
+  opacity: var(--disabled);
+  cursor: not-allowed;
+}
+
+.nt-desk {
+  margin-top: var(--sp-25);
+}
+
+/* The open channel card. */
+.nt-card {
+  width: var(--ch-card);
+  flex: none;
+  margin-top: var(--ch-top);
+  padding: var(--sp-4);
+  min-width: 0;
+}
+
+.nt-ch {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.nt-ch > h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-brand);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.nt-ch .nt-x {
+  padding: 0 var(--sp-15);
+}
+
+.nt-in {
+  margin: var(--sp-15) 0 var(--sp-3);
+}
+
+.nt-steps {
+  margin: 0 0 var(--sp-3);
+  padding-left: var(--sp-45);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.nt-card .form {
+  max-width: none;
+}
+
+.nt-card .fld,
+.nt-card .disc .dc {
+  min-width: 0;
+}
+
+.nt-card .disc .dc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-35);
+  padding-top: var(--sp-3);
+}
+
+.nt-card .hint,
+.nt-card .err {
+  overflow-wrap: anywhere;
+}
+
+/* A service choice of a few long names: the buttons wrap, never past the column's edge. */
+.nt-card .seg {
+  flex-wrap: wrap;
+}
+
+.nt-card .seg > button {
+  white-space: normal;
+  min-height: var(--btn-h);
+  height: auto;
+}
+
+/* A password with Show inside its field, at the same right edge. */
+.nt-pw {
+  position: relative;
+  width: 100%;
+}
+
+.nt-pw > .inp {
+  padding-right: calc(var(--sp-2) + var(--more) * 2);
+}
+
+.nt-pw > .nt-show {
+  position: absolute;
+  top: 50%;
+  right: var(--sp-05);
+  transform: translateY(-50%);
+}
+
+.nt-ft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.nt-ft > .hint {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.nt-ft > .err {
+  flex-basis: 100%;
+}
+
+.nt-fb {
+  display: flex;
+  gap: var(--sp-2);
+  margin-left: auto;
+}
+
+/* Under 1100 px the card goes above the list, the full column wide. */
+@media (max-width: 1099.98px) {
+  .sbody.nt .nt-wrap {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .nt-card {
+    order: -1;
+    width: auto;
+    max-width: var(--form);
+    margin-top: 0;
+  }
+}
+
+/* Narrow: a row's state and acts go under its name. */
+@media (max-width: 719.98px) {
+  .chrow {
+    grid-template-columns: var(--ch-mark) minmax(0, 1fr);
+  }
+
+  .chrow .ac {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+
+  .chrow .ac .btn,
+  .chrow .acts .btn {
+    height: var(--touch);
+  }
+}

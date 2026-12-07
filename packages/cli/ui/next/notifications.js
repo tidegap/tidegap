@@ -1,8 +1,588 @@
-// Stub: drawn by its screen once that screen is built.
+// Settings › Notifications (mockup `settings-channels`): the daily summary
+// time, then every channel kind in one list in the server's order, each with
+// its state as a word and a dot. A set-up channel opens to its events, quiet
+// hours and acts; a failing one shows its problem and acts. Set up and Edit
+// open the kind's one-step card beside the list: fill it, press Connect (Enter
+// submits); Connect tests and saves on the server. The page validates
+// nothing: a refused value shows the server's sentence at its field.
+//
+// The section reads `GET /api/view/channels` itself (the settings answer has
+// no part for it), again whenever the frame reads the settings answer again
+// (the `settings` event) and after each write.
+//
+// What was typed into a card lives only in the card's inputs: Connect reads
+// them into its one request, and the card is dropped once it is sent, so no
+// typed address, token or URL stays in the page, the route, a log or a toast.
+// While a card holds typed text, unsaved() keeps the browser's own leave
+// prompt and mayLeave() asks the card's discard question when the server
+// gives one (the router's leave-guard, as the job form).
+//
+// Telegram's row shows its state; its own place is drawn by telegram.js.
 
-export function render(root, words) {
-  const p = document.createElement("p");
-  p.className = "not-built";
-  p.textContent = words.not_built;
-  root.replaceChildren(p);
+import { ApiError, SessionExpired } from "./api.js";
+import { BOOT_WORDS } from "./boot-words.js";
+import { actionButton, button, callout, confirmDialog, disclosure, errorCard, h, icon, loadingBlock, segmented, spinner, statusDot, uid } from "./kit.js";
+
+/** The answer's tones as the state dot's. */
+const DOT = { ok: "ok", danger: "failed", warn: "warn", muted: "off" };
+
+/** Hidden until it has something to say. */
+const hide = (el) => ((el.hidden = true), el);
+
+/** A data-k name from a kind or a field name: letters, digits and hyphens only. */
+const key = (...parts) => parts.join("-").replace(/[^a-z0-9-]/gi, "-");
+
+export function drawNotifications(body, { item, words, ctx, state, redraw }) {
+  const doc = body.ownerDocument ?? globalThis.document;
+  state.open ??= new Set();
+  // The first draw and every new settings answer: the channels again.
+  if (state.item !== item) {
+    state.item = item;
+    void load();
+  }
+
+  const offline = () => Boolean(ctx.offline?.());
+  const offState = { allowed: false, reason: BOOT_WORDS.offline_reason };
+  /** The state an act shows now: the server's, or disabled with the offline reason. */
+  const live = (st) => (st && offline() ? offState : st);
+
+  const a = state.answer;
+  if (!a) {
+    body.append(
+      state.failure
+        ? errorCard({
+            title: words.loading.failed.settings,
+            body: state.failure === "error" ? words.loading.answeredError : words.loading.noAnswer,
+            actions: [button({ label: words.loading.retry, icon: "retry", onClick: () => void load(), attrs: { "data-k": "retry" } })],
+          })
+        : loadingBlock({ label: words.loading.loading, lines: [40, 70, 45, 60] }),
+    );
+    return handle();
+  }
+  if (a.blocked) {
+    body.append(h("h2", {}, a.title), callout({ body: a.blocked }));
+    return handle();
+  }
+
+  const channels = a.channels ?? [];
+  // A card whose kind left the answer closes.
+  if (state.card && !channels.some((c) => c.kind === state.card.kind && (c.form || c.kind === "telegram"))) state.card = null;
+  const firstNew = channels.find((c) => c.state === "not_set_up")?.kind;
+
+  const main = h(
+    "div",
+    { class: "nt-main" },
+    h("h2", {}, a.title),
+    a.intro ? h("p", { class: "hint" }, a.intro) : null,
+    a.digest ? digestBlock(a.digest) : null,
+    h("div", { class: ["card", "nt-list"] }, channels.map((c) => rowOf(c))),
+    a.desktop ? h("p", { class: ["hint", "nt-desk"] }, a.desktop) : null,
+  );
+  body.classList.add("nt");
+  body.append(h("div", { class: "nt-wrap" }, main, state.card ? state.card.el : null));
+  syncCard();
+
+  // Focus the section asked for: the card's first field once it opens, the row's control once it closes or its channel changed.
+  if (state.focus) {
+    const want = state.focus;
+    state.focus = null;
+    const el = want === "card" ? state.card?.first?.() : body.querySelector(`[data-k=${want.k}]`) ?? body.querySelector(`[data-row=${want.row}]`)?.querySelector("button");
+    el?.focus?.({ preventScroll: want === "card" ? false : true });
+  }
+  return handle();
+
+  // ── reading ────────────────────────────────────────────────────────────
+  async function load() {
+    if (state.loading) {
+      state.again = true;
+      return;
+    }
+    state.loading = true;
+    try {
+      const next = await ctx.api.view("channels");
+      if (state.gone) return;
+      state.answer = next;
+      state.failure = null;
+    } catch (err) {
+      if (state.gone) return;
+      if (err instanceof SessionExpired) return ctx.refused("", err);
+      if (state.answer) ctx.toasts?.show({ text: BOOT_WORDS.refresh_failed, tone: "error" });
+      else state.failure = err instanceof ApiError ? "error" : "unreachable";
+    } finally {
+      state.loading = false;
+    }
+    if (state.gone) return;
+    if (state.again) {
+      state.again = false;
+      return load();
+    }
+    redraw();
+  }
+
+  // ── the daily summary ──────────────────────────────────────────────────
+  function digestBlock(d) {
+    const id = uid("dg");
+    const hintId = uid("hint");
+    const whyId = uid("why");
+    const errId = uid("err");
+    const off = offline();
+    const inp = h("input", { type: "time", class: ["inp", "nt-at"], id, "data-k": "digest", "aria-describedby": [state.digestError && errId, off && whyId, d.line && hintId].filter(Boolean).join(" ") || undefined });
+    inp.value = d.at ?? "";
+    if (state.digestError) inp.setAttribute("aria-invalid", "true");
+    if (off) {
+      inp.setAttribute("readonly", "");
+      inp.setAttribute("aria-disabled", "true");
+    }
+    inp.addEventListener("change", () => void saveDigest(d, inp.value));
+    return h(
+      "div",
+      { class: ["card", "nt-dg"] },
+      h("label", { for: id }, d.label),
+      inp,
+      d.line ? h("span", { class: "hint", id: hintId }, d.line) : null,
+      off ? h("span", { class: "why", id: whyId }, BOOT_WORDS.offline_reason) : null,
+      state.digestError ? h("span", { class: "err", id: errId, role: "alert" }, icon("alert", "s"), state.digestError) : null,
+    );
+  }
+
+  /** Sends the time as typed: one request at a time, the last value typed meanwhile after it. */
+  async function saveDigest(d, value) {
+    if (offline() || !d.save?.path) return;
+    if (state.digestSaving) {
+      state.digestNext = value;
+      return;
+    }
+    state.digestSaving = true;
+    state.digestError = null;
+    let ok = false;
+    try {
+      await ctx.api.post(d.save.path, { [d.save.key]: value });
+      ok = true;
+    } catch (err) {
+      if (err instanceof SessionExpired) {
+        state.digestSaving = false;
+        return ctx.refused(d.label, err);
+      }
+      state.digestError = err instanceof ApiError && err.message ? err.message : BOOT_WORDS.network_error;
+    }
+    state.digestSaving = false;
+    if (state.gone) return;
+    const next = state.digestNext;
+    state.digestNext = undefined;
+    if (next !== undefined && next !== value) return saveDigest(d, next);
+    if (ok) ctx.toasts?.show({ text: d.done });
+    if (!ok) state.focus = { k: "digest" };
+    if (ok) await load();
+    else redraw();
+  }
+
+  // ── the list ───────────────────────────────────────────────────────────
+  function rowOf(c) {
+    const set = c.state !== "not_set_up";
+    const isTelegram = c.kind === "telegram";
+    const open = state.open.has(c.kind);
+    const acts = c.acts ?? {};
+    const inAc = c.state === "not_set_up" ? ["set_up"] : c.state === "off" ? ["connect", "edit"] : [];
+    const showDot = set || c.kind === firstNew;
+
+    const name = set
+      ? h("button", { type: "button", class: "nm-t", "aria-expanded": String(open), "data-k": key(c.kind, "open"), onclick: () => toggle(c.kind) }, c.label)
+      : h("span", {}, c.label);
+    const parts = [h("div", { class: "nm" }, name, c.line ? h("small", {}, c.line) : null)];
+
+    if (isTelegram) {
+      if (c.summary) parts.push(h("div", { class: "hint" }, c.summary));
+      // Telegram's own place (token, pairing, its events): drawn by telegram.js.
+      if (open) parts.push(h("div", { class: "nt-tg", "data-kind": "telegram" }, h("p", { class: ["hint", "snb"] }, words.not_built)));
+    } else {
+      if (c.problem && c.state !== "off") parts.push(callout({ tone: "failed", body: [c.problem.text, c.problem.hint ? ` ${c.problem.hint}` : ""].join("") }));
+      else if (c.problem) parts.push(h("div", { class: "hint" }, c.problem.text));
+      if (c.warning) parts.push(callout({ tone: "warn", body: c.warning }));
+      if (set && !open && c.summary) parts.push(h("div", { class: "hint" }, c.summary));
+      if (open && c.events) parts.push(eventChips(c));
+      if (open && c.quiet) parts.push(quietSwitch(c));
+      const shown = Object.entries(acts).filter(([k]) => !inAc.includes(k));
+      if (shown.length && (open || c.state === "failing")) parts.push(h("div", { class: "acts" }, shown.map(([k, act]) => actButton(c, k, act))));
+    }
+
+    const ac = [
+      showDot ? statusDot(c.state_label, DOT[c.tone] ?? "off") : null,
+      inAc.map((k) => (acts[k] ? actButton(c, k, acts[k], { primary: k === "set_up" && c.kind === firstNew, quiet: k === "edit" }) : null)),
+    ];
+    return h(
+      "div",
+      { class: ["chrow", open && "open"], "data-row": key(c.kind) },
+      h("span", { class: ["chic", `k-${key(c.kind)}`], "aria-hidden": "true" }, c.mark),
+      h("div", { class: "nt-b" }, parts),
+      h("div", { class: "ac" }, ac),
+    );
+  }
+
+  function toggle(kind) {
+    if (state.open.has(kind)) state.open.delete(kind);
+    else state.open.add(kind);
+    redraw();
+  }
+
+  function actButton(c, k, act, { primary, quiet } = {}) {
+    const danger = k === "remove";
+    const opens = Boolean(act.opens);
+    const st = opens ? act.state : live(act.state);
+    const kind = primary ? "primary" : danger || quiet ? "quiet" : "secondary";
+    const out = actionButton(st, { label: act.label, kind, size: "sm", reasonAt: "beside", onClick: (s, e) => void run(c, k, act, s, e) });
+    const btn = out?.tagName?.toLowerCase() === "button" ? out : out?.querySelector?.("button");
+    btn?.setAttribute("data-k", key(c.kind, k));
+    if (danger) btn?.classList.add("dng");
+    if (state.busy === key(c.kind, k)) btn?.setAttribute("aria-busy", "true");
+    return out;
+  }
+
+  /** One act of a channel: open its card, or ask (when the server asks), send, toast the server's words, read again. */
+  async function run(c, k, act) {
+    if (act.opens) {
+      if (c.kind === "telegram") {
+        state.open.add(c.kind);
+        return redraw();
+      }
+      return openCard(c, key(c.kind, k));
+    }
+    if (offline() || state.busy || !act.path) return;
+    if (act.state?.confirm) {
+      const { go } = await confirmDialog(act.state.confirm, { danger: true, root: doc.body });
+      if (!go || state.gone) return;
+    }
+    state.busy = key(c.kind, k);
+    redraw();
+    try {
+      await ctx.api.post(act.path, act.body);
+      if (act.done) ctx.toasts?.show({ text: act.done });
+    } catch (err) {
+      ctx.refused(act.label, err);
+    }
+    state.busy = null;
+    if (state.gone) return;
+    // After Remove the row is a "not set up" one: focus its first control.
+    state.focus = { k: key(c.kind, k), row: key(c.kind) };
+    await load();
+  }
+
+  function eventChips(c) {
+    const off = offline();
+    const whyId = uid("why");
+    return h(
+      "div",
+      { class: "nt-ev" },
+      h(
+        "div",
+        { class: "evc", role: "group", "aria-label": c.label },
+        c.events.map((e) =>
+          h(
+            "button",
+            {
+              type: "button",
+              class: ["chipb", e.on && "on"],
+              "aria-pressed": String(e.on),
+              "aria-disabled": off ? "true" : undefined,
+              "aria-describedby": off ? whyId : undefined,
+              "data-k": key(c.kind, "ev", e.kind),
+              onclick: () => {
+                if (off) return;
+                const next = c.events.filter((x) => (x.kind === e.kind ? !x.on : x.on)).map((x) => x.kind);
+                void saveSettings(c, { events: next }, key(c.kind, "ev", e.kind));
+              },
+            },
+            e.label,
+          ),
+        ),
+      ),
+      off ? h("span", { class: "why", id: whyId }, BOOT_WORDS.offline_reason) : null,
+    );
+  }
+
+  function quietSwitch(c) {
+    const off = offline();
+    const labId = uid("lab");
+    const whyId = uid("why");
+    const hintId = uid("hint");
+    const box = h("input", {
+      type: "checkbox",
+      role: "switch",
+      class: "tg",
+      "aria-labelledby": labId,
+      "aria-describedby": [off && whyId, c.last && hintId].filter(Boolean).join(" ") || undefined,
+      "aria-disabled": off ? "true" : undefined,
+      "data-k": key(c.kind, "quiet"),
+    });
+    box.checked = Boolean(c.quiet.on);
+    box.addEventListener("click", (e) => {
+      if (off) e.preventDefault();
+    });
+    box.addEventListener("change", () => void saveSettings(c, { quiet: box.checked ? "night" : "off" }, key(c.kind, "quiet")));
+    return h(
+      "label",
+      { class: ["nt-q", off && "dis"] },
+      box,
+      h("span", { id: labId }, c.quiet.label),
+      c.last ? h("span", { class: "hint", id: hintId }, `· ${c.last}`) : null,
+      off ? h("span", { class: "why", id: whyId }, BOOT_WORDS.offline_reason) : null,
+    );
+  }
+
+  /** A channel's events or quiet hours, as chosen: one request at a time, then the answer again. */
+  async function saveSettings(c, change, k) {
+    if (offline() || state.busy || !c.settings?.path) return redraw();
+    state.busy = k;
+    try {
+      await ctx.api.post(c.settings.path, change);
+    } catch (err) {
+      ctx.refused(c.quiet?.label ?? c.label, err);
+    }
+    state.busy = null;
+    if (state.gone) return;
+    state.focus = { k, row: key(c.kind) };
+    await load();
+  }
+
+  // ── the card ───────────────────────────────────────────────────────────
+  function openCard(c, opener) {
+    const f = c.form;
+    if (!f) return;
+    state.card = buildCard(c, f, opener);
+    state.focus = "card";
+    redraw();
+  }
+
+  /** Closes the card, drops what was typed in it, and puts the focus back on the control that opened it. */
+  function closeCard() {
+    const card = state.card;
+    if (!card) return;
+    card.wipe();
+    state.card = null;
+    state.focus = { k: card.opener, row: key(card.kind) };
+    redraw();
+  }
+
+  /** The open card's buttons follow the link's state after a redraw. */
+  function syncCard() {
+    state.card?.sync(offline());
+  }
+
+  function buildCard(c, f, opener) {
+    const titleId = uid("dlg");
+    const controls = new Map();
+    const initial = new Map();
+    const errs = new Map();
+    let busy = false;
+    let presetId = c.state === "not_set_up" ? (f.presets?.options?.[0]?.id ?? null) : null;
+
+    const close = h("button", { type: "button", class: ["btn", "qt", "sm", "nt-x"], "aria-label": f.cancel, "data-k": "card-close", onclick: () => closeCard() }, icon("x", "s"));
+    const fieldEls = (f.fields ?? []).map((fd) => [fd, fieldOf(fd)]);
+    const mainFields = fieldEls.filter(([fd]) => !fd.advanced).map(([, el]) => el);
+    const moreFields = fieldEls.filter(([fd]) => fd.advanced).map(([, el]) => el);
+    const more = moreFields.length ? disclosure({ label: f.advanced_label, content: moreFields }) : null;
+    const presetNote = hide(h("span", { class: "hint" }));
+    const presets = f.presets?.options?.length ? presetField() : null;
+    const footErrId = uid("err");
+    const footErr = hide(h("span", { class: "err", id: footErrId, role: "alert" }));
+    const connectLabel = h("span", {}, f.connect.label);
+    const connectBtn = h("button", { type: "submit", class: ["btn", "pri"], "data-k": "card-connect" }, connectLabel);
+    const connectWhy = hide(h("span", { class: "why", id: uid("why") }, BOOT_WORDS.offline_reason));
+    const cancelBtn = button({ label: f.cancel, onClick: () => closeCard(), attrs: { "data-k": "card-cancel" } });
+
+    const formEl = h(
+      "form",
+      { class: "form", novalidate: true, autocomplete: "off", "aria-labelledby": titleId },
+      presets,
+      mainFields,
+      more,
+      h("div", { class: "nt-ft" }, f.note ? h("span", { class: "hint" }, f.note) : null, footErr, h("div", { class: "nt-fb" }, cancelBtn, h("span", { class: ["dw", "bs"] }, connectBtn, connectWhy))),
+    );
+    formEl.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void connect();
+    });
+
+    const steps = (f.steps ?? []).length
+      ? h(
+          "ol",
+          { class: ["hint", "nt-steps"] },
+          f.steps.map((s) => h("li", {}, s.link ? h("a", { href: s.link, target: "_blank", rel: "noopener" }, s.text) : s.text)),
+        )
+      : null;
+    const el = h(
+      "section",
+      { class: ["card", "nt-card"], "aria-labelledby": titleId, "data-card": key(c.kind) },
+      h("div", { class: "nt-ch" }, h("span", { class: ["chic", `k-${key(c.kind)}`], "aria-hidden": "true" }, c.mark), h("h3", { id: titleId }, f.title), close),
+      h("p", { class: ["hint", "nt-in"] }, f.intro, f.docs?.href ? [" ", h("a", { href: f.docs.href, target: "_blank", rel: "noopener" }, f.docs.label)] : null),
+      steps,
+      formEl,
+    );
+    el.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      closeCard();
+    });
+    if (presetId) applyPreset(presetId);
+
+    return {
+      kind: c.kind,
+      el,
+      opener,
+      discard: f.discard ?? null,
+      first: () => formEl.querySelector("[role=radio][tabindex=\"0\"]") ?? [...controls.values()][0] ?? connectBtn,
+      typed: () => [...controls.entries()].some(([n, ctl]) => String(ctl.value ?? "") !== (initial.get(n) ?? "")),
+      wipe() {
+        for (const ctl of controls.values()) ctl.value = "";
+      },
+      sync(off) {
+        const no = off || busy;
+        if (no) connectBtn.setAttribute("aria-disabled", "true");
+        else connectBtn.removeAttribute("aria-disabled");
+        connectWhy.hidden = !off;
+        if (off) connectBtn.setAttribute("aria-describedby", connectWhy.getAttribute("id"));
+        else connectBtn.removeAttribute("aria-describedby");
+      },
+    };
+
+    function presetField() {
+      const labId = uid("lab");
+      const seg = segmented({ label: f.presets.label, options: f.presets.options.map((p) => ({ value: p.id, label: p.label })), value: presetId, onChange: (v) => applyPreset(v) });
+      const group = seg.getAttribute("role") === "radiogroup" ? seg : seg.querySelector("[role=radiogroup]");
+      group.setAttribute("aria-labelledby", labId);
+      group.removeAttribute("aria-label");
+      group.setAttribute("data-k", "card-preset");
+      group.classList.add("nt-seg");
+      // No service chosen yet (an edit): the first one is reachable by Tab.
+      if (!presetId) group.querySelector("[role=radio]")?.setAttribute("tabindex", "0");
+      return h("div", { class: "fld" }, h("span", { class: "lab", id: labId }, f.presets.label), seg, presetNote);
+    }
+
+    /** A service's values into its fields (what the person typed there is replaced), and its note. */
+    function applyPreset(id) {
+      presetId = id;
+      const p = f.presets?.options?.find((o) => o.id === id);
+      presetNote.textContent = p?.note ?? "";
+      presetNote.hidden = !p?.note;
+      for (const [n, v] of Object.entries(p?.values ?? {})) {
+        const ctl = controls.get(n);
+        if (ctl) ctl.value = String(v);
+      }
+    }
+
+    function fieldOf(fd) {
+      const id = uid("f");
+      const hint = [fd.help, fd.stored].filter(Boolean).join(" ");
+      const hintEl = hint ? h("span", { class: "hint", id: uid("hint") }, hint) : null;
+      const errEl = hide(h("span", { class: "err", id: uid("err") }));
+      const attrs = { id, name: fd.name, class: ["inp", fd.input === "textarea" && "mn"], autocomplete: "off", spellcheck: "false", placeholder: fd.placeholder ?? undefined, "data-k": key("f", fd.name) };
+      let ctl;
+      let wrap;
+      if (fd.input === "select") {
+        ctl = h("select", attrs, (fd.options ?? []).map((o) => h("option", { value: o.value }, o.label)));
+      } else if (fd.input === "textarea") {
+        ctl = h("textarea", attrs);
+      } else {
+        const type = fd.input === "password" ? "password" : fd.input === "url" ? "url" : "text";
+        ctl = h("input", { ...attrs, type, inputmode: fd.input === "number" ? "numeric" : undefined });
+      }
+      const start = fd.value === null || fd.value === undefined ? (fd.input === "select" ? (fd.options?.[0]?.value ?? "") : "") : String(fd.value);
+      ctl.value = start;
+      initial.set(fd.name, start);
+      controls.set(fd.name, ctl);
+      errs.set(fd.name, { errEl, hintEl, ctl });
+      if (hintEl) ctl.setAttribute("aria-describedby", hintEl.getAttribute("id"));
+      if (fd.input === "password" && fd.show) {
+        const show = button({ label: fd.show, kind: "quiet", size: "sm", attrs: { "aria-pressed": "false", "aria-controls": id, class: ["btn", "qt", "sm", "nt-show"] } });
+        show.addEventListener("click", () => {
+          const shown = ctl.getAttribute("type") === "text";
+          ctl.setAttribute("type", shown ? "password" : "text");
+          show.setAttribute("aria-pressed", String(!shown));
+        });
+        wrap = h("div", { class: "nt-pw" }, ctl, show);
+      }
+      return h("div", { class: "fld" }, h("label", { for: id }, fd.label), wrap ?? ctl, errEl, hintEl);
+    }
+
+    /** Puts the server's sentence at its field (or under the form), and the focus on that field. */
+    function refusal(err) {
+      for (const { errEl, hintEl, ctl } of errs.values()) {
+        errEl.hidden = true;
+        errEl.replaceChildren();
+        ctl.removeAttribute("aria-invalid");
+        if (hintEl) ctl.setAttribute("aria-describedby", hintEl.getAttribute("id"));
+        else ctl.removeAttribute("aria-describedby");
+      }
+      footErr.hidden = true;
+      footErr.replaceChildren();
+      const text = err instanceof ApiError && err.message ? err.message : BOOT_WORDS.network_error;
+      const at = err instanceof ApiError && err.field ? errs.get(err.field) : null;
+      if (at) {
+        at.errEl.replaceChildren(icon("alert", "s"), text);
+        at.errEl.hidden = false;
+        at.ctl.setAttribute("aria-invalid", "true");
+        at.ctl.setAttribute("aria-describedby", [at.errEl.getAttribute("id"), at.hintEl?.getAttribute("id")].filter(Boolean).join(" "));
+        // An advanced field opens its part first.
+        for (let p = at.ctl.parentNode; p; p = p.parentNode) if (p.tagName?.toLowerCase() === "details") p.open = true;
+        at.ctl.focus();
+        return;
+      }
+      footErr.replaceChildren(icon("alert", "s"), text);
+      footErr.hidden = false;
+      connectBtn.setAttribute("aria-describedby", footErrId);
+      connectBtn.focus();
+    }
+
+    /** Connect: what was typed, in one request; nothing is kept once it is sent. */
+    async function connect() {
+      if (busy || offline()) return;
+      const fields = {};
+      for (const [n, ctl] of controls) {
+        const v = String(ctl.value ?? "");
+        if (v.trim() !== "") fields[n] = v;
+      }
+      busy = true;
+      formEl.setAttribute("aria-busy", "true");
+      connectBtn.setAttribute("aria-disabled", "true");
+      connectBtn.prepend(spinner());
+      let failed = null;
+      try {
+        await ctx.api.post(f.connect.path, { ...(f.connect.body ?? {}), fields });
+      } catch (err) {
+        failed = err;
+      }
+      busy = false;
+      formEl.removeAttribute("aria-busy");
+      connectBtn.querySelector(".spin")?.remove();
+      if (state.gone || state.card?.el !== el) return;
+      if (failed instanceof SessionExpired) return ctx.refused(f.connect.label, failed);
+      if (failed) {
+        syncCard();
+        return refusal(failed);
+      }
+      ctx.toasts?.show({ text: f.connect.done });
+      closeCard();
+      await load();
+    }
+  }
+
+  // ── the section's handle ───────────────────────────────────────────────
+  function handle() {
+    return {
+      unsaved: () => Boolean(state.card?.typed()),
+      async mayLeave() {
+        const card = state.card;
+        if (!card?.typed() || !card.discard) return true;
+        const q = card.discard;
+        const { go } = await confirmDialog({ title: q.title, body: q.body, keep: q.keep, go: q.discard ?? q.go }, { danger: true, root: doc.body });
+        return go;
+      },
+      offline: () => redraw(),
+      leave(gone) {
+        if (!gone) return;
+        state.gone = true;
+        state.card?.wipe();
+        state.card = null;
+      },
+    };
+  }
 }

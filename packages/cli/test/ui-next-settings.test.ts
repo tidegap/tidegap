@@ -128,7 +128,7 @@ describe("Settings: the frame", () => {
   });
 
   it("each section route marks its section; one not built yet shows the frame's not-built state under the server's label", async () => {
-    for (const id of ["notifications", "extension"]) {
+    for (const id of ["extension"]) {
       doc.body.replaceChildren();
       const { root } = setup({ section: id });
       await flush();

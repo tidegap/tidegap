@@ -276,6 +276,19 @@
   --ribbon-w: 340px;
   --move-w: 330px;
   --pick-w: 320px;
+  /* Settings › Notifications: the channel card beside the list, a channel's mark, the time field, the switch and an event chip. */
+  --ch-card: 400px;
+  --ch-mark: 28px;
+  --ch-at: 96px;
+  --ch-top: 58px;
+  --sw-w: 30px;
+  --sw-h: 18px;
+  --sw-knob: 14px;
+  --chip-h: 26px;
+  /* The marks of two services in their own colours, as the design draws them. */
+  --mark-telegram: #2aa3df;
+  --mark-slack: #4a154b;
+  --mark-fg: #fff;
   /* States: disabled button 42 %, dim row 55 % (design.md "States"). */
   --disabled: .42;
   --dim: .55;
