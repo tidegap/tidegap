@@ -72,7 +72,7 @@ export function actionButton(state, { label, kind, size, icon: iconName, onClick
   if (state.allowed) return button({ label, kind, size, icon: iconName, onClick: (e) => onClick?.(state, e) });
   const id = uid("why");
   const btn = button({ label, kind, size, icon: iconName, attrs: { "aria-disabled": "true", "aria-describedby": id } });
-  return h("span", { class: ["dw", reasonAt === "beside" && "bs"] }, btn, h("span", { class: "why", id }, state.reason));
+  return h("span", { class: ["dw", reasonAt === "beside" && "bs"] }, btn, h("span", { class: "why", id, title: state.reason }, state.reason));
 }
 
 let liveRegion = null;

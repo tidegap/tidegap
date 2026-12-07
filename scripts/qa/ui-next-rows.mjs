@@ -13,7 +13,8 @@ export const JOB_ROW_FORMS = { 900: "one", 1100: "one", 1280: "one", 1440: "full
  * Runs in the page (sent as source: it uses nothing from here): what is
  * wrong with the rows matching `selector` in `form`. One line: a row is one
  * row high. Full: a row shows its second line and its end (the band and the
- * grams, or its acts). Both: the title box keeps 96 px, the title is not cut
+ * grams, or its acts), its acts in two lines at most, its words at the right
+ * not cut, no part of its end over another. Both: the title box keeps 96 px, the title is not cut
  * under 96 px, the time and the end stay off the title, no sideways scroll.
  */
 export function rowProblems({ selector, form, skipSelected = false }) {
@@ -34,6 +35,29 @@ export function rowProblems({ selector, form, skipSelected = false }) {
       const pv = row.querySelector(".pv");
       if (pv && pv.textContent && !shown(pv)) out.push(`${name}: the second line hidden, a full row expected`);
       if (end && !shown(end)) out.push(`${name}: the row's end hidden, a full row expected`);
+      // Acts stand in two lines at most: the buttons, then one line of a grey act's reason (mockup `agenda`).
+      const ac = row.querySelector(".ac");
+      if (shown(ac)) {
+        const boxes = [...ac.querySelectorAll("button, .why")].filter(shown).map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+        let lines = 0;
+        let bottom = -Infinity;
+        for (const b of boxes) {
+          if (b.top >= bottom - 1) lines++;
+          bottom = Math.max(bottom, b.bottom);
+        }
+        if (lines > 2) out.push(`${name}: the acts stand in ${lines} lines`);
+      }
+      // The words at the right wrap; they are not cut (inside a time, say).
+      for (const w of row.querySelectorAll(".re > .rm > span:not(.mt)")) {
+        if (shown(w) && (w.scrollWidth > w.clientWidth + 1 || w.scrollHeight > w.clientHeight + 1)) out.push(`${name}: the words at the right cut ("${w.textContent.slice(0, 40)}")`);
+      }
+      // No part of the end lies over another (a reason over a button, a button over the meta).
+      const parts = end ? [...end.querySelectorAll("button, .why, .mt, .rm > span")].filter(shown) : [];
+      for (let i = 0; i < parts.length; i++) {
+        for (let j = i + 1; j < parts.length; j++) {
+          if (!parts[i].contains(parts[j]) && meet(parts[i].getBoundingClientRect(), parts[j].getBoundingClientRect())) out.push(`${name}: "${parts[i].textContent.slice(0, 20)}" over "${parts[j].textContent.slice(0, 20)}"`);
+        }
+      }
     }
     const tt = row.querySelector(".tt");
     if (!tt) continue;

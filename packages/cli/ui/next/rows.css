@@ -63,6 +63,17 @@
     .row .tt > :not(.x) {
       flex: none;
     }
+
+    /* The words at the right (the cleanest hour and its window) wrap, three
+       lines at most, rather than being cut inside a time; the title gives way. */
+    .re > .rm > span:not(.mt) {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+      line-clamp: 3;
+      white-space: normal;
+      text-align: right;
+    }
   }
 }
 
@@ -101,17 +112,26 @@
   display: grid;
 }
 
-/* A disabled act's reason sits under its button, at the row's right edge. */
-.ac > .dw {
-  align-items: flex-end;
-  min-width: 0;
-  max-width: 100%;
+/* A disabled act's reason: one line under the acts, which stay on one line
+   (mockup `agenda`, a waiting row). It is cut at the end column's edge, never
+   over the title or its chips; the whole reason is its title and the
+   button's description. Same in every list. */
+.ac:has(> .dw) {
+  flex-wrap: wrap;
 }
 
-/* The reason wraps inside the end column, never over the title or its chips. */
+.ac > .dw {
+  display: contents;
+}
+
 .ac > .dw > .why {
-  white-space: normal;
+  order: 1;
+  flex-basis: 100%;
+  min-width: 0;
   text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* The note under a row menu: why the task lacks some acts. */
