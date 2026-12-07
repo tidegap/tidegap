@@ -246,6 +246,55 @@ describe("the Timeline: the server's answer as it comes", () => {
   });
 });
 
+describe("the chart in a narrow column", () => {
+  // 72 hourly labels, a day that is one hour long at Now, and two markers at Now (mockup `timeline`).
+  const dense: Any = {
+    bands: [],
+    scale: [],
+    curve: [],
+    deadlines: [],
+    now: { x: 0, label: "Now 23:59" },
+    days: [
+      { x: 0, label: "Mon 7 Dec" },
+      { x: 1 / 72, label: "Tue 8 Dec" },
+      { x: 25 / 72, label: "Wed 9 Dec" },
+    ],
+    ticks: Array.from({ length: 73 }, (_, i) => ({ x: i / 72, label: `${String(i % 24).padStart(2, "0")}:00` })),
+    markers: [
+      { id: "hollow", x: 0, y: 1, count: 1, hollow: true, label: null, aria: "one" },
+      { id: "two", x: 0.004, y: 1, count: 2, label: "2", aria: "two" },
+      { id: "dot", x: 0.01, y: 0.98, count: 1, label: null, aria: "three" },
+    ],
+  };
+  const parts = (width: number): Any[] => timeline.chartParts(dense, width, null);
+  const num = (el: Any, k: string) => Number(el.getAttribute(k));
+
+  it("an hour label or a day's name that does not fit is left out; the rest keep apart", () => {
+    for (const width of [360, 600, 860]) {
+      const ticks = parts(width).filter((el) => el.tagName === "text" && num(el, "y") > 200);
+      expect(ticks.length).toBeGreaterThan(1);
+      // An "00:00" label at 11 px is at most 35 px wide: two kept ones stand 35 px apart at least.
+      for (let i = 1; i < ticks.length; i++) expect(num(ticks[i], "x") - num(ticks[i - 1], "x"), `${width}: ${ticks[i].textContent}`).toBeGreaterThanOrEqual(35);
+      const days = parts(width).filter((el) => el.tagName === "text" && num(el, "y") === 12).map((el) => el.textContent);
+      expect(days[0], `${width}: the one-hour day's name`).not.toBe("Mon 7 Dec");
+    }
+  });
+
+  it("markers at one place step aside, never over each other, and stay inside the plot", () => {
+    for (const width of [360, 860]) {
+      const circles = parts(width).filter((el) => el.tagName === "g").map((g) => g.querySelector("circle"));
+      expect(circles).toHaveLength(3);
+      for (const c of circles) expect(num(c, "cy") + num(c, "r"), `${width}: off the hour labels`).toBeLessThanOrEqual(200);
+      for (let i = 0; i < circles.length; i++) {
+        for (let j = i + 1; j < circles.length; j++) {
+          const [a, b] = [circles[i], circles[j]];
+          expect(Math.hypot(num(a, "cx") - num(b, "cx"), num(a, "cy") - num(b, "cy")), `${width}: markers ${i} and ${j}`).toBeGreaterThanOrEqual(num(a, "r") + num(b, "r"));
+        }
+      }
+    }
+  });
+});
+
 describe("the markers", () => {
   it("a marker of several selects it: its folded hour is read, the header says which, its rows light up", async () => {
     const { root, views, gone } = setup();

@@ -54,6 +54,10 @@ function radius(m) {
   return m.label.length > 2 ? 12 : m.count < 4 ? 9 : 10;
 }
 
+/** The chart's labels are 11 px (`--fs-tiny`): a label's width, estimated (a digit or a letter is at most 0.62 em), and the space kept between two. */
+const labelWidth = (text) => Math.ceil(text.length * 11 * 0.62);
+const LABEL_GAP = 6;
+
 /**
  * The chart's children for a plot `width` pixels wide; `marker` is the
  * selected marker's id. Markers are `<g data-marker>` controls.
@@ -71,30 +75,45 @@ export function chartParts(chart, width, marker) {
     parts.push(svg("line", { class: "grd", x1: PLOT.left, y1: py(s.y), x2: width - PLOT.right, y2: py(s.y), "stroke-dasharray": s.y < 1 ? "3 4" : null }));
     parts.push(svg("text", { x: 4, y: py(s.y) + 4 }, s.label));
   }
-  for (const d of chart.days) {
+  chart.days.forEach((d, i) => {
     parts.push(svg("line", { class: "grd", x1: px(d.x), y1: 14, x2: px(d.x), y2: bottom }));
-    parts.push(svg("text", { x: px(d.x) + 4, y: 12 }, d.label, d.cleanest ? svg("title", {}, d.cleanest) : null));
-  }
+    // A day's name that does not fit before the next day's line is left out.
+    const room = (i + 1 < chart.days.length ? px(chart.days[i + 1].x) : width) - px(d.x) - 4;
+    if (labelWidth(d.label) <= room) parts.push(svg("text", { x: px(d.x) + 4, y: 12 }, d.label, d.cleanest ? svg("title", {}, d.cleanest) : null));
+  });
   parts.push(svg("polyline", { class: "crv", points: chart.curve.map((p) => `${px(p.x)},${py(p.y)}`).join(" ") }));
   if (chart.now) {
     parts.push(svg("line", { class: "now", x1: px(chart.now.x), y1: 14, x2: px(chart.now.x), y2: bottom }));
     parts.push(svg("text", { class: "nwl", x: px(chart.now.x) + 4, y: 30, "text-anchor": chart.now.x > 0.9 ? "end" : null, dx: chart.now.x > 0.9 ? -8 : null }, chart.now.label));
   }
   for (const d of chart.deadlines) parts.push(svg("line", { class: "dl", x1: px(d.x), y1: bottom - 4, x2: px(d.x), y2: bottom + 6 }, svg("title", {}, d.aria)));
+  // An hour label that would touch the one before it is left out.
+  let lastRight = -Infinity;
   for (const t of chart.ticks) {
     const x = px(t.x);
+    const w = labelWidth(t.label);
     const anchor = x < PLOT.left + 16 ? "start" : x > width - PLOT.right - 16 ? "end" : "middle";
+    const left = anchor === "start" ? x : anchor === "end" ? x - w : x - w / 2;
+    if (left < lastRight + LABEL_GAP) continue;
+    lastRight = left + w;
     parts.push(svg("text", { x, y: PLOT.total - 12, "text-anchor": anchor }, t.label));
   }
+  // A marker stays inside the plot (off the hour labels); one that would lie over a marker already drawn steps up above
+  // it (mockup `timeline`: the hollow marker and the "2" at Now).
+  const placed = [];
   for (const m of chart.markers) {
+    const r = radius(m);
     const cx = px(m.x);
-    const cy = py(m.y);
+    let cy = Math.min(py(m.y), bottom - r - 1);
+    const over = () => placed.find((o) => Math.hypot(o.cx - cx, o.cy - cy) < o.r + r + 1);
+    for (let hit = over(); hit; hit = over()) cy = hit.cy - hit.r - r - 2;
+    placed.push({ cx, cy, r });
     const on = m.id === marker;
     parts.push(
       svg(
         "g",
         { class: ["mk", on && "s"].filter(Boolean).join(" "), tabindex: "0", role: "button", "aria-label": m.aria, "aria-pressed": m.count > 1 ? String(on) : null, "data-marker": m.id },
-        svg("circle", { class: ["mkr", m.hollow && "h", on && "s"].filter(Boolean).join(" "), cx, cy, r: radius(m) }),
+        svg("circle", { class: ["mkr", m.hollow && "h", on && "s"].filter(Boolean).join(" "), cx, cy, r }),
         m.label ? svg("text", { class: "mkn", x: cx, y: cy, "text-anchor": "middle", "dominant-baseline": "central" }, m.label) : null,
       ),
     );
