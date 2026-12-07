@@ -9,7 +9,7 @@ export default [
     id: "journal",
     surface: "page",
     scenario: "day",
-    route: "#/journal/task/{completed}",
+    route: "#/journal/task/{completed}?group=journal",
     viewport: ["wide", "narrow"],
     chrome: "browser bar",
     note: "the Journal with a result in the pane",
