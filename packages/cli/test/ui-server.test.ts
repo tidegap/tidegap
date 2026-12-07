@@ -539,6 +539,23 @@ describe("tidegap ui token scopes and origins (native clients KTD3)", () => {
       expect([path, await status(path, macToken, EXT[0], "POST")]).toEqual([path, 403]);
       expect([path, (await status(path, macToken, undefined, "POST")) !== 403]).toEqual([path, true]);
     }
+    // Every other Settings write and read, refused to an extension token before it is read (no effect, no network).
+    const settingsPaths: [string, string][] = [
+      ...["token", "pair/cancel", "listener/start", "test", "disconnect"].map((p): [string, string] => [`/api/integrations/telegram/${p}`, "POST"]),
+      ["/api/integrations/digest", "POST"],
+      ["/api/integrations/channels/webhook/disconnect", "POST"],
+      ["/api/integrations/channels/webhook/remove", "POST"],
+      ["/api/view/telegram-events", "POST"],
+      ["/api/view/channels", "GET"],
+      ["/api/view/tokens", "GET"],
+      ["/api/view/settings", "GET"],
+      ["/api/clients", "GET"],
+      ["/api/clients", "POST"],
+    ];
+    for (const [path, method] of settingsPaths) {
+      expect([path, await status(path, clientToken, undefined, method)]).toEqual([path, 403]);
+      expect([path, await status(path, macToken, EXT[0], method)]).toEqual([path, 403]);
+    }
     for (const o of EXT) {
       expect([o, await status("/api/integrations", clientToken, o)]).toEqual([o, 403]);
       expect([o, await status("/api/integrations", macToken, o)]).toEqual([o, 403]);

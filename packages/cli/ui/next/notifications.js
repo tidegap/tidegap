@@ -174,6 +174,8 @@ export function drawNotifications(body, { item, words, ctx, state, redraw, nav }
     }
     // The same answer, a few seconds on: the next read only, no redraw (the focus and the copy chips stay as they are).
     if (same && telegram?.pairing?.read_every_s > 0) {
+      // A draw while this read was out has set its own next read: keep one.
+      if (tg.poll) clearTimeout(tg.poll);
       tg.poll = setTimeout(() => ((tg.poll = null), void load({ quiet: true })), telegram.pairing.read_every_s * 1000);
       return;
     }

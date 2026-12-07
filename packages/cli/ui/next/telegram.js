@@ -79,7 +79,10 @@ export function telegramCard(c, env) {
   const dot = statusDot(c.state_label, DOT[c.tone] ?? "off");
   if (pairing) dot.append(" · ", countdown(pairing));
   // The server's rule for the end of pairing: read its answer again after this many seconds.
-  if (pairing?.read_every_s > 0) tg.poll = setTimeout(() => ((tg.poll = null), void env.load({ quiet: true })), pairing.read_every_s * 1000);
+  if (pairing?.read_every_s > 0) {
+    if (tg.poll) clearTimeout(tg.poll);
+    tg.poll = setTimeout(() => ((tg.poll = null), void env.load({ quiet: true })), pairing.read_every_s * 1000);
+  }
 
   // A new step (or the card just opened) is said once; the time left is not.
   const step = `${tokenOpen ? "token" : c.state}`;

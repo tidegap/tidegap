@@ -737,6 +737,44 @@ describe("Settings › Notifications: Telegram", () => {
     }
   });
 
+  it("pairing: a redraw while a pairing read is out leaves one next read, not two", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    try {
+      const pairing: Any = { intro: "i", code: { label: "Code", value: "482913", text: "482 913" }, command: { label: "Command", value: "/pair 482913" }, link: { label: "Link", value: "https://t.me/b?start=482913", text: "t.me/b?start=482913" }, open: { label: "Open in Telegram", href: "https://t.me/b?start=482913" }, copy: "Copy", qr: { label: "QR" }, countdown: { expires_at: new Date(Date.now() + 60_000).toISOString(), seconds_left: 60, line: "{t} left" }, read_every_s: 5 };
+      let base: Any = null;
+      let hold: ((v: Any) => void) | null = null;
+      let holding = false;
+      const answer = async () => {
+        base ??= await channelsAnswer();
+        const a = structuredClone(base);
+        const i = a.channels.findIndex((c: Any) => c.kind === "telegram");
+        a.channels[i] = { ...a.channels[i], state: "pairing", state_label: "Waiting for Telegram", tone: "warn", token: null, pairing, acts: {} };
+        return holding ? new Promise((ok) => (hold = () => ok(a))) : a;
+      };
+      const flushT = async () => {
+        for (let i = 0; i < 12; i++) await vi.advanceTimersByTimeAsync(0);
+      };
+      const { root, handle } = setup({ view: answer });
+      await flushT();
+      openTg(root);
+      expect(vi.getTimerCount()).toBe(2);
+      // The pairing read goes out and is slow; meanwhile the section draws again (here: the page goes offline and back).
+      holding = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      handle.offline();
+      expect(vi.getTimerCount()).toBe(2);
+      holding = false;
+      hold!(null);
+      await flushT();
+      // The same answer comes back: the countdown and one next read, never a second chain of reads.
+      expect(vi.getTimerCount()).toBe(2);
+      handle.leave(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("another settings section drops the countdown's timer", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
