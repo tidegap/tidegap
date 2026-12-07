@@ -24,13 +24,10 @@
 
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS, fill } from "./boot-words.js";
-import { announce, banner, button, chip, confirmDialog, emptyBlock, errorCard, h, loadingBlock, tag } from "./kit.js";
-import { openMove } from "./move.js";
-import { ACT_POSTS, BANDS, DANGER_ACTS, KEY_ACTS, actLabel, markSelected, taskRow } from "./row.js";
-import { openRowMenu } from "./row-menu.js";
+import { taskActs } from "./acts.js";
+import { banner, button, chip, emptyBlock, errorCard, h, loadingBlock } from "./kit.js";
+import { BANDS, markSelected, taskRow } from "./row.js";
 import { routeHash } from "./shell.js";
-import { openReplyOn } from "./task-pane.js";
-import { pageUndo } from "./undo.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 /** The chart in pixels, as the mockup draws it: plot margins left and right, the plot's top and height, the whole height. */
@@ -41,8 +38,6 @@ const FIRST_WIDTH = 860;
 export const REFRESH_MS = 60_000;
 /** Pages read at most to bring a marker's rows into the list; an hour's pages at most. */
 const FIND_PAGES = 20;
-/** The page's second clock for held rows ("Undo in 4 s"), as the Agenda's. */
-let heldTicker = null;
 
 /** An SVG element with attributes and children; text is a text node. */
 function svg(tag, attrs = {}, ...children) {
@@ -134,6 +129,26 @@ export function render(root, words, ctx) {
   let left = false;
   let width = FIRST_WIDTH;
   const items = new Map();
+  // The row acts (acts.js); its hooks are the functions below, called only once the screen is drawn.
+  const acts = taskActs({
+    root,
+    words,
+    ctx,
+    left: () => left,
+    rows,
+    selectedRow,
+    focusRow,
+    openTask,
+    run,
+    load,
+    wrote: () => {
+      own++;
+    },
+    menu: { get: () => menu, set: (m) => (menu = m) },
+    popoverClosed,
+    connectClaude: () => doc.querySelector(".sbf .stat[data-tone] .stb")?.click(),
+  });
+  const { store, refocus, heldLook, tick } = acts;
 
   // The parts stay in place while their insides are drawn again: the chart does not flash and the scroll stays.
   const topSlot = h("div", { class: "tl-top" });
@@ -482,22 +497,8 @@ export function render(root, words, ctx) {
     ctx.go(routeHash({ view: "timeline", pane: { kind: "task", id: item.task_id } }));
   }
 
-  function refocus(id) {
-    const el = rows().find((r) => r.getAttribute("data-id") === id);
-    if (el) focusRow(el);
-  }
-
   async function openMenuFor(item, anchor) {
-    const el = anchor.closest?.(".row") ?? selectedRow();
-    if (el) focusRow(el);
-    if (ctx.offline()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
-    if (heldNow(item)) return;
-    menu = null;
-    const handle = await openRowMenu(anchor, item, { api: ctx.api, refused: ctx.refused, words }, {
-      run: (entry) => menuAct(item, entry, el),
-      onClose: () => popoverClosed(handle),
-    });
-    if (handle?.open) menu = handle;
+    return acts.openMenuFor(item, anchor);
   }
 
   /** A menu or Move closed: a draw or a read that waited for it runs now. */
@@ -510,85 +511,13 @@ export function render(root, words, ctx) {
     } else if (drawWaits) draw();
   }
 
-  async function menuAct(item, entry, el) {
-    if (entry.key === "open") return openTask(item, el);
-    if (entry.copy !== undefined) {
-      try {
-        await globalThis.navigator.clipboard.writeText(entry.copy);
-      } catch (err) {
-        return ctx.refused(entry.label, err);
-      }
-      return ctx.toasts?.show({ text: BOOT_WORDS.copied });
-    }
-    if (entry.key === "open_job") return ctx.go(routeHash({ view: "jobs", pane: { kind: "job", id: entry.job_id ?? item.job_id } }));
-    if (entry.key === "run_job_now") return post(item, entry.label, `/api/jobs/${encodeURIComponent(entry.job_id)}/run-now`, undefined, entry.state);
-    return run(item, entry.key, entry.state, { anchor: el?.querySelector(".more") ?? el });
-  }
-
-  // ── acts (the Agenda's) ────────────────────────────────────────────────
-  function store() {
-    return pageUndo({ toasts: ctx.toasts, words, send: (req) => ctx.api.post(req.path, req.body) });
-  }
-
-  function heldNow(item) {
-    const held = store()?.holds(item.task_id);
-    if (!held) return false;
-    announce(held.kind === "cancel" ? words.held.cancelling : words.held.moving);
-    return true;
-  }
-
-  /** One act of `item` as its server state says: its reason when not allowed, its question first, then the write and one read. */
-  async function run(item, key, state, { anchor } = {}) {
+  // ── acts (the Agenda's, acts.js) ───────────────────────────────────────
+  /** One act of `item`: the open act opens its pane here; the rest as the server's state says (acts.js). */
+  async function run(item, key, state, opts) {
     if (key === "open_task") return openTask(item, rows().find((r) => r.getAttribute("data-id") === item.task_id));
-    if (!state) return;
-    if (heldNow(item)) return;
-    if (!state.allowed) return ctx.toasts?.show({ text: state.reason });
-    if (ctx.offline()) return ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
-    if (key === "reply") {
-      openReplyOn(item.task_id);
-      return openTask(item, selectedRow());
-    }
-    if (key === "later" || key === "reschedule") return move(item, anchor);
-    const req = ACT_POSTS[key];
-    if (!req) return;
-    const path = `/api/tasks/${encodeURIComponent(item.task_id)}/${req.path}`;
-    if (key === "cancel" && state.undo && !state.confirm) return holdAct(item, { ...state.undo, send: { method: "POST", path, body: { waiting: true } } }, "cancel");
-    if (state.confirm && !(await confirmDialog(state.confirm, { danger: DANGER_ACTS.has(key) })).go) return refocus(item.task_id);
-    await post(item, actLabel(words, key), path, req.body, state);
+    return acts.run(item, key, state, opts);
   }
 
-  async function post(item, label, path, body, state = { allowed: true }) {
-    if (!state.allowed) return ctx.toasts?.show({ text: state.reason });
-    try {
-      await ctx.api.post(path, body);
-      own++;
-    } catch (err) {
-      ctx.refused(label, err);
-    }
-    await load();
-    refocus(item.task_id);
-  }
-
-  async function move(item, anchor) {
-    const el = rows().find((r) => r.getAttribute("data-id") === item.task_id);
-    const at = anchor ?? [...(el?.querySelectorAll(".ac .btn") ?? [])].find((b) => b.textContent === words.acts.move) ?? el?.querySelector(".more") ?? el;
-    if (!at) return;
-    menu?.close(false);
-    let handle = null;
-    handle = await openMove(at, item.task_id, { api: ctx.api, refused: ctx.refused, words, label: words.acts.move }, {
-      onChoose: (choice) => holdAct(item, choice, "move"),
-      // "Connect it" under a preset the Claude limit holds: the sidebar's limit control opens its panel, as on the Agenda.
-      onAct: (act) => act.key === "connect_claude_code" && doc.querySelector(".sbf .stat[data-tone] .stb")?.click(),
-      onClose: () => popoverClosed(handle),
-    });
-    if (handle?.open) menu = handle;
-  }
-
-  function holdAct(item, u, kind) {
-    const label = kind === "cancel" ? words.acts.cancel : words.acts.move;
-    const entry = store().hold({ id: item.task_id, kind, line: u.line, kept: u.kept, send: u.send, onRefused: (err) => ctx.refused(label, err) });
-    if (entry) refocus(item.task_id);
-  }
 
   const watching = store().watch((e) => {
     if (left) return;
@@ -603,54 +532,11 @@ export function render(root, words, ctx) {
     }
   });
 
-  /** A held row: dim, struck through when cancelled, "Cancelling…" or "Moving…" and its count; `held` null draws it as it was. */
-  function heldLook(el, held) {
-    const kind = held?.kind ?? null;
-    el.classList[kind ? "add" : "remove"]("dim");
-    el.classList[kind ? "add" : "remove"]("held");
-    el.querySelector(".tt .x")?.classList[kind === "cancel" ? "add" : "remove"]("del");
-    el.querySelector(".tt .hld")?.remove();
-    el.querySelector(".hc")?.remove();
-    if (!kind) return;
-    const mark = tag(kind === "cancel" ? words.held.cancelling : words.held.moving);
-    mark.classList.add("hld");
-    el.querySelector(".tt")?.append(mark);
-    el.append(h("span", { class: ["rm", "hc"], "data-deadline": String(held.deadline) }, countWords(held.deadline)));
-  }
-
-  function countWords(deadline) {
-    return fill(words.held.undoIn, { n: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
-  }
-
-  function tick() {
-    clearTimeout(heldTicker);
-    heldTicker = null;
-    const counts = [...root.querySelectorAll(".row .hc")];
-    if (!counts.length || left) return;
-    let wait = 1000;
-    for (const c of counts) {
-      const deadline = Number(c.getAttribute("data-deadline"));
-      c.replaceChildren(countWords(deadline));
-      const rest = deadline - Date.now();
-      if (rest > 0) wait = Math.min(wait, rest % 1000 || 1000);
-    }
-    heldTicker = setTimeout(tick, wait);
-  }
-
   /** A key on the selected row: the first of its action keys the row has a state for. */
   function keyAct(action) {
     const el = selectedRow();
     const item = el ? items.get(el) : null;
-    if (!item) return;
-    const states = { ...Object.fromEntries((item.acts ?? []).map((x) => [x.key, x.state])), ...item.action_states };
-    if (action === "read") {
-      const key = item.unread ? "markRead" : "markUnread";
-      const state = states[key] ?? states.markRead;
-      if (state) void run(item, key, state);
-      return;
-    }
-    const key = KEY_ACTS[action].find((k) => states[k]);
-    if (key) void run(item, key, states[key]);
+    if (item) acts.keyAct(item, action);
   }
 
   // The forecast changes with no event: the view reads itself while the page is shown, and once when it is shown again.
@@ -738,8 +624,7 @@ export function render(root, words, ctx) {
       sizer?.disconnect();
       clearInterval(refresher);
       doc.removeEventListener?.("visibilitychange", onVisible);
-      clearTimeout(heldTicker);
-      heldTicker = null;
+      acts.stop();
       menu?.close(false);
     },
   };

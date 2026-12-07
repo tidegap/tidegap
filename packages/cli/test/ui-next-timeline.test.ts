@@ -8,6 +8,7 @@
  * (docs/spec/ui-client-api.md "Views for the page").
  */
 
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { WORDS } from "../src/ui/views/words.js";
@@ -369,5 +370,18 @@ describe("the feed", () => {
     await flush();
     expect(views).toEqual([{ name: "timeline" }]);
     expect(timeline.REFRESH_MS).toBe(60_000);
+  });
+});
+
+describe("the row acts are one module (ui/next/acts.js)", () => {
+  it("the Agenda and the Timeline both build their row acts from it and keep no copy of their own", async () => {
+    const acts = (await import("../ui/next/acts.js")) as Any;
+    expect(typeof acts.taskActs).toBe("function");
+    for (const f of ["agenda.js", "timeline.js"]) {
+      const src = readFileSync(new URL(`../ui/next/${f}`, import.meta.url), "utf8");
+      expect([f, src.includes('import { taskActs } from "./acts.js";'), /taskActs\(\{/.test(src)]).toEqual([f, true, true]);
+      // The act code lives once: no screen holds the store, Move or the hold itself.
+      expect([f, /pageUndo|openMove|openRowMenu|function holdAct|function heldLook/.test(src)]).toEqual([f, false]);
+    }
   });
 });
