@@ -66,7 +66,7 @@ export function tags(list = []) {
  * running spinner, the batch mark. `where` is the list section the row sits
  * in (`failed`, `results`, `late`, `items`).
  */
-function lead(item, where) {
+export function lead(item, where) {
   if (item.status === "failed") return { icon: "xc", tone: "failed" };
   if (where === "late") return { icon: "alert", tone: "warn" };
   if (item.unread) return { node: unreadDot() };
@@ -205,7 +205,7 @@ export function markSelected(el, on) {
  * picture); each button in it is described by the title, so 200 "Cancel"
  * buttons each say whose they are.
  */
-function named(el, stateWord) {
+export function named(el, stateWord) {
   const time = el.children ? [...el.children].find((c) => c.classList.contains("tm")) : null;
   const title = el.querySelector(".tt .x");
   const ids = [];
@@ -227,12 +227,12 @@ function named(el, stateWord) {
   }
 }
 
-function rowAttrs(id, kind, selected) {
+export function rowAttrs(id, kind, selected) {
   return { "data-id": id, "data-kind": kind, role: "listitem", tabindex: selected ? "0" : "-1", "aria-current": selected ? "true" : undefined };
 }
 
 /** True when the press landed on a button, link or field inside the row, not on the row itself. */
-function isControl(target, rowEl) {
+export function isControl(target, rowEl) {
   for (let n = target; n && n !== rowEl; n = n.parentNode) {
     const tag = n.tagName?.toLowerCase();
     if (tag === "button" || tag === "a" || tag === "input") return true;

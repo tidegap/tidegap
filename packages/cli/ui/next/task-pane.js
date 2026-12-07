@@ -553,7 +553,7 @@ export function render(root, words, ctx) {
     ctx.wrote?.();
     if (sent) ctx.toasts?.show({ text: sent });
     // The new task opens here, unless the person moved on meanwhile.
-    if (!left && child?.task_id) ctx.go(routeHash({ view: ctx.route?.view ?? "agenda", pane: { kind: "task", id: child.task_id } }));
+    if (!left && child?.task_id) ctx.go(routeHash({ ...(ctx.route ?? { view: "agenda", query: "" }), pane: { kind: "task", id: child.task_id } }));
     return true;
   }
 
@@ -566,7 +566,7 @@ export function render(root, words, ctx) {
   async function onAct(act, anchor) {
     if (act.key === "copy") return copySection(act);
     if (act.key === "open_job") return ctx.go(routeHash({ view: "jobs", pane: { kind: "job", id: act.job_id } }));
-    if (act.key === "open_task") return ctx.go(routeHash({ view: ctx.route?.view ?? "agenda", pane: { kind: "task", id: act.task_id } }));
+    if (act.key === "open_task") return ctx.go(routeHash({ ...(ctx.route ?? { view: "agenda", query: "" }), pane: { kind: "task", id: act.task_id } }));
     const state = act.state;
     if (!state) return;
     if (heldNow()) return;
@@ -700,7 +700,7 @@ export function render(root, words, ctx) {
     const to = answer?.head?.position?.[dir];
     if (!to) return;
     navFocus = dir;
-    ctx.go(routeHash({ view: ctx.route?.view ?? "agenda", pane: { kind: "task", id: to, group } }));
+    ctx.go(routeHash({ ...(ctx.route ?? { view: "agenda", query: "" }), pane: { kind: "task", id: to, group } }));
   }
 
   function close() {

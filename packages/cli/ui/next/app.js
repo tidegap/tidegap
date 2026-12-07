@@ -144,6 +144,21 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     setHeader: (parts) => shell?.setHeader(parts),
     refetch: (names) => store.refetch(names),
     runFix: (fix) => runFix(fix),
+    /**
+     * The open view's query changed in place (a filter, a search): the
+     * address follows without drawing the view again. `push`: a new history
+     * entry, so Back restores the query before it; else it replaces the entry.
+     */
+    setQuery(query, { push = false } = {}) {
+      const hash = routeHash({ ...route, query });
+      if (win.location.hash === hash) return;
+      const hist = win.history;
+      if (!hist?.replaceState) return go(hash);
+      if (push) hist.pushState(null, "", hash);
+      else hist.replaceState(null, "", hash);
+      route = parseRoute(hash);
+      mounted.key = mainKey(route);
+    },
   };
 
   // ── fixes from the status ──────────────────────────────────────────────
@@ -290,7 +305,7 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     const ctrl = new AbortController();
     const signal = ctrl.signal;
     // The route, the words and the toasts stay read when asked (a spread would keep their values at mount): a list asks whether the pane is open now.
-    const live = Object.create(ctx, Object.getOwnPropertyDescriptors({ ...extra, signal, api: { view: (name, params, init) => fetchView(name, params, { ...init, signal }), get: (path, init) => get(path, { ...init, signal }), post } }));
+    const live = Object.create(ctx, Object.getOwnPropertyDescriptors({ ...extra, signal, api: { view: (name, params, init) => fetchView(name, params, { ...init, signal: init?.signal && AbortSignal.any ? AbortSignal.any([init.signal, signal]) : signal }), get: (path, init) => get(path, { ...init, signal }), post } }));
     return { abort: () => ctrl.abort(), ctx: live };
   }
 
