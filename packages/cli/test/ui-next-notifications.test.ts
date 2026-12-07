@@ -119,7 +119,7 @@ function setup({ post = async () => ({}), offline = false, view }: Any = {}) {
     api: {
       view: async (name: string) => {
         views.push(name);
-        if (name === "settings") return { title: "Settings", nav: NAV, general: null, region: null, limits: null };
+        if (name === "settings") return { title: "Settings", nav: structuredClone(NAV), general: null, region: null, limits: null };
         return view ? view() : channelsAnswer();
       },
       post: async (path: string, body: Any) => {
@@ -944,6 +944,12 @@ describe("Settings › Notifications: the server's answer for the new page", () 
     expect([hook.steps_label, hook.docs?.label, hook.fields.some((x: Any) => x.help)]).toEqual([null, "How to set it up", true]);
   });
 
+  it("the answer carries the Settings nav item from the same read: a failing channel is the red count", async () => {
+    expect((await channelsAnswer()).nav).toEqual({ hint: null, tone: null, aria: "No channel set up" });
+    seed();
+    expect((await channelsAnswer()).nav).toEqual({ hint: "1", tone: "danger", aria: "1 channel needs you" });
+  });
+
   it("an email channel on its own server edits as Other with its server and port named", async () => {
     const at = new Date().toISOString();
     store.insertChannel({ id: "email", kind: "email", enabled: true, events: ["task_failed"], config: { user: "me@river.example", host: "mail.river.example", port: 587, security: "starttls" }, createdAt: at });
@@ -1048,6 +1054,21 @@ describe("Settings › Notifications: the page draws the new parts", () => {
     expect(show.textContent).toBe("Hide");
     show.click();
     expect([show.textContent, ctl(root, "password").getAttribute("type")]).toEqual(["Show", "password"]);
+  });
+
+  it("the Settings nav follows the section's answer: a channel failing after Settings opened turns the item into the red count, in place", async () => {
+    const { root, handle } = setup();
+    await flush();
+    const item = () => root.querySelector(".snav [data-id=notifications]")!;
+    // Settings' own answer says nothing is set up; the section's answer agrees: no redraw of the nav.
+    expect(item().querySelector(".sdot")).toBeNull();
+    const navBefore = root.querySelector(".snav");
+    seed();
+    // A new settings answer (stale nav, NAV) and the section's own read after it.
+    handle.setting();
+    await flush();
+    expect(root.querySelector(".snav")).not.toBe(navBefore);
+    expect(item().querySelector(".sdot.f")!.textContent).toBe("1");
   });
 
   it("Connect says the server's busy word while it waits, then its own label again", async () => {

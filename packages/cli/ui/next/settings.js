@@ -103,6 +103,19 @@ export function render(root, words, ctx) {
     );
   }
 
+  /** A section's own answer carries its navigation item: the item is redrawn in place when it changed (a channel failing after Send test). */
+  function setNav(id, next) {
+    const items = answer?.nav ?? [];
+    const i = items.findIndex((n) => n.id === id);
+    if (left || i < 0 || !next || ["hint", "tone", "aria"].every((k) => items[i][k] === next[k])) return;
+    // In place: the item stays the same object, so the section does not take it for a new settings answer.
+    Object.assign(items[i], { hint: next.hint, tone: next.tone, aria: next.aria });
+    const old = root.querySelector(".snav");
+    if (!old) return;
+    old.before(navEl(items, current()));
+    old.remove();
+  }
+
   function draw() {
     if (left) return;
     section?.leave?.();
@@ -127,7 +140,7 @@ export function render(root, words, ctx) {
     if (!at) return;
     const drawSection = SECTIONS.get(at.id);
     if (!kept.has(at.id)) kept.set(at.id, {});
-    if (drawSection) section = drawSection(body, { section: answer[at.id], item: at, words, ctx, state: kept.get(at.id), redraw: draw, reload: () => void load() }) ?? null;
+    if (drawSection) section = drawSection(body, { section: answer[at.id], item: at, words, ctx, state: kept.get(at.id), redraw: draw, reload: () => void load(), nav: (next) => setNav(at.id, next) }) ?? null;
     else body.append(h("h2", {}, at.label), h("p", { class: ["hint", "snb"] }, words.not_built));
     // A section that moved the focus itself (Change… opens its search, a cell its editor) keeps it there.
     const now = doc.activeElement;

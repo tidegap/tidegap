@@ -46,7 +46,7 @@ function sameAnswer(a, b) {
   return Boolean(a) && plain(a) === plain(b);
 }
 
-export function drawNotifications(body, { item, words, ctx, state, redraw }) {
+export function drawNotifications(body, { item, words, ctx, state, redraw, nav }) {
   const doc = body.ownerDocument ?? globalThis.document;
   state.open ??= new Set();
   state.tg ??= {};
@@ -156,6 +156,7 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
       same = quiet && sameAnswer(state.answer, next);
       state.answer = next;
       state.failure = null;
+      nav?.(next.nav);
     } catch (err) {
       if (state.gone) return;
       if (err instanceof SessionExpired) return ctx.refused("", err);

@@ -563,10 +563,17 @@ function section(o: Overview, fmt: Formatter, nowMs: number): Record<string, unk
  * else the connected count. From stored settings only: opening Settings
  * never asks Telegram (a refusal already known still counts).
  */
-export async function channelsNav(ctx: ApiContext): Promise<{ hint: string | null; tone: "danger" | null; aria: string }> {
+export async function channelsNav(ctx: ApiContext): Promise<NavHint> {
   const o = await overview(ctx, { lookup: false });
   if (!o) return { hint: null, tone: null, aria: "Not available" };
   if ("blocked" in o) return { hint: null, tone: null, aria: o.blocked };
+  return navOf(o);
+}
+
+type NavHint = { hint: string | null; tone: "danger" | null; aria: string };
+
+/** The Notifications item of Settings' navigation from one overview: also sent with the section, so the item follows a change made there. */
+function navOf(o: Overview): NavHint {
   const states = o.channels.filter((c) => c.kind !== "telegram").map((c) => c.state);
   const tg = o.telegram;
   const tgProblem = tg.state === "error" || (tg.state === "paired" && tg.listener !== undefined && tg.listener.state !== "running" && tg.listener.state !== "manual");
@@ -583,7 +590,7 @@ export async function channelsView(ctx: ApiContext, params: URLSearchParams): Pr
   if (!o) return { status: 200, body: { title: "Notifications", blocked: "Notifications are not set up on this page server." } };
   const now = ctx.now?.() ?? new Date();
   if ("blocked" in o) return { status: 200, body: { title: "Notifications", blocked: o.blocked } };
-  return { status: 200, body: section(o, formatterFor(params, now), now.getTime()) };
+  return { status: 200, body: { ...section(o, formatterFor(params, now), now.getTime()), nav: navOf(o) } };
 }
 
 /**
@@ -606,6 +613,6 @@ export async function telegramEvents(ctx: ApiContext, params: URLSearchParams, b
   const fresh = await overview(ctx, { timeoutMs: BOT_LOOKUP_TIMEOUT_MS });
   return {
     status: 200,
-    body: { ...(fresh && !("blocked" in fresh) ? section(fresh, formatterFor(params, now), now.getTime()) : {}), done: SETTINGS_DONE },
+    body: { ...(fresh && !("blocked" in fresh) ? { ...section(fresh, formatterFor(params, now), now.getTime()), nav: navOf(fresh) } : {}), done: SETTINGS_DONE },
   };
 }

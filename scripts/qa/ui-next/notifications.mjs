@@ -178,9 +178,10 @@ export default async function notifications({ step, newPage, base, token, pageEr
     await p.click(`${row("webhook")} [data-k=webhook-open]`);
     const before = (await view()).channels.find((x) => x.kind === "webhook");
     const ev = before.events.find((e) => !e.on);
-    await p.click(`${row("webhook")} .evc button:has-text("${ev.label}")`);
+    // A chip is a native checkbox drawn as a chip: its label toggles it.
+    await p.click(`${row("webhook")} .evc label:has-text("${ev.label}")`);
     await waitFor(async () => (await view()).channels.find((x) => x.kind === "webhook").events.find((e) => e.kind === ev.kind).on, 10_000, 100);
-    await p.waitForSelector(`${row("webhook")} .evc button[aria-pressed=true]:has-text("${ev.label}")`, { timeout: 5_000 });
+    await p.waitForSelector(`${row("webhook")} .evc label.on:has-text("${ev.label}") input:checked`, { state: "attached", timeout: 5_000 });
     const quiet = before.quiet.on;
     await p.click(`${row("webhook")} [data-k=webhook-quiet]`);
     await waitFor(async () => (await view()).channels.find((x) => x.kind === "webhook").quiet.on !== quiet, 10_000, 100);
@@ -188,12 +189,13 @@ export default async function notifications({ step, newPage, base, token, pageEr
     await p.close();
   });
 
-  await step("N10.7", "the daily summary: the time as typed is stored and toasted", async () => {
+  await step("N10.7", "the daily summary: a native select of the server's times; the chosen one is stored and toasted", async () => {
     await reset();
     const p = await opened();
-    await p.fill("#content [data-k=digest]", "07:30");
-    await p.dispatchEvent("#content [data-k=digest]", "change");
-    await waitFor(async () => (await view()).digest.at === "07:30", 10_000, 100);
+    const opts = await p.$$eval("#content select[data-k=digest] option", (os) => os.map((o) => o.textContent));
+    expect(JSON.stringify(opts) === JSON.stringify((await view()).digest.options.map((o) => o.label)), `times: ${opts.length}`);
+    await p.selectOption("#content [data-k=digest]", "07:00");
+    await waitFor(async () => (await view()).digest.at === "07:00", 10_000, 100);
     await waitFor(async () => (await p.$(".toasts .toast")) !== null, 5_000, 50);
     await p.close();
     await reset();
@@ -214,7 +216,7 @@ export default async function notifications({ step, newPage, base, token, pageEr
     await p.close();
   });
 
-  await step("N10.9", "leaving with typed text: the route goes, the card and what was typed are gone, no request follows", async () => {
+  await step("N10.9", "leaving with typed text asks the server's question once: Keep editing stays with the text; Discard lets the route go, the card and what was typed are gone, no request follows", async () => {
     await reset();
     const p = await opened();
     let posts = 0;
@@ -223,8 +225,17 @@ export default async function notifications({ step, newPage, base, token, pageEr
     });
     await p.click(`${row("webhook")} [data-k=webhook-set-up]`);
     await p.fill("#content .nt-card [data-k=f-url]", "https://left.example/typed-secret-4q");
-    // Through the router, as a link or Back does.
+    const q = (await view()).channels.find((c) => c.kind === "webhook").form.discard;
+    // Through the router, as a link or Back does: the server's question first.
     await p.evaluate(() => (location.hash = "#/agenda"));
+    await p.waitForSelector(`.dlg :text("${q.title}")`, { timeout: 5_000 });
+    await p.click(`.dlg button:has-text("${q.keep}")`);
+    await p.waitForSelector(".dlg", { state: "detached", timeout: 5_000 });
+    expect((await p.inputValue("#content .nt-card [data-k=f-url]")) === "https://left.example/typed-secret-4q", "Keep editing lost the text");
+    await p.evaluate(() => (location.hash = "#/agenda"));
+    await p.waitForSelector(`.dlg :text("${q.title}")`, { timeout: 5_000 });
+    expect((await p.$$(".dlg")).length === 1, "asked twice");
+    await p.click(`.dlg button:has-text("${q.discard}")`);
     await p.waitForSelector("#content .nt-list", { state: "detached", timeout: 5_000 });
     expect(!(await p.content()).includes("typed-secret-4q"), "the typed text is left in the page");
     await p.goBack();
@@ -255,8 +266,13 @@ export default async function notifications({ step, newPage, base, token, pageEr
         const list = document.querySelector("#content .nt-main").getBoundingClientRect();
         const card = document.querySelector("#content .nt-card").getBoundingClientRect();
         if (card.right > body.right + 0.5) out.push("card past the body");
-        if (list.left < card.right - 0.5 && card.left < list.right - 0.5 && list.top < card.bottom - 0.5 && card.top < list.bottom - 0.5) out.push("card over the list");
-        for (const el of document.querySelectorAll("#content .chrow .nm, #content .chrow .btn, #content .chrow .sdot, #content .evc button, #content .nt-card label, #content .nt-card .btn, #content .nt-card .seg button, #content .nt-card .inp, #content .nt-dg > *")) {
+        // Under 800 px the card sits in the list right under its row; wider, beside the list and clear of it.
+        const cardEl = document.querySelector("#content .nt-card");
+        if (cardEl.parentElement.classList.contains("nt-list")) {
+          const prev = cardEl.previousElementSibling;
+          if (prev?.getAttribute("data-row") !== cardEl.getAttribute("data-card")) out.push("card not under its row");
+        } else if (list.left < card.right - 0.5 && card.left < list.right - 0.5 && list.top < card.bottom - 0.5 && card.top < list.bottom - 0.5) out.push("card over the list");
+        for (const el of document.querySelectorAll("#content .chrow .nm, #content .chrow .btn, #content .chrow .sdot, #content .evc .chipb, #content .nt-card label, #content .nt-card .btn, #content .nt-card .seg button, #content .nt-card .inp, #content .nt-dg > *")) {
           if (el.scrollWidth > el.clientWidth + 1) out.push(`cut ${el.className || el.tagName} "${el.textContent.trim().slice(0, 20)}"`);
         }
         // One right edge: every field of the card as wide as the first.
@@ -324,7 +340,7 @@ export default async function notifications({ step, newPage, base, token, pageEr
     await p.close();
   });
 
-  await step("N10.12", "Telegram: pairing with the code and link; at zero the page asks the server and draws its answer; the server's end shows its sentence with Connect", async () => {
+  await step("N10.12", "Telegram: pairing with the code and link; the page reads by the server's read_every_s, not by its own zero; the server's end shows its sentence with Connect", async () => {
     await tgReset();
     const p = await newPage();
     // The page's clock only: the countdown reaches zero without waiting ten minutes; the server keeps its own.
@@ -345,7 +361,7 @@ export default async function notifications({ step, newPage, base, token, pageEr
     const before = seen.n;
     await p.clock.fastForward(a.countdown.seconds_left * 1000 + 1_000);
     await waitFor(() => seen.n > before, 10_000);
-    expect(seen.n > before, "no read at zero");
+    expect(seen.n > before, "no read by read_every_s");
     // The server still waits (its own deadline): the page draws that, not an end of its own.
     expect((await p.textContent(`${tgCard} .sdot`)).includes(a.countdown.line.replace("{t}", "0:00")), "countdown at zero");
     // The server's end: five wrong codes from a chat; the page's next read shows it.
@@ -408,8 +424,12 @@ export default async function notifications({ step, newPage, base, token, pageEr
           const list = document.querySelector("#content .nt-main").getBoundingClientRect();
           const card = document.querySelector("#content .nt-card[data-card=telegram]").getBoundingClientRect();
           if (card.right > body.right + 0.5) out.push("card past the body");
-          if (list.left < card.right - 0.5 && card.left < list.right - 0.5 && list.top < card.bottom - 0.5 && card.top < list.bottom - 0.5) out.push("card over the list");
-          for (const el of document.querySelectorAll("#content .nt-tgc .btn, #content .nt-tgc .cpy, #content .nt-tgc .nt-code, #content .nt-tgc .sdot, #content .nt-tgc .kv > *, #content .nt-tgc .evc button")) {
+          // Under 800 px the card sits in the list right under its row; wider, beside the list and clear of it.
+          const cardEl = document.querySelector("#content .nt-card[data-card=telegram]");
+          if (cardEl.parentElement.classList.contains("nt-list")) {
+            if (cardEl.previousElementSibling?.getAttribute("data-row") !== "telegram") out.push("card not under its row");
+          } else if (list.left < card.right - 0.5 && card.left < list.right - 0.5 && list.top < card.bottom - 0.5 && card.top < list.bottom - 0.5) out.push("card over the list");
+          for (const el of document.querySelectorAll("#content .nt-tgc .btn, #content .nt-tgc .cpy, #content .nt-tgc .nt-code, #content .nt-tgc .sdot, #content .nt-tgc .kv > *, #content .nt-tgc .evc .chipb")) {
             if (el.scrollWidth > el.clientWidth + 1) out.push(`cut ${el.className || el.tagName} "${el.textContent.trim().slice(0, 20)}"`);
           }
           return out;

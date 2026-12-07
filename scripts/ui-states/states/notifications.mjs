@@ -59,8 +59,7 @@ async function channelsSteps({ page, built, variant }) {
   } else if (variant === "problem") {
     await failing();
   } else if (variant === "digest-set") {
-    await page.fill("#content [data-k=digest]", "07:30");
-    await page.dispatchEvent("#content [data-k=digest]", "change");
+    await page.selectOption("#content [data-k=digest]", "07:00");
     // The server's toast says it was saved.
     await page.waitForSelector(".toasts .toast", { timeout: 10_000 });
   } else if (variant === "refused") {
@@ -110,7 +109,8 @@ async function telegramSteps(hook) {
       if (live.matches("[data-row]")) {
         const list = document.createElement("div");
         list.className = "card nt-list";
-        Object.assign(list.style, { flex: "none", width: `${live.getBoundingClientRect().width}px` });
+        // The list's own width (its padding included), so the row clone keeps the live row's width and right edge.
+        Object.assign(list.style, { flex: "none", width: `${live.closest(".nt-list").getBoundingClientRect().width}px` });
         list.append(part);
         stage.append(list);
       } else stage.append(part);
@@ -161,8 +161,7 @@ async function reachTelegram(hook) {
     await typeToken(FAKE_TG_TOKEN);
     await page.waitForSelector(`${card} [data-k=tg-code]`, { timeout: 15_000 });
     if (variant === "pairing") return;
-    // Five wrong codes from a chat end the pairing on the server; the page reads it again.
-    for (let i = 0; i < 5; i++) await fetch(`${built.telegram}/_control/message`, { method: "POST", body: JSON.stringify({ chat_id: TG_CHAT, text: "/pair 000000" }) });
+    // The variant's server runs a 5 s pairing deadline (test double only): the server's own end, its 10-minute sentence.
     const ended = await waitFor(async () => {
       const a = await (await fetch(`${hook.base}/api/view/channels`, { headers: { authorization: `Bearer ${hook.token}` } })).json();
       return a.channels.find((c) => c.kind === "telegram")?.state !== "pairing";
@@ -258,7 +257,7 @@ export default [
     surface: "page",
     scenario: "channels",
     route: "#/settings/notifications",
-    viewport: ["window", "mac", "narrow"],
+    viewport: ["window", "desk", "mac", "narrow"],
     window: 0,
     chrome: "browser bar",
     note: "Notifications: the webhook failing and the email card open (the mockup); no channel; several, one open; quiet hours on; a problem; the daily summary set; a refused value; connecting. Seed data: the scenario has no Telegram or Slack channel.",
@@ -280,17 +279,17 @@ export default [
     surface: "page",
     scenario: "telegram",
     route: "#/settings/notifications",
-    viewport: ["block", "wide", "narrow"],
+    viewport: ["block", "wide", "desk", "narrow"],
     // The mockup draws the four states as cards, no window: each render's row, card and question pair with that block.
     block: "#shot-stage",
-    note: "Telegram: not set up; the token step; a refused token; pairing; pairing ended; another reader; connected; the listener off; the Disconnect question. Seed data: the pairing code is the server's own (random); pairing ends here by five wrong codes, the 10-minute end cannot be reached in a picture; the bot is the fake API's.",
+    note: "Telegram: not set up; the token step; a refused token; pairing; pairing ended; another reader; connected; the listener off; the Disconnect question. Seed data: the pairing code is the server's own (random); pairing-expired runs a 5 s deadline through the loopback test double only (TIDEGAP_TELEGRAM_PAIR_TIMEOUT_MS), so it shows the real expiry sentence; the bot is the fake API's.",
     steps: telegramSteps,
     variants: [
       { name: "not-set-up" },
       { name: "token" },
       { name: "token-refused" },
       { name: "pairing" },
-      { name: "pairing-expired" },
+      { name: "pairing-expired", env: { TIDEGAP_TELEGRAM_PAIR_TIMEOUT_MS: "5000" } },
       { name: "another-reader" },
       { name: "connected" },
       { name: "listener-off" },
