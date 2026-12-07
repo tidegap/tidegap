@@ -200,8 +200,7 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
     let createEl = null;
     if (create && st) {
       if (st.allowed) {
-        const btn = h("button", { type: "submit", class: ["btn", "pri"], "data-k": "tk-create", "aria-busy": state.creating ? "true" : undefined, "aria-disabled": state.creating ? "true" : undefined }, state.creating ? spinner() : null, create.label);
-        createEl = btn;
+        createEl = h("button", { type: "submit", class: ["btn", "pri"], "data-k": "tk-create", "aria-busy": state.creating ? "true" : undefined, "aria-disabled": state.creating ? "true" : undefined }, state.creating ? spinner() : null, create.label);
       } else {
         const btn = h("button", { type: "button", class: "btn", "data-k": "tk-create", "aria-disabled": "true", "aria-describedby": whyId }, create.label);
         createEl = h("span", { class: ["dw", "bs"] }, btn, h("span", { class: "why", id: whyId }, st.reason));
@@ -257,7 +256,7 @@ export function drawTokens(body, { item, words, ctx, state, redraw }) {
 
   /** The new token's card: its box, Copy, the server's steps and Done. The token is the box's value and nowhere else. */
   function createdCard(w, name, value) {
-    const titleId = uid("dlg");
+    const titleId = uid("tk");
     const hintId = uid("hint");
     const box = h("textarea", { class: ["inp", "ro", "mn", "tk-val"], readonly: true, rows: 1, spellcheck: "false", autocomplete: "off", "aria-labelledby": titleId, "aria-describedby": hintId, "data-k": "tk-token" });
     box.value = value;

@@ -471,6 +471,15 @@
    tokens as rows of one card with "Connect the browser extension" under
    them; the new token's card beside the list (above it in a narrow column),
    in the place of a channel's card. */
+.tk .nt-main {
+  max-width: var(--tk-list);
+}
+
+.tk-new {
+  width: var(--tk-card);
+  max-width: 100%;
+}
+
 .tk-list {
   padding: var(--sp-1) var(--sp-35) var(--sp-4);
 }

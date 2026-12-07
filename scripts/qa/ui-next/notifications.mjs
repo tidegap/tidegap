@@ -433,4 +433,133 @@ export default async function notifications({ step, newPage, base, token, pageEr
     await p.close();
     await tgReset();
   });
+
+  // Settings › Browser extension (tokens-section.js). Each step revokes every
+  // live token first and makes the ones it needs through the API; a token
+  // seen here stays in memory only and is never printed.
+  const tkReset = async () => {
+    for (const c of (await (await api("/api/clients")).json()).clients ?? []) expect((await api(`/api/clients/${encodeURIComponent(c.id)}/revoke`, { method: "POST" })).ok, `revoking ${c.name}`);
+  };
+  const tkAdd = async (name) => {
+    const res = await api("/api/clients", { method: "POST", body: JSON.stringify({ name, kind: "extension" }) });
+    expect(res.status === 201, `client add ${res.status}`);
+    return (await res.json()).client;
+  };
+  const tkOpened = async () => {
+    const p = await newPage(at("settings/extension"));
+    await p.waitForSelector("#content .tk .tk-cn", { timeout: 15_000 });
+    return p;
+  };
+
+  await step("N10.16", "Browser extension: Create sends one request per press; the new token is shown once, focused and named; Copy says the server's word; after Done it is gone from the page", async () => {
+    await tkReset();
+    const p = await tkOpened();
+    await p.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+    let posts = 0;
+    let made = null;
+    p.on("request", (r) => {
+      if (r.method() === "POST" && r.url().endsWith("/api/clients")) posts++;
+    });
+    p.on("response", async (r) => {
+      if (r.request().method() === "POST" && r.url().endsWith("/api/clients") && r.status() === 201) made = (await r.json()).token;
+    });
+    await p.fill("#content [data-k=tk-name]", "Edge for QA");
+    await p.press("#content [data-k=tk-name]", "Enter");
+    await p.press("#content [data-k=tk-name]", "Enter").catch(() => {});
+    await p.waitForSelector("#content .tk-new [data-k=tk-token]", { timeout: 15_000 });
+    await waitFor(() => made, 5_000);
+    expect(posts === 1, `${posts} create requests`);
+    expect(typeof made === "string" && made.length > 10, "no token in the answer");
+    const shown = await p.evaluate(() => {
+      const box = document.activeElement;
+      const name = box?.getAttribute("aria-labelledby") && document.getElementById(box.getAttribute("aria-labelledby"))?.textContent;
+      return { k: box?.getAttribute("data-k"), value: box?.value, name, text: document.body.innerText };
+    });
+    expect(shown.k === "tk-token", `focus on ${shown.k}`);
+    expect(shown.value === made, "the box does not hold the new token");
+    expect(shown.name === "Access token for “Edge for QA”", `box named "${shown.name}"`);
+    expect(!(await p.locator("#content .tk .chrow").allTextContents()).join(" ").includes(made), "the list shows the token");
+    await p.click("#content [data-k=tk-copy]");
+    await p.waitForSelector("#content .tk-new [role=status]:has-text('Copied.')", { timeout: 5_000 });
+    expect((await p.evaluate(() => navigator.clipboard.readText())) === made, "the clipboard does not hold the token");
+    await p.click("#content [data-k=tk-done]");
+    await p.waitForSelector("#content .tk-new", { state: "detached", timeout: 5_000 });
+    expect(!(await p.content()).includes(made), "the token is left in the page");
+    expect(!p.url().includes(made), "the token is in the address");
+    expect((await active(p)) === "tk-name", `focus after Done on ${await active(p)}`);
+    made = null;
+    await p.close();
+    await tkReset();
+  });
+
+  await step("N10.17", "Browser extension: a route that leaves drops the shown token; Revoke asks with the server's words, Keep sends nothing, Revoke removes the row and moves the focus", async () => {
+    await tkReset();
+    const p = await tkOpened();
+    await p.fill("#content [data-k=tk-name]", "Left behind");
+    await p.click("#content [data-k=tk-create]");
+    await p.waitForSelector("#content .tk-new [data-k=tk-token]", { timeout: 15_000 });
+    const tail = (await p.inputValue("#content [data-k=tk-token]")).slice(-12);
+    await p.evaluate(() => (location.hash = "#/agenda"));
+    await p.waitForSelector("#content .tk", { state: "detached", timeout: 5_000 });
+    expect(!(await p.content()).includes(tail), "the token is left in the page after the route");
+    await p.goBack();
+    await p.waitForSelector("#content .tk .tk-cn", { timeout: 10_000 });
+    expect((await p.$("#content .tk-new")) === null, "the token's card came back");
+    await p.close();
+    await tkReset();
+    const a = await tkAdd("QA Chrome");
+    const b = await tkAdd("QA Edge");
+    const q = await tkOpened();
+    let posts = 0;
+    q.on("request", (r) => {
+      if (r.method() === "POST" && r.url().includes("/revoke")) posts++;
+    });
+    await q.click(`#content [data-k=rv-${a.id}]`);
+    await q.waitForSelector(".dlg");
+    expect((await q.textContent(".dlg h3")) === "Revoke “QA Chrome”?", `question "${await q.textContent(".dlg h3")}"`);
+    expect(JSON.stringify(await q.locator(".dlg .dft button").allTextContents()) === JSON.stringify(["Keep", "Revoke"]), "the question's buttons");
+    await q.click(".dlg .dft button >> nth=0");
+    await q.waitForSelector(".dlg", { state: "detached" });
+    expect(posts === 0, `${posts} requests after Keep`);
+    await q.click(`#content [data-k=rv-${a.id}]`);
+    await q.click(".dlg .dft button >> nth=-1");
+    await q.waitForSelector(`#content [data-k=rv-${a.id}]`, { state: "detached", timeout: 10_000 });
+    expect(posts === 1, `${posts} revoke requests`);
+    expect((await toast(q)).includes("Revoked “QA Chrome”."), "the server's toast");
+    expect((await active(q)) === `rv-${b.id}`, `focus after Revoke on ${await active(q)}`);
+    expect((await q.textContent(`#content [data-row="${a.id}"]`)).includes("Revoked"), "the revoked row is not listed grey");
+    await q.close();
+    await tkReset();
+  });
+
+  await step("N10.18", "Browser extension with tokens and the new token at 900, 1100, 1280, 1440, 1920 and 420 px: no overlap, no sideways scroll, no token or id cut", async () => {
+    await tkReset();
+    for (const n of ["Chrome on the work laptop with a long name to wrap", "Firefox"]) await tkAdd(n);
+    const p = await tkOpened();
+    await p.fill("#content [data-k=tk-name]", "Edge");
+    await p.click("#content [data-k=tk-create]");
+    await p.waitForSelector("#content .tk-new [data-k=tk-token]", { timeout: 15_000 });
+    for (const width of [900, 1100, 1280, 1440, 1920, 420]) {
+      await p.setViewportSize({ width, height: 860 });
+      const bad = await p.evaluate(() => {
+        const out = [];
+        const se = document.scrollingElement;
+        if (se.scrollWidth > se.clientWidth) out.push(`page ${se.scrollWidth}>${se.clientWidth}`);
+        const body = document.querySelector("#content .sbody").getBoundingClientRect();
+        const list = document.querySelector("#content .nt-main").getBoundingClientRect();
+        const card = document.querySelector("#content .tk-new").getBoundingClientRect();
+        if (card.right > body.right + 0.5) out.push("card past the body");
+        if (list.left < card.right - 0.5 && card.left < list.right - 0.5 && list.top < card.bottom - 0.5 && card.top < list.bottom - 0.5) out.push("card over the list");
+        const box = document.querySelector("#content [data-k=tk-token]");
+        if (box.scrollWidth > box.clientWidth + 1 || box.scrollHeight > box.clientHeight + 1) out.push("token cut");
+        for (const el of document.querySelectorAll("#content .tk .btn, #content .tk .chrow .nm, #content .tk .chrow .hint")) {
+          if (el.scrollWidth > el.clientWidth + 1) out.push(`cut ${el.className || el.tagName} "${el.textContent.trim().slice(0, 20)}"`);
+        }
+        return out;
+      });
+      expect(bad.length === 0, `${width}px: ${bad.join("; ")}`);
+    }
+    await p.close();
+    await tkReset();
+  });
 }

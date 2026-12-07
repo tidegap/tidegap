@@ -1,6 +1,10 @@
 // Mockup ids of the notifications group for `pnpm ui:shot` (fields: scripts/ui-states/shot.mjs).
 // An entry turns `ready` when its screen is built.
 
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
 import { FAKE_TG_TOKEN, waitFor, writeEnvFile } from "../../qa/env.mjs";
 import { SHOT_NOW } from "../clock.mjs";
 import { withStore } from "../scenarios.mjs";
@@ -170,6 +174,84 @@ async function reachTelegram(hook) {
   }
 }
 
+const DAY = 86_400_000;
+const at = (agoMs) => new Date(SHOT_NOW - agoMs).toISOString();
+
+/**
+ * The mockup's three tokens in the tidegap home's client registry: Chrome
+ * (used 5 min ago), the Mac app (in use now) and a revoked Firefox. The Mac
+ * app's token is made here, kept only in memory for the Mac-window picture,
+ * and never printed; the registry holds its hash only.
+ */
+function seedClients({ db }) {
+  const dir = dirname(db);
+  mkdirSync(dir, { recursive: true });
+  const macToken = `tgc_${randomBytes(24).toString("base64url")}`;
+  const hash = (t) => createHash("sha256").update(t).digest("hex");
+  const clients = [
+    { id: "a1c0ffee0001", name: "Chrome on this Mac", kind: "extension", token_sha256: hash(randomBytes(24).toString("hex")), created_at: at(2 * DAY) },
+    { id: "a1c0ffee0002", name: "Tidegap for Mac", kind: "macos", token_sha256: hash(macToken), created_at: at(23 * DAY) },
+  ];
+  const uses = {
+    a1c0ffee0001: { last_used_at: at(5 * 60_000) },
+    a1c0ffee0002: { last_used_at: at(0) },
+    a1c0ffee0003: { revoked_at: at(6 * DAY), name: "Firefox on the old laptop", kind: "extension", created_at: at(40 * DAY) },
+  };
+  writeFileSync(join(dir, "ui-clients.json"), JSON.stringify({ version: 1, clients }), { mode: 0o600 });
+  writeFileSync(join(dir, "ui-clients-use.json"), JSON.stringify({ version: 1, clients: uses }), { mode: 0o600 });
+  return { macToken };
+}
+
+/**
+ * Each Browser extension picture, reached as a person reaches it: the list
+ * as seeded; no token (the registry emptied, the page opened again); a name
+ * typed and Create pressed; Revoke pressed; the page opened with the Mac
+ * app's token (the server names that caller). At 1440 the section's column,
+ * the new token's card and the question go on a stage of the mockup block's width.
+ */
+async function appsSteps(hook) {
+  const { page, built, variant } = hook;
+  const ready = () => page.waitForSelector("#content .tk .tk-cn", { timeout: 15_000 });
+  const open = async (token) => {
+    await page.goto(`${hook.base}/#token=${token}&view=${encodeURIComponent(hook.route.replace(/^#\/?/, ""))}`, { waitUntil: "load" });
+    await ready();
+  };
+  await ready();
+  if (variant === "none") {
+    for (const f of ["ui-clients.json", "ui-clients-use.json"]) rmSync(join(dirname(hook.db), f), { force: true });
+    await open(hook.token);
+    await page.waitForSelector("#content .tk-empty");
+  } else if (variant === "created") {
+    await page.fill("#content [data-k=tk-name]", "Edge on this Mac");
+    await page.click("#content [data-k=tk-create]");
+    await page.waitForSelector("#content .tk-new [data-k=tk-token]", { timeout: 15_000 });
+  } else if (variant === "revoke") {
+    await page.click("#content [data-k=rv-a1c0ffee0001]");
+    await page.waitForSelector(".dlg");
+  } else if (variant === "mac") {
+    await open(built.macToken);
+    await page.waitForSelector("#content [data-k=tk-create][aria-disabled=true]");
+  }
+  if (hook.size.width !== 1440) return;
+  await page.evaluate(() => {
+    const stage = document.createElement("div");
+    stage.id = "shot-stage";
+    stage.className = "sbody nt tk";
+    Object.assign(stage.style, { position: "fixed", inset: "0 auto auto 0", width: "1376px", display: "flex", gap: "28px", alignItems: "flex-start", padding: "8px 0 24px", zIndex: "99", background: "var(--bg)" });
+    const parts = [document.querySelector("#content .nt-main"), document.querySelector("#content .tk-new"), document.querySelector(".dlg")];
+    for (const live of parts.filter(Boolean)) {
+      const part = live.cloneNode(true);
+      Object.assign(part.style, { position: "static", flex: "none", width: `${live.getBoundingClientRect().width}px`, margin: "0" });
+      stage.append(part);
+    }
+    // The clone of the new token's box gets the live value (a clone copies no value).
+    const box = document.querySelector("#content .tk-new [data-k=tk-token]");
+    if (box) stage.querySelector("[data-k=tk-token]").value = box.value;
+    for (const el of document.querySelectorAll("#app, .scrim")) el.style.visibility = "hidden";
+    document.body.append(stage);
+  });
+}
+
 export default [
   {
     id: "settings-channels",
@@ -221,8 +303,13 @@ export default [
     surface: "page",
     scenario: "day",
     route: "#/settings/extension",
-    viewport: "wide",
-    note: "Browser extension: page token; Mac window token",
-    ready: false,
+    viewport: ["block", "wide", "narrow"],
+    // The mockup draws cards, no window: each render's section column, token card and question pair with that block.
+    block: "#shot-stage",
+    note: "Browser extension: several tokens with last use and a revoked one; no token; a new token shown once; the Revoke question (mockup: confirmations); the Mac window with Create grey and its reason. Seed data: the new token is the server's own (random).",
+    prepare: seedClients,
+    steps: appsSteps,
+    variants: [{ name: "several" }, { name: "none" }, { name: "created" }, { name: "revoke" }, { name: "mac" }],
+    ready: true,
   },
 ];
