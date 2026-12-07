@@ -7,7 +7,11 @@
 // may add paneShown(pane) (the pane moved to another of its rows),
 // focusSelected() (the pane closed), wrote() (the pane changed a task) and
 // opened() (opening a task marked it read: one change of its own, no reread)
-// and changed(event) (it reads a feed event itself: no pill).
+// and changed(event) (it reads a feed event itself: no pill). A view that
+// can lose typed work (the job form) adds mayLeave(to) (true, or a promise
+// of the person's answer) and unsaved(): the router asks mayLeave before
+// any other view opens (a link, a key, the way back, browser Back/Forward),
+// and the tab's own close or reload prompt is kept while unsaved() is true.
 // A pane module's handle may add changed(ids, event) (a task change from the
 // feed). The stubs draw "not built yet" and return nothing.
 
@@ -87,9 +91,33 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     if (!el || (doc.activeElement && doc.activeElement !== doc.body)) return;
     (el.tagName?.toLowerCase() === "button" ? el : el.querySelector("button"))?.focus({ preventScroll: true });
   }
+  /** The router's one guard: another view opens only when the open one says it may leave. */
+  let asking = false;
+  /** The hash the router let through without asking (it asked already). */
+  let passing = null;
+  /** Leaving the open view for `hash` needs its word: it has a guard and `hash` opens another view. */
+  const guarded = (hash) => Boolean(mounted.handle?.mayLeave) && mainKey(parseRoute(hash)) !== mounted.key;
+  /** Asks the open view, then goes to `hash` when it may leave; a second way out while it asks is ignored. */
+  async function leaveFor(hash) {
+    if (asking) return;
+    asking = true;
+    let ok = false;
+    try {
+      ok = await mounted.handle.mayLeave(hash);
+    } finally {
+      asking = false;
+    }
+    if (ok) setHash(hash);
+  }
+  function setHash(hash) {
+    if (win.location.hash === hash) return;
+    passing = hash;
+    win.location.hash = hash;
+  }
   const go = (hash) => {
     if (win.location.hash === hash) return;
-    win.location.hash = hash;
+    if (guarded(hash)) return void leaveFor(hash);
+    setHash(hash);
   };
 
   /** A refused or failed write as one toast: the server's sentence, or the network's. */
@@ -307,6 +335,21 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
 
   function follow() {
     if (/^#token=/.test(win.location.hash)) return win.location.reload();
+    const hash = win.location.hash;
+    const through = passing === hash;
+    passing = null;
+    // Browser Back/Forward or a typed address left a guarded view: its route comes back as a new entry (the one left keeps its
+    // address, so a second Back reaches it), then the view is asked.
+    if (shell && !through && guarded(hash)) {
+      const kept = routeHash(route);
+      if (win.history?.pushState) win.history.pushState(null, "", kept);
+      else {
+        passing = kept;
+        win.location.hash = kept;
+      }
+      void leaveFor(hash);
+      return;
+    }
     const before = route;
     const active = doc.activeElement;
     route = parseRoute(win.location.hash);
@@ -444,6 +487,26 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
 
   store.subscribe(draw);
   win.addEventListener("hashchange", follow);
+  // A link to another view while the open one guards: the router asks first.
+  doc.addEventListener?.(
+    "click",
+    (e) => {
+      if (e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      let a = e.target;
+      while (a && a.tagName?.toLowerCase() !== "a") a = a.parentNode;
+      const href = a?.getAttribute?.("href");
+      if (!href?.startsWith("#/") || !guarded(href)) return;
+      e.preventDefault();
+      go(href);
+    },
+    true,
+  );
+  // Closing or reloading the tab: the browser's own prompt, only while the open view holds unsaved work.
+  win.addEventListener("beforeunload", (e) => {
+    if (!mounted.handle?.unsaved?.()) return;
+    e.preventDefault();
+    e.returnValue = "";
+  });
   bindKeys(doc, {
     // While a dialog or a panel is open only "?" (to close the shortcuts dialog) reaches the page.
     shell: (a) => Boolean(shell) && (!modal() || (a === "shortcuts" && dialog?.shortcuts)) && shellKey(a),

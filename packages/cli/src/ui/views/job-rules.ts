@@ -67,7 +67,8 @@ const RETRY_ID = /~\d+x?r\d*$/;
 /** An extra run's id (Run now): `~<seq>x`; its retries are retries. */
 const EXTRA_ID = /~\d+x$/;
 const LIVE: ReadonlySet<string> = new Set(["queued", "scheduled", "running", "submitted"]);
-const DAY_SHORT: Readonly<Record<Weekday, string>> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+/** The weekdays in calendar order with their short names: the job form's day row and every day list. */
+export const DAY_SHORT: Readonly<Record<Weekday, string>> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
 
 /** When a pending row becomes due: its planned time, or its earliest start when later; NaN without a planned time. */
 export function dueAt(row: TaskRecord<unknown>): number {
@@ -327,3 +328,46 @@ export function guaranteeSentence(schedule: JobSchedule, fmt: Formatter, nowMs: 
   const overnight = s.window.end <= s.window.start ? " the next morning" : "";
   return `Runs ${days} between ${s.window.start} and ${s.window.end}${overnight}${zoneNote(s, fmt, nowMs)}, at the cleanest hour.`;
 }
+
+/** A template of "No jobs yet": opens the form already filled in (here, so the Jobs view and the form share it without a circle). */
+export interface JobTemplateCard {
+  id: string;
+  title: string;
+  line: string;
+  fields: Record<string, unknown>;
+}
+
+export const JOB_TEMPLATES: readonly JobTemplateCard[] = [
+  {
+    id: "inbox-summary",
+    title: "Morning inbox summary",
+    line: "A prompt to Claude Code · weekdays, 00:00–08:00",
+    fields: {
+      title: "Morning inbox summary",
+      runner: "prompt",
+      provider: "claude-code",
+      prompt: "Summarize the new mail in my inbox: what needs an answer today, and what can wait.",
+      tools: "none",
+      cadence: { kind: "weekdays" },
+      window: { start: "00:00", end: "08:00" },
+      notify: "every_run",
+    },
+  },
+  {
+    id: "nightly-report",
+    title: "Nightly report from a script",
+    line: "A command, then a short summary · every day, 00:00–06:00",
+    fields: {
+      title: "Nightly report",
+      runner: "command",
+      command: "",
+      prompt: "Summarize this output in three short lines.",
+      provider: "claude-code",
+      cadence: { kind: "daily" },
+      window: { start: "00:00", end: "06:00" },
+      notify: "every_run",
+    },
+  },
+];
+
+export const JOB_TEMPLATES_ASK = "Or ask your agent: “check my mail every weekday morning”.";

@@ -48,6 +48,7 @@ export function allowed(text: string): boolean {
   if (!/\p{L}/u.test(text)) return true;
   if (/^[#/?.[]/.test(text)) return true; // paths, fragments, queries, selectors
   if (/^[a-z][a-z0-9]*(?:[-_:+][a-z0-9]+)*-?$/.test(text)) return true; // kebab, snake, tag, attribute, event, a class prefix
+  if (/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/.test(text)) return true; // a field path of the API (cadence.days)
   if (/^[a-z]+\/[\w.+-]+$/.test(text)) return true; // a media type
   if (/^[a-z]+(?:[A-Z][a-z0-9]*)+$/.test(text)) return true; // camelCase keys
   if (/^\{\w+\}$/.test(text)) return true; // a placeholder alone
@@ -144,7 +145,7 @@ describe("the literal rule at the sinks", () => {
 
 describe("the literal rule", () => {
   it("knows words from tokens", () => {
-    for (const ok of ["row", "aria-current", "new_results", "skipToTasks", "/api/view/", "#/agenda", ".sbf .stat", "j", "R", "Escape", "Mod+z", "POST", "{n}", "·", "–"]) expect([ok, allowed(ok)]).toEqual([ok, true]);
+    for (const ok of ["row", "cadence.days", "aria-current", "new_results", "skipToTasks", "/api/view/", "#/agenda", ".sbf .stat", "j", "R", "Escape", "Mod+z", "POST", "{n}", "·", "–"]) expect([ok, allowed(ok)]).toEqual([ok, true]);
     for (const word of ["Close", "Retry now", "not built", "Tasks run", "Loading…", "Copied.", "failed: {reason}"]) expect([word, allowed(word)]).toEqual([word, false]);
   });
 

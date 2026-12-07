@@ -277,6 +277,8 @@ export const WORDS = {
     aCommand: "A command, then a summary",
     prompt: "Prompt",
     runsOn: "Runs on",
+    /** The name of the summary step's model select, which sits under the summary's prompt (design "job-new-command"). */
+    summaryModel: "Summary model",
     tools: "Tools",
     toolsNone: "None",
     toolsFiles: "Read files only",
@@ -291,7 +293,43 @@ export const WORDS = {
     weekdays: "Weekdays",
     someDays: "Some days",
     everyFewHours: "Every few hours",
+    /** The name of the "Some days" buttons' group. */
+    days: "Days",
+    /** A read-only job's rows: "Repeated" (an ended job), "Ran" (its finished runs). */
+    repeated: "Repeated",
+    ran: "Ran",
+    /** "Only between 00:00 and 08:00": the window's check box and the word between its two times. */
+    onlyBetween: "Only between",
+    and: "and",
+    /** "Every 6 hours" around the hours input. */
+    every: "Every",
+    hours: "hours",
     timeZone: "Time zone",
+    /** The labels of Until's two inputs. */
+    endDate: "End date",
+    numberOfRuns: "Number of runs",
+    /** A secret's state beside its name, and the act that takes the name off the job. */
+    secretSet: "set",
+    secretNotSet: "not set",
+    secretUnknown: "not checked",
+    removeSecret: "Remove",
+    copy: "Copy",
+    limits: "Limits",
+    /** The footer's states beside Save (design "Footer"). */
+    checking: "Checking the first run…",
+    checkingNote: "Save waits for this.",
+    checkFailed: "Could not check the first run.",
+    checkFailedNote: "Tidegap did not answer.",
+    tryAgain: "Try again",
+    needsCheck: "Needs the check",
+    saved: "Job saved.",
+    /** Discard (design "Confirmations"); its body comes from the check. */
+    discardTitle: "Discard your changes?",
+    keepEditing: "Keep editing",
+    discard: "Discard",
+    close: "Close",
+    removeJob: "Remove job…",
+    accessFailed: "Could not check your access. Close and open the job again.",
     noEnd: "No end",
     aDate: "A date",
     aNumberOfRuns: "A number of runs",

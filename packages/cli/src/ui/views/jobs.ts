@@ -20,12 +20,13 @@ import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams, type JobsContext, type JobView } from "../jobs-api.js";
 import type { ActionStates } from "./actions.js";
 import { agendaForecast } from "./agenda.js";
-import { JOB_TEMPLATES, JOB_TEMPLATES_ASK } from "./job-form.js";
 import {
   CORRUPT_TEMPLATE,
   dueAt,
   GROUP_OF,
   GROUP_ORDER,
+  JOB_TEMPLATES,
+  JOB_TEMPLATES_ASK,
   jobFacts,
   jobState,
   jobStatesOfFacts,

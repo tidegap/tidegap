@@ -1,1 +1,261 @@
-/* Stub: filled by its screen. */
+/* The job form (job-form.js; mockups `job-new-prompt`, `job-new-command`,
+   `job-cadences`). The fields are the kit's (components.css: one 480 px
+   column, one right edge); this file places the column, the secrets list,
+   the limits line and the footer that stays at the bottom. Tokens only. */
+
+.jfo {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  padding: var(--sp-1) 0 0 var(--sp-3);
+}
+
+.jfo > .form {
+  flex: 1;
+  padding-bottom: var(--sp-5);
+}
+
+.jfo .call {
+  font-size: var(--fs-label);
+}
+
+.jfo .fld > .call {
+  margin-top: var(--sp-05);
+}
+
+/* A hint under a choice that has no label of its own. */
+.jfo .jfo-under {
+  margin-top: calc(var(--sp-35) * -1 + var(--gap-label));
+}
+
+.jfo .jfo-warn {
+  color: var(--warn);
+}
+
+.jfo-secrets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-15);
+}
+
+.jfo-secret {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+/* A secret that is not set: the field's error edge. */
+.jfo-secret.bad {
+  border-color: var(--danger);
+}
+
+.jfo-sst {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+/* An error place under a field: empty until the check names an error. */
+.jfo-err {
+  display: contents;
+}
+
+/* A word, an input, a word: "Every 6 hours", "22:00 and 06:00". */
+.jfo-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--fg-2);
+}
+
+/* "Every [6] hours": the number fills the row up to its last word (mockup job-cadences). */
+.jfo-inline > .inp {
+  flex: 1;
+  min-width: 0;
+}
+
+/* "Only between [start] and [end]": two selects that share the field's width (mockup pair3); grey while the window is off. */
+.jfo-inline.jfo-win {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
+.jfo-win > .inp {
+  width: auto;
+}
+
+.jfo-win.off {
+  opacity: 0.5;
+}
+
+/* The days of "Some days": one pressed button each. */
+.jfo-days {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--sp-1);
+}
+
+.jfo-day {
+  justify-content: center;
+}
+
+.jfo-day[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+/* A field name in the footer's reason: a link to the field. */
+.jfo-lk {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.jfo-lk:hover {
+  text-decoration: underline;
+}
+
+.jfo-save {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-05);
+}
+
+.jfo-save > small {
+  color: var(--fg-3);
+}
+
+/* A read-only job: the reason, then its rows. */
+.jfo-ro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  flex: 1;
+  width: 100%;
+  max-width: var(--form);
+}
+
+.jfo-ro > .kv {
+  padding: 0 var(--sp-4);
+}
+
+/* The limits line: what applies now, under the questions. */
+.jfo-lim {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-15);
+  color: var(--fg-2);
+  font-weight: 500;
+  padding: var(--sp-1) 0;
+}
+
+.jfo-lim > .i,
+.jfo-lim > summary > .i {
+  color: var(--fg-3);
+}
+
+details.jfo-lim {
+  display: block;
+}
+
+.jfo-lim > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-15);
+  cursor: pointer;
+  list-style: none;
+}
+
+.jfo-lim > summary::-webkit-details-marker {
+  display: none;
+}
+
+.jfo-lim[open] > summary > .i {
+  transform: rotate(90deg);
+}
+
+.jfo-lim > .kv {
+  margin: var(--sp-2) 0 0 var(--sp-35);
+}
+
+/* The footer: the first run, Cancel and Save, at the bottom of the column. */
+.jfo > .ftr {
+  position: sticky;
+  bottom: calc(var(--sp-5) * -1);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-25);
+  margin: 0 calc(var(--sp-5) * -1) calc(var(--sp-5) * -1) calc(var(--sp-3) * -1 - var(--sp-5));
+  padding: var(--sp-3) var(--sp-5);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.jfo > .ftr > .prev {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-label);
+  color: var(--fg-2);
+}
+
+.jfo > .ftr > .prev.warn {
+  color: var(--warn);
+}
+
+.jfo > .ftr > .prev.bad {
+  color: var(--danger);
+}
+
+.jfo > .ftr > .prev small {
+  font-size: var(--fs-label);
+  color: var(--fg-3);
+}
+
+.jfo > .ftr > .prev.bad small,
+.jfo > .ftr > .prev.bad .jfo-lk {
+  color: inherit;
+}
+
+.jfo > .ftr > .prev > .spin {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.jfo-gone {
+  max-width: var(--form);
+  padding-top: var(--sp-3);
+}
+
+.jfo-gone > .acts {
+  margin-top: var(--sp-3);
+}
+
+@media (max-width: 720px) {
+  .jfo {
+    padding-left: 0;
+  }
+
+  .jfo > .ftr {
+    margin-left: calc(var(--sp-3) * -1);
+    margin-right: calc(var(--sp-3) * -1);
+    padding: var(--sp-25) var(--sp-3);
+    flex-wrap: wrap;
+  }
+
+  .jfo > .ftr > .prev {
+    flex-basis: 100%;
+  }
+}
+
+/* The first run's note, under its time and band. */
+.jfo > .ftr > .prev small.jfo-note {
+  display: block;
+  margin-top: var(--sp-05);
+}
