@@ -87,7 +87,7 @@ export const JOB_TEMPLATES_ASK = "Or ask your agent: “check my mail every week
 const HINTS = {
   prompt: "A prompt goes to a model or to Claude Code; its answer is the result.",
   command: "It runs on this Mac as you, through the shell, while nobody watches. Add only a command you trust.",
-  secrets: "Secrets · passed to the command as environment variables",
+  secrets: "passed to the command as environment variables",
   secretValue: "Set its value in a terminal; values never show on this page.",
   summary: "The summary step has no tools: it only reads the output.",
   notify: "Through the channels set in Settings › Notifications.",

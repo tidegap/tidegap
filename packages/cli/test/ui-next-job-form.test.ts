@@ -22,7 +22,7 @@ const { ApiError } = (await import("../ui/next/api.js")) as Any;
 const HINTS = {
   prompt: "A prompt goes to a model or to Claude Code; its answer is the result.",
   command: "It runs on this Mac as you, through the shell, while nobody watches. Add only a command you trust.",
-  secrets: "Secrets · passed to the command as environment variables",
+  secrets: "passed to the command as environment variables",
   secretValue: "Set its value in a terminal; values never show on this page.",
   summary: "The summary step has no tools: it only reads the output.",
   notify: "Through the channels set in Settings › Notifications.",
@@ -678,7 +678,8 @@ describe("the fields the answer gives", () => {
       ["RIVER_API_KEY", "set", WORDS.form.removeSecret],
       ["MAIL_PASSWORD", "not set", WORDS.form.removeSecret],
     ]);
-    expect(rows[1]!.classList.contains("bad")).toBe(true);
+    expect(rows.map((r) => r.classList.contains("bad"))).toEqual([false, true]);
+    expect(rows.map((r) => r.querySelector(".sdot")!.getAttribute("class"))).toEqual(["sdot o", "sdot w"]);
     expect(texts(root)).toContain("tidegap jobs secrets set MAIL_PASSWORD");
     expect(root.querySelectorAll("input[type=password]")).toHaveLength(0);
   });

@@ -4,6 +4,8 @@
 // The form is filled the way a person fills it (typing into the server's
 // fields, pressing its choices); every value is what the create route takes.
 
+import { runCli } from "../scenarios.mjs";
+
 /** The form drawn, with the check's first answer. */
 async function formDrawn(page) {
   await page.waitForSelector("#content .jfo .fs h4", { timeout: 15_000 });
@@ -57,9 +59,12 @@ export default [
     surface: "page",
     scenario: "day",
     route: "#/jobs/new",
-    viewport: ["window", "narrow"],
+    // tall: the whole command form at a wide window (Secrets, Folder note, the summary with its model).
+    viewport: ["window", "narrow", "tall"],
     chrome: "title bar",
     note: "the job form, Runs: command",
+    // One name set, one not, as the mockup draws them; the value is a placeholder in the run's own home.
+    prepare: (ctx) => void runCli(ctx, ["jobs", "secrets", "set", "RIVER_API_KEY"], { input: "sample-value\n" }),
     steps: async ({ page }) => {
       await formDrawn(page);
       await page.fill('#content [data-k="title"]', "Nightly report");

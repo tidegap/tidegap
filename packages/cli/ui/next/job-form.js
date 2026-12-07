@@ -45,7 +45,8 @@ const UNTOUCHED = new Set(["save", "cancel", "secret-add", "secret-remove", "rel
 /** The id of the line beside Save that says why it is off: Save is described by it. */
 const REASON_ID = "jfo-reason";
 /** The dot of a secret's state. */
-const SECRET_TONES = { set: "ok", not_set: "failed", unknown: "off" };
+/** A name not set is a warning in its row (design job-new-command); the row keeps the field's error edge. */
+const SECRET_TONES = { set: "ok", not_set: "warn", unknown: "off" };
 
 /** Draws the job form of `ctx.route` in `root`; returns the handle the app drives. */
 export function render(root, words, ctx) {
@@ -418,9 +419,10 @@ export function render(root, words, ctx) {
       e.preventDefault();
       add();
     });
-    const label = hints.secrets ?? w.secrets;
+    // "Secrets · passed to …": the name in the label's weight, the server's hint as its quiet note (design job-new-command).
+    const label = h("span", { class: "lab" }, w.secrets, hints.secrets ? [" ", h("small", {}, "· ", hints.secrets)] : null);
     const adder = h("div", { class: "pair" }, entry, h("span", {}, button({ label: w.add, onClick: add, attrs: { "data-k": "secret-add" } })));
-    const box = h("div", { class: "fld", role: "group", "aria-label": label }, h("span", { class: "lab" }, label), slots.secrets, adder);
+    const box = h("div", { class: "fld", role: "group", "aria-label": w.secrets }, label, slots.secrets, adder);
     reg("secrets", entry, adder);
     return box;
   }
@@ -436,7 +438,7 @@ export function render(root, words, ctx) {
       const nameId = `jfo-secret-${i}`;
       return h(
         "div",
-        { class: ["inp", "jfo-secret", SECRET_TONES[st?.state] === "failed" && "bad"] },
+        { class: ["inp", "jfo-secret", st?.state === "not_set" && "bad"] },
         h("span", { class: "mono", id: nameId }, n),
         h(
           "span",
