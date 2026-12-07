@@ -393,12 +393,13 @@ export function render(root, words, ctx) {
           busy = false;
           go.removeAttribute("aria-disabled");
         };
+        const signal = reading?.signal;
         let page;
         try {
-          page = await ctx.api.view("journal", pageParams(more.cursor), { signal: reading?.signal });
+          page = await ctx.api.view("journal", pageParams(more.cursor), { signal });
         } catch (err) {
           free();
-          return stale() || err?.name === "AbortError" ? undefined : ctx.refused(more.label, err);
+          return stale() || signal?.aborted ? undefined : ctx.refused(more.label, err);
         }
         if (stale()) return free();
         pages.push(page);
