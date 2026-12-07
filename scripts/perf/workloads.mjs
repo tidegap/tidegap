@@ -785,9 +785,16 @@ function uiRequests({ id, title, ledgers, requests, area = "ui", clock, prepare 
  * server, so the lookup is not counted). None on an empty ledger.
  */
 function newestCompleted(home) {
+  return finishedAt(home, "completed", "newest");
+}
+
+/** The newest, middle or oldest finished task of one status (by its finish time). */
+function finishedAt(home, status, which) {
   const db = new DatabaseSync(join(home.home, ".tidegap", "queue.db"), { readOnly: true, timeout: 10_000 });
   try {
-    return db.prepare("SELECT task_id FROM tasks WHERE status = 'completed' ORDER BY completed_at DESC, task_id DESC LIMIT 1").get()?.task_id ?? null;
+    const order = which === "oldest" ? "ASC" : "DESC";
+    const skip = which === "middle" ? Math.floor((db.prepare("SELECT count(*) AS n FROM tasks WHERE status = ?").get(status)?.n ?? 0) / 2) : 0;
+    return db.prepare(`SELECT task_id FROM tasks WHERE status = ? ORDER BY completed_at ${order}, task_id ${order} LIMIT 1 OFFSET ?`).get(status, skip)?.task_id ?? null;
   } finally {
     db.close();
   }
@@ -873,6 +880,26 @@ function uiWorkloads() {
       requests: (_ctx, _ledger, home) => {
         const id = newestCompleted(home);
         return [{ name: "task", paths: async () => (id ? [`/api/view/task/${encodeURIComponent(id)}?tz=UTC`] : []) }];
+      },
+    }),
+    uiRequests({
+      id: "ui-view-task-place",
+      area: "ui-views",
+      title: "page server: the task pane view opened from the Journal (`group=journal`) for the newest, middle and oldest completed task and the middle failed one under the Failed filter, on the shot clock (its place: at most 1,001 rows of its day and one count of that day)",
+      ledgers: ALL,
+      clock: SHOT_NOW,
+      requests: (_ctx, _ledger, home) => {
+        const path = (id, filter = "") => (id ? [`/api/view/task/${encodeURIComponent(id)}?tz=UTC&group=journal${filter}`] : []);
+        const newest = finishedAt(home, "completed", "newest");
+        const middle = finishedAt(home, "completed", "middle");
+        const oldest = finishedAt(home, "completed", "oldest");
+        const failed = finishedAt(home, "failed", "middle");
+        return [
+          { name: "placeNewest", paths: async () => path(newest) },
+          { name: "placeMiddle", paths: async () => path(middle) },
+          { name: "placeOldest", paths: async () => path(oldest) },
+          { name: "placeFailed", paths: async () => path(failed, "&status=failed") },
+        ];
       },
     }),
     uiRequests({
