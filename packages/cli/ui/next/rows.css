@@ -35,6 +35,13 @@
     text-overflow: ellipsis;
   }
 
+  /* A time wider than its column ("yesterday 17:47") is cut at the column's
+     edge, never over the title; a full row breaks it instead (below). */
+  .row > .tm {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* Acts that do not fit their share wrap to a second line, never over the title. */
   .row > .ac,
   .re > .ac {
@@ -62,6 +69,10 @@
 
     .row .tt > :not(.x) {
       flex: none;
+    }
+
+    .row > .tm {
+      white-space: normal;
     }
 
     /* The words at the right (the cleanest hour and its window) wrap, three

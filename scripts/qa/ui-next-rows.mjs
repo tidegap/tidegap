@@ -15,7 +15,8 @@ export const JOB_ROW_FORMS = { 900: "one", 1100: "one", 1280: "one", 1440: "full
  * row high. Full: a row shows its second line and its end (the band and the
  * grams, or its acts), its acts in two lines at most, its words at the right
  * not cut, no part of its end over another. Both: the title box keeps 96 px, the title is not cut
- * under 96 px, the time and the end stay off the title, no sideways scroll.
+ * under 96 px, the time fits its column, the time and the end stay off the
+ * title, no sideways scroll.
  */
 export function rowProblems({ selector, form, skipSelected = false }) {
   const out = [];
@@ -71,6 +72,8 @@ export function rowProblems({ selector, form, skipSelected = false }) {
     const tm = row.querySelector(":scope > .tm");
     if (!shown(tm) || !tm.textContent) continue;
     const m = tm.getBoundingClientRect();
+    // A time wider than its column ("yesterday 21:15"): it wraps in a full row; one line cuts it, never past its column.
+    if (tm.scrollWidth > tm.clientWidth + 1 && (form === "full" || getComputedStyle(tm).overflowX === "visible")) out.push(`${name}: the time "${tm.textContent}" does not fit its column`);
     if (meet(m, t)) out.push(`${name}: time over the title`);
     if ([...row.children].slice(3).some((el) => shown(el) && meet(m, el.getBoundingClientRect()))) out.push(`${name}: time over the row's end`);
   }
