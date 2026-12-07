@@ -1,1 +1,159 @@
-/* Stub: filled by its screen. */
+/* The Timeline (timeline.js): the sample or no-forecast banner, the chart,
+   the legend and the waiting list. Tokens only; rows are rows.css and the
+   kit's. The chart's drawing follows the mockup `timeline`. */
+
+.tl-top:empty {
+  display: none;
+}
+
+.tl-top > .ban {
+  margin: 0 0 var(--sp-3);
+}
+
+/* The chart is as wide as the column; its words stay at their size (timeline.js measures it). */
+.tl-ch {
+  min-width: 0;
+}
+
+.tl-ch[hidden],
+.tl-lg[hidden],
+.tl-el[hidden] {
+  display: none;
+}
+
+.tl-ch > .chart {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.chart text {
+  font: var(--fs-tiny) var(--font);
+  fill: var(--fg-3);
+}
+
+.chart .fb1 { fill: var(--b1bg); }
+.chart .fb2 { fill: var(--b2bg); }
+.chart .fb3 { fill: var(--b3bg); }
+.chart .fb4 { fill: var(--b4bg); }
+.chart .fb5 { fill: var(--b5bg); }
+
+.chart .grd {
+  stroke: var(--line);
+}
+
+.chart .crv {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 1.6;
+}
+
+.chart .now {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.chart text.nwl {
+  fill: var(--accent);
+  font-weight: 600;
+}
+
+.chart .dl {
+  stroke: var(--fg-3);
+  stroke-width: 1.5;
+}
+
+/* A marker is a control: a pointer, and the kit's focus ring drawn as the circle's outline. */
+.chart .mk {
+  cursor: pointer;
+  outline: none;
+}
+
+.chart .mkr {
+  fill: var(--surface);
+  stroke: var(--fg);
+  stroke-width: 1.6;
+}
+
+.chart .mkr.h {
+  stroke: var(--fg-3);
+  stroke-dasharray: 2 2;
+}
+
+.chart .mkr.s {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.chart text.mkn {
+  fill: var(--fg);
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.chart .mk.s text.mkn {
+  fill: var(--accent-fg);
+}
+
+.chart .mk:hover .mkr,
+.chart .mk:focus-visible .mkr {
+  stroke: var(--accent);
+  stroke-width: 2.4;
+}
+
+.chart .mk:focus-visible .mkr {
+  stroke-width: 3;
+}
+
+.tl-el {
+  margin: var(--sp-1) 0 0;
+}
+
+.tl-lg {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: var(--sp-1) 0 10px;
+  font-size: var(--fs-meta);
+  color: var(--fg-3);
+}
+
+.tl-lg > .nt {
+  margin-left: var(--sp-2);
+}
+
+/* The list reaches 8 px past the column's edge, as the design draws it. */
+.tl-l {
+  margin: 0 calc(-1 * var(--sp-2));
+}
+
+.tl-l > .gh {
+  min-width: 0;
+}
+
+.tl-l > .gh > .m {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The selected marker's rows. */
+.tl-l .row.lit {
+  background: var(--accent-soft);
+}
+
+/* "Show 4 more at Sun 03:00": aligned with the titles. */
+.tl-l .hh.tl-mo {
+  padding-left: calc(var(--sp-2) + var(--ic) + var(--sp-25) + var(--time-col) + var(--sp-25) - var(--sp-2));
+}
+
+.tl-l .hh.tl-mo > .btn {
+  color: var(--accent);
+}
+
+.tl-end > .tl-bl {
+  padding: var(--sp-2);
+}

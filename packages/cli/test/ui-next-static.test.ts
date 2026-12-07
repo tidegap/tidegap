@@ -98,7 +98,7 @@ describe("the new page's file set", () => {
 
   it("no module of the new page loads anything remote, writes HTML from data or keeps the token in storage", () => {
     for (const f of readdirSync(nextDir).filter((x) => x.endsWith(".js"))) {
-      const js = readFileSync(join(nextDir, f), "utf8").replaceAll("https://www.nayuki.io/page/qr-code-generator-library", "");
+      const js = readFileSync(join(nextDir, f), "utf8").replaceAll("https://www.nayuki.io/page/qr-code-generator-library", "").replaceAll("http://www.w3.org/2000/svg", ""); // a credit and the SVG namespace name, nothing loaded
       expect([f, js.match(/https?:\/\/\S*/g) ?? []]).toEqual([f, []]);
       expect([f, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|setAttribute\(["']style/.test(js)]).toEqual([f, false]);
       expect([f, /localStorage|sessionStorage|document\.cookie|indexedDB/.test(js)]).toEqual([f, false]);

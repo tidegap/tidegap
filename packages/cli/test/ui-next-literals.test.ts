@@ -53,6 +53,7 @@ export function allowed(text: string): boolean {
   if (/^[a-z]+(?:[A-Z][a-z0-9]*)+$/.test(text)) return true; // camelCase keys
   if (/^\{\w+\}$/.test(text)) return true; // a placeholder alone
   if (/^Bearer $/.test(text)) return true;
+  if (text === "http://www.w3.org/2000/svg") return true; // the SVG namespace name (timeline.js)
   if (/^\p{L}$/u.test(text)) return true; // one letter: a key
   return KEYS.has(text) || HTTP.has(text);
 }
