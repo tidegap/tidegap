@@ -238,8 +238,10 @@
   align-items: flex-end;
 }
 
+/* The reason overflows to the left under the state act; it never widens the box, so the box never covers that act's button. */
 .jpl > .dw {
   align-items: flex-end;
+  max-width: 100%;
 }
 
 .jpl .why {

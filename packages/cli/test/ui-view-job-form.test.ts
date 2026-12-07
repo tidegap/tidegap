@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { mockGridFeed, Scheduler, TaskStore, type GridFeed } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
 import { isJobFormCheckRoute, isJobPreviewRoute } from "../src/ui/jobs-api.js";
@@ -26,7 +26,7 @@ describe("the job form's view and check", () => {
   let ctx: ApiContext;
 
   const make = (feed: GridFeed) => {
-    scheduler = new Scheduler({ store, feed, signing: false, eager: false, rng: () => 0, defaultRegion: "FR", now: () => new Date(T0) } as ConstructorParameters<typeof Scheduler>[0]);
+    scheduler = new Scheduler({ store, feed, signing: false, eager: false, rng: () => 0, defaultRegion: "FR" });
     ctx = {
       store,
       dbPath: join(dir, "queue.db"),
@@ -43,11 +43,15 @@ describe("the job form's view and check", () => {
   };
 
   beforeEach(() => {
+    // The scheduler reads the wall clock (deadline checks, forecast horizon): pin it to the shot clock.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
     dir = mkdtempSync(join(tmpdir(), "tidegap-view-job-form-"));
     store = new TaskStore({ dbPath: join(dir, "queue.db") });
     make(mockGridFeed(() => new Date(T0)));
   });
   afterEach(() => {
+    vi.useRealTimers();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });

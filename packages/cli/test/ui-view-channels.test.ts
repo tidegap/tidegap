@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { mockGridFeed, TaskStore } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { writeLast } from "../src/channels/emit.js";
 import { writeSecrets } from "../src/channels/secrets.js";
@@ -57,6 +57,9 @@ describe("the channels view", () => {
   };
 
   beforeEach(async () => {
+    // Pairing reads the wall clock for its deadline; the view reads `now`: both at T0.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
     dir = mkdtempSync(join(tmpdir(), "tidegap-view-channels-"));
     store = new TaskStore({ dbPath: join(dir, "queue.db") });
     envFile = join(dir, "env");
@@ -81,6 +84,7 @@ describe("the channels view", () => {
     store.close();
     await tg.close();
     rmSync(dir, { recursive: true, force: true });
+    vi.useRealTimers();
   });
 
   const scan = (body: unknown) => {

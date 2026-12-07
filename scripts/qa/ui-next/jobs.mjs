@@ -25,16 +25,23 @@ export default async function jobs({ step, newPage, link, base, token, pageError
   };
 
   // Two jobs from the server's own templates: the form's values are what the create route takes.
+  // Their windows are set from the clock, so the run states do not depend on the hour of the run:
+  // the first job's run starts within 5 minutes (Run now is grey with its reason beside Pause),
+  // the second job's run is hours away (Run now is allowed).
+  const utc = new Date();
+  const hour = (h) => `${String(h % 24).padStart(2, "0")}:00`;
+  const soon = utc.getUTCHours() + (utc.getUTCMinutes() >= 55 ? 1 : 0);
   const made = [];
-  for (const [template, title] of [
-    ["inbox-summary", "QA inbox summary"],
-    ["inbox-summary", "QA weekly notes"],
+  for (const [template, title, start] of [
+    ["inbox-summary", "QA inbox summary", soon],
+    ["inbox-summary", "QA weekly notes", soon + 3],
   ]) {
     const form = await api(`/api/view/job-form?template=${template}`);
-    const job = await api("/api/jobs", { ...form.values, title });
+    const job = await api("/api/jobs", { ...form.values, title, cadence: { kind: "daily" }, window: { start: hour(start), end: hour(start + 1) }, time_zone: "UTC" });
     made.push(job.job_id ?? job.id);
   }
   const [first, second] = made;
+  const rowOf = async (id) => (await api("/api/view/jobs")).groups.flatMap((g) => g.rows).find((r) => r.job_id === id);
 
   await step("N5.1", "the Jobs list draws the server's groups and its line under the title, with no page error", async () => {
     const before = pageErrors.length;
@@ -48,9 +55,10 @@ export default async function jobs({ step, newPage, link, base, token, pageError
     await p.close();
   });
 
-  await step("N5.2", "Pause moves the row to its group once the server answered; Resume moves it back", async () => {
+  await step("N5.2", "Pause moves the row to its group once the server answered, also beside a grey Run now and its reason; Resume moves it back", async () => {
     const p = await newPage();
     await open(p);
+    expect((await rowOf(first)).action_states.run_now.allowed === false, "the first job's Run now is not grey: its run is not within 5 minutes");
     const was = await groupOf(p, first);
     await p.click(`#content .jr[data-id="${first}"] .jpl .btn >> text=Pause`);
     const now = await waitFor(async () => ((await groupOf(p, first)) !== was ? groupOf(p, first) : null), 10_000, 100);
@@ -64,7 +72,8 @@ export default async function jobs({ step, newPage, link, base, token, pageError
   await step("N5.3", "Run now shows the server's toast; then Run now is grey with the server's reason under it", async () => {
     const p = await newPage();
     await open(p);
-    const row = (await api("/api/view/jobs")).groups.flatMap((g) => g.rows).find((r) => r.job_id === second);
+    const row = await rowOf(second);
+    expect(row.action_states.run_now.allowed === true, `Run now is grey: ${row.action_states.run_now.reason}`);
     await p.click(`#content .jr[data-id="${second}"] .jpl .btn >> text=Run now`);
     const toast = await waitFor(() => p.evaluate(() => document.querySelector(".toasts .toast")?.textContent), 10_000, 100);
     expect(toast?.startsWith(row.run_now_toast.text), `toast ${toast}`);
@@ -72,7 +81,7 @@ export default async function jobs({ step, newPage, link, base, token, pageError
     const action = await p.evaluate(() => document.querySelector(".toasts .toast button")?.textContent ?? null);
     if (row.run_now_toast.fix) expect(action === row.run_now_toast.fix.label, `action ${action}`);
     const why = await waitFor(() => p.evaluate((x) => document.querySelector(`#content .jr[data-id="${x}"] .jpl .why`)?.textContent ?? null, second), 10_000, 100);
-    const after = (await api("/api/view/jobs")).groups.flatMap((g) => g.rows).find((r) => r.job_id === second);
+    const after = await rowOf(second);
     expect(why === after.action_states.run_now.reason, `reason ${why}`);
     await p.close();
   });
