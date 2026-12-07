@@ -194,6 +194,30 @@ describe("GET /api/view/timeline", () => {
     expect(body.chart.markers).toHaveLength(35);
   });
 
+  it("a cursor page's Show more carries the server's words and count; an hour's page says its hour", async () => {
+    for (let i = 0; i < 130; i++) store.upsert(row(`t${String(i).padStart(3, "0")}`, { scheduledFor: iso(T0 + (i + 1) * HOUR) }));
+    const body = await view();
+    expect(body.list.more).toMatchObject({ label: "Show 80 more", count: 80 });
+    const second = await view(`&cursor=${body.list.more.cursor}`);
+    expect(second.items).toHaveLength(50);
+    expect(second.more).toMatchObject({ label: "Show 30 more", count: 30 });
+    const third = await view(`&cursor=${second.more.cursor}`);
+    expect(third.items).toHaveLength(30);
+    expect(third.more).toBeNull();
+    // A row says one reason: its line; the provider and the deadline stay out of the Timeline (meta null).
+    for (const i of [...body.list.items, ...second.items]) expect(i.meta).toBeNull();
+
+    for (let i = 0; i < 60; i++) store.upsert(row(`sun${String(i).padStart(2, "0")}`, { scheduledFor: iso(SUNDAY_3AM), deadline: iso(paris("2026-12-06T08:00:00")) }));
+    // The hour holds the 60 and one of the hourly tasks above (after 03:00).
+    const hour = await view("&hour=hour:2026-12-06T03");
+    expect(hour.items).toHaveLength(50);
+    expect(hour.more).toMatchObject({ label: "Show 11 more at Sun 03:00", count: 11 });
+    const rest = await view(`&hour=hour:2026-12-06T03&cursor=${hour.more.cursor}`);
+    expect(rest.items.slice(0, 10).map((i: any) => i.task_id)).toEqual(Array.from({ length: 10 }, (_, i) => `sun${50 + i}`));
+    expect(rest.items).toHaveLength(11);
+    expect(rest.more).toBeNull();
+  });
+
   it("a missing forecast keeps the list and says so", async () => {
     ctx.feed = { source: "entsoe", fetchForecast: async () => Promise.reject(new Error("down")) };
     store.upsert(row("one", { scheduledFor: iso(T0 + HOUR) }));

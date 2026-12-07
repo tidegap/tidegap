@@ -224,7 +224,8 @@ function rowItem(b: Build, e: Keyed, hour: HourIndex): ListItem {
   const row = late ? presentRow(e.r, "late", b.rows, late) : presentRow(e.r, "waiting", b.rows);
   // One list over three days: a planned time names its day (`Sun 03:00`), as the markers do.
   const planned = !late && e.key > b.now.getTime();
-  return { ...row, ...(planned ? { time: shortWhen(b.fmt, e.key) } : {}), marker: late || hour.key.endsWith("Tunplanned") ? null : markerId(hour.key) };
+  // The row's right side says one reason (its line); the provider and deadline meta are the Agenda's, not the Timeline's (mockup `timeline`).
+  return { ...row, meta: null, ...(planned ? { time: shortWhen(b.fmt, e.key) } : {}), marker: late || hour.key.endsWith("Tunplanned") ? null : markerId(hour.key) };
 }
 
 /** The list after `cursor`, at most `max` items, in key order; an hour of {@link TIMELINE.foldFrom} or more shows its first rows and a "Show N more" (unless one hour is asked for). */
@@ -242,11 +243,9 @@ function listItems(b: Build, cursor: Cursor | null, max: number, oneHour?: strin
       const rows = b.source.after(start, TIMELINE.hourShown).filter((e) => hourOf(e) === h.key);
       items.push(...rows.map((e) => rowItem(b, e, h)));
       const rest = h.count - rows.length;
-      const soon = h.key.endsWith("Tsoon");
-      const unplanned = h.key.endsWith("Tunplanned");
       items.push({
         kind: "more",
-        label: soon ? `Show ${countText(rest)} more due now` : unplanned ? `Show ${countText(rest)} more not planned yet` : `Show ${countText(rest)} more at ${shortWhen(b.fmt, h.startK)}`,
+        label: hourMoreLabel(b, h, rest),
         group: markerId(h.key),
         marker: markerId(h.key),
         count: rest,
@@ -264,6 +263,35 @@ function listItems(b: Build, cursor: Cursor | null, max: number, oneHour?: strin
     pos = { k: h.endK, id: PAST };
   }
   return { items, next: null };
+}
+
+/** "Show 4 more at Sun 03:00", "… due now", "… not planned yet": the rest of one hour. */
+function hourMoreLabel(b: Build, h: HourIndex, rest: number): string {
+  if (h.key.endsWith("Tsoon")) return `Show ${countText(rest)} more due now`;
+  if (h.key.endsWith("Tunplanned")) return `Show ${countText(rest)} more not planned yet`;
+  return `Show ${countText(rest)} more at ${shortWhen(b.fmt, h.startK)}`;
+}
+
+/** The tasks after a page's cursor (in one hour with `oneHour`): whole hours by their counts, the hour the cursor is in read from the cursor on. */
+function tasksAfter(b: Build, pos: Cursor, oneHour?: string): number {
+  const k = pos.k ?? 0;
+  const id = pos.id ?? "";
+  const hourOf = (e: Keyed) => placeOf(b.fmt, b.now.getTime(), e.key).hour;
+  let n = 0;
+  for (const h of b.hours) {
+    if ((oneHour && h.key !== oneHour) || k > h.endK || (k === h.endK && id === PAST)) continue;
+    n += k < h.startK ? h.count : b.source.after({ k, id }, h.count).filter((e) => hourOf(e) === h.key).length;
+  }
+  return n;
+}
+
+/** The "Show more" of a cursor page: the server's words and count. */
+function pageMore(b: Build, next: Cursor | null, oneHour?: string): { label: string; cursor: string; count: number } | null {
+  if (!next) return null;
+  const count = tasksAfter(b, next, oneHour);
+  if (count <= 0) return null;
+  const h = oneHour ? b.hours.find((x) => x.key === oneHour) : undefined;
+  return { label: h ? hourMoreLabel(b, h, count) : `Show ${countText(count)} more`, cursor: encodeCursor(next), count };
 }
 
 /** The tasks an item list leaves for its next page. */
@@ -310,7 +338,7 @@ export async function timelineView(ctx: ApiContext, params: URLSearchParams): Pr
 
   if (hour !== undefined || cursor !== null) {
     const page = listItems(b, cursor, TIMELINE.page, hour);
-    return { status: 200, body: { version, tz: fmt.zone, items: page.items, more: page.next ? { cursor: encodeCursor(page.next) } : null } };
+    return { status: 200, body: { version, tz: fmt.zone, items: page.items, more: pageMore(b, page.next, hour) } };
   }
 
   const first = listItems(b, null, TIMELINE.page);

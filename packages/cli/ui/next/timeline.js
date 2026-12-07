@@ -113,6 +113,8 @@ export function render(root, words, ctx) {
   /** The list as drawn: the first page's items, then each page read after it. */
   let listed = [];
   let nextCursor = null;
+  /** The server's words for the next page ("Show 30 more"), from the last page read. */
+  let nextLabel = null;
   /** Pages read after the first: a refetch reads as many again. */
   let pagesRead = 0;
   /** Folded hours opened ("Show 4 more at Sun 03:00"), by group: their rows. */
@@ -186,22 +188,24 @@ export function render(root, words, ctx) {
     try {
       const first = await ctx.api.view("timeline", {}, { signal: ctrl.signal });
       const all = [...first.list.items];
-      let cursor = first.list.more?.cursor ?? null;
-      for (let i = 0; i < pagesRead && cursor; i++) {
-        const page = await ctx.api.view("timeline", { cursor }, { signal: ctrl.signal });
+      let more = first.list.more ?? null;
+      for (let i = 0; i < pagesRead && more?.cursor; i++) {
+        const page = await ctx.api.view("timeline", { cursor: more.cursor }, { signal: ctrl.signal });
         all.push(...page.items);
-        cursor = page.more?.cursor ?? null;
+        more = page.more ?? null;
       }
+      const cursor = more?.cursor ?? null;
       const opened = new Map();
       for (const group of hours.keys()) if (all.some((i) => i.kind === "more" && i.group === group)) opened.set(group, await hourRows(group, ctrl.signal));
       if (mine !== seq || left) return;
       failure = null;
       // The answer's own clock is no change: an equal answer draws nothing.
-      const key = JSON.stringify([{ ...first, generated_at: null }, all, [...opened]]);
+      const key = JSON.stringify([{ ...first, generated_at: null }, all, more, [...opened]]);
       if (key === drawnKey) return;
       answer = first;
       listed = all;
       nextCursor = cursor;
+      nextLabel = more?.label ?? null;
       hours = opened;
       drawnKey = key;
     } catch (err) {
@@ -319,7 +323,7 @@ export function render(root, words, ctx) {
     listRows.replaceChildren(...els);
     if (l.empty && !listed.length) listRows.replaceChildren(emptyBlock({ title: l.empty }));
     const end = [];
-    if (nextCursor) end.push(h("div", { class: ["hh", "tl-mo"] }, button({ label: pagesRead === 0 && l.more ? l.more.label : words.acts.showMore, kind: "quiet", size: "sm", onClick: () => void nextPage() })));
+    if (nextCursor) end.push(h("div", { class: ["hh", "tl-mo"] }, button({ label: nextLabel ?? words.acts.showMore, kind: "quiet", size: "sm", onClick: () => void nextPage() })));
     if (l.batch_line) end.push(h("div", { class: ["hint", "tl-bl"] }, l.batch_line));
     listEnd.replaceChildren(...end);
   }
@@ -377,13 +381,14 @@ export function render(root, words, ctx) {
     try {
       page = await ctx.api.view("timeline", { cursor: nextCursor });
     } catch (err) {
-      ctx.refused(answer.list.more?.label ?? words.acts.showMore, err);
+      ctx.refused(nextLabel ?? words.acts.showMore, err);
       return false;
     }
     if (left || mine !== seq) return false;
     const before = rows().length;
     listed = [...listed, ...page.items];
     nextCursor = page.more?.cursor ?? null;
+    nextLabel = page.more?.label ?? null;
     pagesRead++;
     drawnKey = null;
     draw();

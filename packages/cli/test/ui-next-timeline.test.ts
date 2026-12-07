@@ -275,6 +275,20 @@ describe("the markers", () => {
     expect(gone.at(-1)).toBe("#/timeline/task/t-mon");
   });
 
+  it("Show more says the last page's words and count: the server's, never the page's own", async () => {
+    const { root, ctx, refused } = setup();
+    await flush();
+    const first = ctx.api.view;
+    ctx.api.view = async (name: string, params: Any = {}) =>
+      params.cursor === "p2" ? { version: 4, tz: "Europe/Paris", items: [MON], more: { label: "Show 30 more", cursor: "p3", count: 30 } } : params.cursor === "p3" ? Promise.reject(new Error("down")) : first(name, params);
+    root.querySelectorAll(".tl-l .hh.tl-mo button").at(-1)!.click();
+    await flush();
+    expect(texts(root.querySelectorAll(".tl-l .hh.tl-mo button")).at(-1)).toBe("Show 30 more");
+    root.querySelectorAll(".tl-l .hh.tl-mo button").at(-1)!.click();
+    await flush();
+    expect(refused.at(-1)).toEqual(["Show 30 more", "down"]);
+  });
+
   it("Enter on a focused marker is the frame's open: it presses the marker", async () => {
     const { root, handle } = setup();
     await flush();
