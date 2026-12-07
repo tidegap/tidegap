@@ -1,1 +1,132 @@
-/* Stub: filled by its screen. */
+/* Settings (settings.js; mockup `settings`): its own short navigation beside
+   the section. The view header stays for a screen reader and the focus; the
+   navigation's heading names the view on screen, as the mockup draws it.
+   The fields are the kit's (components.css: one 480 px column, one right
+   edge). Tokens only. */
+
+#app[data-view=settings] .main > .vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#app[data-view=settings] .main > .content {
+  padding: 0;
+}
+
+.set {
+  display: flex;
+  min-height: 100%;
+}
+
+.snav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: none;
+  width: calc(var(--sidebar) - var(--sp-45));
+  padding: var(--sp-3) var(--sp-2);
+  border-right: 1px solid var(--line);
+}
+
+.snav .nav {
+  height: var(--row-h);
+  font-size: var(--fs-label);
+  gap: var(--sp-2);
+}
+
+.snav .nav .nl {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.snav .nav small {
+  flex: none;
+}
+
+.sbody {
+  flex: 1;
+  min-width: 0;
+  padding: var(--sp-45) var(--sp-6) var(--sp-5);
+}
+
+.sbody h2 {
+  font-size: var(--fs-pane);
+  font-weight: 650;
+  letter-spacing: var(--ls-pane);
+  margin: 0 0 var(--sp-1);
+}
+
+.sbody > .hint {
+  margin: 0 0 var(--sp-35);
+}
+
+.sbody > .form {
+  margin-top: var(--sp-3);
+}
+
+.sbody > .call {
+  margin-top: var(--sp-5);
+  max-width: var(--form);
+}
+
+.sbody .kv dd {
+  min-width: 0;
+}
+
+/* The Help line's shortcuts link: a button that reads as a link. */
+.sbody .lnk {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+/* Under 720 px: the section list wraps above the section, nothing scrolls sideways. */
+@media (max-width: 719.98px) {
+  .set {
+    flex-direction: column;
+  }
+
+  .snav {
+    width: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-3);
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .snav .mh {
+    display: none;
+  }
+
+  .snav .nav {
+    height: var(--touch);
+  }
+
+  .sbody {
+    padding: var(--sp-35) var(--sp-3) var(--sp-5);
+  }
+}
+
+/* The server's two "System follows…" sentences: the one of the Mac's appearance now shows. */
+.sbody .sys-d {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  .sbody .sys-l {
+    display: none;
+  }
+
+  .sbody .sys-d {
+    display: inline;
+  }
+}

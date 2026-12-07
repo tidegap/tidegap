@@ -12,7 +12,8 @@
 //   itself instead. The open pane hears every `tasks` event with its ids
 //   (and the event) and refetches itself. An event with no ids, and a reconnect's hello, reload
 //   everything.
-//   An `appearance` event sets the theme.
+//   An `appearance` event sets the theme; it and a `settings` event reach the
+//   open view's setting(name, data) (Settings reads its answer again).
 // - A hidden page refetches nothing: it notes what it missed and catches up
 //   once when shown (the old page's rule since #342). The status and usage
 //   views are refetched every 60 s while shown, every view at local midnight.
@@ -247,7 +248,10 @@ export function createState({ api, doc = globalThis.document, timers = globalThi
       // Changes made while the stream was down sent no event of their own.
       if (reconnect) reloadAll();
     } else if (name === "tasks") onTasks(data);
-    else if (name === "appearance" && typeof data?.theme === "string") onTheme(data.theme);
+    else if (name === "appearance" && typeof data?.theme === "string") {
+      onTheme(data.theme);
+      view?.setting?.(name, data);
+    } else if (name === "settings") view?.setting?.(name, data);
   }
 
   /** One event, apart from the stream: a failing handler is not a dropped stream. */

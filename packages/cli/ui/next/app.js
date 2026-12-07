@@ -144,6 +144,8 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     setHeader: (parts) => shell?.setHeader(parts),
     refetch: (names) => store.refetch(names),
     runFix: (fix) => runFix(fix),
+    /** Opens the shortcuts dialog (Settings' Help link). */
+    shortcuts: () => openShortcuts(),
     /**
      * The open view's query changed in place (a filter, a search): the
      * address follows without drawing the view again. `push`: a new history

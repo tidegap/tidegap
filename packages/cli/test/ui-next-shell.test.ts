@@ -279,6 +279,15 @@ describe("state: live feed", () => {
     expect(onTheme).toHaveBeenCalledExactlyOnceWith("dark");
   });
 
+  it("an appearance or settings event reaches the open view's setting()", () => {
+    const s2 = state.createState({ api: f, doc });
+    const setting = vi.fn();
+    s2.setView({ setting, changed() {} });
+    s2.handle('event: appearance\ndata: {"theme":"dark"}', false);
+    s2.handle('event: settings\ndata: {"section":"region"}', false);
+    expect(setting.mock.calls).toEqual([["appearance", { theme: "dark" }], ["settings", { section: "region" }]]);
+  });
+
   it("parses a message and finds the next midnight", () => {
     expect(state.parseEvent('event: tasks\ndata: {"ids":["a"]}')).toEqual({ name: "tasks", data: { ids: ["a"] } });
     expect(state.parseEvent("event: hello\ndata: not json")).toEqual({ name: "hello", data: null });
@@ -773,11 +782,13 @@ describe("the app", () => {
   }
 
   it("draws the window, the view the route names and follows the route; the token stays out of the address", async () => {
-    fakeServer();
-    const root = await startApp("#/settings");
+    // A Settings section not built yet: the frame's not-built state under the server's label.
+    const nav = [{ id: "general", label: "General", hint: null, tone: null, aria: "" }, { id: "notifications", label: "Notifications", hint: null, tone: null, aria: "" }];
+    fakeServer({ ...views(), settings: { title: "Settings", nav, general: null, region: null, limits: null } });
+    const root = await startApp("#/settings/notifications");
     expect(root.dataset.state).toBe("view");
     expect(root.dataset.view).toBe("settings");
-    expect(texts(root.querySelector(".content")!)).toEqual([BOOT_WORDS.not_built]);
+    expect(texts(root.querySelector(".content .sbody")!)).toEqual(["Notifications", BOOT_WORDS.not_built]);
     expect(root.querySelector(".sb a[href=#/settings]")!.hidden).toBe(false);
     // The Timeline's word in the sidebar is the status view's.
     expect(root.querySelector(".sb a[href=#/timeline] small")!.textContent).toBe("clean now");

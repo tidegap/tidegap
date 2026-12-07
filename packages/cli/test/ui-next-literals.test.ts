@@ -55,6 +55,7 @@ export function allowed(text: string): boolean {
   if (/^Bearer $/.test(text)) return true;
   if (text === "http://www.w3.org/2000/svg") return true; // the SVG namespace name (timeline.js)
   if (/^\p{L}$/u.test(text)) return true; // one letter: a key
+  if (text === "_blank") return true; // the link target that opens a new tab (Settings' Docs link)
   return KEYS.has(text) || HTTP.has(text);
 }
 
