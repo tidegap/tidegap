@@ -467,6 +467,107 @@
   margin-left: auto;
 }
 
+/* Settings › Browser extension (tokens-section.js; mockup `apps`): the
+   tokens as rows of one card with "Connect the browser extension" under
+   them; the new token's card beside the list (above it in a narrow column),
+   in the place of a channel's card. */
+.tk-list {
+  padding: var(--sp-1) var(--sp-35) var(--sp-4);
+}
+
+.tk-list > .call {
+  margin-top: var(--sp-3);
+}
+
+.tk-empty {
+  margin: var(--sp-3) var(--sp-1);
+}
+
+.tk .chrow .nm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-15);
+}
+
+.tk .chrow .nt-b > .hint,
+.tk .chrow .nt-b > .why {
+  overflow-wrap: anywhere;
+}
+
+/* A revoked token stays listed, greyed. */
+.tk .chrow.rvk {
+  opacity: 0.6;
+}
+
+.tk-cn {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  padding: var(--sp-35) 0 0;
+  margin-top: var(--sp-15);
+}
+
+.tk-cn .fld {
+  min-width: 0;
+}
+
+.tk-go .dw.bs {
+  flex-wrap: wrap;
+}
+
+.tk-go .why {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tk-new > h3 {
+  margin: 0;
+  font-size: var(--fs-brand);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.tk-new > .call {
+  margin-top: var(--sp-25);
+  font-size: var(--fs-label);
+}
+
+/* The token wraps inside its own box, so it is always seen whole. */
+.tk-box {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-start;
+  margin-top: var(--sp-25);
+}
+
+.tk-box > .tk-val {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  field-sizing: content;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.tk-box > .btn {
+  flex: none;
+}
+
+.tk-new > .hint[role=status] {
+  display: block;
+  margin-top: var(--sp-15);
+}
+
+.tk-new > .nt-steps {
+  margin: var(--sp-3) 0 0;
+}
+
+.tk-ft {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--sp-25);
+}
+
 /* Narrow: a row's state and acts go under its name. */
 @media (max-width: 719.98px) {
   .chrow {

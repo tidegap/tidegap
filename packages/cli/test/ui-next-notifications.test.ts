@@ -9,7 +9,7 @@
  * Disconnect keeps the settings; Send test toasts the server's words.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,10 +20,11 @@ import { writeLast } from "../src/channels/emit.js";
 import { writeSecrets } from "../src/channels/secrets.js";
 import { LISTENER_META_KEY } from "../src/channels/serve.js";
 import { handleApi, type ApiContext } from "../src/ui/api.js";
+import { ClientRegistry } from "../src/ui/clients.js";
 import { Integrations } from "../src/ui/integrations.js";
 import { WORDS } from "../src/ui/views/words.js";
 import { startFakeTelegram, type FakeTelegram } from "../../core-ts/test/fixtures/fake-telegram.js";
-import { doc, FakeEl, installNextDom, texts } from "./fixtures/next-dom.js";
+import { doc, FakeEl, installNextDom, texts, win } from "./fixtures/next-dom.js";
 
 installNextDom();
 
@@ -819,6 +820,297 @@ describe("Settings › Notifications: Telegram", () => {
     expect(texts(test.parentNode!)).toContain(BOOT_WORDS.offline_reason);
     test.click();
     await flush();
+    expect(posts).toEqual([]);
+  });
+});
+
+/**
+ * Settings › Browser extension (ui/next/tokens-section.js), drawn from the
+ * server's own tokens answer (`GET /api/view/tokens` through handleApi over
+ * a client registry in a temp folder); Create and Revoke go through
+ * handleApi too. The new token is shown once: after Done, a route that
+ * leaves or a read of the list it is in no element, toast or refusal.
+ */
+describe("Settings › Browser extension", () => {
+  function registry(): Any {
+    const reg = new ClientRegistry(dir);
+    server.clients = reg;
+    return reg;
+  }
+
+  /** Every text and field value under `el`. */
+  function everything(el: FakeEl): string {
+    const out: string[] = [];
+    for (const n of [el, ...el.all()]) {
+      out.push(String((n as Any).value ?? ""));
+      for (const v of Object.values((n as Any).attrs ?? {})) out.push(String(v));
+    }
+    out.push(el.textContent);
+    return out.join("\n");
+  }
+
+  function setupTokens({ caller = "page", offline = false, clipboard }: Any = {}) {
+    server.caller = caller;
+    const root = new FakeEl("div");
+    doc.body.append(root);
+    const views: string[] = [];
+    const posts: Any[] = [];
+    const toasts: Any[] = [];
+    const refused: Any[] = [];
+    const answers: Any[] = [];
+    const state = { offline };
+    const prev = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    if (clipboard) Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard } });
+    const ctx: Any = {
+      words: VIEW_WORDS,
+      route: { view: "settings", section: "extension", pane: null, query: "" },
+      offline: () => state.offline,
+      refused: (label: string, err: Error) => refused.push([label, err.message]),
+      toasts: { show: (t: Any) => (toasts.push(t), { dismiss: () => {} }) },
+      setHeader: () => {},
+      api: {
+        view: async (name: string) => {
+          views.push(name);
+          // A fresh answer each read, as from the server.
+          if (name === "settings") return { title: "Settings", nav: structuredClone(NAV), general: null, region: null, limits: null };
+          const out = await handleApi(server, "GET", `/api/view/${name}`, new URLSearchParams("tz=Europe/Paris"));
+          return out.body;
+        },
+        post: async (path: string, body: Any) => {
+          posts.push([path, structuredClone(body)]);
+          const out = await handleApi(server, "POST", path, new URLSearchParams(), body ?? {});
+          answers.push(out.body);
+          if (out.status >= 400) throw new ApiError(out.status, (out.body as Any).error, { body: out.body });
+          return out.body;
+        },
+      },
+    };
+    const handle = settings.render(root, VIEW_WORDS, ctx);
+    const restore = () => {
+      if (prev) Object.defineProperty(globalThis, "navigator", prev);
+    };
+    return { root, handle, ctx, views, posts, toasts, refused, answers, state, restore };
+  }
+
+  const nameField = (root: FakeEl) => root.querySelector("[data-k=tk-name]")!;
+  const submit = (root: FakeEl) => root.querySelector(".tk-cn form")!.fire("submit");
+  const newCard = (root: FakeEl) => root.querySelector(".tk-new");
+
+  it("the server's tokens in its order with their lines; a revoked one stays listed, grey, with no Revoke; no token or hash anywhere", async () => {
+    const reg = registry();
+    const now = Date.now();
+    const { client: chrome } = reg.add({ name: "Chrome on this Mac", kind: "extension" }, new Date(now - 2 * 86_400_000));
+    reg.add({ name: "Tidegap for Mac", kind: "macos" }, new Date(now - 20 * 86_400_000));
+    const { client: old } = reg.add({ name: "Firefox on the old laptop", kind: "extension" }, new Date(now - 30 * 86_400_000));
+    reg.revoke(old.id, new Date(now - 6 * 86_400_000));
+    const hashes = JSON.stringify(JSON.parse(readFileSync(join(dir, "ui-clients.json"), "utf8")));
+    const { root } = setupTokens();
+    await flush(30);
+    const a = (await handleApi(server, "GET", "/api/view/tokens", new URLSearchParams("tz=Europe/Paris"))).body as Any;
+    expect(root.querySelector(".sbody h2")!.textContent).toBe(a.title);
+    expect(root.querySelector(".sbody .nt-main .hint")!.textContent).toBe(a.intro);
+    const rows = root.querySelectorAll(".tk .chrow");
+    expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(a.tokens.map((t: Any) => t.id));
+    expect(rows.map((r) => r.querySelector(".nt-b .hint")!.textContent)).toEqual(a.tokens.map((t: Any) => t.line));
+    expect(rows[0]!.querySelector(`[data-k=rv-${chrome.id}]`)!.textContent).toBe("Revoke…");
+    expect(rows[2]!.classList.contains("rvk")).toBe(true);
+    expect(texts(rows[2]!.querySelector(".nm")!)).toEqual(["Firefox on the old laptop", "Revoked"]);
+    expect(rows[2]!.querySelector("button")).toBeNull();
+    expect(root.querySelector(".tk-cn h4")!.textContent).toBe(a.connect.title);
+    expect(root.querySelector(".tk-cn label")!.textContent).toBe(a.connect.name_label);
+    expect(nameField(root).getAttribute("placeholder")).toBe(a.connect.name_placeholder);
+    expect(nameField(root).getAttribute("maxlength")).toBe(String(a.connect.name_max));
+    const all = everything(root);
+    for (const sha of hashes.match(/[0-9a-f]{64}/g) ?? []) expect(all).not.toContain(sha);
+    expect(all).not.toContain("tgc_");
+  });
+
+  it("no token yet: the server's empty sentence and the connect form", async () => {
+    registry();
+    const { root } = setupTokens();
+    await flush(30);
+    expect(root.querySelector(".tk-empty")!.textContent).toBe("No access token yet. Connect the browser extension below.");
+    expect(root.querySelector("[data-k=tk-create]")!.textContent).toBe("Create access token");
+  });
+
+  it("create, copy, done: one request per press, the token shown once in its box, focused and named; after Done it is gone from the page", async () => {
+    const reg = registry();
+    const written: string[] = [];
+    const { root, posts, answers, toasts, refused, restore } = setupTokens({ clipboard: { writeText: async (t: string) => void written.push(t) } });
+    try {
+      await flush(30);
+      type(nameField(root), "Edge on this Mac");
+      submit(root);
+      submit(root);
+      await flush(30);
+      expect(posts).toEqual([["/api/clients", { kind: "extension", name: "Edge on this Mac" }]]);
+      const token = answers[0].token as string;
+      expect(token.startsWith("tgc_")).toBe(true);
+      const card = newCard(root)!;
+      const box = card.querySelector("[data-k=tk-token]")!;
+      expect(box.tagName.toLowerCase()).toBe("textarea");
+      expect(box.hasAttribute("readonly")).toBe(true);
+      expect(box.value).toBe(token);
+      expect(doc.activeElement).toBe(box);
+      const title = card.querySelector("h3")!;
+      expect(box.getAttribute("aria-labelledby")).toBe(title.getAttribute("id"));
+      expect(title.textContent).toBe("Access token for “Edge on this Mac”");
+      expect(card.querySelector(".call")!.textContent).toBe("Shown only now. Copy it and paste it into the extension's options, under Access token.");
+      expect(card.querySelectorAll("ol li").map((li) => li.textContent)).toEqual(["Click the Tidegap icon in the browser toolbar, then Options.", "Paste the token, press Save, then Test connection."]);
+      // The token is the box's value only: no text node, attribute, toast or refusal holds it.
+      expect(root.textContent).not.toContain(token);
+      for (const el of root.all()) for (const v of Object.values((el as Any).attrs ?? {})) expect(String(v)).not.toContain(token);
+      // The list shows the new token's row, never the token; the name field is empty again.
+      const row = root.querySelector(`[data-row=${reg.list()[0].id}]`)!;
+      expect(row.querySelector(".nm")!.textContent).toBe("Edge on this Mac");
+      expect(nameField(root).value).toBe("");
+      card.querySelector("[data-k=tk-copy]")!.click();
+      await flush();
+      expect(written).toEqual([token]);
+      expect(texts(card)).toContain("Copied.");
+      card.querySelector("[data-k=tk-done]")!.click();
+      await flush();
+      expect(newCard(root)).toBeNull();
+      expect(box.value).toBe("");
+      expect(everything(root)).not.toContain(token);
+      expect(everything(doc.body)).not.toContain(token);
+      expect(JSON.stringify([toasts, refused, win.location.hash])).not.toContain(token);
+      expect(doc.activeElement?.getAttribute("data-k")).toBe("tk-name");
+    } finally {
+      restore();
+    }
+  });
+
+  it("a failed copy leaves the token in its box, selected and focused, with no copied word", async () => {
+    registry();
+    const { root, restore } = setupTokens({ clipboard: { writeText: async () => Promise.reject(new Error("denied")) } });
+    try {
+      await flush(30);
+      type(nameField(root), "Edge");
+      submit(root);
+      await flush(30);
+      const card = newCard(root)!;
+      const box = card.querySelector("[data-k=tk-token]")!;
+      card.querySelector("[data-k=tk-copy]")!.click();
+      await flush();
+      expect(doc.activeElement).toBe(box);
+      expect(box.value.startsWith("tgc_")).toBe(true);
+      expect(texts(card)).not.toContain("Copied.");
+    } finally {
+      restore();
+    }
+  });
+
+  it("leaving the route, or a new read of the list, drops the token; while shown the browser's own leave prompt is kept", async () => {
+    registry();
+    const first = setupTokens();
+    await flush(30);
+    type(nameField(first.root), "Edge");
+    submit(first.root);
+    await flush(30);
+    const box = newCard(first.root)!.querySelector("[data-k=tk-token]")!;
+    const token = first.answers[0].token as string;
+    expect(first.handle.unsaved()).toBe(true);
+    // No server words to ask before an in-page route: the route goes.
+    expect(first.handle.mayLeave).toBeUndefined();
+    first.handle.leave();
+    expect(box.value).toBe("");
+    expect(everything(first.root)).not.toContain(token);
+    doc.body.replaceChildren();
+
+    const second = setupTokens();
+    await flush(30);
+    type(nameField(second.root), "Edge 2");
+    submit(second.root);
+    await flush(30);
+    const box2 = newCard(second.root)!.querySelector("[data-k=tk-token]")!;
+    expect(box2.value.startsWith("tgc_")).toBe(true);
+    // The frame reads the settings answer again (a settings event): the list is read again and the token goes.
+    second.handle.setting();
+    await flush(30);
+    expect(newCard(second.root)).toBeNull();
+    expect(box2.value).toBe("");
+    expect(second.handle.unsaved()).toBe(false);
+  });
+
+  it("a refused name shows the server's sentence at the field, marked and focused; nothing is made", async () => {
+    const reg = registry();
+    const { root, posts } = setupTokens();
+    await flush(30);
+    submit(root);
+    await flush(30);
+    expect(posts).toHaveLength(1);
+    const f = nameField(root);
+    expect(f.getAttribute("aria-invalid")).toBe("true");
+    const err = root.querySelector(".tk-cn .err")!;
+    expect(err.textContent).toBe("name must be 1 to 64 characters");
+    expect(f.getAttribute("aria-describedby")).toContain(err.getAttribute("id"));
+    expect(doc.activeElement).toBe(f);
+    expect(newCard(root)).toBeNull();
+    expect(reg.list()).toEqual([]);
+  });
+
+  it("Revoke asks with the server's words; Keep sends nothing; Revoke removes the row, toasts the server's words and moves the focus", async () => {
+    const reg = registry();
+    const { client: a1 } = reg.add({ name: "Chrome on this Mac", kind: "extension" });
+    const { client: a2 } = reg.add({ name: "Edge on this Mac", kind: "extension" });
+    const { root, posts, toasts } = setupTokens();
+    await flush(30);
+    root.querySelector(`[data-k=rv-${a1.id}]`)!.click();
+    await flush();
+    let dlg = doc.body.querySelector(".dlg")!;
+    expect(dlg.querySelector("h3")!.textContent).toBe("Revoke “Chrome on this Mac”?");
+    expect(dlg.querySelector("p")!.textContent).toBe("Its access token stops working on its next request. To use the extension again, connect it again for a new token.");
+    expect(dlg.querySelectorAll("button").map((b) => b.textContent)).toEqual(["Keep", "Revoke"]);
+    dlg.querySelectorAll("button")[0]!.click();
+    await flush();
+    expect(posts).toEqual([]);
+    expect(reg.list()).toHaveLength(2);
+    root.querySelector(`[data-k=rv-${a1.id}]`)!.click();
+    await flush();
+    dlg = doc.body.querySelector(".dlg")!;
+    dlg.querySelectorAll("button").at(-1)!.click();
+    await flush(30);
+    expect(posts).toEqual([[`/api/clients/${a1.id}/revoke`, undefined]]);
+    expect(toasts.at(-1)).toEqual({ text: "Revoked “Chrome on this Mac”." });
+    expect(reg.list().map((c: Any) => c.id)).toEqual([a2.id]);
+    expect(root.querySelector(`[data-k=rv-${a1.id}]`)).toBeNull();
+    // The revoked one stays listed, grey, at the end.
+    expect(root.querySelectorAll(".tk .chrow").map((r) => r.getAttribute("data-row"))).toEqual([a2.id, a1.id]);
+    expect(doc.activeElement?.getAttribute("data-k")).toBe(`rv-${a2.id}`);
+  });
+
+  it("the Mac window: Create and Revoke are visible, grey, with the server's reason; pressing them sends nothing", async () => {
+    const reg = registry();
+    const { client } = reg.add({ name: "Chrome on this Mac", kind: "extension" });
+    const { root, posts } = setupTokens({ caller: "macos" });
+    await flush(30);
+    const reason = "Works in a browser only: this window uses the Mac app's own access. Open the page from tidegap ui in your browser.";
+    const create = root.querySelector("[data-k=tk-create]")!;
+    expect(create.getAttribute("aria-disabled")).toBe("true");
+    const why = root.querySelector(`#${create.getAttribute("aria-describedby")}`)!;
+    expect(why.textContent).toBe(reason);
+    expect(nameField(root).getAttribute("aria-disabled")).toBe("true");
+    const rv = root.querySelector(`[data-k=rv-${client.id}]`)!;
+    expect(rv.getAttribute("aria-disabled")).toBe("true");
+    expect(texts(root.querySelector(`[data-row=${client.id}]`)!)).toContain(reason);
+    create.click();
+    submit(root);
+    rv.click();
+    await flush(30);
+    expect(posts).toEqual([]);
+    expect(doc.body.querySelector(".dlg")).toBeNull();
+  });
+
+  it("offline: Create and Revoke are visible, disabled, with the offline reason; nothing is sent", async () => {
+    const reg = registry();
+    reg.add({ name: "Chrome on this Mac", kind: "extension" });
+    const { root, posts } = setupTokens({ offline: true });
+    await flush(30);
+    expect(root.querySelector("[data-k=tk-create]")!.getAttribute("aria-disabled")).toBe("true");
+    expect(texts(root.querySelector(".tk-cn")!)).toContain(BOOT_WORDS.offline_reason);
+    submit(root);
+    await flush(30);
     expect(posts).toEqual([]);
   });
 });

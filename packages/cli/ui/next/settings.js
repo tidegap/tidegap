@@ -12,6 +12,7 @@
 // under the server's label.
 //
 // Grid region: region.js. Run limits: limits.js. Notifications: notifications.js.
+// Browser extension: tokens-section.js.
 //
 // General: the theme (System, Light, Dark) saves on click through
 // `POST /api/settings/appearance`; the page repaints at once and follows the
@@ -23,6 +24,7 @@ import { applyTheme, button, callout, errorCard, h, icon, keyValues, loadingBloc
 import { drawLimits } from "./limits.js";
 import { drawNotifications } from "./notifications.js";
 import { drawRegion } from "./region.js";
+import { drawTokens } from "./tokens-section.js";
 
 /** The built sections, by the server's id. */
 const SECTIONS = new Map([
@@ -30,6 +32,7 @@ const SECTIONS = new Map([
   ["region", drawRegion],
   ["limits", drawLimits],
   ["notifications", drawNotifications],
+  ["extension", drawTokens],
 ]);
 
 /** A section's draw function, for the section units that build one. */
