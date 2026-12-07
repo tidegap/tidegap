@@ -78,7 +78,12 @@ export default async function timeline({ step, newPage, link, base, token, pageE
     // have read the seed's), and leaves it unread after, so it does not depend on the order of the flows.
     const id = (await api("/api/view/journal?status=completed")).groups.flatMap((g) => g.items)[0]?.task_id;
     expect(id, "the seed gives no finished task");
-    await api(`/api/tasks/${encodeURIComponent(id)}/unread`, {});
+    // The read marker routes take no body (400 with one): a POST without a body, 204.
+    const mark = async (how) => {
+      const res = await fetch(`${base}/api/tasks/${encodeURIComponent(id)}/${how}`, { method: "POST", headers: auth });
+      expect(res.status === 204, `POST ${how}: ${res.status}`);
+    };
+    await mark("unread");
     const p = await newPage();
     await open(p);
     // Counting starts after the server's first catch-up event (5 s after the frame draws).
@@ -88,12 +93,12 @@ export default async function timeline({ step, newPage, link, base, token, pageE
     p.on("request", (r) => {
       if (new URL(r.url()).pathname === "/api/view/timeline") reads++;
     });
-    await api(`/api/tasks/${encodeURIComponent(id)}/read`, {});
+    await mark("read");
     await new Promise((r) => setTimeout(r, 5_000));
     expect(reads === 1, `reads after one event: ${reads}`);
     expect(await p.evaluate((el) => el === document.querySelector("#content .tl-ch svg") && el.isConnected, svg), "the chart was drawn as a new element");
     await p.close();
-    await api(`/api/tasks/${encodeURIComponent(id)}/unread`, {});
+    await mark("unread");
   });
 
   await step("N8.4", "the Timeline beside an open pane: full rows from a 560 px list column (1,280 and wider), one line under it, time and title apart, the chart inside the column, no sideways scroll", async () => {
