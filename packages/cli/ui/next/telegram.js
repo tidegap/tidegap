@@ -18,6 +18,9 @@ import { QrCode } from "./qr.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 
+/** The answer's tones as the state dot's (Notifications uses them too). */
+export const DOT = { ok: "ok", danger: "failed", warn: "warn", muted: "off" };
+
 /**
  * The QR code of `text` as SVG, drawn here, no request: dark modules on white,
  * edge to edge (the white plate around it is the quiet zone). With `label` it
@@ -276,5 +279,3 @@ export function telegramCard(c, env) {
   }
 }
 
-/** The answer's tones as the state dot's. */
-const DOT = { ok: "ok", danger: "failed", warn: "warn", muted: "off" };

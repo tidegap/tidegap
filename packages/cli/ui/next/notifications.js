@@ -26,10 +26,7 @@
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
 import { actionButton, announce, button, callout, confirmDialog, disclosure, errorCard, h, icon, loadingBlock, segmented, spinner, statusDot, uid } from "./kit.js";
-import { stopTelegram, telegramCard, wipeTelegram } from "./telegram.js";
-
-/** The answer's tones as the state dot's. */
-const DOT = { ok: "ok", danger: "failed", warn: "warn", muted: "off" };
+import { DOT, stopTelegram, telegramCard, wipeTelegram } from "./telegram.js";
 
 /** The section's width under which the card opens under its row, not beside the list. */
 const NARROW_PX = 800;
