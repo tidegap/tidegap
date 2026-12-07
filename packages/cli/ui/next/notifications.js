@@ -19,20 +19,32 @@
 //
 // Telegram's row shows its state; its card (the token, pairing, paired, a
 // problem) is drawn by telegram.js in the card's place.
+//
+// The card sits beside the list on a wide section; under NARROW_PX it opens
+// in place, under its row (design.md "narrow").
 
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
-import { actionButton, button, callout, confirmDialog, disclosure, errorCard, h, icon, loadingBlock, segmented, spinner, statusDot, uid } from "./kit.js";
+import { actionButton, announce, button, callout, confirmDialog, disclosure, errorCard, h, icon, loadingBlock, segmented, spinner, statusDot, uid } from "./kit.js";
 import { stopTelegram, telegramCard, wipeTelegram } from "./telegram.js";
 
 /** The answer's tones as the state dot's. */
 const DOT = { ok: "ok", danger: "failed", warn: "warn", muted: "off" };
+
+/** The section's width under which the card opens under its row, not beside the list. */
+const NARROW_PX = 800;
 
 /** Hidden until it has something to say. */
 const hide = (el) => ((el.hidden = true), el);
 
 /** A data-k name from a kind or a field name: letters, digits and hyphens only. */
 const key = (...parts) => parts.join("-").replace(/[^a-z0-9-]/gi, "-");
+
+/** Two answers that differ at most in the seconds left (the page counts those itself). */
+function sameAnswer(a, b) {
+  const plain = (x) => JSON.stringify(x, (k, v) => (k === "seconds_left" ? undefined : v));
+  return Boolean(a) && plain(a) === plain(b);
+}
 
 export function drawNotifications(body, { item, words, ctx, state, redraw }) {
   const doc = body.ownerDocument ?? globalThis.document;
@@ -41,6 +53,7 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
   const tg = state.tg;
   // Telegram's countdown starts again with this draw, from the answer it draws.
   stopTelegram(tg);
+  watchWidth();
   // The first draw and every new settings answer: the channels again.
   if (state.item !== item) {
     state.item = item;
@@ -73,8 +86,12 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
   const channels = a.channels ?? [];
   // A card whose kind left the answer closes.
   if (state.card && !channels.some((c) => c.kind === state.card.kind && (c.form || c.kind === "telegram"))) state.card = null;
-  const firstNew = channels.find((c) => c.state === "not_set_up")?.kind;
   const telegram = state.open.has("telegram") ? channels.find((c) => c.kind === "telegram") : null;
+  const tgCard = telegram ? telegramCard(telegram, { ctx, tg, offline, actButton, eventChips, quietSwitch, load, redraw, close: closeTelegram }) : null;
+  const cardEl = tgCard ?? state.card?.el ?? null;
+  const cardKind = tgCard ? "telegram" : state.card?.kind;
+  // Narrow: the card goes in the list, right under its row.
+  const inList = Boolean(state.narrow && cardEl);
 
   const main = h(
     "div",
@@ -82,12 +99,11 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
     h("h2", {}, a.title),
     a.intro ? h("p", { class: "hint" }, a.intro) : null,
     a.digest ? digestBlock(a.digest) : null,
-    h("div", { class: ["card", "nt-list"] }, channels.map((c) => rowOf(c))),
+    h("div", { class: ["card", "nt-list"] }, channels.map((c) => [rowOf(c), inList && c.kind === cardKind ? cardEl : null])),
     a.desktop ? h("p", { class: ["hint", "nt-desk"] }, a.desktop) : null,
   );
   body.classList.add("nt");
-  const tgCard = telegram ? telegramCard(telegram, { ctx, tg, offline, actButton, eventChips, quietSwitch, load, redraw, close: closeTelegram }) : null;
-  body.append(h("div", { class: "nt-wrap" }, main, tgCard ?? state.card?.el ?? null));
+  body.append(h("div", { class: ["nt-wrap", inList && "nt-in-list"] }, main, inList ? null : cardEl));
   syncCard();
 
   // Focus the section asked for: the card's first field once it opens, the row's control once it closes or its channel changed.
@@ -107,21 +123,47 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
   }
   return handle();
 
+  // ── the width ──────────────────────────────────────────────────────────
+  /** Watches the section's width (one observer, dropped when the section leaves); crossing NARROW_PX draws again. */
+  function watchWidth() {
+    const RO = globalThis.ResizeObserver;
+    if (!RO || state.gone) return;
+    if (state.watched === body) return;
+    state.ro?.disconnect();
+    state.watched = body;
+    state.ro = new RO((entries) => {
+      const w = entries[entries.length - 1]?.contentRect?.width ?? 0;
+      const narrow = w > 0 && w < NARROW_PX;
+      if (narrow === Boolean(state.narrow) || state.gone) return;
+      state.narrow = narrow;
+      redraw();
+    });
+    state.ro.observe(body);
+  }
+
   // ── reading ────────────────────────────────────────────────────────────
-  async function load() {
+  /** Reads the channels again; `quiet` (Telegram's pairing reads) draws only when the answer changed beyond the time left. */
+  async function load({ quiet = false } = {}) {
     if (state.loading) {
       state.again = true;
       return;
     }
     state.loading = true;
+    let same = false;
     try {
       const next = await ctx.api.view("channels");
       if (state.gone) return;
+      same = quiet && sameAnswer(state.answer, next);
       state.answer = next;
       state.failure = null;
     } catch (err) {
       if (state.gone) return;
       if (err instanceof SessionExpired) return ctx.refused("", err);
+      // A pairing read that failed waits for the next one; it says nothing.
+      if (quiet && state.answer) {
+        state.loading = false;
+        return redraw();
+      }
       if (state.answer) ctx.toasts?.show({ text: BOOT_WORDS.refresh_failed, tone: "error" });
       else state.failure = err instanceof ApiError ? "error" : "unreachable";
     } finally {
@@ -131,6 +173,11 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
     if (state.again) {
       state.again = false;
       return load();
+    }
+    // The same answer, a few seconds on: the next read only, no redraw (the focus and the copy chips stay as they are).
+    if (same && telegram?.pairing?.read_every_s > 0) {
+      tg.poll = setTimeout(() => ((tg.poll = null), void load({ quiet: true })), telegram.pairing.read_every_s * 1000);
+      return;
     }
     redraw();
   }
@@ -142,14 +189,20 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
     const whyId = uid("why");
     const errId = uid("err");
     const off = offline();
-    const inp = h("input", { type: "time", class: ["inp", "nt-at"], id, "data-k": "digest", "aria-describedby": [state.digestError && errId, off && whyId, d.line && hintId].filter(Boolean).join(" ") || undefined });
+    // A native select of the server's 24-hour times (the time field draws 12-hour in some locales).
+    const inp = h(
+      "select",
+      { class: ["inp", "nt-at"], id, "data-k": "digest", "aria-describedby": [state.digestError && errId, off && whyId, d.line && hintId].filter(Boolean).join(" ") || undefined },
+      (d.options ?? []).map((o) => h("option", { value: o.value }, o.label)),
+    );
     inp.value = d.at ?? "";
     if (state.digestError) inp.setAttribute("aria-invalid", "true");
-    if (off) {
-      inp.setAttribute("readonly", "");
-      inp.setAttribute("aria-disabled", "true");
-    }
-    inp.addEventListener("change", () => void saveDigest(d, inp.value));
+    if (off) inp.setAttribute("aria-disabled", "true");
+    inp.addEventListener("change", () => {
+      // Offline the choice goes back: nothing can be saved.
+      if (off) return void (inp.value = d.at ?? "");
+      void saveDigest(d, inp.value);
+    });
     return h(
       "div",
       { class: ["card", "nt-dg"] },
@@ -198,8 +251,9 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
     const isTelegram = c.kind === "telegram";
     const open = state.open.has(c.kind);
     const acts = c.acts ?? {};
-    const inAc = c.state === "not_set_up" ? ["set_up"] : c.state === "off" ? ["connect", "edit"] : [];
-    const showDot = set || c.kind === firstNew;
+    // The server says what the row's right edge holds.
+    const row = c.row ?? { dot: set, acts: [], primary: null, open: null };
+    const inAc = row.acts ?? [];
 
     const name = set
       ? h("button", { type: "button", class: "nm-t", "aria-expanded": String(open), "data-k": key(c.kind, "open"), onclick: () => toggle(c.kind) }, c.label)
@@ -208,7 +262,7 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
 
     if (isTelegram) {
       // Its card holds the rest; closed, the row says what is wrong.
-      if (!open) for (const p of c.problems ?? []) parts.push(callout({ tone: "failed", body: [p.text, p.hint ? ` ${p.hint}` : ""].join("") }));
+      if (!open) for (const p of c.problems ?? []) parts.push(callout({ tone: DOT[p.tone] ?? "failed", body: [p.text, p.hint ? ` ${p.hint}` : ""].join("") }));
       if (c.summary) parts.push(h("div", { class: "hint" }, c.summary));
     } else {
       if (c.problem && c.state !== "off") parts.push(callout({ tone: "failed", body: [c.problem.text, c.problem.hint ? ` ${c.problem.hint}` : ""].join("") }));
@@ -222,8 +276,10 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
     }
 
     const ac = [
-      showDot ? statusDot(c.state_label, DOT[c.tone] ?? "off") : null,
-      inAc.map((k) => (acts[k] ? actButton(c, k, acts[k], { primary: k === "set_up" && c.kind === firstNew, quiet: k === "edit" }) : null)),
+      row.dot ? statusDot(c.state_label, DOT[c.tone] ?? "off") : null,
+      inAc.map((k) => (acts[k] ? actButton(c, k, acts[k], { primary: k === row.primary, quiet: k === "edit" }) : null)),
+      // Open, on a collapsed row that opens to more.
+      row.open && !open ? button({ label: row.open, size: "sm", onClick: () => toggle(c.kind), attrs: { "aria-expanded": "false", "data-k": key(c.kind, "open-btn") } }) : null,
     ];
     return h(
       "div",
@@ -320,25 +376,25 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
       h(
         "div",
         { class: "evc", role: "group", "aria-label": c.label },
-        c.events.map((e) =>
-          h(
-            "button",
-            {
-              type: "button",
-              class: ["chipb", e.on && "on"],
-              "aria-pressed": String(e.on),
-              "aria-disabled": off ? "true" : undefined,
-              "aria-describedby": off ? whyId : undefined,
-              "data-k": key(c.kind, "ev", e.kind),
-              onclick: () => {
-                if (off) return;
-                const next = c.events.filter((x) => (x.kind === e.kind ? !x.on : x.on)).map((x) => x.kind);
-                void saveSettings(c, { events: next }, key(c.kind, "ev", e.kind));
-              },
-            },
-            e.label,
-          ),
-        ),
+        // Native checkboxes drawn as chips; each change is one save, then the server's answer.
+        c.events.map((e) => {
+          const box = h("input", {
+            type: "checkbox",
+            class: "sr",
+            "aria-disabled": off ? "true" : undefined,
+            "aria-describedby": off ? whyId : undefined,
+            "data-k": key(c.kind, "ev", e.kind),
+          });
+          box.checked = Boolean(e.on);
+          box.addEventListener("click", (ev) => {
+            if (off) ev.preventDefault();
+          });
+          box.addEventListener("change", () => {
+            const next = c.events.filter((x) => (x.kind === e.kind ? box.checked : x.on)).map((x) => x.kind);
+            void saveSettings(c, { events: next }, key(c.kind, "ev", e.kind));
+          });
+          return h("label", { class: ["chipb", e.on && "on", off && "dis"] }, box, h("span", {}, e.label));
+        }),
       ),
       off ? h("span", { class: "why", id: whyId }, BOOT_WORDS.offline_reason) : null,
     );
@@ -379,6 +435,7 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
     state.busy = k;
     try {
       await ctx.api.post(c.settings.path, change);
+      if (c.settings.done) announce(c.settings.done);
     } catch (err) {
       ctx.refused(c.quiet?.label ?? c.label, err);
     }
@@ -422,13 +479,16 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
     const initial = new Map();
     const errs = new Map();
     let busy = false;
-    let presetId = c.state === "not_set_up" ? (f.presets?.options?.[0]?.id ?? null) : null;
+    // The service the server chose: a new channel's first one, an edit's own (its values are already in the fields).
+    let presetId = f.presets?.value ?? (c.state === "not_set_up" ? (f.presets?.options?.[0]?.id ?? null) : null);
 
     const close = h("button", { type: "button", class: ["btn", "qt", "sm", "nt-x"], "aria-label": f.cancel, "data-k": "card-close", onclick: () => closeCard() }, icon("x", "s"));
     const fieldEls = (f.fields ?? []).map((fd) => [fd, fieldOf(fd)]);
     const mainFields = fieldEls.filter(([fd]) => !fd.advanced).map(([, el]) => el);
     const moreFields = fieldEls.filter(([fd]) => fd.advanced).map(([, el]) => el);
-    const more = moreFields.length ? disclosure({ label: f.advanced_label, content: moreFields }) : null;
+    // Its summary names the server and port the service fills in.
+    const moreLabel = h("span", {}, f.advanced_label);
+    const more = moreFields.length ? disclosure({ label: moreLabel, content: moreFields }) : null;
     const presetNote = hide(h("span", { class: "hint" }));
     const presets = f.presets?.options?.length ? presetField() : null;
     const footErrId = uid("err");
@@ -451,13 +511,16 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
       void connect();
     });
 
-    const steps = (f.steps ?? []).length
+    const stepList = (f.steps ?? []).length
       ? h(
           "ol",
           { class: ["hint", "nt-steps"] },
           f.steps.map((s) => h("li", {}, s.link ? h("a", { href: s.link, target: "_blank", rel: "noopener" }, s.text) : s.text)),
         )
       : null;
+    // Named steps fold under their name ("Where to get one"), not above the fields.
+    const steps = stepList && f.steps_label ? disclosure({ label: f.steps_label, content: stepList }) : stepList;
+    steps?.classList.add("nt-stepd");
     const el = h(
       "section",
       { class: ["card", "nt-card"], "aria-labelledby": titleId, "data-card": key(c.kind) },
@@ -471,7 +534,10 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
       e.preventDefault();
       closeCard();
     });
-    if (presetId) applyPreset(presetId);
+    // A new channel starts with its service's values; what the card opened with is not "typed".
+    if (presetId && c.state === "not_set_up") applyPreset(presetId);
+    else if (presetId) showPreset(presetId);
+    for (const [n, ctl] of controls) initial.set(n, String(ctl.value ?? ""));
 
     return {
       kind: c.kind,
@@ -506,16 +572,24 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
       return h("div", { class: "fld" }, h("span", { class: "lab", id: labId }, f.presets.label), seg, presetNote);
     }
 
-    /** A service's values into its fields (what the person typed there is replaced), and its note. */
-    function applyPreset(id) {
+    /** A service's note and its server-and-port words, without touching the fields. */
+    function showPreset(id) {
       presetId = id;
       const p = f.presets?.options?.find((o) => o.id === id);
       presetNote.textContent = p?.note ?? "";
       presetNote.hidden = !p?.note;
+      if (p?.advanced_label) moreLabel.textContent = p.advanced_label;
+      return p;
+    }
+
+    /** A service's values into its fields (what the person typed there is replaced), and its note; "Other" opens the server fields. */
+    function applyPreset(id) {
+      const p = showPreset(id);
       for (const [n, v] of Object.entries(p?.values ?? {})) {
         const ctl = controls.get(n);
         if (ctl) ctl.value = String(v);
       }
+      if (p?.opens_advanced && more) more.open = true;
     }
 
     function fieldOf(fd) {
@@ -546,6 +620,7 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
           const shown = ctl.getAttribute("type") === "text";
           ctl.setAttribute("type", shown ? "password" : "text");
           show.setAttribute("aria-pressed", String(!shown));
+          if (fd.hide) show.textContent = shown ? fd.show : fd.hide;
         });
         wrap = h("div", { class: "nt-pw" }, ctl, show);
       }
@@ -593,6 +668,7 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
       formEl.setAttribute("aria-busy", "true");
       connectBtn.setAttribute("aria-disabled", "true");
       connectBtn.prepend(spinner());
+      if (f.busy) connectLabel.textContent = f.busy;
       let failed = null;
       try {
         await ctx.api.post(f.connect.path, { ...(f.connect.body ?? {}), fields });
@@ -602,6 +678,7 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
       busy = false;
       formEl.removeAttribute("aria-busy");
       connectBtn.querySelector(".spin")?.remove();
+      connectLabel.textContent = f.connect.label;
       if (state.gone || state.card?.el !== el) return;
       if (failed instanceof SessionExpired) return ctx.refused(f.connect.label, failed);
       if (failed) {
@@ -618,10 +695,11 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
   function handle() {
     return {
       unsaved: () => Boolean(state.card?.typed() || tg.input?.value),
+      /** Typed text in the card or the Telegram token field: the server's question once; untouched, no question. */
       async mayLeave() {
         const card = state.card;
-        if (!card?.typed() || !card.discard) return true;
-        const q = card.discard;
+        const q = card?.typed() ? card.discard : tg.input?.value ? (state.answer?.channels ?? []).find((c) => c.kind === "telegram")?.token?.discard : null;
+        if (!q) return true;
         const { go } = await confirmDialog({ title: q.title, body: q.body, keep: q.keep, go: q.discard ?? q.go }, { danger: true, root: doc.body });
         return go;
       },
@@ -631,6 +709,9 @@ export function drawNotifications(body, { item, words, ctx, state, redraw }) {
         stopTelegram(tg);
         if (!gone) return;
         state.gone = true;
+        state.ro?.disconnect();
+        state.ro = null;
+        state.watched = null;
         tg.gone = true;
         wipeTelegram(tg);
         state.card?.wipe();

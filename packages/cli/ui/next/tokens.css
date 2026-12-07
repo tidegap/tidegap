@@ -290,6 +290,8 @@
   --tk-card: 440px;
   /* Telegram's card: the pairing QR code on its white plate, the code's size and spacing, the QR's plate colour in both themes. */
   --tg-qr: 112px;
+  /* Notifications: the daily summary's select of times (mockup). */
+  --dg-sel: 96px;
   --tg-code: 24px;
   --ls-code: .12em;
   --qr-plate: #fff;

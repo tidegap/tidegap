@@ -151,7 +151,11 @@ describe("Settings › Notifications: the list", () => {
     expect(body.querySelector("h2")!.textContent).toBe(a.title);
     const dg = body.querySelector(".nt-dg")!;
     expect(dg.querySelector("label")!.textContent).toBe(a.digest.label);
-    expect(dg.querySelector("input")!.value).toBe(a.digest.at);
+    // A native select of the server's 24-hour times, the stored one chosen.
+    const sel = dg.querySelector("select[data-k=digest]")!;
+    expect(sel.querySelectorAll("option").map((o) => [o.getAttribute("value"), o.textContent])).toEqual(a.digest.options.map((o: Any) => [o.value, o.label]));
+    expect(sel.value).toBe(a.digest.at);
+    expect(dg.querySelector("input")).toBeNull();
     expect(texts(dg)).toContain(a.digest.line);
     const rows = body.querySelectorAll(".chrow");
     expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(a.channels.map((c: Any) => c.kind));
@@ -193,22 +197,26 @@ describe("Settings › Notifications: the list", () => {
     rowOf(root, "slack").querySelector("[data-k=slack-open]")!.click();
     const slack = rowOf(root, "slack");
     expect(slack.querySelector("[data-k=slack-open]")!.getAttribute("aria-expanded")).toBe("true");
-    const chips = slack.querySelectorAll(".evc button");
-    expect(chips.map((c) => [c.textContent, c.getAttribute("aria-pressed")])).toEqual([
-      ["Task finished", "true"],
-      ["Task failed", "true"],
-      ["Clean window starts", "false"],
-      ["Tasks cannot run", "true"],
-      ["Daily summary", "false"],
+    // Native checkboxes drawn as chips: the label is the chip, an event that is on is ticked and marked.
+    const chips = slack.querySelectorAll(".evc label.chipb");
+    expect(chips.map((c) => [c.textContent, String(c.querySelector("input[type=checkbox]")!.checked), String(c.classList.contains("on"))])).toEqual([
+      ["Task finished", "true", "true"],
+      ["Task failed", "true", "true"],
+      ["Clean window starts", "false", "false"],
+      ["Tasks cannot run", "true", "true"],
+      ["Daily summary", "false", "false"],
     ]);
     const sw = slack.querySelector("input[role=switch]")!;
     expect(sw.checked).toBe(true);
     expect(texts(slack)).toContain("Quiet at night, 22:00–09:00");
     expect(slack.querySelectorAll(".acts .btn").map((b) => b.textContent)).toEqual(["Send test", "Edit", "Disconnect", "Remove…"]);
-    chips[2]!.click();
-    chips[2]!.click();
+    const box = chips[2]!.querySelector("input")!;
+    box.checked = true;
+    box.fire("change");
+    box.fire("change");
     await flush();
     expect(posts).toEqual([["/api/integrations/channels/slack/settings", { events: ["task_done", "task_failed", "clean_window", "not_ready"] }]]);
+    expect(doc.activeElement?.getAttribute("data-k")).toBe("slack-ev-clean-window");
     const sw2 = rowOf(root, "slack").querySelector("input[role=switch]")!;
     sw2.checked = false;
     sw2.fire("change");
@@ -263,7 +271,11 @@ describe("Settings › Notifications: the list", () => {
     expect(test.getAttribute("aria-disabled")).toBe("true");
     expect(texts(test.parentNode!)).toContain(BOOT_WORDS.offline_reason);
     test.click();
-    rowOf(root, "slack").querySelector(".evc button")!.click();
+    const chip = rowOf(root, "slack").querySelector(".evc input")!;
+    expect(chip.getAttribute("aria-disabled")).toBe("true");
+    expect(chip.fire("click").defaultPrevented).toBe(true);
+    chip.checked = !chip.checked;
+    chip.fire("change");
     await flush();
     expect(posts).toEqual([]);
     expect(root.querySelector("[data-k=digest]")!.getAttribute("aria-disabled")).toBe("true");
@@ -318,8 +330,9 @@ describe("Settings › Notifications: the one-step card", () => {
       rowOf(root, c.kind).querySelector(`[data-k=${c.kind}-set-up]`)!.click();
       const el = card(root)!;
       expect(el.querySelector("h3")!.textContent).toBe(c.form.title);
-      // Every field of the kind, in the server's order, with its label.
-      expect(el.querySelectorAll(".fld").map((x) => x.querySelector("label")?.textContent).filter(Boolean)).toEqual(c.form.fields.map((f: Any) => f.label));
+      // Every field of the kind, in the server's order with the advanced ones under their disclosure, with its label.
+      const order = [...c.form.fields.filter((f: Any) => !f.advanced), ...c.form.fields.filter((f: Any) => f.advanced)];
+      expect(el.querySelectorAll(".fld").map((x) => x.querySelector("label")?.textContent).filter(Boolean)).toEqual(order.map((f: Any) => f.label));
       // Focus moves into the card.
       expect(el.contains(doc.activeElement)).toBe(true);
       const typed: Record<string, string> = {};
@@ -436,8 +449,6 @@ describe("Settings › Notifications: the one-step card", () => {
     rowOf(root, "email").querySelector("[data-k=email-set-up]")!.click();
     type(ctl(root, "user"), "me@example.com");
     expect(handle.unsaved()).toBe(true);
-    // No discard question from the server: leaving is not held.
-    expect(await handle.mayLeave("#/agenda")).toBe(true);
     card(root)!.querySelector("[data-k=card-cancel]")!.click();
     expect(card(root)).toBeNull();
     expect(handle.unsaved()).toBe(false);
@@ -447,6 +458,53 @@ describe("Settings › Notifications: the one-step card", () => {
     expect(card(root)).toBeNull();
     expect(doc.activeElement?.getAttribute("data-k")).toBe("email-set-up");
     expect(posts).toEqual([]);
+  });
+
+  it("leaving with typed text asks the server's question once: Keep editing keeps the card and the text, Discard lets the way out go and only then wipes it", async () => {
+    const a = await channelsAnswer();
+    const form = a.channels.find((c: Any) => c.kind === "email").form;
+    expect(form.discard).toEqual({ title: "Discard what you typed?", body: "Nothing in this form is saved yet.", keep: "Keep editing", discard: "Discard" });
+    const { root, handle } = setup();
+    await flush();
+    rowOf(root, "email").querySelector("[data-k=email-set-up]")!.click();
+    // Untouched (the service's values only): no question, no browser prompt.
+    expect(handle.unsaved()).toBe(false);
+    expect(await handle.mayLeave("#/agenda")).toBe(true);
+    expect(doc.body.querySelector(".dlg")).toBeNull();
+    type(ctl(root, "user"), "me@example.com");
+    expect(handle.unsaved()).toBe(true);
+    let asked = handle.mayLeave("#/agenda");
+    await flush();
+    let dlg = doc.body.querySelector(".dlg")!;
+    expect(texts(dlg)).toEqual([form.discard.title, form.discard.body, form.discard.keep, form.discard.discard]);
+    dlg.querySelectorAll("button")[0]!.click();
+    expect(await asked).toBe(false);
+    expect(ctl(root, "user").value).toBe("me@example.com");
+    asked = handle.mayLeave("#/agenda");
+    await flush();
+    dlg = doc.body.querySelector(".dlg")!;
+    // The answer to the question does not wipe; the route that then leaves does.
+    dlg.querySelectorAll("button").at(-1)!.click();
+    expect(await asked).toBe(true);
+    const input = ctl(root, "user");
+    expect(input.value).toBe("me@example.com");
+    handle.leave(true);
+    expect(input.value).toBe("");
+  });
+
+  it("the Telegram token field with text asks the token step's question; empty, it does not", async () => {
+    const { root, handle } = setup();
+    await flush();
+    rowOf(root, "telegram").querySelector("[data-k=telegram-set-up]")!.click();
+    expect(await handle.mayLeave("#/agenda")).toBe(true);
+    type(tgCard(root)!.querySelector("[data-k=f-token]")!, "123:abc");
+    expect(handle.unsaved()).toBe(true);
+    const asked = handle.mayLeave("#/agenda");
+    await flush();
+    const dlg = doc.body.querySelector(".dlg")!;
+    expect(texts(dlg)[0]).toBe("Discard what you typed?");
+    dlg.querySelectorAll("button")[0]!.click();
+    expect(await asked).toBe(false);
   });
 
   it("the card keeps what was typed across a redraw (a settings event), and leaving the route drops it", async () => {
@@ -503,29 +561,31 @@ const tgCard = (root: FakeEl) => root.querySelector("[data-card=telegram]");
 const tgEntry = async () => (await channelsAnswer()).channels.find((c: Any) => c.kind === "telegram");
 const openTg = (root: FakeEl) => rowOf(root, "telegram").querySelector("[data-k=telegram-open]")!.click();
 
-/** The SVG's dark rects back into a grid of modules (quiet zone of 4 taken off). */
+/** The SVG's dark rects back into a grid of modules (edge to edge: the white plate around it is the quiet zone). */
 function modulesOf(svg: FakeEl, n: number): boolean[][] {
   const grid = Array.from({ length: n }, () => Array<boolean>(n).fill(false));
   for (const r of svg.querySelectorAll("rect")) {
     if (r.getAttribute("fill") !== "#000000") continue;
-    const x = Number(r.getAttribute("x")) - 4;
-    const y = Number(r.getAttribute("y")) - 4;
+    const x = Number(r.getAttribute("x"));
+    const y = Number(r.getAttribute("y"));
     for (let i = 0; i < Number(r.getAttribute("width")); i++) grid[y]![x + i] = true;
   }
   return grid;
 }
 
 describe("Settings › Notifications: Telegram", () => {
-  it("the QR code is drawn in the page from the link: every module of the encoder, the quiet zone and a white plate, no image", () => {
+  it("the QR code is drawn in the page from the link: every module of the encoder edge to edge, named by the server, no image", () => {
     // Known codes at level M: a 37-character link is a version 3 symbol (29 modules a side), a 44-character one version 4 (33).
     for (const [link, version, size] of [["https://t.me/tg_test_bot?start=123456", 3, 29], ["https://t.me/river_tidegap_bot?start=482913", 4, 33]] as const) {
       const qr = QrCode.encodeText(link, QrCode.Ecc.MEDIUM);
       expect([qr.version, qr.size]).toEqual([version, size]);
-      const svg = qrSvg(link) as FakeEl;
+      const svg = qrSvg(link, doc, "QR code that opens the pairing link") as FakeEl;
       expect(svg.tagName.toLowerCase()).toBe("svg");
-      expect(svg.getAttribute("viewBox")).toBe(`0 0 ${size + 8} ${size + 8}`);
-      const plate = svg.querySelectorAll("rect")[0]!;
-      expect([plate.getAttribute("width"), plate.getAttribute("fill")]).toEqual([String(size + 8), "#ffffff"]);
+      // No quiet zone and no plate of its own: the 112 px box's white padding is both (mockup).
+      expect(svg.getAttribute("viewBox")).toBe(`0 0 ${size} ${size}`);
+      expect(svg.querySelectorAll("rect").every((r) => r.getAttribute("fill") === "#000000")).toBe(true);
+      expect([svg.getAttribute("role"), svg.getAttribute("aria-label"), svg.getAttribute("aria-hidden")]).toEqual(["img", "QR code that opens the pairing link", null]);
+      expect((qrSvg(link) as FakeEl).getAttribute("aria-hidden")).toBe("true");
       const grid = modulesOf(svg, qr.size);
       for (let y = 0; y < qr.size; y++) for (let x = 0; x < qr.size; x++) expect(grid[y]![x], `${x},${y}`).toBe(qr.getModule(x, y));
       // The three finders: a dark 7x7 ring, a light ring, a dark 3x3 centre.
@@ -608,46 +668,66 @@ describe("Settings › Notifications: Telegram", () => {
     expect(posts.map((x) => x[0])).toEqual(["/api/integrations/telegram/pair/cancel"]);
   });
 
-  it("the countdown counts to the server's deadline and at zero reads the answer again once; leaving the section and the route clears its timer", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  it("pairing follows the server's rule: a read every read_every_s, no redraw for the same answer, none once the server stops it; the countdown only shows; leaving clears both timers", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
     try {
       const expires = new Date(Date.now() + 3_000).toISOString();
-      const pairing = { intro: "i", code: { label: "Code", value: "482913", text: "482 913" }, command: { label: "Command", value: "/pair 482913" }, link: { label: "Link", value: "https://t.me/b?start=482913", text: "t.me/b?start=482913" }, open: { label: "Open in Telegram", href: "https://t.me/b?start=482913" }, copy: "Copy", countdown: { expires_at: expires, seconds_left: 3, line: "{t} left" } };
+      const pairing: Any = { intro: "i", code: { label: "Code", value: "482913", text: "482 913" }, command: { label: "Command", value: "/pair 482913" }, link: { label: "Link", value: "https://t.me/b?start=482913", text: "t.me/b?start=482913" }, open: { label: "Open in Telegram", href: "https://t.me/b?start=482913" }, copy: "Copy", qr: { label: "QR" }, countdown: { expires_at: expires, seconds_left: 3, line: "{t} left" }, read_every_s: 5 };
+      let reads = 0;
+      let base: Any = null;
       const answer = async () => {
-        const a = await channelsAnswer();
+        reads++;
+        // One server answer for the whole test: only the pairing part changes between reads.
+        base ??= await channelsAnswer();
+        const a = structuredClone(base);
         const i = a.channels.findIndex((c: Any) => c.kind === "telegram");
-        a.channels[i] = { ...a.channels[i], state: "pairing", state_label: "Waiting for Telegram", tone: "warn", token: null, pairing, acts: { cancel: { label: "Cancel", state: { allowed: true }, method: "POST", path: "/api/integrations/telegram/pair/cancel" } } };
+        a.channels[i] = { ...a.channels[i], state: "pairing", state_label: "Waiting for Telegram", tone: "warn", token: null, pairing: { ...pairing, countdown: { ...pairing.countdown, seconds_left: Math.max(0, pairing.countdown.seconds_left - reads) } }, acts: { cancel: { label: "Cancel", state: { allowed: true }, method: "POST", path: "/api/integrations/telegram/pair/cancel" } } };
         return a;
       };
-      const { root, views, handle } = setup({ view: answer });
-      await flush();
+      const flushT = async () => {
+        for (let i = 0; i < 12; i++) await vi.advanceTimersByTimeAsync(0);
+      };
+      const { root, views, handle, ctx } = setup({ view: answer });
+      // A new settings answer is a new item: the section reads the channels again.
+      const read = ctx.api.view;
+      ctx.api.view = async (name: string) => (name === "settings" ? { ...(await read(name)), nav: NAV.map((n) => ({ ...n })) } : read(name));
+      await flushT();
       openTg(root);
       const timer = () => tgCard(root)!.querySelector("[role=timer]")!.textContent;
-      expect(timer()).toBe("0:03 left");
-      expect(vi.getTimerCount()).toBe(1);
-      vi.advanceTimersByTime(1_000);
       expect(timer()).toBe("0:02 left");
+      // The countdown and the next read.
+      expect(vi.getTimerCount()).toBe(2);
+      const drawn = tgCard(root);
       const before = views.length;
-      vi.advanceTimersByTime(2_000);
-      await flush();
-      // One read at zero; the page draws what the server says (still waiting here), not "expired" of its own.
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushT();
+      // Zero on the page is no read of its own: the server's rule decides.
+      expect(timer()).toBe("0:00 left");
+      expect(views.length).toBe(before);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await flushT();
       expect(views.length).toBe(before + 1);
-      // While the server still holds that deadline: a read every 3 s, five in all.
-      vi.advanceTimersByTime(3_000);
-      await flush();
+      // The same answer but for the seconds: no redraw, the card is the same element.
+      expect(tgCard(root)).toBe(drawn);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flushT();
       expect(views.length).toBe(before + 2);
-      for (let i = 0; i < 10; i++) {
-        vi.advanceTimersByTime(3_000);
-        await flush();
-      }
-      expect(views.length).toBe(before + 5);
-      expect(tgCard(root)!.querySelector(".sdot")!.textContent).toBe("Waiting for Telegram · 0:00 left");
-      // A new deadline: the timer runs again; the route leaves (as the app stops): no timer is left.
+      // The server stops the reads (its deadline passed long ago): the next answer is drawn, and no read follows.
+      pairing.read_every_s = null;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flushT();
+      expect(views.length).toBe(before + 3);
+      expect(tgCard(root)).not.toBe(drawn);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await flushT();
+      expect(views.length).toBe(before + 3);
+      // A new deadline with reads: both timers run; the route leaves (as the app stops): none is left.
+      pairing.read_every_s = 5;
       pairing.countdown = { expires_at: new Date(Date.now() + 60_000).toISOString(), seconds_left: 60, line: "{t} left" };
       handle.setting();
-      await flush();
-      expect(vi.getTimerCount()).toBe(1);
-      handle.leave();
+      await flushT();
+      expect(vi.getTimerCount()).toBe(2);
+      handle.leave(true);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -673,7 +753,7 @@ describe("Settings › Notifications: Telegram", () => {
     }
   });
 
-  it("pairing that expired on the server: at zero the page reads the answer and shows the server's sentence with Connect", async () => {
+  it("pairing that expired on the server: the page's reads at the server's interval find it and show the server's 10-minute sentence with Connect", async () => {
     await server.integrations!.close();
     server.integrations = new Integrations({ store, dbPath: join(dir, "queue.db"), envFile: join(dir, "env"), secretsFile: join(dir, "channel-secrets.json"), apiBase: tg.baseUrl, installListener: () => {}, platform: "linux", home: dir, uiPorts: () => [], pair: { code: "482913", pollTimeoutS: 1, timeoutMs: 1_200 } } as Any);
     writeFileSync(join(dir, "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${BOT_TOKEN}\n`);
@@ -683,14 +763,15 @@ describe("Settings › Notifications: Telegram", () => {
     openTg(root);
     expect(tgCard(root)!.querySelector("[role=timer]")).not.toBeNull();
     const before = views.length;
-    await new Promise((r) => setTimeout(r, 4_000));
+    // The deadline (1.2 s here, through the test's own option) ends on the server; the page reads every 3 s.
+    await new Promise((r) => setTimeout(r, 6_500));
     await flush(30);
     expect(views.length).toBeGreaterThan(before);
     const el = tgCard(root)!;
     expect(el.querySelector(".call b")!.textContent).toBe("No code arrived within 10 minutes. Press Connect to get a new code.");
     expect(el.querySelector("[data-k=telegram-pair]")!.textContent).toBe("Connect");
     expect(el.querySelector("[role=timer]")).toBeNull();
-  });
+  }, 15_000);
 
   it("paired: who with, commands and the last message as the server words them, its events and quiet hours, its acts, the avatar link", async () => {
     pairTelegram(running());
@@ -701,7 +782,7 @@ describe("Settings › Notifications: Telegram", () => {
     openTg(root);
     const el = tgCard(root)!;
     expect(texts(el.querySelector(".kv")!)).toEqual([a.bot.label, a.bot.value, a.paired_with.label, a.paired_with.value, a.commands.label, a.commands.value, a.last.label, a.last.value]);
-    expect(el.querySelectorAll(".evc button").map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual(a.events.map((e: Any) => [e.label, String(e.on)]));
+    expect(el.querySelectorAll(".evc label").map((b) => [b.textContent, String(b.querySelector("input")!.checked)])).toEqual(a.events.map((e: Any) => [e.label, String(e.on)]));
     expect(el.querySelector("input[role=switch]")!.checked).toBe(true);
     expect(el.querySelectorAll(".nt-acts .btn").map((b) => b.textContent)).toEqual(["Send test message", "Change token…", "Disconnect…"]);
     expect(el.querySelector("[data-k=telegram-disconnect]")!.classList.contains("dng")).toBe(true);
@@ -786,6 +867,9 @@ describe("Settings › Notifications: Telegram", () => {
     openTg(root);
     const call = tgCard(root)!.querySelector(".call")!;
     expect(call.querySelector("b")!.textContent).toBe("Another program reads this bot's messages.");
+    // The server's tone per problem: nothing arrives, so danger.
+    expect((await tgEntry()).problems[0].tone).toBe("danger");
+    expect(call.classList.contains("f")).toBe(true);
     expect(call.querySelectorAll(".btn").map((b) => b.textContent)).toEqual(["Check again", "Change token…"]);
     const before = views.length;
     call.querySelector("[data-k=telegram-p0-check_again]")!.click();
@@ -801,6 +885,9 @@ describe("Settings › Notifications: Telegram", () => {
     openTg(root);
     const call = tgCard(root)!.querySelector(".call")!;
     expect(call.querySelector("b")!.textContent).toBe("Commands do not work: the listener is not running.");
+    // Messages still arrive: a warning, as the mockup draws it, in the card and in the closed row.
+    expect((await tgEntry()).problems[0].tone).toBe("warn");
+    expect([call.classList.contains("w"), call.classList.contains("f")]).toEqual([true, false]);
     call.querySelector("[data-k=telegram-p0-start_listener]")!.click();
     await flush(30);
     expect(posts).toEqual([["/api/integrations/telegram/listener/start", undefined]]);
@@ -831,6 +918,230 @@ describe("Settings › Notifications: Telegram", () => {
  * handleApi too. The new token is shown once: after Done, a route that
  * leaves or a read of the list it is in no element, toast or refusal.
  */
+// ── what the server gives the new page (fix unit A) ─────────────────────
+
+describe("Settings › Notifications: the server's answer for the new page", () => {
+  it("the email card: the mockup's short words, the service as Gmail · iCloud · Fastmail · Other, Send to among the main fields, no hint under a field, the steps under a name", async () => {
+    const a = await channelsAnswer();
+    const f = a.channels.find((c: Any) => c.kind === "email").form;
+    expect(f.intro).toBe("Tidegap sends through your own mail account. Use an app password, not your main password.");
+    expect(f.steps_label).toBe("Where to get one");
+    expect(f.steps.length).toBeGreaterThan(0);
+    expect(f.presets.label).toBe("Mail service");
+    expect(f.presets.options.map((o: Any) => o.label)).toEqual(["Gmail", "iCloud", "Fastmail", "Other"]);
+    expect(f.presets.value).toBe("gmail");
+    expect(f.presets.options[0].advanced_label).toBe("Server and port · smtp.gmail.com:465");
+    expect(f.presets.options.at(-1)).toMatchObject({ id: "other", values: { host: "" }, opens_advanced: true });
+    const main = f.fields.filter((x: Any) => !x.advanced).map((x: Any) => x.label);
+    expect(main).toEqual(["Your address", "App password", "Send to"]);
+    expect(f.fields.find((x: Any) => x.name === "to").placeholder).toBe("Same as your address");
+    expect(f.fields.every((x: Any) => x.help === null)).toBe(true);
+    expect(f.advanced_label).toBe("Server and port · smtp.gmail.com:465");
+    expect([f.note, f.busy, f.docs]).toEqual(["Connect sends a test message, then saves.", "Connecting…", null]);
+    expect(f.fields.find((x: Any) => x.name === "password")).toMatchObject({ show: "Show", hide: "Hide" });
+    // The other kinds keep their own words, hints and docs link.
+    const hook = a.channels.find((c: Any) => c.kind === "webhook").form;
+    expect([hook.steps_label, hook.docs?.label, hook.fields.some((x: Any) => x.help)]).toEqual([null, "How to set it up", true]);
+  });
+
+  it("an email channel on its own server edits as Other with its server and port named", async () => {
+    const at = new Date().toISOString();
+    store.insertChannel({ id: "email", kind: "email", enabled: true, events: ["task_failed"], config: { user: "me@river.example", host: "mail.river.example", port: 587, security: "starttls" }, createdAt: at });
+    writeSecrets("email", { password: "pw-secret" }, join(dir, "channel-secrets.json"));
+    const f = (await channelsAnswer()).channels.find((c: Any) => c.kind === "email").form;
+    expect(f.presets.value).toBe("other");
+    expect(f.advanced_label).toBe("Server and port · mail.river.example:587");
+  });
+
+  it("the daily summary: 24 one-hour times in 24-hour words; a stored time off the hour is listed in its place", async () => {
+    const a = await channelsAnswer();
+    expect(a.digest.options.length).toBe(24);
+    expect(a.digest.options.slice(0, 2)).toEqual([{ value: "00:00", label: "00:00" }, { value: "01:00", label: "01:00" }]);
+    expect(a.digest.options.at(-1)).toEqual({ value: "23:00", label: "23:00" });
+    const { digestTimes } = await import("../src/ui/views/channels.js");
+    const t = digestTimes("07:30").map((o) => o.value);
+    expect(t.length).toBe(25);
+    expect(t.slice(7, 10)).toEqual(["07:00", "07:30", "08:00"]);
+  });
+
+  it("each row says what its right edge holds: the first kind not set up its dot and the primary Set up, a connected row Open, a failing row nothing more, an off row Connect and Edit", async () => {
+    seed();
+    const a = await channelsAnswer();
+    const by = (k: string) => a.channels.find((c: Any) => c.kind === k);
+    expect(by("slack").row).toEqual({ dot: true, acts: [], primary: null, open: "Open" });
+    expect(by("webhook").row).toEqual({ dot: true, acts: [], primary: null, open: null });
+    expect(by("ntfy").row).toEqual({ dot: true, acts: ["connect", "edit"], primary: null, open: null });
+    const fresh = a.channels.filter((c: Any) => c.state === "not_set_up");
+    expect(fresh[0].row).toEqual({ dot: true, acts: ["set_up"], primary: "set_up", open: null });
+    for (const c of fresh.slice(1)) expect(c.row).toEqual({ dot: false, acts: ["set_up"], primary: null, open: null });
+    expect(by("webhook").problem.hint).toBe("Press Send test to check, or Edit to fix the address.");
+    expect(by("slack").settings.done).toBe("Saved. The next message follows it.");
+  });
+
+  it("Telegram: the summary starts with the listener, Disconnect's box starts unticked, the token step's question and busy word, the copied word", async () => {
+    pairTelegram(running());
+    const t = await tgEntry();
+    expect(t.summary).toMatch(/^Listening for commands · /);
+    expect(t.row.open).toBe("Open");
+    expect(t.acts.disconnect.option).toMatchObject({ key: "forget_token", checked: false });
+    expect(t.copied).toBe("Copied.");
+    store.setMeta(LISTENER_META_KEY, JSON.stringify({ at: new Date(Date.now() - 60 * 60_000).toISOString(), state: "ok" }));
+    expect((await tgEntry()).summary).not.toMatch(/^Listening/);
+    const fresh = (await channelsAnswer()).channels.find((c: Any) => c.kind === "telegram");
+    expect(fresh.token).toBeDefined();
+  });
+
+  it("Telegram pairing: the QR code's name and the read rule, every 3 s until a minute past the deadline, then none", async () => {
+    writeFileSync(join(dir, "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${BOT_TOKEN}\n`);
+    await realPost("/api/integrations/telegram/pair", {});
+    const t = await tgEntry();
+    expect(t.state).toBe("pairing");
+    expect(t.pairing.qr).toEqual({ label: "QR code that opens the pairing link" });
+    expect(t.pairing.read_every_s).toBe(3);
+    const expires = Date.parse(t.pairing.countdown.expires_at);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(expires + 59_000);
+      expect((await tgEntry()).pairing?.read_every_s ?? 3).toBe(3);
+      vi.setSystemTime(expires + 61_000);
+      const late = await tgEntry();
+      if (late.state === "pairing") expect(late.pairing.read_every_s).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the token step of a new Telegram gives the leave question and the busy word", async () => {
+    const t = await tgEntry();
+    expect(t.token.discard).toEqual({ title: "Discard what you typed?", body: "Nothing in this form is saved yet.", keep: "Keep editing", discard: "Discard" });
+    expect(t.token.busy).toBe("Connecting…");
+  });
+});
+
+// ── what the page draws from it (fix unit A) ────────────────────────────
+
+describe("Settings › Notifications: the page draws the new parts", () => {
+  it("the email card: the steps folded under Where to get one, no hint under a field, the server named in its disclosure; a service fills it, Other empties it and opens it; Show turns to Hide", async () => {
+    const { root } = setup();
+    await flush();
+    rowOf(root, "email").querySelector("[data-k=email-set-up]")!.click();
+    const el = card(root)!;
+    const steps = el.querySelector(".nt-stepd")!;
+    expect(steps.tagName.toLowerCase()).toBe("details");
+    expect(steps.querySelector("summary")!.textContent).toBe("Where to get one");
+    expect(steps.querySelector("ol.nt-steps")).not.toBeNull();
+    expect(el.querySelectorAll(".fld .hint").filter((x) => !x.hidden && x.parentNode?.classList.contains("fld")).length).toBe(0);
+    const adv = el.querySelectorAll("details").find((d) => d !== steps)!;
+    expect(adv.querySelector("summary")!.textContent).toBe("Server and port · smtp.gmail.com:465");
+    expect(ctl(root, "host").value).toBe("smtp.gmail.com");
+    const radios = el.querySelectorAll("[role=radio]");
+    expect(radios.map((r) => r.textContent)).toEqual(["Gmail", "iCloud", "Fastmail", "Other"]);
+    radios[1]!.click();
+    expect(adv.querySelector("summary")!.textContent).toBe("Server and port · smtp.mail.me.com:587");
+    expect(ctl(root, "host").value).toBe("smtp.mail.me.com");
+    expect(adv.open).toBeFalsy();
+    radios[3]!.click();
+    expect(ctl(root, "host").value).toBe("");
+    expect(adv.open).toBe(true);
+    const show = el.querySelector(".nt-show")!;
+    show.click();
+    expect(show.textContent).toBe("Hide");
+    show.click();
+    expect([show.textContent, ctl(root, "password").getAttribute("type")]).toEqual(["Show", "password"]);
+  });
+
+  it("Connect says the server's busy word while it waits, then its own label again", async () => {
+    let release: () => void = () => {};
+    const { root } = setup({ post: () => new Promise((r, j) => (release = () => j(new ApiError(400, "No.", { code: "invalid" })))) });
+    await flush();
+    rowOf(root, "webhook").querySelector("[data-k=webhook-set-up]")!.click();
+    type(ctl(root, "url"), "https://sink.example/hook");
+    submit(root);
+    await flush();
+    const btn = card(root)!.querySelector("[data-k=card-connect]")!;
+    expect(btn.textContent).toBe("Connecting…");
+    release();
+    await flush();
+    expect(btn.textContent).toBe("Connect");
+  });
+
+  it("a connected row has Open at its right edge (it opens the row); a failing row has none; a change of events is announced with the server's words", async () => {
+    seed();
+    const { root } = setup({ post: async () => ({ channel: {} }) });
+    await flush();
+    expect(rowOf(root, "webhook").querySelector("[data-k=webhook-open-btn]")).toBeNull();
+    const open = rowOf(root, "slack").querySelector(".ac [data-k=slack-open-btn]")!;
+    expect(open.textContent).toBe("Open");
+    open.click();
+    expect(rowOf(root, "slack").classList.contains("open")).toBe(true);
+    expect(rowOf(root, "slack").querySelector("[data-k=slack-open-btn]")).toBeNull();
+    const box = rowOf(root, "slack").querySelector("[data-k=slack-ev-digest]")!;
+    box.checked = true;
+    box.fire("change");
+    await flush();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(texts(doc.body.querySelector("[role=status]")!).join(" ")).toContain("Saved. The next message follows it.");
+  });
+
+  it("under 800 px the card opens in the list right under its row; wider, beside the list; the width watch ends with the section", async () => {
+    const observers: Any[] = [];
+    const saved = (globalThis as Any).ResizeObserver;
+    (globalThis as Any).ResizeObserver = class {
+      cb: Any;
+      gone = false;
+      constructor(cb: Any) {
+        this.cb = cb;
+        observers.push(this);
+      }
+      observe() {}
+      disconnect() {
+        this.gone = true;
+      }
+    };
+    try {
+      const { root, handle } = setup();
+      await flush();
+      rowOf(root, "email").querySelector("[data-k=email-set-up]")!.click();
+      const ro = observers.at(-1);
+      ro.cb([{ contentRect: { width: 700 } }]);
+      const list = root.querySelector(".nt-list")!;
+      const kids = list.children as FakeEl[];
+      const at = kids.findIndex((k) => k.getAttribute("data-row") === "email");
+      expect(kids[at + 1]?.getAttribute("data-card")).toBe("email");
+      ro.cb([{ contentRect: { width: 1000 } }]);
+      expect(root.querySelector(".nt-list [data-card]")).toBeNull();
+      expect(root.querySelector("[data-card=email]")!.parentNode!.classList.contains("nt-wrap")).toBe(true);
+      expect(observers.filter((o) => !o.gone).length).toBe(1);
+      handle.leave(true);
+      expect(observers.every((o) => o.gone)).toBe(true);
+    } finally {
+      (globalThis as Any).ResizeObserver = saved;
+    }
+  });
+
+  it("the daily summary is a select: a choice sends the time once and toasts the server's words", async () => {
+    const { root, posts, toasts } = setup({ post: async () => ({ digest: {} }) });
+    await flush();
+    const sel = root.querySelector("select[data-k=digest]")!;
+    sel.value = "07:00";
+    sel.fire("change");
+    await flush();
+    expect(posts).toEqual([["/api/integrations/digest", { at: "07:00" }]]);
+    expect(toasts.at(-1)).toEqual({ text: "Daily summary time saved." });
+  });
+
+  it("pairing draws the QR code with the server's name", async () => {
+    writeFileSync(join(dir, "env"), `TIDEGAP_TELEGRAM_BOT_TOKEN=${BOT_TOKEN}\n`);
+    await realPost("/api/integrations/telegram/pair", {});
+    const { root, handle } = setup({ post: realPost });
+    await flush(30);
+    openTg(root);
+    const svg = tgCard(root)!.querySelector(".qr svg")!;
+    expect([svg.getAttribute("role"), svg.getAttribute("aria-label")]).toEqual(["img", "QR code that opens the pairing link"]);
+    handle.leave(true);
+  });
+});
+
 describe("Settings › Browser extension", () => {
   function registry(): Any {
     const reg = new ClientRegistry(dir);

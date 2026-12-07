@@ -130,7 +130,7 @@ describe("tidegap CLI env boundary", () => {
 });
 
 describe("readTelegramEnv (coherence KTD13)", () => {
-  const NAMES = ["TIDEGAP_TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "TIDEGAP_TELEGRAM_API_BASE"] as const;
+  const NAMES = ["TIDEGAP_TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "TIDEGAP_TELEGRAM_API_BASE", "TIDEGAP_TELEGRAM_PAIR_TIMEOUT_MS"] as const;
   const saved = new Map<string, string | undefined>();
   beforeEach(() => {
     for (const k of NAMES) {
@@ -158,6 +158,19 @@ describe("readTelegramEnv (coherence KTD13)", () => {
     expect(readTelegramEnv().apiBase).toBe("http://127.0.0.1:9999");
     process.env.TIDEGAP_TELEGRAM_API_BASE = "https://attacker.example";
     expect(readTelegramEnv()).toMatchObject({ apiBase: "https://api.telegram.org", apiBaseRejected: true });
+  });
+
+  it("a shorter pairing deadline counts only with the loopback test double, and only within 1 s to 10 min", () => {
+    process.env.TIDEGAP_TELEGRAM_PAIR_TIMEOUT_MS = "4000";
+    expect(readTelegramEnv().pairTimeoutMs).toBeUndefined();
+    process.env.TIDEGAP_TELEGRAM_API_BASE = "https://attacker.example";
+    expect(readTelegramEnv().pairTimeoutMs).toBeUndefined();
+    process.env.TIDEGAP_TELEGRAM_API_BASE = "http://127.0.0.1:9999";
+    expect(readTelegramEnv().pairTimeoutMs).toBe(4000);
+    for (const bad of ["999", "600001", "4s", "1e9", ""]) {
+      process.env.TIDEGAP_TELEGRAM_PAIR_TIMEOUT_MS = bad;
+      expect(readTelegramEnv().pairTimeoutMs).toBeUndefined();
+    }
   });
 });
 

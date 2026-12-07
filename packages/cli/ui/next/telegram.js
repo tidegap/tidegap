@@ -4,8 +4,9 @@
 // pairing (the QR code, the code, the command and the link, the time left),
 // paired (who with, commands, events, quiet hours, acts) and each problem
 // with the act that fixes it. Every word, step, code and link is the
-// server's; the time left is the one number the page counts. At zero the
-// page reads the answer again: the server says whether pairing ended.
+// server's; the time left is the one number the page counts. Pairing ends on
+// the server: while it runs, the page reads the answer as often as the answer
+// says (`read_every_s`) and draws what it then holds.
 //
 // The token goes only into its request: the field is emptied once Connect
 // sent it, when the card closes and when the section leaves.
@@ -17,23 +18,26 @@ import { QrCode } from "./qr.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 
-/** The QR code of `text` as SVG: dark modules on a white plate with a 4-module quiet zone, drawn here, no request. */
-export function qrSvg(text, doc = globalThis.document) {
+/**
+ * The QR code of `text` as SVG, drawn here, no request: dark modules on white,
+ * edge to edge (the white plate around it is the quiet zone). With `label` it
+ * is an image of that name, else hidden from assistive tech.
+ */
+export function qrSvg(text, doc = globalThis.document, label = null) {
   const qr = QrCode.encodeText(text, QrCode.Ecc.MEDIUM);
-  const n = qr.size + 8;
+  const n = qr.size;
   const s = (tag, attrs) => {
     const el = doc.createElementNS(SVG, tag);
     for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
     return el;
   };
-  const svg = s("svg", { viewBox: `0 0 ${n} ${n}`, "shape-rendering": "crispEdges", "aria-hidden": "true", focusable: "false" });
-  svg.append(s("rect", { width: n, height: n, fill: "#ffffff" }));
+  const svg = s("svg", { viewBox: `0 0 ${n} ${n}`, "shape-rendering": "crispEdges", focusable: "false", ...(label ? { role: "img", "aria-label": label } : { "aria-hidden": "true" }) });
   for (let y = 0; y < qr.size; y++) {
     for (let x = 0; x < qr.size; x++) {
       if (!qr.getModule(x, y)) continue;
       let w = 1;
       while (x + w < qr.size && qr.getModule(x + w, y)) w++;
-      svg.append(s("rect", { x: x + 4, y: y + 4, width: w, height: 1, fill: "#000000" }));
+      svg.append(s("rect", { x, y, width: w, height: 1, fill: "#000000" }));
       x += w - 1;
     }
   }
@@ -43,10 +47,14 @@ export function qrSvg(text, doc = globalThis.document) {
 /** "9:41" from seconds. */
 const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
-/** Stops the countdown of `tg` (the section's Telegram state). */
+/** Stops the countdown and the next read of `tg` (the section's Telegram state). */
 export function stopTelegram(tg) {
   if (tg?.timer) clearInterval(tg.timer);
-  if (tg) tg.timer = null;
+  if (tg?.poll) clearTimeout(tg.poll);
+  if (tg) {
+    tg.timer = null;
+    tg.poll = null;
+  }
 }
 
 /** Empties the token field and forgets it. */
@@ -57,7 +65,7 @@ export function wipeTelegram(tg) {
 
 /**
  * Telegram's card. `env`: { ctx, tg (kept across draws), offline(),
- * actButton(c, k, act, opts), eventChips(c), quietSwitch(c), load(), redraw(), close() }.
+ * actButton(c, k, act, opts), eventChips(c), quietSwitch(c), load({ quiet }), redraw(), close() }.
  */
 export function telegramCard(c, env) {
   const { ctx, tg } = env;
@@ -67,6 +75,8 @@ export function telegramCard(c, env) {
 
   const dot = statusDot(c.state_label, DOT[c.tone] ?? "off");
   if (pairing) dot.append(" · ", countdown(pairing));
+  // The server's rule for the end of pairing: read its answer again after this many seconds.
+  if (pairing?.read_every_s > 0) tg.poll = setTimeout(() => ((tg.poll = null), void env.load({ quiet: true })), pairing.read_every_s * 1000);
 
   // A new step (or the card just opened) is said once; the time left is not.
   const step = `${tokenOpen ? "token" : c.state}`;
@@ -107,7 +117,7 @@ export function telegramCard(c, env) {
     else inp.removeAttribute("aria-invalid");
     const off = env.offline();
     const whyId = uid("why");
-    const connectBtn = h("button", { type: "submit", class: ["btn", "pri"], "data-k": "tg-connect", "aria-disabled": off || tg.busy ? "true" : undefined, "aria-describedby": off ? whyId : undefined }, tg.busy ? spinner() : null, t.connect.label);
+    const connectBtn = h("button", { type: "submit", class: ["btn", "pri"], "data-k": "tg-connect", "aria-disabled": off || tg.busy ? "true" : undefined, "aria-describedby": off ? whyId : undefined }, tg.busy ? spinner() : null, tg.busy && t.busy ? t.busy : t.connect.label);
     const formEl = h(
       "form",
       { class: "form", novalidate: true, autocomplete: "off", "aria-labelledby": titleId, "aria-busy": tg.busy ? "true" : undefined },
@@ -185,44 +195,22 @@ export function telegramCard(c, env) {
   }
 
   // ── pairing ────────────────────────────────────────────────────────────
+  /** The time left, counted down on this page; it only shows the time: the server decides when pairing ends. */
   function countdown(p) {
     const cd = p.countdown;
     // The deadline as this page's clock reads it: the server's seconds left, from when its answer arrived.
     if (tg.deadline?.expires !== cd.expires_at) tg.deadline = { expires: cd.expires_at, at: Date.now() + cd.seconds_left * 1000 };
     const left = () => Math.max(0, Math.ceil((tg.deadline.at - Date.now()) / 1000));
     const out = h("span", { role: "timer", "data-k": "tg-left" }, cd.line.replace("{t}", clock(left())));
-    stopTelegram(tg);
-    if (left() <= 0) {
-      zero(cd.expires_at);
-      return out;
-    }
+    if (tg.timer) clearInterval(tg.timer);
+    tg.timer = null;
+    if (left() <= 0) return out;
     tg.timer = setInterval(() => {
       const s = left();
       out.textContent = cd.line.replace("{t}", clock(s));
-      if (s > 0) return;
-      stopTelegram(tg);
-      zero(cd.expires_at);
+      if (s <= 0) clearInterval(tg.timer);
     }, 1000);
     return out;
-  }
-
-  /**
-   * At zero the server says what happened: read the answer again. While it
-   * still holds the same deadline (its own end is a moment behind), read again
-   * every few seconds, a bounded number of times.
-   */
-  function zero(expires) {
-    if (tg.readAt !== expires) {
-      tg.readAt = expires;
-      tg.reads = 1;
-      return void env.load();
-    }
-    if (tg.reads >= ZERO_READS) return;
-    tg.timer = setInterval(() => {
-      stopTelegram(tg);
-      tg.reads++;
-      void env.load();
-    }, ZERO_RETRY_MS);
   }
 
   function pairingStep(c, p) {
@@ -232,7 +220,7 @@ export function telegramCard(c, env) {
       h(
         "div",
         { class: "nt-pair" },
-        h("div", { class: "qr" }, qrSvg(p.link.value)),
+        h("div", { class: "qr" }, qrSvg(p.link.value, globalThis.document, p.qr?.label ?? null)),
         h(
           "div",
           { class: "nt-pcol" },
@@ -253,7 +241,7 @@ export function telegramCard(c, env) {
 
   /** A copy chip that shows `text` and copies `value`. */
   function chip(text, value, label = BOOT_WORDS.copy) {
-    const out = copyChip({ value, label, copied: BOOT_WORDS.copied });
+    const out = copyChip({ value, label, copied: c.copied ?? BOOT_WORDS.copied });
     out.firstElementChild.textContent = text;
     return out;
   }
@@ -262,13 +250,13 @@ export function telegramCard(c, env) {
   function placeOf(c) {
     const kv = [c.bot && typeof c.bot === "object" ? c.bot : null, c.paired_with, c.commands, c.last].filter(Boolean);
     const acts = Object.entries(c.acts ?? {}).filter(([k]) => k !== "set_up" && k !== "cancel");
-    const tone = DOT[c.tone] === "ok" ? undefined : DOT[c.tone];
+    const entryTone = DOT[c.tone] === "ok" ? undefined : DOT[c.tone];
     return [
       c.state === "not_set_up" || c.state === "not_paired" ? h("p", { class: ["hint", "nt-in"] }, c.intro) : null,
       kv.length ? keyValues(kv) : null,
       typeof c.bot === "string" && !kv.length && c.bot !== c.line ? h("p", { class: "hint" }, c.bot) : null,
       (c.problems ?? []).map((p, i) =>
-        problem(p.text, p.hint, tone, Object.entries(p.acts ?? {}).map(([k, act]) => env.actButton(c, k, act, { quiet: k !== Object.keys(p.acts)[0], dataK: `telegram-p${i}-${k}` }))),
+        problem(p.text, p.hint, p.tone ? DOT[p.tone] : entryTone, Object.entries(p.acts ?? {}).map(([k, act]) => env.actButton(c, k, act, { quiet: k !== Object.keys(p.acts)[0], dataK: `telegram-p${i}-${k}` }))),
       ),
       c.manual ? callout({ title: c.manual.title, body: [c.manual.lead, " ", chip(c.manual.value, c.manual.value, c.manual.copy)] }) : null,
       c.lookup_error ? callout({ tone: "warn", body: c.lookup_error }) : null,
@@ -289,7 +277,4 @@ export function telegramCard(c, env) {
 }
 
 /** The answer's tones as the state dot's. */
-/** Reads at the deadline: the first at zero, then every ZERO_RETRY_MS while the server still shows it. */
-const ZERO_READS = 5;
-const ZERO_RETRY_MS = 3_000;
 const DOT = { ok: "ok", danger: "failed", warn: "warn", muted: "off" };
