@@ -535,5 +535,17 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
   doc.addEventListener?.("visibilitychange", () => drawStatus());
   draw();
   await boot();
-  return { store, ctx };
+
+  /** Stops the page: the stream and its timers, and the open view and pane, so no timer of theirs fires later. */
+  function stop() {
+    store.stop();
+    if (countdown) clearInterval(countdown);
+    countdown = null;
+    leave(mounted);
+    leave(paneMounted);
+    mounted = { key: null, handle: null };
+    paneMounted = { key: null, handle: null };
+  }
+
+  return { store, ctx, stop };
 }

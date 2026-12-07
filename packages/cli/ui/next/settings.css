@@ -311,6 +311,12 @@
   color: var(--fg-3);
 }
 
+/* A value set here: the value and its source in the accent tone. */
+.lm .cell.set,
+.lm .cell.set small {
+  color: var(--accent);
+}
+
 .lm-c {
   display: none;
 }

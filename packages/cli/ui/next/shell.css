@@ -352,6 +352,7 @@ body > .toasts {
 
 .dlg.rd {
   width: var(--dlg-readiness);
+  --kv-label: var(--kv-label-wide);
 }
 
 .dlg.wd,

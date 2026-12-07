@@ -8,7 +8,7 @@
 // answer's part of that id, `item` its nav entry (the server's label), `state`
 // what it keeps across redraws, `redraw()` draws the view again and `reload()` asks the answer again. It may return a handle with mayLeave(to)
 // and unsaved() (the router's leave-guard, as the job form), offline() and
-// leave(). A section with no draw function shows the frame's "not built" state
+// leave(gone) (`gone` when the route left, not for a redraw). A section with no draw function shows the frame's "not built" state
 // under the server's label.
 //
 // Grid region: region.js. Run limits: limits.js.
@@ -68,7 +68,8 @@ export function render(root, words, ctx) {
         if (mine !== seq || left) return;
         if (err instanceof SessionExpired) return ctx.refused("", err);
         if (answer) return ctx.toasts?.show({ text: BOOT_WORDS.refresh_failed, tone: "error" });
-        failure = err instanceof ApiError ? "error" : "unreachable";
+        // An extension token never sees Settings: the server's sentence instead of the load-failed card.
+        failure = err instanceof ApiError && err.status === 403 && typeof err.body?.line === "string" ? { line: err.body.line } : err instanceof ApiError ? "error" : "unreachable";
       }
       draw();
     })();
@@ -102,6 +103,7 @@ export function render(root, words, ctx) {
     section?.leave?.();
     section = null;
     if (!answer) {
+      if (failure?.line) return void root.replaceChildren(callout({ body: failure.line }));
       root.replaceChildren(
         failure
           ? errorCard({ title: words.loading.failed.settings, body: failure === "error" ? words.loading.answeredError : words.loading.noAnswer, actions: [button({ label: words.loading.retry, icon: "retry", onClick: () => void load() })] })
@@ -109,9 +111,11 @@ export function render(root, words, ctx) {
       );
       return;
     }
-    // Focus inside the body comes back to the same control after a redraw.
+    // Focus inside the body comes back to the same control after a redraw: the nearest one that names itself with data-k (a radio of the theme is inside its group).
     const active = doc.activeElement;
-    const keep = root.contains(active) ? active.getAttribute?.("data-k") : null;
+    let named = root.contains(active) ? active : null;
+    while (named && named !== root && !named.getAttribute?.("data-k")) named = named.parentNode;
+    const keep = named && named !== root ? named.getAttribute("data-k") : null;
     const at = current();
     const body = h("div", { class: "sbody" });
     root.replaceChildren(h("div", { class: "set" }, navEl(answer.nav ?? [], at), body));
@@ -148,7 +152,8 @@ export function render(root, words, ctx) {
     unsaved: () => Boolean(section?.unsaved?.()),
     leave() {
       left = true;
-      section?.leave?.();
+      // `true`: the route left, not a redraw; a section drops its timers.
+      section?.leave?.(true);
     },
   };
 }

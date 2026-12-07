@@ -18,9 +18,6 @@ import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
 import { actionButton, button, callout, h, icon, input, openPopover, uid } from "./kit.js";
 
-/** The value sent for No limit: the word of the limits grammar (docs/spec/ui-client-api.md). */
-const NO_LIMIT = "none";
-
 /**
  * Draws the section into `body`. `state` lives across redraws: the cell
  * being edited (`edit`: row key, setting, what was typed, the mode, a
@@ -39,7 +36,7 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
 
   /** The cell as the button that opens its editor; in a card the source follows the value on the line. */
   function cellButton(view, row, ri, cell, ci) {
-    const attrs = { type: "button", class: ["cell", editing(row, cell) && "on"], "data-k": keyOf(view, ri, ci), onclick: () => open(row, cell, view) };
+    const attrs = { type: "button", class: ["cell", editing(row, cell) && "on", cell.tone === "accent" && "set"], "data-k": keyOf(view, ri, ci), onclick: () => open(row, cell, view) };
     if (view === "c") return [h("button", attrs, cell.value), " · ", cell.source];
     return h("button", attrs, h("span", { class: "cv" }, cell.value), h("small", {}, cell.source));
   }
@@ -52,8 +49,7 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
   const table = h(
     "table",
     { class: "lm-t" },
-    // The runner column has no heading in the answer (a server finding): the cell stays empty.
-    h("thead", {}, h("tr", {}, h("td", {}), columns.map((c) => h("th", { scope: "col" }, c.label)))),
+    h("thead", {}, h("tr", {}, l.runner_column ? h("th", { scope: "col" }, l.runner_column) : h("td", {}), columns.map((c) => h("th", { scope: "col" }, c.label)))),
     h(
       "tbody",
       {},
@@ -169,7 +165,8 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
         parts.push(callout({ tone: "warn", body: ed.no_limit.warning }));
         acts.push(h("span", { class: "sp" }));
         acts.push(button({ label: ed.cancel, kind: "quiet", size: "sm", onClick: () => mode("field") }));
-        acts.push(saveButton(ed.no_limit.save, NO_LIMIT, offline));
+        // The value to send is the server's (`no_limit.value`); the page invents none.
+        acts.push(saveButton(ed.no_limit.save, ed.no_limit.value, offline));
       } else {
         const field = input({ value: edit.text, attrs: { type: "text", autocomplete: "off", spellcheck: "false", maxlength: "32", "data-k": "lin", "aria-label": ed.title } });
         field.setAttribute("aria-describedby", [edit.error && errId, ed.hint && hintId].filter(Boolean).join(" "));
@@ -190,7 +187,7 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
         parts.push(field);
         if (edit.error) parts.push(h("span", { class: "err", id: errId, role: "alert" }, icon("alert", "s"), edit.error));
         if (ed.hint) parts.push(h("span", { class: "hint", id: hintId }, ed.hint));
-        if (ed.no_limit) acts.push(actionButton(offline ?? { allowed: true }, { label: ed.no_limit.label, size: "sm", onClick: () => mode("nolimit") }));
+        if (ed.no_limit?.value) acts.push(actionButton(offline ?? { allowed: true }, { label: ed.no_limit.label, size: "sm", onClick: () => mode("nolimit") }));
         if (ed.use_default) acts.push(actionButton(offline ?? ed.use_default.state, { label: ed.use_default.label, size: "sm", onClick: () => void save(null) }));
         acts.push(h("span", { class: "sp" }));
         acts.push(button({ label: ed.cancel, kind: "quiet", size: "sm", onClick: () => pop.close(true) }));

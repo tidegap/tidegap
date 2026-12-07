@@ -77,7 +77,9 @@ describe("the settings view", () => {
     ctx.caller = "macos";
     expect((await get()).status).toBe(200);
     ctx.caller = "extension";
-    expect((await get()).status).toBe(403);
+    const refused = await get();
+    // No read-only Settings: the 403 carries the sentence the page shows instead.
+    expect(refused).toMatchObject({ status: 403, body: { error: "forbidden", code: "forbidden", line: "Settings open on the page that tidegap ui opens and in the Mac app." } });
     expect((await save({ setting: "retries", runners: [], value: "2" })).status).toBe(403);
     expect(readFileSyncOr(configPath)).toBe("");
   });
@@ -122,7 +124,11 @@ describe("the settings view", () => {
 
     it("a search ranks codes first; Use and its outcome sentence come with each item", async () => {
       const r = (await view("&q=pol")).region;
-      expect(r.search.auto).toBeNull();
+      // The automatic choice stays at the top while something is typed; the count is the server's sentence.
+      expect(r.search.auto).toMatchObject({ value: "auto", label: "Automatic: France (FR), from your time zone" });
+      expect(r.search.count).toBe(`${r.search.items.length} grid ${r.search.items.length === 1 ? "zone matches" : "zones match"} “pol”.`);
+      expect((await view("&q=PL")).region.search.count).toMatch(/^\d+ grid zones? match(es)? “PL”\.$/);
+      expect((await view()).region.search.count).toBeNull();
       expect(r.search.items[0]).toEqual({
         value: "PL",
         label: "Poland (PL)",
@@ -138,6 +144,7 @@ describe("the settings view", () => {
     it("Atlantis answers the no-match sentence", async () => {
       const r = (await view("&q=Atlantis")).region;
       expect(r.search.items).toEqual([]);
+      expect(r.search.count).toBeNull();
       expect(r.search.no_match).toBe("No grid zone matches “Atlantis”. Try a country, a zone code such as PL, or a grid operator such as PJM.");
     });
 
@@ -145,7 +152,7 @@ describe("the settings view", () => {
       writeFileSync(configPath, "TIDEGAP_DEFAULT_REGION=PL\n");
       const r = (await view()).region;
       expect(r).toMatchObject({ state: "set_here", answer: "Poland (PL)", line: "Live data from Electricity Maps", change: { label: "Change…" } });
-      expect(r.pills[0]).toEqual({ text: "Set here", tone: "info" });
+      expect(r.pills[0]).toEqual({ text: "Set here", tone: "accent" });
       expect(r.use_auto).toMatchObject({ label: "Use automatic", value: "auto", state: { allowed: true } });
       expect(r.use_auto.done).toBe("Grid region is now automatic: France (FR), from your time zone. Waiting tasks keep their hour; new hours use the new region.");
     });
@@ -155,7 +162,7 @@ describe("the settings view", () => {
       region.flag = "PL";
       const r = (await view()).region;
       expect(r).toMatchObject({ state: "set_at_start", answer: "Poland (PL)", change: { label: "Change…", state: { allowed: false, reason: "Locked by the start option" } } });
-      expect(r.pills[0].text).toBe("Set at start");
+      expect(r.pills[0]).toEqual({ text: "Set at start", tone: "warn" });
       expect(r.notes.map((n: { text: string }) => n.text)).toEqual([
         "Tidegap's page was started with a region, so this choice is locked until it restarts without one.",
         "Germany (DE), chosen here, applies once the start option is gone.",
@@ -167,13 +174,15 @@ describe("the settings view", () => {
     it("an approximate zone says so and links the region request", async () => {
       region.timeZone = "Europe/Kyiv";
       const r = (await view()).region;
-      expect(r).toMatchObject({ state: "approximate", zone: "PL" });
+      // The grid's name as the answer, its zone code as the tag (not a word pill).
+      expect(r).toMatchObject({ state: "approximate", zone: "PL", answer: "Poland" });
+      expect(r.pills).toEqual([{ text: "PL", tone: "info" }]);
       expect(r.line).toMatch(/^The .+ grid · from your time zone, Europe\/Kyiv$/);
       expect(r.notes[0].text).toMatch(/^Approximate: No Ukrainian grid data yet; .+ Pick yours if it differs\.$/);
       expect(r.notes[0].link.label).toBe("Not listed? Request your region");
     });
 
-    it("the sample curve is said in words, the key name under Details", async () => {
+    it("the sample curve is said in words; the one way to the instructions is the folded How to add the key", async () => {
       region.credentials = {};
       const r = (await view()).region;
       expect(r.pills).toEqual([{ text: "Automatic", tone: "info" }, { text: "Sample curve", tone: "warn" }]);
@@ -181,9 +190,11 @@ describe("the settings view", () => {
       expect(r.notes.at(-1)).toEqual({
         text: "The hours come from a sample curve: synthetic, not a measurement. Live data needs a free ENTSO-E key.",
         tone: "warn",
-        link: { label: "How to add the key", href: "https://www.tidegap.com/docs#region" },
+        link: null,
       });
+      expect(r.details).toMatchObject({ label: "How to add the key", folded: true, link: { label: "Where to get a key", href: "https://www.tidegap.com/docs#region" } });
       expect(r.details.value).toMatch(/^TIDEGAP_[A-Z_]+$/);
+      expect(r.details.text).toBe(`Add ${r.details.value}=<your key> to Tidegap's key file. The next read of the grid uses it; nothing restarts.`);
     });
   });
 
@@ -194,12 +205,21 @@ describe("the settings view", () => {
     it("value and source per cell; a dash where a limit does not apply; alike model rows merge", async () => {
       const l = (await view()).limits;
       expect(l.intro).toBe("What a run gets now. A task's or a job's own value wins over these. Click a value to change it.");
+      expect(l.runner_column).toBe("Runner");
       expect(l.columns.map((c: { label: string }) => c.label)).toEqual(["Command time limit", "Model time limit", "Retries", "Wait before a retry"]);
       expect(l.rows.map((r: { label: string }) => r.label)).toEqual(["All runners", "Commands", "Claude Code", "Anthropic, OpenAI, Gemini, Ollama"]);
       const body = await view();
       expect(cell(body, "all", "command_timeout")).toMatchObject({ value: "30 min", source: "default" });
-      expect(cell(body, "all", "llm_timeout")).toMatchObject({ value: "Claude Code 30 min · Anthropic, OpenAI, Gemini, Ollama 10 min", source: "default" });
+      // One value that fits a cell: the default most runners share; Claude Code's own is in the hint and in its row.
+      const allLlm = cell(body, "all", "llm_timeout");
+      expect(allLlm).toMatchObject({ value: "10 min", source: "default", tone: null });
+      expect(allLlm.editor.use_default).toEqual({ label: "Use default (10 min)", state: { allowed: false, reason: "It uses the default now." } });
+      expect(allLlm.editor.hint).toBe("A duration such as 90s, 30m, 1.5h or 2d. Without a value here, Claude Code uses its own default, 30 min.");
       expect(cell(body, "claude-code", "llm_timeout")).toMatchObject({ value: "30 min", source: "default", label: "Claude Code · model time limit" });
+      // A runner value read from the All runners row says so.
+      expect(cell(body, "anthropic,openai,gemini,ollama", "llm_timeout")).toMatchObject({ value: "10 min", source: "all runners" });
+      expect(cell(body, "command", "retries")).toMatchObject({ value: "1", source: "all runners" });
+      expect(cell(body, "all", "retries").editor.hint).toBe("A whole number from 0 to 10; 0 turns retries off.");
       expect(l.rows[1].cells[1]).toEqual({ applies: false, value: "—", source: "does not apply" });
       expect(l.ignored).toEqual([]);
     });
@@ -208,8 +228,9 @@ describe("the settings view", () => {
       writeFileSync(configPath, "TIDEGAP_RETRIES=3\nTIDEGAP_RETRIES_ANTHROPIC=2\nTIDEGAP_COMMAND_TIMEOUT=45m\nTIDEGAP_LLM_TIMEOUT_OLLAMA=none\n");
       const body = await view();
       expect(body.limits.rows.map((r: { label: string }) => r.label)).toEqual(["All runners", "Commands", "Claude Code", "Anthropic", "OpenAI, Gemini", "Ollama"]);
-      expect(cell(body, "all", "retries")).toMatchObject({ value: "3", source: "set here" });
-      expect(cell(body, "anthropic", "retries")).toMatchObject({ value: "2", source: "set here" });
+      expect(cell(body, "all", "retries")).toMatchObject({ value: "3", source: "set here", tone: "accent" });
+      expect(cell(body, "anthropic", "retries")).toMatchObject({ value: "2", source: "set here", tone: "accent" });
+      expect(cell(body, "openai,gemini", "retries").tone).toBeNull();
       expect(cell(body, "openai,gemini", "retries")).toMatchObject({ value: "3", source: "all runners" });
       expect(cell(body, "command", "command_timeout")).toMatchObject({ value: "45 min", source: "set here" });
       expect(cell(body, "ollama", "llm_timeout")).toMatchObject({ value: "No limit", source: "set here" });
@@ -218,12 +239,31 @@ describe("the settings view", () => {
         title: "OpenAI, Gemini · model time limit",
         hint: "A duration such as 90s, 30m, 1.5h or 2d.",
         draft: "10m",
-        no_limit: { label: "No limit", warning: "A run with no time limit holds every other due task while it runs, for hours if it hangs.", save: "Save no limit" },
+        no_limit: { label: "No limit", warning: "A run with no time limit holds every other due task while it runs, for hours if it hangs.", save: "Save no limit", value: "none" },
         use_default: { label: "Use default (10 min)", state: { allowed: false, reason: "It uses the default now." } },
         write: { setting: "llm_timeout", runners: ["openai", "gemini"] },
       });
       expect(cell(body, "anthropic", "retries").editor.no_limit).toBeNull();
       expect(cell(body, "anthropic", "retries").editor.use_default).toEqual({ label: "Use default (3)", state: { allowed: true } });
+    });
+
+    it("a disabled Use default always carries the server's reason; a value set for all runners reaches Claude Code's model limit", async () => {
+      for (const file of ["", "TIDEGAP_RETRIES=3\nTIDEGAP_LLM_TIMEOUT=20m\nTIDEGAP_COMMAND_TIMEOUT=45m\n", "TIDEGAP_LLM_TIMEOUT_CLAUDE_CODE=none\n"]) {
+        writeFileSync(configPath, file);
+        const body = await view();
+        for (const row of body.limits.rows as { cells: Record<string, any>[] }[]) {
+          for (const c of row.cells.filter((x) => x.applies)) {
+            const st = c.editor.use_default.state;
+            expect(st.allowed || (typeof st.reason === "string" && st.reason.length > 0)).toBe(true);
+            expect(c.tone).toBe(c.source === "set here" ? "accent" : null);
+          }
+        }
+      }
+      writeFileSync(configPath, "TIDEGAP_LLM_TIMEOUT=20m\n");
+      const body = await view();
+      expect(cell(body, "all", "llm_timeout")).toMatchObject({ value: "20 min", source: "set here" });
+      expect(cell(body, "all", "llm_timeout").editor.use_default).toEqual({ label: "Use default (10 min)", state: { allowed: true } });
+      expect(cell(body, "claude-code", "llm_timeout")).toMatchObject({ value: "20 min", source: "all runners" });
     });
 
     it("an ignored line is said with its reason", async () => {

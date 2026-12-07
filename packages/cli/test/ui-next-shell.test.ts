@@ -20,6 +20,7 @@ const shell = (await import("../ui/next/shell.js")) as Any;
 const status = (await import("../ui/next/status.js")) as Any;
 const api = (await import("../ui/next/api.js")) as Any;
 const app = (await import("../ui/next/app.js")) as Any;
+const { CHECK_PAUSE_MS } = (await import("../ui/next/job-form.js")) as Any;
 const { BOOT_WORDS, fill } = (await import("../ui/next/boot-words.js")) as Any;
 
 const enc = new TextEncoder();
@@ -767,7 +768,7 @@ function fakeServer(answers = views(), posts: Record<string, () => Response> = {
 describe("the app", () => {
   let running: Any = null;
   afterEach(async () => {
-    running?.store.stop();
+    running?.stop();
     running = null;
     vi.unstubAllGlobals();
   });
@@ -875,6 +876,19 @@ describe("the app", () => {
       scrim()!.querySelectorAll("button").find((b) => b.textContent === label)!.click();
       await flush();
     };
+
+    it("stopping the app clears the form's check timer: no check is asked after the stop", async () => {
+      const server = formServer();
+      const root = await startApp("#/jobs/new");
+      await new Promise((r) => setTimeout(r, CHECK_PAUSE_MS + 50));
+      const title = root.querySelector("[data-k=title]")!;
+      title.value = "x";
+      title.fire("input");
+      const before = server.calls.filter((c) => c.endsWith("/check")).length;
+      running.stop();
+      await new Promise((r) => setTimeout(r, CHECK_PAUSE_MS + 100));
+      expect(server.calls.filter((c) => c.endsWith("/check")).length).toBe(before);
+    });
 
     it("an unchanged form never asks: a view key leaves at once, and the tab closes without the browser's prompt", async () => {
       formServer();

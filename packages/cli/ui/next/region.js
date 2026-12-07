@@ -16,7 +16,7 @@
 
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
-import { actionButton, announce, button, callout, h, icon, tag, uid } from "./kit.js";
+import { actionButton, announce, button, callout, disclosure, h, icon, tag, uid } from "./kit.js";
 
 /** How long typing waits before it asks the server. */
 export const SEARCH_WAIT_MS = 250;
@@ -47,12 +47,18 @@ export function drawRegion(body, { section: r, item, ctx, state, redraw, reload 
 
   const parts = [];
   parts.push(
-    h("div", { class: "rg-a" }, h("b", {}, r.answer), (r.pills ?? []).map((p) => tag(p.text, p.tone === "warn" ? "warn" : undefined))),
+    h("div", { class: "rg-a" }, h("b", {}, r.answer), (r.pills ?? []).map((p) => tag(p.text, p.tone))),
     r.line ? h("p", { class: ["hint", "rg-l"] }, r.line) : null,
   );
   for (const n of r.notes ?? []) {
     const link = n.link ? [" ", h("a", { href: n.link.href, target: "_blank", rel: "noopener" }, n.link.label)] : null;
     parts.push(n.tone === "warn" ? callout({ tone: "warn", body: [n.text, link] }) : h("p", { class: ["hint", "rg-n"] }, n.text, link));
+  }
+  // A folded Details (how to add the key) sits under the notes; a plain one is the line at the end.
+  const d = r.details;
+  if (d?.folded) {
+    const content = [d.text ? h("p", { class: "hint" }, d.text) : null, d.value ? h("code", {}, d.value) : null, d.link ? h("p", {}, h("a", { href: d.link.href, target: "_blank", rel: "noopener" }, d.link.label)) : null];
+    parts.push(disclosure({ label: d.label, open: false, content }));
   }
 
   const change = r.change ? { ...r.change, state: offlineState ?? r.change.state } : null;
@@ -90,7 +96,7 @@ export function drawRegion(body, { section: r, item, ctx, state, redraw, reload 
   let errEl = null;
   const searchOpen = !why && (fieldMode ? change?.state.allowed : state.open && change?.state.allowed);
   if (searchOpen) parts.push(searchBlock());
-  if (r.details) parts.push(h("p", { class: "rg-d" }, icon("right", "s"), r.details.label, " · ", h("code", {}, r.details.value)));
+  if (d && !d.folded) parts.push(h("p", { class: "rg-d" }, icon("right", "s"), d.label, " · ", h("code", {}, d.value)));
 
   body.append(h("h2", {}, r.title), h("div", { class: "rg" }, parts));
   // A redraw that keeps the search where it was: list and pick follow the state.
@@ -105,9 +111,15 @@ export function drawRegion(body, { section: r, item, ctx, state, redraw, reload 
 
   return {
     offline: redraw,
-    leave() {
+    leave(gone) {
       // A redraw or the route left: the next draw (if any) picks the list up from the state.
       if (state.dom === mine) state.dom = null;
+      // The route left: the waiting search and the one in flight go too.
+      if (gone) {
+        clearTimeout(state.timer);
+        state.timer = null;
+        state.ctrl?.abort();
+      }
     },
   };
 
@@ -167,7 +179,7 @@ export function drawRegion(body, { section: r, item, ctx, state, redraw, reload 
     );
   }
 
-  /** The options in view: the automatic choice (with nothing typed), then the server's items in its order. */
+  /** The options in view: the server's automatic choice first, then its items in its order. */
   function options() {
     const s = search();
     return [s.auto, ...(s.items ?? [])].filter(Boolean);
@@ -275,7 +287,9 @@ export function drawRegion(body, { section: r, item, ctx, state, redraw, reload 
       state.error = err instanceof ApiError && err.message ? err.message : BOOT_WORDS.network_error;
     }
     const s = search();
-    if (norm(state.query) && s.no_match) announce(s.no_match);
+    // The server's words for the result: how many match, or none.
+    const said = norm(state.query) ? (s.count ?? s.no_match) : null;
+    if (said) announce(said);
     state.dom?.update();
   }
 

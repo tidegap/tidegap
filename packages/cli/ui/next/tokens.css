@@ -257,7 +257,9 @@
   --meter-h: 4px;
   --r-meter: 2px;
   --srch-h: 30px;
-  --kv-label: 150px;
+  /* The label column of a key-value list (mockups: 118px); the readiness dialog's is wider. */
+  --kv-label: 118px;
+  --kv-label-wide: 150px;
   --dt-label: 150px;
   --dlg-wide: 640px;
   --dlg-readiness: 520px;

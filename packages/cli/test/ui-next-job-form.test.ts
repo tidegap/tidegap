@@ -387,6 +387,18 @@ describe("what was typed stays", () => {
 });
 
 describe("leaving and saving", () => {
+  it("a form that left asks no check: a typed change waiting, or a field losing the focus as it goes", async () => {
+    const { root, handle, checks } = mount(newAnswer());
+    await settle();
+    const before = checks.length;
+    type(control(root, "title"), "Inbox");
+    handle.leave();
+    // The fields leave the page: a focusout fires on each.
+    control(root, "title").fire("focusout");
+    await settle();
+    expect(checks).toHaveLength(before);
+  });
+
   it("Cancel and the way back go to the Jobs list, or to the job's pane for an edit", async () => {
     const a = mount(newAnswer());
     await settle();

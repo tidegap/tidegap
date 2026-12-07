@@ -26,7 +26,7 @@ import { jobsView } from "./jobs.js";
 import { journalView } from "./journal.js";
 import { moveView } from "./move.js";
 import { needsYouView } from "./needs-you.js";
-import { saveLimit, settingsView } from "./settings.js";
+import { saveLimit, SETTINGS_FORBIDDEN, settingsView } from "./settings.js";
 import { statusView } from "./status.js";
 import { taskView } from "./task.js";
 import { timelineView } from "./timeline.js";
@@ -41,6 +41,8 @@ interface View {
   method?: "GET" | "POST";
   /** The view is of one task: its path ends with the task's id. */
   byId?: true;
+  /** The sentence an extension token gets with its 403, where the view has one. */
+  forbidden?: string;
   answer: (ctx: ApiContext, params: URLSearchParams, body: Record<string, unknown>, id: string) => ApiResponse | Promise<ApiResponse>;
 }
 
@@ -60,7 +62,7 @@ const VIEWS: Readonly<Record<string, View>> = {
   "job-form": { answer: jobFormView },
   // Two fixed segments: the job form's check reads only.
   "job-form/check": { method: "POST", answer: jobFormCheck },
-  settings: { answer: settingsView },
+  settings: { forbidden: SETTINGS_FORBIDDEN, answer: settingsView },
   limits: { method: "POST", answer: (ctx, _params, body) => saveLimit(ctx, body) },
   channels: { answer: channelsView },
   "telegram-events": { method: "POST", answer: telegramEvents },
@@ -76,7 +78,7 @@ export async function handleView(ctx: ApiContext, method: string, route: readonl
   const name = Object.hasOwn(VIEWS, pair) ? pair : (route[0] ?? "");
   const view = Object.hasOwn(VIEWS, name) ? VIEWS[name] : undefined;
   if (!view || route.length !== (view.byId || name === pair ? 2 : 1)) return { status: 404, body: { error: "not found" } };
-  if (ctx.caller === "extension" && !view.extension) return { status: 403, body: { error: "forbidden" } };
+  if (ctx.caller === "extension" && !view.extension) return { status: 403, body: view.forbidden ? { error: "forbidden", code: "forbidden", line: view.forbidden } : { error: "forbidden" } };
   if (method !== (view.method ?? "GET")) return { status: 405, body: { error: "method not allowed" } };
   let id = "";
   if (view.byId) {

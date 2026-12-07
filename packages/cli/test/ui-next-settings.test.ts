@@ -171,6 +171,54 @@ describe("Settings: the frame", () => {
     expect(root.querySelector(".snav")).not.toBeNull();
   });
 
+  it("an extension token: the server's sentence in place of the load-failed card, with no Retry", async () => {
+    const line = "Settings open on the page that tidegap ui opens and in the Mac app.";
+    const { root } = setup({ answers: [new ApiError(403, "forbidden", { code: "forbidden", body: { error: "forbidden", code: "forbidden", line } })] });
+    await flush();
+    expect(texts(root)).toEqual([line]);
+    expect(root.querySelector("button")).toBeNull();
+    expect(root.querySelector(".snav")).toBeNull();
+  });
+
+  it("a redraw gives the focus back to the same control; a section that moved the focus itself keeps it", async () => {
+    const { root, handle } = setup();
+    await flush();
+    const theme = () => root.querySelector("[data-k=theme] [tabindex=\"0\"]")!;
+    theme().focus();
+    const before = theme();
+    handle.setting("settings", {});
+    await flush();
+    // A new control (the old one is gone), and the focus is on it.
+    expect(theme()).not.toBe(before);
+    expect(doc.activeElement).toBe(theme());
+    // A focus outside the view is left where it is.
+    const outside = new FakeEl("button");
+    doc.body.append(outside);
+    outside.focus();
+    handle.setting("settings", {});
+    await flush();
+    expect(doc.activeElement).toBe(outside);
+    // A section that moves the focus while it draws keeps it there.
+    settings.registerSection("mover", (body: Any) => {
+      const a = new FakeEl("input");
+      a.setAttribute("data-k", "keep");
+      const b = new FakeEl("input");
+      b.setAttribute("data-k", "moved");
+      body.append(a, b);
+      if (body.ownerDocument?.activeElement?.getAttribute?.("data-k") === "keep" || doc.activeElement?.getAttribute?.("data-k") === "keep") b.focus();
+      return null;
+    });
+    doc.body.replaceChildren();
+    const mover = answer({ mover: {} });
+    mover.nav.push({ id: "mover", label: "Mover", hint: null, tone: null, aria: null });
+    const m = setup({ section: "mover", answers: [mover] });
+    await flush();
+    m.root.querySelector("[data-k=keep]")!.focus();
+    m.handle.setting("settings", {});
+    await flush();
+    expect(doc.activeElement?.getAttribute("data-k")).toBe("moved");
+  });
+
   it("a network failure says the server did not answer", async () => {
     const { root } = setup({ answers: [new TypeError("fetch failed")] });
     await flush();
@@ -326,7 +374,14 @@ describe("Settings: General", () => {
 
 // ---- Grid region ----
 
-const SAMPLE_NOTE = { text: "The hours come from a sample curve: synthetic, not a measurement. Live data needs a free ENTSO-E key.", tone: "warn", link: { label: "How to add the key", href: "https://www.tidegap.com/docs#region" } };
+const SAMPLE_NOTE = { text: "The hours come from a sample curve: synthetic, not a measurement. Live data needs a free ENTSO-E key.", tone: "warn", link: null };
+const HOW_TO_KEY = {
+  label: "How to add the key",
+  folded: true,
+  text: "Add TIDEGAP_ENTSOE_SECURITY_TOKEN=<your key> to Tidegap's key file. The next read of the grid uses it; nothing restarts.",
+  value: "TIDEGAP_ENTSOE_SECURITY_TOKEN",
+  link: { label: "Where to get a key", href: "https://www.tidegap.com/docs#region" },
+};
 const AUTO_ITEM = { value: "auto", label: "Automatic: France (FR), from your time zone", detail: "", current: true, use: "Use automatic", done: "Region set to automatic: France (FR)." };
 const PL_ITEM = { value: "PL", label: "Poland (PL)", detail: "PSE · Electricity Maps, sample curve", current: false, use: "Use Poland (PL)", done: "Region set to Poland (PL)." };
 const DE_ITEM = { value: "DE", label: "Germany (DE)", detail: "ENTSO-E, sample curve", current: false, use: "Use Germany (DE)", done: "Region set to Germany (DE)." };
@@ -344,7 +399,7 @@ function region(extra: Any = {}): Any {
     pills: [{ text: "Automatic", tone: "info" }, { text: "Sample curve", tone: "warn" }],
     line: "From your time zone, Europe/Paris · sample curve",
     notes: [SAMPLE_NOTE],
-    details: { label: "Details", value: "TIDEGAP_ENTSOE_SECURITY_TOKEN" },
+    details: HOW_TO_KEY,
     change: { label: "Change region", state: { allowed: true } },
     use_auto: null,
     search: searchPart(),
@@ -356,7 +411,7 @@ const SET_HERE = {
   state: "set_here",
   zone: "PL",
   answer: "Poland (PL)",
-  pills: [{ text: "Set here", tone: "info" }],
+  pills: [{ text: "Set here", tone: "accent" }],
   line: "Sample curve",
   change: { label: "Change…", state: { allowed: true } },
   use_auto: { label: "Use automatic", value: "auto", state: { allowed: true }, done: "Region set to automatic: France (FR)." },
@@ -365,7 +420,7 @@ const LOCKED = {
   state: "set_at_start",
   zone: "PL",
   answer: "Poland (PL)",
-  pills: [{ text: "Set at start", tone: "info" }],
+  pills: [{ text: "Set at start", tone: "warn" }],
   line: "Set when Tidegap's page started · sample curve",
   notes: [{ text: "Tidegap's page was started with a region, so this choice is locked until it restarts without one.", tone: "info", link: null }],
   details: { label: "Details", value: "tidegap ui --region PL" },
@@ -389,12 +444,22 @@ describe("Settings: Grid region", () => {
     const body = root.querySelector(".sbody")!;
     expect(body.querySelector("h2")!.textContent).toBe("Grid region");
     expect(texts(body.querySelector(".rg-a")!)).toEqual(["France (FR)", "Automatic", "Sample curve"]);
+    // Each pill in the server's tone: info is the plain tag.
+    expect(body.querySelectorAll(".rg-a .tag").map((t) => t.getAttribute("class"))).toEqual(["tag", "tag w"]);
     expect(body.querySelector(".rg-l")!.textContent).toBe("From your time zone, Europe/Paris · sample curve");
-    const link = body.querySelector(".call a")!;
-    expect(link.textContent).toBe("How to add the key");
+    // Sample data: one way to the instructions, the folded How to add the key right under the warning; no link in the box, no Details row.
+    const call = body.querySelector(".call")!;
+    expect(call.querySelector("a")).toBeNull();
+    const disc = body.querySelector("details.disc")!;
+    const kids = disc.parentNode!.childNodes as FakeEl[];
+    expect(kids[kids.indexOf(disc) - 1]).toBe(call);
+    expect(disc.hasAttribute("open")).toBe(false);
+    expect(disc.querySelector("summary")!.textContent).toBe("How to add the key");
+    expect(texts(disc.querySelector(".dc")!)).toEqual([HOW_TO_KEY.text, "TIDEGAP_ENTSOE_SECURITY_TOKEN", "Where to get a key"]);
+    const link = disc.querySelector("a")!;
     expect(link.getAttribute("href")).toBe("https://www.tidegap.com/docs#region");
     expect(link.getAttribute("rel")).toBe("noopener");
-    expect(texts(body.querySelector(".rg-d")!)).toEqual(["Details", " · ", "TIDEGAP_ENTSOE_SECURITY_TOKEN"]);
+    expect(body.querySelector(".rg-d")).toBeNull();
     // Automatic: the control is the search field itself, under the server's label; the list is closed until asked.
     expect(body.querySelector("[data-k=rchange]")).toBeNull();
     expect(body.querySelector(".rg-f label")!.textContent).toBe("Find a region");
@@ -417,7 +482,7 @@ describe("Settings: Grid region", () => {
     const { root } = setup({
       section: "region",
       answers: [regionAnswer()],
-      search: async (params: Any) => (asked.push(params.q), { region: region({ search: searchPart({ query: params.q, auto: null, items: [PL_ITEM, DE_ITEM] }) }) }),
+      search: async (params: Any) => (asked.push(params.q), { region: region({ search: searchPart({ query: params.q, items: [PL_ITEM, DE_ITEM], count: "2 grid zones match “pol”." }) }) }),
     });
     await flush();
     await typed(root, "p");
@@ -427,8 +492,23 @@ describe("Settings: Grid region", () => {
     await waitSearch();
     await flush();
     expect(asked).toEqual(["pol"]);
-    // The server's order; the page neither filters nor sorts.
-    expect(options(root).map((o) => o.getAttribute("data-value"))).toEqual(["PL", "DE"]);
+    // The server's order, its automatic choice still first; the page neither filters nor sorts.
+    expect(options(root).map((o) => o.getAttribute("data-value"))).toEqual(["auto", "PL", "DE"]);
+    // The count is the server's sentence, said to a screen reader.
+    await flush(20);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(doc.body.querySelector("[role=status]")!.textContent).toBe("2 grid zones match “pol”.");
+  });
+
+  it("leaving the route drops the waiting search: no request after the view left", async () => {
+    const asked: Any[] = [];
+    const { root, handle } = setup({ section: "region", answers: [regionAnswer()], search: async (params: Any) => (asked.push(params.q), {}) });
+    await flush();
+    await typed(root, "pol");
+    handle.leave();
+    await waitSearch();
+    await flush();
+    expect(asked).toEqual([]);
   });
 
   it("a newer request cancels the older one; a stale answer never replaces a newer one", async () => {
@@ -590,7 +670,7 @@ describe("Settings: Grid region", () => {
 // ---- Run limits ----
 
 const DURATION_HINT = "A duration such as 90s, 30m, 1.5h or 2d.";
-const NO_LIMIT = { label: "No limit", warning: "A run with no time limit holds every other due task while it runs, for hours if it hangs.", save: "Save no limit" };
+const NO_LIMIT = { label: "No limit", warning: "A run with no time limit holds every other due task while it runs, for hours if it hangs.", save: "Save no limit", value: "none" };
 const NOT_APPLY = { applies: false, value: "—", source: "does not apply" };
 
 function limitCell(setting: string, value: string, source: string, title: string, extra: Any = {}): Any {
@@ -620,6 +700,7 @@ function limitCell(setting: string, value: string, source: string, title: string
 function limits(extra: Any = {}): Any {
   return {
     title: "Run limits",
+    runner_column: "Runner",
     intro: "What a run gets now. A task's or a job's own value wins over these. Click a value to change it.",
     columns: [
       { setting: "command_timeout", label: "Command time limit" },
@@ -659,10 +740,11 @@ describe("Settings: Run limits", () => {
     expect(body.querySelector("h2")!.textContent).toBe("Run limits");
     expect(body.querySelector(".hint")!.textContent).toMatch(/^What a run gets now/);
     const table = body.querySelector(".lm-t")!;
-    expect(table.querySelectorAll("thead th").map((t) => t.textContent)).toEqual(["Command time limit", "Model time limit", "Retries"]);
+    expect(table.querySelectorAll("thead th").map((t) => t.textContent)).toEqual(["Runner", "Command time limit", "Model time limit", "Retries"]);
     expect(table.querySelectorAll("tbody th").map((t) => t.textContent)).toEqual(["All runners", "Commands", "Claude Code"]);
     expect(texts(cellAt(root, 0, 0))).toEqual(["30 min", "default"]);
     expect(cellAt(root, 0, 0).tagName).toBe("button");
+    expect(cellAt(root, 0, 0).classList.contains("set")).toBe(false);
     // Commands' model time limit does not apply: the server's dash and words, no button.
     const na = table.querySelectorAll("tbody tr")[1]!.querySelectorAll("td")[1]!;
     expect(texts(na)).toEqual(["—", "does not apply"]);
@@ -750,8 +832,21 @@ describe("Settings: Run limits", () => {
     expect(popButton("Save").hasAttribute("disabled")).toBe(false);
   });
 
+  it("a cell the server marks set here is drawn in the accent tone", async () => {
+    const set = limits();
+    set.rows[0].cells[2] = { ...limitCell("retries", "3", "set here", "All runners · retries"), tone: "accent" };
+    const { root } = setup({ section: "limits", answers: [answer({ limits: set })] });
+    await flush();
+    expect(cellAt(root, 0, 2).classList.contains("set")).toBe(true);
+    expect(cellAt(root, 0, 2, "c").classList.contains("set")).toBe(true);
+    expect(cellAt(root, 0, 1).classList.contains("set")).toBe(false);
+  });
+
   it("No limit shows the server's warning first and saves only on its own button; Cancel goes back to the field", async () => {
-    const { root, posts } = setup({ section: "limits", answers: [limitsAnswer()], post: async () => ({ limits: limits(), done: "ok" }) });
+    // The value sent is the server's: the page invents none.
+    const given = limits();
+    given.rows[1].cells[0].editor.no_limit = { ...NO_LIMIT, value: "server-word" };
+    const { root, posts } = setup({ section: "limits", answers: [answer({ limits: given })], post: async () => ({ limits: limits(), done: "ok" }) });
     await flush();
     cellAt(root, 1, 0).fire("click");
     popButton("No limit").fire("click");
@@ -767,7 +862,7 @@ describe("Settings: Run limits", () => {
     popButton("No limit").fire("click");
     popButton("Save no limit").fire("click");
     await flush();
-    expect(posts).toEqual([["/api/view/limits", { setting: "command_timeout", runners: [], value: "none" }]]);
+    expect(posts).toEqual([["/api/view/limits", { setting: "command_timeout", runners: [], value: "server-word" }]]);
     expect(pop()).toBeNull();
   });
 
