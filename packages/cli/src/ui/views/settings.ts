@@ -380,9 +380,10 @@ const NOT_APPLY = { applies: false, value: "—", source: "does not apply" } as 
 /** The default most runners of a setting share (the first such in runner order), and the runners whose own default differs. */
 function commonDefault(s: LimitSettingJson): { value: LimitJsonValue; others: LimitRunnerJson[] } {
   const counts = new Map<string, number>();
-  for (const r of s.runners) counts.set(JSON.stringify(r.default), (counts.get(JSON.stringify(r.default)) ?? 0) + 1);
+  const count = (r: LimitRunnerJson): number => counts.get(JSON.stringify(r.default)) ?? 0;
+  for (const r of s.runners) counts.set(JSON.stringify(r.default), count(r) + 1);
   let best = s.runners[0]!;
-  for (const r of s.runners) if (counts.get(JSON.stringify(r.default))! > counts.get(JSON.stringify(best.default))!) best = r;
+  for (const r of s.runners) if (count(r) > count(best)) best = r;
   return { value: best.default, others: s.runners.filter((r) => !sameValue(r.default, best.default)) };
 }
 
