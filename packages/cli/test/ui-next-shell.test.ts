@@ -39,6 +39,7 @@ const STATUS_RUN = {
   dialog: { title: "Will tasks run? Yes.", line: "Last check 2 minutes ago; the next in 3 minutes.", problems: [], notes: [], details_title: "Details", details: [{ label: "Checks", value: "every 5 minutes" }] },
   can_open_settings: true,
   install: null,
+  timeline_hint: "clean now",
 };
 const STATUS_OFF = {
   ...STATUS_RUN,
@@ -778,6 +779,8 @@ describe("the app", () => {
     expect(root.dataset.view).toBe("settings");
     expect(texts(root.querySelector(".content")!)).toEqual([BOOT_WORDS.not_built]);
     expect(root.querySelector(".sb a[href=#/settings]")!.hidden).toBe(false);
+    // The Timeline's word in the sidebar is the status view's.
+    expect(root.querySelector(".sb a[href=#/timeline] small")!.textContent).toBe("clean now");
     win.location.hash = "#/journal";
     expect(root.dataset.view).toBe("journal");
     expect(doc.activeElement?.getAttribute("id")).toBe("view-title");

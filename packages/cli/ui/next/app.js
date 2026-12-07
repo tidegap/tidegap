@@ -434,6 +434,7 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     const usage = s.answers.usage;
     shell.setCounts(s.answers["needs-you"]);
     shell.setSettings(status?.can_open_settings === true);
+    shell.setTimelineHint(status?.timeline_hint ?? null);
     shell.setAsOf(offline() && s.asOf ? fill(BOOT_WORDS.as_of, { time: s.asOf }) : null);
     drawStatus();
     const usageKey = JSON.stringify(usage?.control ?? null);
