@@ -49,7 +49,7 @@
 //
 // Entry fields: id, surface (page, gallery, extension, mac-native), scenario,
 // route (`{completed}` and the like name a scenario's task or job), viewport
-// (wide, mac, narrow, tall, window = the mockup window's size, block = the
+// (wide, desk = 1440 wide, mac, narrow, tall, window = the mockup window's size, block = the
 // section's content block at the design page's width; or a list), window,
 // chrome, block (selector of the render's block, with viewport block), token
 // (false: open without one), stubs ([{ path, kind: hold
@@ -73,7 +73,7 @@ import { assertIdsExist, SCENARIOS } from "./scenarios.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DESIGN = join(ROOT, "docs/design/2026-12-05-redesign/design.html");
 export const GROUPS = ["shell", "system", "agenda", "rows", "task", "jobs", "job-form", "journal", "timeline", "settings", "notifications", "extension", "mac"];
-export const VIEWPORTS = { wide: { width: 1280, height: 900 }, mac: { width: 1100, height: 760 }, narrow: { width: 420, height: 860 }, tall: { width: 1280, height: 1700 } };
+export const VIEWPORTS = { wide: { width: 1280, height: 900 }, desk: { width: 1440, height: 900 }, mac: { width: 1100, height: 760 }, narrow: { width: 420, height: 860 }, tall: { width: 1280, height: 1700 } };
 /** A viewport name beyond VIEWPORTS: the size of the entry's mockup window. */
 export const WINDOW = "window";
 /** A viewport name beyond VIEWPORTS: the design page's width, for a section that draws no window. */

@@ -34,7 +34,7 @@
 }
 
 .snav .nav {
-  height: var(--row-h);
+  height: var(--btn-h);
   font-size: var(--fs-label);
   gap: var(--sp-2);
 }

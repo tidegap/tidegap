@@ -7,10 +7,11 @@ export default [
     surface: "page",
     scenario: "day",
     route: "#/settings/general",
-    viewport: "window",
+    viewport: ["window", "wide", "desk", "narrow"],
     chrome: "title bar",
     note: "Settings, General",
-    ready: false,
+    steps: ({ page }) => page.waitForSelector("#content .sbody .seg", { timeout: 15_000 }),
+    ready: true,
   },
   {
     id: "settings-region",
