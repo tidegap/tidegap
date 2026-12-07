@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Docs: Claude Code uses the plugin and the CLI; the MCP server is for hosts that cannot run shell commands.** `examples/claude-code` now installs the plugin and the CLI (its `mcp.json` is removed), the README's `@tidegap/mcp` row names the hosts the server is for, the FAQ leads with the plugin before the MCP opt-in, and the Codex, Cursor and OpenClaw examples name the recommended path.
 - **The forecast cache hits on the page server.** It was kept per request, so every summary and forecast request called the grid feed; it now lasts 10 minutes within a forecast hour for the whole server.
 
+### Fixed
+
+- **Pause works beside a grey Run now in the new Jobs list.** A refused Run now's reason (`A run already starts at 02:20, within 5 minutes.`) stays on one line under it; its box grew to the reason's width and covered the Pause button to its left, so a click on Pause did nothing while a job's run was within 5 minutes. The reason now overflows to the left without widening the box.
+
 ## [0.32.0] — 2026-12-06
 
 ### Added
