@@ -315,6 +315,46 @@ describe("the Journal: pages, rows and acts", () => {
     expect(root.querySelector(".jr-end")!.textContent).toBe("That is all 7 finished tasks.");
   });
 
+  it("bounded: past the server's rows the newest pages leave the DOM, reads start at the first kept page, Back to newest reads the top", async () => {
+    // Two rows a page, the server keeps four: the third page takes the first out.
+    const page = (n: number, next: string | null): Any =>
+      answer({
+        groups: [{ id: `day:2026-12-0${n}`, title: `Day ${n}`, sub: "", count: 2, items: [item(`p${n}a`, `Task ${n}a`), item(`p${n}b`, `Task ${n}b`)] }],
+        end: { line: `Page ${n}.`, more: next ? { label: "Load 2 older", cursor: next } : null, jump: null },
+        bound: { rows: 4, line: "Newer tasks left the list: it keeps 4 rows at most.", newest: { label: "Back to newest" } },
+      });
+    const byCursor: Any = { undefined: page(1, "c1"), c1: page(2, "c2"), c2: page(3, "c3"), c3: page(4, null) };
+    const views: Any[] = [];
+    const { root, handle } = setup({ route: { view: "journal", pane: null, query: "jump=2026-12-09" }, view: async (_name: string, params: Any = {}) => (views.push(params), byCursor[params.cursor]) });
+    await flush();
+    const older = () => root.querySelectorAll(".jr-end button").find((b) => b.textContent === "Load 2 older")!.click();
+    older();
+    await flush();
+    expect(rowIds(root)).toEqual(["p1a", "p1b", "p2a", "p2b"]);
+    expect(root.querySelector(".jr-top")!.hidden).toBe(true);
+    // A cursor carries its jump day: the page after it is read without the jump.
+    expect(views.at(-1)).toEqual({ cursor: "c1" });
+    older();
+    await flush();
+    expect(rowIds(root)).toEqual(["p2a", "p2b", "p3a", "p3b"]);
+    expect(texts(root.querySelectorAll(".gh"))).toEqual(["Day 2 2", "Day 3 2"]);
+    expect(root.querySelector(".jr-top")!.hidden).toBe(false);
+    expect(root.querySelector(".jr-top .hint")!.textContent).toBe("Newer tasks left the list: it keeps 4 rows at most.");
+    expect(doc.activeElement?.getAttribute("data-id")).toBe("p3a");
+    // A write reads the pages drawn again, from the first one kept.
+    handle.wrote();
+    await flush();
+    expect(views.slice(-2).map((v) => v.cursor)).toEqual(["c1", "c2"]);
+    expect(rowIds(root)).toEqual(["p2a", "p2b", "p3a", "p3b"]);
+    expect(root.querySelector(".jr-top")!.hidden).toBe(false);
+    root.querySelector(".jr-top button")!.click();
+    await flush();
+    expect(views.at(-1)).toEqual({ jump: "2026-12-09" });
+    expect(rowIds(root)).toEqual(["p1a", "p1b"]);
+    expect(root.querySelector(".jr-top")!.hidden).toBe(true);
+    expect(doc.activeElement?.getAttribute("data-id")).toBe("p1a");
+  });
+
   it("a read after a write keeps the pages loaded", async () => {
     const { root, handle, views } = setup();
     await flush();

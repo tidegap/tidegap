@@ -32,6 +32,8 @@ import { countText, formatterFor, plainText, WORDS, type Formatter } from "./wor
 export const JOURNAL = {
   /** Rows of one page ("Load 1,000 older"). */
   page: 1_000,
+  /** Rows the page keeps drawn at most: past them the newest pages leave it ("Back to newest" brings them back). */
+  rowsMax: 3_000,
   /** Longest search text. */
   queryMax: 200,
   /** Ids "Mark all read" carries (the bulk act's limit). */
@@ -634,6 +636,7 @@ export async function journalView(ctx: ApiContext, params: URLSearchParams): Pro
       clear: filtered ? { label: WORDS.acts.clearFilters } : null,
       groups,
       end,
+      bound: end ? { rows: JOURNAL.rowsMax, line: `Newer tasks left the list: it keeps ${countText(JOURNAL.rowsMax)} rows at most.`, newest: { label: "Back to newest" } } : null,
       jump,
       empty,
       no_match: noMatch,

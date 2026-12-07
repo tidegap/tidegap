@@ -127,12 +127,14 @@
 }
 
 /* The end of the loaded rows: how many exist, the next page, a jump. */
-.jr-end.pg {
+.jr-end.pg,
+.jr-top.pg {
   text-align: center;
   padding: var(--sp-4) 0 var(--sp-3);
 }
 
-.jr-end.pg > .acts {
+.jr-end.pg > .acts,
+.jr-top.pg > .acts {
   display: flex;
   justify-content: center;
   gap: var(--sp-2);

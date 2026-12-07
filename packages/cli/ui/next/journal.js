@@ -11,6 +11,8 @@
 //   never drawn over a newer one.
 // - Pages: 1,000 rows each, read with the server's keyset cursor ("Load
 //   1,000 older"); a page is appended under the rows, scroll and focus stay.
+//   The page keeps the server's `bound.rows` drawn at most: past them the
+//   newest pages leave the DOM and "Back to newest" reads the top again.
 //   Day groups skip their layout while off screen (journal.css).
 // - A row opens the task pane; j/k move the selection and the pane follows,
 //   in the Journal's order. `.` and right-click open the row menu.
@@ -117,6 +119,12 @@ export function render(root, words, ctx) {
   let params = readQuery(ctx.route?.query);
   /** The pages read, first to last: the answer of the first, then each "Load older". */
   let pages = [];
+  /**
+   * The cursor the first page drawn was read from: null at the top. Past the
+   * server's `bound.rows` the newest pages leave the page; it then reads from
+   * here, and "Back to newest" reads the top again.
+   */
+  let from = null;
   let failure = null;
   let seq = 0;
   let reading = null;
@@ -168,6 +176,7 @@ export function render(root, words, ctx) {
     const clean = Object.fromEntries(Object.entries(next).filter(([, v]) => v));
     if (writeQuery(clean) === writeQuery(params)) return;
     params = clean;
+    from = null;
     ctx.setQuery?.(writeQuery(params), { push });
     void load();
   }
@@ -185,11 +194,11 @@ export function render(root, words, ctx) {
     const ctrl = new AbortController();
     reading = ctrl;
     try {
-      const first = await ctx.api.view("journal", params, { signal: ctrl.signal });
+      const first = await ctx.api.view("journal", pageParams(from), { signal: ctrl.signal });
       const next = [first];
       let count = rowCount(first);
       while (count < keep && next.at(-1).end?.more?.cursor) {
-        const page = await ctx.api.view("journal", { ...params, cursor: next.at(-1).end.more.cursor }, { signal: ctrl.signal });
+        const page = await ctx.api.view("journal", pageParams(next.at(-1).end.more.cursor), { signal: ctrl.signal });
         next.push(page);
         count += rowCount(page);
       }
@@ -205,6 +214,13 @@ export function render(root, words, ctx) {
     draw();
   }
 
+  /** The read of a page: the top with the route's parameters, or the page after `cursor` (a cursor carries the jump day itself). */
+  function pageParams(cursor) {
+    if (!cursor) return params;
+    const { jump: _jump, ...rest } = params;
+    return { ...rest, cursor };
+  }
+
   const rowCount = (page) => (page?.groups ?? []).reduce((n, g) => n + g.items.length, 0);
   const loaded = () => pages.reduce((n, p) => n + rowCount(p), 0);
 
@@ -216,6 +232,8 @@ export function render(root, words, ctx) {
   const body = h("div", { class: "jr-bd" });
   const list = h("div", { class: "jr-l", role: "list" });
   const endSlot = h("div", { class: "jr-end" });
+  /** Above the rows once the newest pages left them: the server's line and "Back to newest". */
+  const topSlot = h("div", { class: ["jr-top", "pg"], role: "status" });
   // The day heads stick under the controls: their top is the controls' height.
   let headTop = 0;
   const sizer = globalThis.ResizeObserver
@@ -279,10 +297,11 @@ export function render(root, words, ctx) {
     for (const page of pages) appendPage(page);
     const parts = [first.jump?.line ? h("div", { class: ["hh", "jr-j"], role: "status" }, first.jump.line) : null];
     if (first.no_match) parts.push(emptyState(first.no_match));
-    else parts.push(list, endSlot);
+    else parts.push(topSlot, list, endSlot);
     body.replaceChildren(...parts.filter(Boolean));
     if (root.firstChild !== controls || root.lastChild !== body) root.replaceChildren(controls, body);
     drawEnd();
+    drawTop();
     root.scrollTop = top;
     const all = rows();
     for (const r of all) markSelected(r, false);
@@ -363,7 +382,7 @@ export function render(root, words, ctx) {
         const mine = seq;
         let page;
         try {
-          page = await ctx.api.view("journal", { ...params, cursor: more.cursor });
+          page = await ctx.api.view("journal", pageParams(more.cursor));
         } catch (err) {
           busy = false;
           go.removeAttribute("aria-disabled");
@@ -373,11 +392,56 @@ export function render(root, words, ctx) {
         if (left || mine !== seq) return;
         pages.push(page);
         const first = appendPage(page);
+        trim();
         drawEnd();
         if (first) focusRow(first);
       },
     });
     return go;
+  }
+
+  /**
+   * Keeps the drawn rows within the server's `bound.rows`: the newest pages
+   * leave the page, whole, and the next read starts at the first one kept.
+   */
+  function trim() {
+    const cap = pages[0]?.bound?.rows;
+    if (!cap) return;
+    let gone = false;
+    while (pages.length > 1 && loaded() > cap) {
+      const page = pages.shift();
+      from = page.end.more.cursor;
+      const ids = new Set(page.groups.flatMap((g) => g.items.map((i) => i.task_id)));
+      for (const el of rows()) {
+        if (!ids.has(el.getAttribute("data-id"))) continue;
+        items.delete(el);
+        el.remove();
+      }
+      gone = true;
+    }
+    if (!gone) return;
+    for (const box of [...list.children]) if (!box.querySelector(".rows .row")) box.remove();
+    drawTop();
+  }
+
+  /** The line above the rows while the newest pages are out, with the way back to them. */
+  function drawTop() {
+    const bound = pages[0]?.bound;
+    topSlot.hidden = !from || !bound;
+    if (topSlot.hidden) return topSlot.replaceChildren();
+    topSlot.replaceChildren(
+      h("div", { class: "hint" }, bound.line),
+      h("div", { class: "acts" }, button({ label: bound.newest.label, onClick: () => void backToNewest() })),
+    );
+  }
+
+  /** "Back to newest": the first page read again, the list at its top, the focus on its first row. */
+  async function backToNewest() {
+    from = null;
+    await load();
+    root.scrollTop = 0;
+    const first = rows()[0];
+    if (first) focusRow(first);
   }
 
   function emptyState(empty) {

@@ -202,6 +202,7 @@ describe("GET /api/view/journal", () => {
     expect(none.sub).toBe("0 matches in 3");
     expect(none.groups).toEqual([]);
     expect(none.end).toBeNull();
+    expect(none.bound).toBeNull();
     expect(none.no_match).toEqual({
       title: "No task matches these filters.",
       body: "Nothing failed with “invoice larch” in its title, prompt, job or result. Search covers all finished tasks.",
@@ -253,6 +254,9 @@ describe("GET /api/view/journal", () => {
     expect(new Set([...ids(p1), ...ids(p2)]).size).toBe(1050);
     expect(p2.groups[0].count).toBe(60);
     expect(p2.end).toEqual({ line: "That is all 1,051 finished tasks.", more: null, jump: null });
+    // The page keeps 3,000 rows drawn at most: the server says how many, and the words of the line and of the way back.
+    expect(p1.bound).toEqual({ rows: 3000, line: "Newer tasks left the list: it keeps 3,000 rows at most.", newest: { label: "Back to newest" } });
+    expect(p2.bound).toEqual(p1.bound);
   });
 
   it("jump to a date: the page starts at that day's end; a day without tasks says so", async () => {
