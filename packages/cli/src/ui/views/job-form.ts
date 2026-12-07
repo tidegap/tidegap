@@ -665,7 +665,8 @@ export async function jobFormCheck(ctx: ApiContext, params: URLSearchParams, bod
       changed_elsewhere: changedElsewhere,
       read_only: readOnly,
       discard: given ? discardOf(input, given as Record<string, unknown>) : null,
-      ...(input.runner === "command" ? secretStates(ctx, input.secrets) : { secrets: [], secrets_note: null }),
+      // Secret states only for a caller that may edit jobs, as in the form's answer.
+      ...(input.runner === "command" && ctx.canAuthorJobs !== false ? secretStates(ctx, input.secrets) : { secrets: [], secrets_note: null }),
       guarantee: schedule ? guaranteeSentence(schedule, fmt, now.getTime()) : null,
       first_run: schedule ? await firstRunLine(ctx, schedule, fmt, now) : null,
       folder_hint: folderHint(f.cwd),
@@ -792,7 +793,7 @@ export async function jobFormView(ctx: ApiContext, params: URLSearchParams): Pro
     line = `This job ended${at}: ${job.endReason === "until" ? "its end date passed" : "its runs are done"}. An ended job cannot be edited.`;
   } else if (!author) line = NOT_AUTHOR;
   const view = jobView(job, { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: author, now });
-  const values = author ? valuesOf(view, job) : { ...valuesOf(view, job), command: null };
+  const values = author ? valuesOf(view, job) : { ...valuesOf(view, job), command: null, secrets: [] };
   const limits = jobRunLimits(job, ctx.scheduler);
   const t = job.template;
   const readOnly = line ? await readOnlyOf(ctx, job, line, author, fmt, now) : null;
@@ -803,7 +804,7 @@ export async function jobFormView(ctx: ApiContext, params: URLSearchParams): Pro
       title: `Edit “${plainText(job.title)}”`,
       job_id: job.jobId,
       revision: job.revision,
-      // A command line is the user's text and may hold a secret: only for a caller that may edit jobs.
+      // A command line is the user's text and may hold a secret: it and the secret names only for a caller that may edit jobs.
       values,
       read_only: readOnly,
       // Which limits the job sets itself (the others come from Settings): beside `values`, never saved.

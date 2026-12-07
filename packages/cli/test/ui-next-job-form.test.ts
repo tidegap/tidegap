@@ -30,6 +30,51 @@ const HINTS = {
 };
 const ZONE = { value: "Europe/Paris", label: "Paris (CET)" };
 
+/** Choices as the server gives them (`choices`). */
+const F = WORDS.form;
+const CHOICES = {
+  runner: [
+    { value: "prompt", label: F.aPrompt },
+    { value: "command", label: F.aCommand },
+  ],
+  tools: [
+    { value: "none", label: F.toolsNone },
+    { value: "files", label: F.toolsFiles },
+    { value: "web", label: F.toolsWeb },
+  ],
+  cadence: [
+    { value: "daily", label: F.everyDay },
+    { value: "weekdays", label: F.weekdays },
+    { value: "weekly", label: F.someDays },
+    { value: "hours", label: F.everyFewHours },
+  ],
+  until: [
+    { value: "none", label: F.noEnd },
+    { value: "date", label: F.aDate },
+    { value: "count", label: F.aNumberOfRuns },
+  ],
+  notify: [
+    { value: "every_run", label: F.everyRun },
+    { value: "failures", label: F.onlyFailures },
+    { value: "summary", label: F.onlySummary },
+  ],
+  days: [
+    { value: "mon", label: "Mon" },
+    { value: "tue", label: "Tue" },
+    { value: "wed", label: "Wed" },
+    { value: "thu", label: "Thu" },
+    { value: "fri", label: "Fri" },
+    { value: "sat", label: "Sat" },
+    { value: "sun", label: "Sun" },
+  ],
+  runs_on: [
+    { provider: "claude-code", model: null, label: "Claude Code", default: true, disabled: false, reason: null, option: "Claude Code", warning: null },
+    { provider: "openai", model: null, label: "OpenAI · gpt-6-sol", default: false, disabled: true, reason: "There is no OpenAI key.", option: "OpenAI · gpt-6-sol — no OpenAI key", warning: null },
+    { provider: "gemini", model: "gemini-own", label: "Gemini · own", default: false, disabled: false, reason: "There is no Gemini key.", option: "Gemini · own", warning: "There is no Gemini key." },
+  ],
+  window_times: ["00:00", "01:00", "05:00", "06:00", "08:00", "22:00"].map((t) => ({ value: t, label: t })),
+  time_zone: [ZONE, { value: "Asia/Tokyo", label: "Tokyo (JST)" }],
+};
 /** The answer for a new job, as the server sends it. */
 function newAnswer(values: Any = {}): Any {
   return {
@@ -44,6 +89,7 @@ function newAnswer(values: Any = {}): Any {
     zone: ZONE,
     limits_line: "Limits: from Settings · 30 min, 1 retry after 30 min",
     templates: [],
+    choices: CHOICES,
     save: "Save job",
   };
 }
@@ -336,7 +382,7 @@ describe("what was typed stays", () => {
     expect(texts(root)).not.toContain(hint);
     type(control(root, "cwd"), "~/Documents/reports");
     await settle();
-    expect(root.querySelector(".jfo-warn")!.textContent).toBe(hint);
+    expect(root.querySelectorAll(".jfo-warn").find((x) => !x.hidden)!.textContent).toBe(hint);
   });
 });
 
@@ -379,6 +425,65 @@ describe("leaving and saving", () => {
     expect(saves).toEqual([["/api/jobs/job-night/update", { title: "Nightly numbers", revision: 4 }]]);
   });
 
+  it("Save on an edit that switches Runs sends every set field: the update route starts the other runner from an empty template", async () => {
+    const { root, saves } = mount(editAnswer(), { save: () => ({ job_id: "job-night" }) });
+    await settle();
+    radio(root, WORDS.form.aPrompt).click();
+    buttonNamed(root, "Save changes").click();
+    await settle();
+    expect(saves).toHaveLength(1);
+    expect(saves[0][1]).toMatchObject({ runner: "prompt", title: "Nightly report", prompt: "In three lines: sign-ups, revenue, anything unusual.", cwd: "~/projects/reports", provider: "anthropic", notify: "failures", revision: 4 });
+    // No template field goes as null (the route refuses tools: null); the command's own fields are left out.
+    expect(Object.entries(saves[0][1]).filter(([, v]) => v === null).map(([k]) => k)).toEqual([]);
+    expect(["command", "secrets"].filter((k) => k in saves[0][1])).toEqual([]);
+  });
+
+  it("Save on an edit that switches a prompt job to a command sends no tools: null", async () => {
+    const answer = editAnswer({ runner: "prompt", tools: "files", command: null, secrets: null });
+    const { root, saves } = mount(answer, { save: () => ({ job_id: "job-night" }) });
+    await settle();
+    radio(root, WORDS.form.aCommand).click();
+    type(control(root, "command"), "./run.sh");
+    buttonNamed(root, "Save changes").click();
+    await settle();
+    expect(saves[0][1]).toMatchObject({ runner: "command", command: "./run.sh", cwd: "~/projects/reports", provider: "anthropic", revision: 4 });
+    expect("tools" in saves[0][1]).toBe(false);
+  });
+
+  it("Save on an unchanged edit sends nothing and opens the job's pane", async () => {
+    const { root, saves } = mount(editAnswer());
+    await settle();
+    buttonNamed(root, "Save changes").click();
+    await settle();
+    expect(saves).toEqual([]);
+    expect(win.location.hash).toBe("#/jobs/job/job-night");
+  });
+
+  it("A number of runs left empty is sent empty, so the check can name it", async () => {
+    const { root, checks } = mount(newAnswer());
+    await settle();
+    radio(root, WORDS.form.aNumberOfRuns).click();
+    await settle();
+    expect(checks.at(-1).fields.count).toBe("");
+  });
+
+  it("a change typed while Save's check runs: the check is asked again and the save sends what that check saw", async () => {
+    const slowCheck = () => new Promise((resolve) => setTimeout(() => resolve(CHECKED), 1000));
+    const { root, saves, checks } = mount(newAnswer(), { check: slowCheck });
+    await vi.advanceTimersByTimeAsync(1500);
+    type(control(root, "title"), "Inbox");
+    type(control(root, "prompt"), "Read my mail.");
+    await vi.advanceTimersByTimeAsync(1500);
+    const before = checks.length;
+    buttonNamed(root, "Save job").click();
+    type(control(root, "title"), "Inbox two");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(saves).toHaveLength(1);
+    expect(saves[0][1].title).toBe("Inbox two");
+    expect(checks.at(-1).fields.title).toBe("Inbox two");
+    expect(checks.length).toBeGreaterThan(before + 1);
+  });
+
   it("a refused save is the server's sentence, and the form stays as typed", async () => {
     const { root, refused } = mount(newAnswer(), {
       save: () => {
@@ -413,25 +518,6 @@ describe("a form that could not load", () => {
   });
 });
 
-/** Choices as the server gives them (`choices`). */
-const CHOICES = {
-  days: [
-    { value: "mon", label: "Mon" },
-    { value: "tue", label: "Tue" },
-    { value: "wed", label: "Wed" },
-    { value: "thu", label: "Thu" },
-    { value: "fri", label: "Fri" },
-    { value: "sat", label: "Sat" },
-    { value: "sun", label: "Sun" },
-  ],
-  runs_on: [
-    { provider: "claude-code", model: null, label: "Claude Code", default: true, disabled: false, reason: null, option: "Claude Code", warning: null },
-    { provider: "openai", model: null, label: "OpenAI · gpt-6-sol", default: false, disabled: true, reason: "There is no OpenAI key.", option: "OpenAI · gpt-6-sol — no OpenAI key", warning: null },
-    { provider: "gemini", model: "gemini-own", label: "Gemini · own", default: false, disabled: false, reason: "There is no Gemini key.", option: "Gemini · own", warning: "There is no Gemini key." },
-  ],
-  window_times: ["00:00", "01:00", "05:00", "06:00", "08:00", "22:00"].map((t) => ({ value: t, label: t })),
-  time_zone: [ZONE, { value: "Asia/Tokyo", label: "Tokyo (JST)" }],
-};
 const ERRORS = { title: "Give the job a title.", prompt: "Enter the prompt.", cwd: "Use ~ or a full path." };
 /** The check after Save on an empty form: three wrong fields. */
 const REFUSED = {
@@ -485,10 +571,24 @@ describe("the fields the answer gives", () => {
     on.value = "gemini|gemini-own";
     on.fire("change");
     expect(texts(warn)).toEqual(["There is no Gemini key."]);
+    type(control(root, "title"), "Nightly numbers");
     buttonNamed(root, "Save changes").click();
     await settle();
     expect(checks.at(-1).fields).toMatchObject({ provider: "gemini", model: "gemini-own" });
     expect(saves.map((x) => x[0])).toEqual(["/api/jobs/job-night/update"]);
+  });
+
+  it("the summary's model sits in the summary's field, under its prompt and above its hint, named by the word list", async () => {
+    const { root } = mount(editAnswer({ provider: "claude-code" }));
+    await settle();
+    const model = control(root, "provider");
+    const box = model.parentNode!;
+    expect(box.querySelector('[data-k="summarize"]')).toBeTruthy();
+    expect(model.getAttribute("aria-label")).toBe(WORDS.form.summaryModel);
+    const order = box.children.map((c) => c.getAttribute("data-k") ?? c.textContent);
+    expect(order.indexOf("prompt")).toBeLessThan(order.indexOf("provider"));
+    expect(order.indexOf("provider")).toBeLessThan(order.indexOf(HINTS.summary));
+    expect(texts(root)).not.toContain(WORDS.form.runsOn);
   });
 
   it("Some days: a pressed button per day in the answer's order; pressing one sends the days and names the field", async () => {

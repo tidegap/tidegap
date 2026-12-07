@@ -7,7 +7,7 @@
 // - One 480 px column in three questions (What it does, When, Until) and
 //   Tell me, the limits under them, the footer with the first run, Cancel
 //   and Save. Every label, hint, value, choice and sentence is the answer's
-//   or the word list's; a control whose words neither gives is not drawn.
+//   or the word list's; the choices are the answer's only.
 // - What the person typed stays: switching Runs, Repeats or Until keeps
 //   every value; only what the chosen kind uses is sent.
 // - `POST /api/view/job-form/check` is asked after a short pause in typing
@@ -32,39 +32,11 @@ import { banner, button, callout, checkbox, confirmDialog, copyChip, field, form
 import { bandChip } from "./row.js";
 import { routeHash } from "./shell.js";
 
-/** The word of each Runs value, in the form's order (when the answer gives no choices). */
-export const RUNS = [
-  ["prompt", "aPrompt"],
-  ["command", "aCommand"],
-];
-/** The word of each Tools value. */
-export const TOOLS = [
-  ["none", "toolsNone"],
-  ["files", "toolsFiles"],
-  ["web", "toolsWeb"],
-];
-/** The word of each Repeats kind (the cadence's `kind`). */
-export const REPEATS = [
-  ["daily", "everyDay"],
-  ["weekdays", "weekdays"],
-  ["weekly", "someDays"],
-  ["hours", "everyFewHours"],
-];
-/** The word of each Until choice. */
-export const UNTIL = [
-  ["none", "noEnd"],
-  ["date", "aDate"],
-  ["count", "aNumberOfRuns"],
-];
-/** The word of each Tell me value. */
-export const NOTIFY = [
-  ["every_run", "everyRun"],
-  ["failures", "onlyFailures"],
-  ["summary", "onlySummary"],
-];
 /** The pause after the last change before the check is asked. */
 export const CHECK_PAUSE_MS = 400;
 const CHECK_PATH = "/api/view/job-form/check";
+/** The fields of the job's template: what a Runs switch starts afresh on the update route. */
+const TEMPLATE_KEYS = new Set(["runner", "prompt", "command", "provider", "model", "tools", "cwd", "secrets"]);
 const CONTROL_TAGS = new Set(["input", "textarea", "select", "button"]);
 /** The field a control names when it is left (the check shows the errors of left fields only); others name their own key. */
 const TOUCHES = { every: "cadence.every", days: "cadence.days", "window-on": "window", "window-start": "window.start", "window-end": "window.end", "until-kind": "until", "secret-new": "secrets", summarize: "prompt" };
@@ -176,7 +148,8 @@ export function render(root, words, ctx) {
       if (summarize) out.prompt = v.prompt ?? "";
     }
     out.until = untilKind === "date" ? (v.until ?? "") : null;
-    out.count = untilKind === "count" ? (v.count ?? null) : null;
+    // An empty number of runs is sent empty, as an empty date is, so the check names it instead of saving no end.
+    out.count = untilKind === "count" ? (v.count ?? "") : null;
     if (v.caps !== undefined) out.caps = v.caps;
     return out;
   }
@@ -188,11 +161,18 @@ export function render(root, words, ctx) {
     return [...keys].filter((k) => JSON.stringify(now[k] ?? null) !== JSON.stringify(given[k] ?? null));
   }
 
-  /** What a save sends: every set field for a new job; for an edit, what differs from the answer and the revision. */
+  /**
+   * What a save sends: every set field for a new job; for an edit, what differs from the answer and the revision.
+   * An edit that switches Runs sends every set field instead of the template's changes: the update route starts the
+   * other runner from an empty template, where the old runner's fields are already gone.
+   */
   function payload() {
     const now = fields();
-    if (!jobId) return Object.fromEntries(Object.entries(now).filter(([, x]) => x !== null && x !== undefined));
-    return { ...Object.fromEntries(changedKeys().map((k) => [k, now[k] ?? null])), revision: answer.revision };
+    const set = Object.fromEntries(Object.entries(now).filter(([, x]) => x !== null && x !== undefined));
+    if (!jobId) return set;
+    const switched = now.runner !== given.runner;
+    const keys = changedKeys().filter((k) => !(switched && TEMPLATE_KEYS.has(k)));
+    return { ...(switched ? set : {}), ...Object.fromEntries(keys.map((k) => [k, now[k] ?? null])), revision: answer.revision };
   }
 
   // ── the check ──────────────────────────────────────────────────────────
@@ -324,10 +304,8 @@ export function render(root, words, ctx) {
     );
   }
 
-  /** The answer's choices of `name`, else the word list's words for `pairs`. */
-  function options(name, pairs) {
-    return answer.choices?.[name] ?? pairs.map(([value, word]) => ({ value, label: w[word] }));
-  }
+  /** The answer's choices of `name`. */
+  const options = (name) => answer.choices?.[name] ?? [];
 
   /** Puts `key`'s error place after `anchor`; `control` gets aria-invalid and is described by the error. */
   function reg(key, control, anchor = control) {
@@ -360,7 +338,7 @@ export function render(root, words, ctx) {
     errSlots.clear();
     const hints = answer.hints ?? {};
     const prompt = runner === "prompt";
-    const runs = choice("runner", w.runs, options("runner", RUNS), runner, (v) => {
+    const runs = choice("runner", w.runs, options("runner"), runner, (v) => {
       runner = v;
       changed(true);
     });
@@ -370,19 +348,23 @@ export function render(root, words, ctx) {
       formSection(w.whatItDoes, textField("title", w.title), runs, prompt ? promptPart() : commandPart(hints), folderField(), prompt ? null : summaryPart(hints)),
       formSection(w.when, whenPart(hints)),
       formSection(w.until, untilPart()),
-      formSection(w.tellMe, choice("notify", w.tellMe, options("notify", NOTIFY), values.notify, (v) => set("notify", v), { shown: false }), hints.notify ? h("span", { class: ["hint", "jfo-under"] }, hints.notify) : null),
+      formSection(w.tellMe, choice("notify", w.tellMe, options("notify"), values.notify, (v) => set("notify", v), { shown: false }), hints.notify ? h("span", { class: ["hint", "jfo-under"] }, hints.notify) : null),
       limitsEl(),
     );
   }
 
-  /** "Runs on": where a prompt or a command's summary runs; an unavailable place stays, off, with the server's reason. */
-  function runsOnField() {
+  /**
+   * "Runs on": where a prompt or a command's summary runs; an unavailable place stays, off, with the server's reason.
+   * For the summary (design "job-new-command") the select sits in the summary's field, under its prompt, named by
+   * the word list; `inline` gives the select and its warning line ({ el, warn }) for the caller to place and register.
+   */
+  function runsOnField({ inline = false } = {}) {
     const list = answer.choices?.runs_on ?? [];
     if (!list.length) return null;
     const id = (o) => `${o.provider}|${o.model ?? ""}`;
     const current = list.find((o) => o.provider === values.provider && (o.model ?? null) === (values.model ?? null)) ?? list.find((o) => o.provider === values.provider && !o.model);
     // An unavailable place's reason is in its own option's text; the job's own unavailable choice stays chosen, with a warning under the field.
-    const el = h("select", { class: "inp", "data-k": "provider" }, list.map((o) => h("option", { value: id(o), disabled: o.disabled }, o.option ?? o.label)));
+    const el = h("select", { class: "inp", "data-k": "provider", "aria-label": inline ? w.summaryModel : undefined }, list.map((o) => h("option", { value: id(o), disabled: o.disabled }, o.option ?? o.label)));
     if (current) el.value = id(current);
     const warn = h("span", { class: ["hint", "jfo-warn"], id: "jfo-runs-on-warn" });
     const drawWarn = (o) => {
@@ -397,16 +379,17 @@ export function render(root, words, ctx) {
       drawWarn(o);
       changed();
     });
-    const f = field({ label: w.runsOn, control: el });
-    f.append(warn);
     drawWarn(current);
     el.setAttribute("aria-describedby", warn.getAttribute("id"));
+    if (inline) return { el, warn };
+    const f = field({ label: w.runsOn, control: el });
+    f.append(warn);
     reg("provider", el, warn);
     return f;
   }
 
   function promptPart() {
-    const tools = select({ options: options("tools", TOOLS), value: values.tools, attrs: { "data-k": "tools" } });
+    const tools = select({ options: options("tools"), value: values.tools, attrs: { "data-k": "tools" } });
     tools.addEventListener("change", () => set("tools", tools.value));
     const toolsField = field({ label: w.tools, control: tools });
     reg("tools", tools);
@@ -495,13 +478,19 @@ export function render(root, words, ctx) {
     area.addEventListener("input", () => set("prompt", area.value));
     out.append(area);
     reg("prompt", area);
+    // The summary's model, under its prompt (design "job-new-command").
+    const model = runsOnField({ inline: true });
+    if (model) {
+      out.append(model.el, model.warn);
+      reg("provider", model.el, model.warn);
+    }
     if (hints.summary) out.append(h("span", { class: "hint" }, hints.summary));
-    return [out, runsOnField()];
+    return out;
   }
 
   function whenPart(hints) {
     const cadence = values.cadence ?? { kind: "daily" };
-    const parts = [choice("cadence", words.jobs.repeats, options("cadence", REPEATS), cadence.kind, setCadence)];
+    const parts = [choice("cadence", words.jobs.repeats, options("cadence"), cadence.kind, setCadence)];
     if (cadence.kind === "weekly") parts.push(daysRow(cadence));
     if (cadence.kind === "hours") parts.push(everyRow(cadence));
     parts.push(windowPart(cadence, hints), zoneField(), slots.guarantee);
@@ -589,7 +578,7 @@ export function render(root, words, ctx) {
       choice(
         "until-kind",
         w.until,
-        options("until", UNTIL),
+        options("until"),
         untilKind,
         (v) => {
           untilKind = v;
@@ -760,11 +749,22 @@ export function render(root, words, ctx) {
     if (saving || saveWaiting || !answer || conflict || check?.changed_elsewhere || check?.read_only) return;
     touched.add("*");
     saveWaiting = true;
-    const next = await runCheck();
+    // The save sends what its check answered for: a check that a newer one took over, or a change typed meanwhile, asks again.
+    let next;
+    do {
+      const seen = edits;
+      next = await runCheck();
+      if (next && edits !== seen) next = undefined;
+    } while (next === undefined && !left);
     saveWaiting = false;
     if (left) return;
     if (!next) return drawFooter();
     if (!next.save?.allowed) return focusFirstWrong(next);
+    // An unchanged edit saves nothing: an update would re-plan the job's waiting run for no change.
+    if (jobId && changedKeys().length === 0) {
+      done = true;
+      return ctx.go(jobHash(jobId));
+    }
     saving = true;
     drawFooter();
     try {

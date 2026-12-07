@@ -61,7 +61,7 @@
   display: contents;
 }
 
-/* A word, a short input, a word: "Every 6 hours", "22:00 and 06:00". */
+/* A word, an input, a word: "Every 6 hours", "22:00 and 06:00". */
 .jfo-inline {
   display: flex;
   align-items: center;
@@ -69,9 +69,10 @@
   color: var(--fg-2);
 }
 
+/* "Every [6] hours": the number fills the row up to its last word (mockup job-cadences). */
 .jfo-inline > .inp {
-  width: calc(var(--sp-5) * 3);
-  flex: none;
+  flex: 1;
+  min-width: 0;
 }
 
 /* "Only between [start] and [end]": two selects that share the field's width (mockup pair3); grey while the window is off. */

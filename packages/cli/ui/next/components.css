@@ -792,12 +792,11 @@ select.inp {
   cursor: not-allowed;
 }
 
-.cb .why {
-  display: block;
-}
-
+/* A check box's hint and reason are plain text, also under a field's bold label (`.fld > label.cb`). */
+.cb .why,
 .cb .hint {
   display: block;
+  font-weight: 400;
 }
 
 /* Popovers and menus. A menu item is a 3-cell grid: icon, label, time or key. */

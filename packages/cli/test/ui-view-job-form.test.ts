@@ -222,6 +222,11 @@ describe("the job form's view and check", () => {
     store.insertJob(jobRecord("s", "Labels", { template: { runner: "command", command: "./l.sh", secrets: ["MAIL_PASSWORD"] } }));
     const edit = (await handleApi(ctx, "GET", "/api/view/job-form", new URLSearchParams("job=s"))).body as Record<string, any>;
     expect(edit.secrets).toEqual([{ name: "MAIL_PASSWORD", state: "not_set", label: "not set", copy: "tidegap jobs secrets set MAIL_PASSWORD" }]);
+    // A caller that may only read jobs gets no names and no states, in the answer or the check.
+    const reader = { ...ctx, canAuthorJobs: false };
+    const readOnly = (await handleApi(reader, "GET", "/api/view/job-form", new URLSearchParams("job=s"))).body as Record<string, any>;
+    expect([readOnly.values.secrets, readOnly.secrets]).toEqual([[], []]);
+    expect((await check(command, [], reader)).secrets).toEqual([]);
   });
 
   it("an edit: the job changed elsewhere turns Save off with the conflict words; a removed job is read-only", async () => {

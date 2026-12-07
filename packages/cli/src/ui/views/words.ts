@@ -277,6 +277,8 @@ export const WORDS = {
     aCommand: "A command, then a summary",
     prompt: "Prompt",
     runsOn: "Runs on",
+    /** The name of the summary step's model select, which sits under the summary's prompt (design "job-new-command"). */
+    summaryModel: "Summary model",
     tools: "Tools",
     toolsNone: "None",
     toolsFiles: "Read files only",
