@@ -158,6 +158,8 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
       else hist.replaceState(null, "", hash);
       route = parseRoute(hash);
       mounted.key = mainKey(route);
+      // The pane's place is read with the list's query: it reads again with the new one.
+      if (route.pane?.group === "journal") paneMounted.handle?.changed?.(null);
     },
   };
 

@@ -126,6 +126,8 @@ export function render(root, words, ctx) {
    */
   let from = null;
   let failure = null;
+  /** The query the drawn pages answer. */
+  let drawnQuery = null;
   let seq = 0;
   let reading = null;
   let searchTimer = null;
@@ -204,11 +206,14 @@ export function render(root, words, ctx) {
       }
       if (mine !== seq || left) return;
       pages = next;
+      drawnQuery = writeQuery(params);
       failure = null;
     } catch (err) {
       if (mine !== seq || left || ctrl.signal.aborted) return;
       if (err instanceof SessionExpired) return ctx.refused("", err);
-      if (pages.length) return ctx.toasts?.show({ text: BOOT_WORDS.refresh_failed, tone: "error" });
+      // A read again of the same query keeps its rows; the rows of another query do not stand for this one.
+      if (pages.length && drawnQuery === writeQuery(params)) return ctx.toasts?.show({ text: BOOT_WORDS.refresh_failed, tone: "error" });
+      pages = [];
       failure = err instanceof ApiError ? "error" : "unreachable";
     }
     draw();
@@ -379,17 +384,23 @@ export function render(root, words, ctx) {
         if (busy) return;
         busy = true;
         go.setAttribute("aria-disabled", "true");
+        // The page belongs to the pages it was asked under: a read that starts or lands meanwhile (a search, a refetch)
+        // aborts it or replaces them, and it has no place.
         const mine = seq;
-        let page;
-        try {
-          page = await ctx.api.view("journal", pageParams(more.cursor));
-        } catch (err) {
+        const base = pages;
+        const stale = () => left || mine !== seq || pages !== base;
+        const free = () => {
           busy = false;
           go.removeAttribute("aria-disabled");
-          return ctx.refused(more.label, err);
+        };
+        let page;
+        try {
+          page = await ctx.api.view("journal", pageParams(more.cursor), { signal: reading?.signal });
+        } catch (err) {
+          free();
+          return stale() || err?.name === "AbortError" ? undefined : ctx.refused(more.label, err);
         }
-        // Read again meanwhile (a search, a refetch): this page has no place.
-        if (left || mine !== seq) return;
+        if (stale()) return free();
         pages.push(page);
         const first = appendPage(page);
         trim();
@@ -682,13 +693,14 @@ export function render(root, words, ctx) {
   }
 
   const atTop = () => (root.scrollTop ?? 0) <= TOP_PX;
-  const popoverOpen = () => Boolean(menu?.open) || Boolean(doc.body?.querySelector?.(".dlg"));
+  const popoverOpen = () => Boolean(menu?.open);
 
   void load();
 
   const view = {
     async reload() {
       own = 0;
+      if (from) return backToNewest();
       await load({ keep: loaded() });
       const active = doc.activeElement;
       if (!left && (!active || active === doc.body || !doc.body.contains(active))) focusRow(selectedRow() ?? rows()[0]);
@@ -702,7 +714,8 @@ export function render(root, words, ctx) {
       const e = words.events;
       const fresh = n - own;
       if (!e || fresh <= 0) return null;
-      if (atTop() && pages.length) {
+      // Past the bound the top of the list is not the newest: the pill, and Show reads the top.
+      if (atTop() && pages.length && !from) {
         own = n;
         if (popoverOpen()) readWaits = true;
         else setTimeout(() => !left && void load({ keep: loaded() }), 0);

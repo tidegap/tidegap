@@ -355,6 +355,67 @@ describe("the Journal: pages, rows and acts", () => {
     expect(doc.activeElement?.getAttribute("data-id")).toBe("p1a");
   });
 
+  it("a Load older page asked before a new search's answer lands is dropped, never added under the new rows", async () => {
+    const pending: Any = {};
+    const ONLY = answer({ groups: [{ id: "day:2026-12-05", title: "Today", sub: "", count: 1, items: [DONE] }], end: null });
+    const { root } = setup({
+      view: (_name: string, params: Any = {}) => (params.cursor === "c1" ? new Promise((r) => (pending.older = r)) : params.q ? new Promise((r) => (pending.search = r)) : Promise.resolve(answer())),
+    });
+    await flush();
+    const input = root.querySelector("input")!;
+    input.value = "subj";
+    input.fire("keydown", { key: "Enter" });
+    await flush();
+    // The search is on its way; the old rows' Load older is pressed meanwhile.
+    root.querySelectorAll(".jr-end button")[0]!.click();
+    await flush();
+    pending.search(ONLY);
+    await flush();
+    expect(rowIds(root)).toEqual(["t-subj"]);
+    pending.older(OLDER);
+    await flush();
+    expect(rowIds(root)).toEqual(["t-subj"]);
+  });
+
+  it("a trimmed list: at its top a change is the pill, not a read of the kept pages; Show reads the newest", async () => {
+    const page = (n: number, next: string | null): Any =>
+      answer({
+        groups: [{ id: `day:2026-12-0${n}`, title: `Day ${n}`, sub: "", count: 2, items: [item(`p${n}a`, `Task ${n}a`), item(`p${n}b`, `Task ${n}b`)] }],
+        end: { line: `Page ${n}.`, more: next ? { label: "Load 2 older", cursor: next } : null, jump: null },
+        bound: { rows: 4, line: "Newer tasks left the list.", newest: { label: "Back to newest" } },
+      });
+    const byCursor: Any = { undefined: page(1, "c1"), c1: page(2, "c2"), c2: page(3, null) };
+    const views: Any[] = [];
+    const { root, handle } = setup({ view: async (_name: string, params: Any = {}) => (views.push(params), byCursor[params.cursor]) });
+    await flush();
+    for (let i = 0; i < 2; i++) {
+      root.querySelectorAll(".jr-end button").find((b) => b.textContent === "Load 2 older")!.click();
+      await flush();
+    }
+    expect(rowIds(root)).toEqual(["p2a", "p2b", "p3a", "p3b"]);
+    root.scrollTop = 0;
+    const reads = views.length;
+    expect(handle.pill(2)).toEqual({ text: "2 new events", show: "Show" });
+    await flush();
+    expect(views.length).toBe(reads);
+    await handle.reload();
+    await flush();
+    expect(views.at(-1)).toEqual({});
+    expect(rowIds(root)).toEqual(["p1a", "p1b"]);
+  });
+
+  it("a filter whose read fails shows the card, not the rows of the query before", async () => {
+    const { root } = setup({ answers: [answer(), new Error("down")] });
+    await flush();
+    expect(rowIds(root)).toHaveLength(5);
+    const input = root.querySelector("input")!;
+    input.value = "inbox";
+    input.fire("keydown", { key: "Enter" });
+    await flush();
+    expect(rowIds(root)).toEqual([]);
+    expect(root.textContent).toContain(WORDS.loading.failed.journal);
+  });
+
   it("a read after a write keeps the pages loaded", async () => {
     const { root, handle, views } = setup();
     await flush();
@@ -409,6 +470,19 @@ describe("the Journal: the feed", () => {
     expect(handle.pill(1)).toBeNull();
     await flush();
     expect(views.length).toBe(before + 1);
+  });
+
+  it("an open dialog does not hold the read at the top (only a menu does)", async () => {
+    const { handle, views } = setup();
+    await flush();
+    const dlg = new FakeEl("div");
+    dlg.setAttribute("class", "dlg");
+    doc.body.append(dlg);
+    const before = views.length;
+    expect(handle.pill(1)).toBeNull();
+    await flush();
+    expect(views.length).toBe(before + 1);
+    dlg.remove();
   });
 
   it("lower down the pill says how many, and nothing is read", async () => {

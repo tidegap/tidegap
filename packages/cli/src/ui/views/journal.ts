@@ -457,7 +457,8 @@ export async function journalPlace(ctx: ApiContext, params: URLSearchParams, tas
     .map((e) => e.r.taskId);
   const i = ids.indexOf(taskId);
   if (i < 0 || i >= POSITION_MAX) return null;
-  const countOpts = { ...reader.rangeIso, matches: filtered, spans: [isoRange(span)] };
+  // Only the day's count is used: no count over the whole range.
+  const countOpts = { ...reader.rangeIso, matches: false, spans: [isoRange(span)] };
   const counts = remembered(ctx, version, `count ${JSON.stringify([reader.countFilter, countOpts])}`, () => countFinished(ctx.store, reader.countFilter, countOpts));
   const count = counts.spans[0]! + reader.oddMatches().filter((e) => e.key >= span.from && e.key < span.to).length;
   const offset = fmt.dayOffset(key);
