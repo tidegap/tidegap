@@ -35,7 +35,6 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
   const rows = l.rows ?? [];
   const keyOf = (view, ri, ci) => `l${view}-${ri}-${ci}`;
   const editing = (row, cell) => state.edit && state.edit.row === row.key && state.edit.setting === cell.setting;
-
   const editable = (cell) => cell.applies && cell.editable !== false;
 
   /** The cell as the button that opens its editor; in a card the source follows the value on the line. */
@@ -161,10 +160,9 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
     function editorContent() {
       const why = ctx.offline?.() ? BOOT_WORDS.offline_reason : null;
       const offline = why ? { allowed: false, reason: why } : null;
-      const inputId = uid("li");
       const errId = uid("le");
       const hintId = uid("lh");
-      const parts = [h("div", { class: "mh", id: uid("lt") }, ed.title)];
+      const parts = [h("div", { class: "mh" }, ed.title)];
       const acts = [];
       if (edit.mode === "nolimit") {
         parts.push(input({ value: ed.no_limit.label, readOnly: true, attrs: { "aria-label": ed.title } }));
@@ -173,7 +171,7 @@ export function drawLimits(body, { section: l, item, ctx, state, redraw, reload 
         acts.push(button({ label: ed.cancel, kind: "quiet", size: "sm", onClick: () => mode("field") }));
         acts.push(saveButton(ed.no_limit.save, NO_LIMIT, offline));
       } else {
-        const field = input({ value: edit.text, attrs: { id: inputId, type: "text", autocomplete: "off", spellcheck: "false", maxlength: "32", "data-k": "lin", "aria-label": ed.title } });
+        const field = input({ value: edit.text, attrs: { type: "text", autocomplete: "off", spellcheck: "false", maxlength: "32", "data-k": "lin", "aria-label": ed.title } });
         field.setAttribute("aria-describedby", [edit.error && errId, ed.hint && hintId].filter(Boolean).join(" "));
         if (edit.error) field.setAttribute("aria-invalid", "true");
         field.addEventListener("input", () => {

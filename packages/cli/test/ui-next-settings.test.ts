@@ -614,7 +614,6 @@ function limitCell(setting: string, value: string, source: string, title: string
       write: { setting, runners: extra.runners ?? [] },
       done: "saved.",
     },
-    ...extra.cell,
   };
 }
 
@@ -774,7 +773,7 @@ describe("Settings: Run limits", () => {
 
   it("a count has no No limit; Use default sends null when the server allows it", async () => {
     const set = limits();
-    set.rows[0].cells[2] = limitCell("retries", "3", "set here", "All runners · retries", { cell: {} });
+    set.rows[0].cells[2] = limitCell("retries", "3", "set here", "All runners · retries");
     set.rows[0].cells[2].editor.use_default.state = { allowed: true };
     const { root, posts } = setup({ section: "limits", answers: [answer({ limits: set })], post: async () => ({ limits: limits(), done: "Retries for every runner uses the default again." }) });
     await flush();

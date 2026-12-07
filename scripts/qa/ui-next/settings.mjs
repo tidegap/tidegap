@@ -2,8 +2,10 @@
 // restore the section), the keyboard path through the section list, the theme
 // (one request per press, repaints at once, survives a reload, follows a
 // change made elsewhere, a refusal at its field), the five widths, a caller
-// that may not open Settings, and the Grid region (search and pick, Use
-// automatic, locked by start). Each step sets the theme or region it needs.
+// that may not open Settings, the Grid region (search and pick, Use
+// automatic, locked by start) and the Run limits (save a cell, a refused
+// value, No limit and Use default). Each step sets the theme, region or
+// limits it needs.
 
 import { CLI } from "../env.mjs";
 
@@ -117,10 +119,10 @@ export default async function settings({ step, newPage, base, token, pageErrors,
   await step("N9.6", "900, 1100, 1280, 1440, 1920 and 420 px: no overlap, no sideways scroll, nothing cut", async () => {
     expect((await setTheme("system")).ok, "theme reset failed");
     const p = await newPage();
-    for (const [width, route] of [900, 1100, 1280, 1440, 1920, 420].flatMap((w) => [[w, "settings/general"], [w, "settings/region"]])) {
+    for (const [width, route] of [900, 1100, 1280, 1440, 1920, 420].flatMap((w) => [[w, "settings/general"], [w, "settings/region"], [w, "settings/limits"]])) {
       await p.setViewportSize({ width, height: 860 });
       await p.goto(at(route));
-      await p.waitForSelector(route.endsWith("region") ? "#content .rg-a" : "#content .seg");
+      await p.waitForSelector({ "settings/region": "#content .rg-a", "settings/limits": "#content .lm" }[route] ?? "#content .seg");
       const bad = await p.evaluate(() => {
         const out = [];
         const se = document.scrollingElement;
@@ -131,8 +133,17 @@ export default async function settings({ step, newPage, base, token, pageErrors,
         const body = document.querySelector("#content .sbody").getBoundingClientRect();
         const overlap = !(nav.right <= body.left + 0.5 || nav.bottom <= body.top + 0.5);
         if (overlap) out.push("nav over body");
-        for (const el of document.querySelectorAll("#content .snav .nav, #content .snav .nav > *, #content .seg button, #content .kv dt, #content .kv dd, #content .sbody h2, #content .rg-a > *, #content .rg-acts button, #content .rg-d > *")) {
+        for (const el of document.querySelectorAll("#content .snav .nav, #content .snav .nav > *, #content .seg button, #content .kv dt, #content .kv dd, #content .sbody h2, #content .rg-a > *, #content .rg-acts button, #content .rg-d > *, #content .lm-t th, #content .lm .cell, #content .lm .cell > *, #content .lm-k dt, #content .lm-k b")) {
           if (!el.classList.contains("sr") && el.scrollWidth > el.clientWidth + 1) out.push(`cut ${el.className || el.tagName} "${el.textContent.trim().slice(0, 20)}"`);
+        }
+        // The limits: the table or the cards, whichever is shown, inside the body.
+        const lm = document.querySelector("#content .lm");
+        if (lm) {
+          const box = lm.getBoundingClientRect();
+          for (const el of lm.querySelectorAll(".lm-t, .lm-k")) {
+            const r = el.getBoundingClientRect();
+            if (r.width && r.right > box.right + 0.5) out.push(`limits ${el.className} past the body ${Math.round(r.right)}>${Math.round(box.right)}`);
+          }
         }
         const links = [...document.querySelectorAll("#content .snav .nav")].map((a) => a.getBoundingClientRect());
         links.forEach((a, i) => links.slice(i + 1).forEach((b) => {
@@ -249,6 +260,96 @@ export default async function settings({ step, newPage, base, token, pageErrors,
     expect((await p.textContent("#content .rg-d code")).trim() === want.details.value, "Details is not the server's");
     await p.click("#content [data-k=rchange]", { force: true });
     expect((await p.$("#content .rg-q")) === null, "a locked Change… opened the search");
+    await p.close();
+  });
+
+  // Run limits: each step puts the limits it touches back to the default first (Use default = null).
+  const limit = (setting, runners, value) => api("/api/view/limits", { method: "POST", body: JSON.stringify({ setting, runners, value }) });
+  const limitsAnswer = async () => (await (await api("/api/view/settings")).json()).limits;
+  // The cell as a person sees it: the table's, or the card's in a narrow column.
+  const cell = (p, ri, ci) => p.locator(`[data-k=lt-${ri}-${ci}]:visible, [data-k=lc-${ri}-${ci}]:visible`).first();
+  const editor = ".pop.lm-ed";
+
+  await step("N9.11", "Run limits: a cell opens its editor; Save sends what was typed once, even on a double press; the cell shows the new value and holds the focus", async () => {
+    expect((await limit("llm_timeout", ["claude-code"], null)).ok, "limit reset failed");
+    const p = await newPage(at("settings/limits"));
+    await p.waitForSelector("#content .lm-t");
+    let posts = 0;
+    p.on("request", (r) => {
+      if (r.method() === "POST" && r.url().endsWith("/api/view/limits")) posts++;
+    });
+    await p.route("**/api/view/limits", async (r) => {
+      await new Promise((ok) => setTimeout(ok, 800));
+      await r.continue();
+    });
+    await cell(p, 2, 1).click();
+    await p.waitForSelector(`${editor} [data-k=lin]`);
+    const focused = await p.evaluate(() => `${document.activeElement?.tagName} ${document.activeElement?.className} ${document.activeElement?.getAttribute("data-k")}`);
+    expect(focused.endsWith(" lin"), `the field has no focus: ${focused}`);
+    await p.fill(`${editor} [data-k=lin]`, "45m");
+    await p.click(`${editor} [data-k=lsave]`);
+    await p.click(`${editor} [data-k=lsave]`, { timeout: 2_000 }).catch(() => {});
+    await p.keyboard.press("Enter");
+    await p.waitForSelector(editor, { state: "detached", timeout: 10_000 });
+    // A step that counts requests waits 5 s for a late one.
+    await p.waitForTimeout(5_000);
+    expect(posts === 1, `posts ${posts}`);
+    const want = (await limitsAnswer()).rows[2].cells[1];
+    expect(want.value === "45 min" && want.source === "set here", `stored ${want.value} ${want.source}`);
+    expect((await cell(p, 2, 1).textContent()).includes(want.value), "the cell does not show the new value");
+    expect((await p.evaluate(() => document.activeElement?.getAttribute("data-k"))) === "lt-2-1", "the focus did not go back to the cell");
+    await p.close();
+    expect((await limit("llm_timeout", ["claude-code"], null)).ok, "limit reset failed");
+  });
+
+  await step("N9.12", "Run limits: a refused value shows the server's sentence at its field, keeps what was typed, holds the focus there; Escape closes without a request", async () => {
+    const p = await newPage(at("settings/limits"));
+    await p.waitForSelector("#content .lm-t");
+    await cell(p, 2, 1).click();
+    await p.fill(`${editor} [data-k=lin]`, "0");
+    await p.click(`${editor} [data-k=lsave]`);
+    await p.waitForSelector(`${editor} .err`);
+    const sentence = (await (await limit("llm_timeout", ["claude-code"], "0")).json()).error;
+    expect((await p.textContent(`${editor} .err`)).trim() === sentence, "the sentence is not the server's");
+    const field = await p.evaluate(() => {
+      const el = document.querySelector(".pop.lm-ed [data-k=lin]");
+      const err = document.querySelector(".pop.lm-ed .err");
+      return { value: el.value, invalid: el.getAttribute("aria-invalid"), described: (el.getAttribute("aria-describedby") ?? "").split(" ").includes(err.id), focus: document.activeElement === el };
+    });
+    expect(field.value === "0" && field.invalid === "true" && field.described && field.focus, `field ${JSON.stringify(field)}`);
+    let posts = 0;
+    p.on("request", (r) => {
+      if (r.method() === "POST" && r.url().endsWith("/api/view/limits")) posts++;
+    });
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(editor, { state: "detached" });
+    expect((await p.evaluate(() => document.activeElement?.getAttribute("data-k"))) === "lt-2-1", "Escape did not give the cell the focus back");
+    expect(posts === 0, `posts ${posts}`);
+    await p.close();
+  });
+
+  await step("N9.13", "Run limits: No limit shows the server's warning first, Save no limit stores it; Use default puts it back; Use default at the default is disabled with the reason", async () => {
+    expect((await limit("command_timeout", [], null)).ok, "limit reset failed");
+    const p = await newPage(at("settings/limits"));
+    await p.waitForSelector("#content .lm-t");
+    await cell(p, 0, 0).click();
+    const atDefault = (await limitsAnswer()).rows[0].cells[0].editor.use_default;
+    expect((await p.textContent(`${editor} .dw .why`)).trim() === atDefault.state.reason, "Use default has not the server's reason");
+    expect(await p.isVisible(`${editor} .dw .why`), "the reason is not on screen");
+    await p.click(`${editor} button:has-text('No limit')`);
+    await p.waitForSelector(`${editor} .call`);
+    const nl = (await limitsAnswer()).rows[0].cells[0].editor.no_limit;
+    expect((await p.textContent(`${editor} .call`)).trim() === nl.warning, "the warning is not the server's");
+    expect((await limitsAnswer()).rows[0].cells[0].source === "default", "No limit stored before its own Save");
+    await p.click(`${editor} [data-k=lsave]`);
+    await p.waitForSelector(editor, { state: "detached", timeout: 10_000 });
+    const stored = (await limitsAnswer()).rows[0].cells[0];
+    expect(stored.source === "set here", `after Save no limit ${stored.value} ${stored.source}`);
+    await waitFor(async () => (await cell(p, 0, 0).textContent()).includes(stored.value), 10_000, 50);
+    await cell(p, 0, 0).click();
+    await p.click(`${editor} button:has-text('${stored.editor.use_default.label}')`);
+    await p.waitForSelector(editor, { state: "detached", timeout: 10_000 });
+    expect((await limitsAnswer()).rows[0].cells[0].source === "default", "Use default did not put it back");
     await p.close();
   });
 }

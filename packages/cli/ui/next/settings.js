@@ -120,8 +120,10 @@ export function render(root, words, ctx) {
     if (!kept.has(at.id)) kept.set(at.id, {});
     if (drawSection) section = drawSection(body, { section: answer[at.id], item: at, words, ctx, state: kept.get(at.id), redraw: draw, reload: () => void load() }) ?? null;
     else body.append(h("h2", {}, at.label), h("p", { class: ["hint", "snb"] }, words.not_built));
-    // A section that moved the focus itself (Change… opens its search) keeps it there.
-    const box = keep && !root.contains(doc.activeElement) ? root.querySelector(`[data-k=${keep}]`) : null;
+    // A section that moved the focus itself (Change… opens its search, a cell its editor) keeps it there.
+    const now = doc.activeElement;
+    const moved = now && now !== active && now !== doc.body;
+    const box = keep && !moved ? root.querySelector(`[data-k=${keep}]`) : null;
     (box?.querySelector('[tabindex="0"]') ?? box)?.focus?.({ preventScroll: true });
   }
 

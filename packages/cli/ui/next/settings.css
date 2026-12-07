@@ -258,6 +258,7 @@
   color: var(--fg-3);
   padding: var(--sp-15) var(--sp-2);
   border-bottom: 1px solid var(--line);
+  white-space: nowrap;
 }
 
 .lm-t thead td {
@@ -303,6 +304,7 @@
 .lm .cell small {
   color: var(--fg-3);
   font-size: var(--fs-small);
+  white-space: nowrap;
 }
 
 .lm .cell.na {
@@ -333,8 +335,9 @@
   background: var(--surface);
 }
 
+/* The label keeps its line; a long value (the server's per-runner list) wraps on the right. */
 .lm-k > .kv {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: max-content minmax(0, 1fr);
   margin-top: var(--sp-15);
 }
 
