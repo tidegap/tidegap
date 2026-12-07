@@ -286,5 +286,14 @@ describe("style sheets", () => {
     expect(rows).toMatch(/fit-content\(40%\)/);
     expect(tokens).toMatch(/--pane-min: 440px;/);
     expect(tokens).toMatch(/--pane-max: 480px;/);
+    // A tag or chip beside the title is never cut: it keeps its width and wraps under the title (no 60% cap on the title in the Timeline).
+    expect(rows).toMatch(/\.row \.tt > :not\(\.x\) \{\s*flex: none;/);
+    expect(read("timeline.css")).not.toMatch(/\.tt > \.x \{[^}]*flex-shrink: 0/);
+  });
+
+  it("narrow: a long title wraps to two lines at most, then the ellipsis", () => {
+    const rows = readFileSync(join(next, "rows.css"), "utf8");
+    const narrow = rows.slice(rows.indexOf("@media (max-width: 719.98px)"));
+    expect(narrow).toMatch(/\.row \.tt > \.x \{[^}]*-webkit-line-clamp: 2;[^}]*overflow: hidden;/);
   });
 });
