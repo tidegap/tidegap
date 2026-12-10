@@ -1,34 +1,48 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system">
 <head>
   <meta charset="utf-8">
   <title>Tidegap</title>
+  <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="popup.css">
   <script type="module" src="popup.js"></script>
 </head>
 <body>
-  <header>
-    <strong>Tidegap</strong>
-    <span id="window" class="muted"></span>
+  <header class="xh">
+    <span class="brand"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 14c2.4-4.5 4.8-4.5 7 0s4.6 4.5 7 0 4.4-4.5 6-1.5"/></svg>Tidegap</span>
+    <span class="tag" id="preview">Preview</span>
+    <span class="sp"></span>
+    <span id="window" class="hint"></span>
   </header>
-  <p id="limits" class="muted" hidden></p>
-  <p id="readiness" role="status" hidden></p>
-  <section id="status" hidden></section>
-  <section id="queue">
-    <p id="action-msg" role="status" aria-live="polite" hidden></p>
-    <ul id="rows" class="rows"></ul>
-    <p id="empty" class="muted" hidden>No tasks queued. Ask your agent to schedule one.</p>
-  </section>
-  <section id="jobs" hidden>
-    <h2>Jobs</h2>
-    <p id="jobs-msg" role="status" aria-live="polite" hidden></p>
-    <ul id="job-rows" class="rows"></ul>
-    <p class="muted">Create or edit jobs in the Tidegap page or the Mac app.</p>
-    <button id="manage-jobs" type="button" class="link">Manage jobs</button>
-  </section>
-  <footer>
-    <button id="open" type="button">Open tidegap ui</button>
-    <button id="options" type="button" class="link">Options</button>
+  <main id="main">
+    <p id="limits" class="line" hidden></p>
+    <p id="readiness" class="line warn" role="status" hidden></p>
+    <div id="loading" class="xs" aria-label="Loading…">
+      <div class="sk"></div><div class="sk"></div><div class="sk short"></div>
+    </div>
+    <section id="status" class="xerr" hidden></section>
+    <section id="needs" class="xs" aria-labelledby="needs-h" hidden>
+      <h2 id="needs-h" class="mh"></h2>
+      <ul id="needs-rows" class="rows"></ul>
+    </section>
+    <section id="queue" class="xs" aria-labelledby="queue-h" hidden>
+      <h2 id="queue-h" class="mh"></h2>
+      <p id="action-msg" class="msg" role="status" aria-live="polite" hidden></p>
+      <ul id="rows" class="rows"></ul>
+      <p id="empty" class="hint pad" hidden></p>
+      <p class="hh" id="more-line" hidden><button id="more" type="button" class="lnk"></button></p>
+    </section>
+    <section id="jobs" class="xs" aria-labelledby="jobs-h" hidden>
+      <h2 id="jobs-h" class="mh"></h2>
+      <p id="jobs-msg" class="msg" role="status" aria-live="polite" hidden></p>
+      <ul id="job-rows" class="rows"></ul>
+    </section>
+  </main>
+  <footer class="xf">
+    <span id="page-only">Reply and job editing are on the Tidegap page.</span>
+    <span class="sp"></span>
+    <button id="open" type="button" class="btn sm">Open Tidegap</button>
+    <button id="options" type="button" class="btn sm qt">Options</button>
   </footer>
 </body>
 </html>

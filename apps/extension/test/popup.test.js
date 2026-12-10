@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
 import { NO_TOKEN_MESSAGE, OFFLINE_MESSAGE, UNPAIRED_MESSAGE, api } from "../src/lib/api.js";
-import { CONFIRM, EMPTY_TEXT, OTHER_EMPTY_TEXT, TASK_LIMIT, emptyText, JOBS_NOTE, doneLine, headerLine, jobButtons, jobSection, limitsLine, readinessLine, rowButtons, rowsFrom, statusFor } from "../src/popup/model.js";
+import { CONFIRM, LABELS, jobRunQuestion, OWN, TASK_LIMIT, emptyText, doneLine, headerLine, jobButtons, jobSection, limitsLine, readinessLine, rowButtons, rowsFrom, statusFor } from "../src/popup/model.js";
 import { job, laterOptions, startFakeServer, task } from "./fake-server.js";
 
 const NOW = Date.parse("2026-10-17T09:00:00.000Z");
 const html = readFileSync(new URL("../src/popup/popup.html", import.meta.url), "utf8");
+/** The 0.32 fields of a button; the new look adds reason, question and undo. */
+const pick = (buttons) => buttons.map(({ action, label, disabled }) => ({ action, label, disabled }));
 const NOT_READY = { ready: false, line: "Tasks will not run: no tick daemon. Run `tidegap install`.", problems: [{ code: "no_daemon" }] };
 
 describe("popup model", () => {
@@ -33,14 +35,14 @@ describe("popup model", () => {
       [
         { id: "a", title: "<i>Soon</i>", status: "queued", when: "11:00" },
         { id: "c", title: "Later", status: "scheduled", when: "Sun 14:00" },
-        { id: "b", title: "Busy", status: "running", when: "running" },
+        { id: "b", title: "Busy", status: "running", when: "Running" },
       ],
     );
   });
 
   it("a row with actions.runNow false renders Run now disabled", () => {
     const [row] = rowsFrom({ tasks: [task("t", { actions: { cancel: true, runNow: false, later: true } })] }, NOW);
-    assert.deepEqual(rowButtons(row), [
+    assert.deepEqual(pick(rowButtons(row)), [
       { action: "later", label: "Later", disabled: false },
       { action: "cancel", label: "Cancel", disabled: false },
       { action: "runNow", label: "Run now", disabled: true },
@@ -64,19 +66,19 @@ describe("popup model", () => {
   });
 
   it("Cancel and Run now ask for confirmation", () => {
-    assert.equal(CONFIRM.cancel.question, "Cancel this task?");
-    assert.equal(CONFIRM.runNow.question, "Run this task on the next tick?");
+    assert.equal(CONFIRM.cancel.title, "Cancel this task?");
+    assert.equal(CONFIRM.runNow.title, "Run this task within 5 minutes?");
     assert.equal(CONFIRM.later, undefined);
   });
 
   it("each action reports one line", () => {
     assert.equal(doneLine("later", { scheduled_for: "2026-10-17T22:00:00.000Z" }, NOW), "Moved to 22:00.");
     assert.equal(doneLine("cancel", {}, NOW), "Cancelled.");
-    assert.equal(doneLine("runNow", {}, NOW), "Runs on the next tick.");
+    assert.equal(doneLine("runNow", {}, NOW), "Runs within 5 minutes.");
   });
 
   it("Run now on a run that waits for another run of its job says so, with the server's run id", () => {
-    assert.equal(doneLine("runNow", { task_id: "job-a~5", status: "scheduled", waits_for: "job-a~4x" }, NOW), "Waits for another run of its job (job-a~4x) and runs at a tick after that run ends.");
+    assert.equal(doneLine("runNow", { task_id: "job-a~5", status: "scheduled", waits_for: "job-a~4x" }, NOW), "Waits for another run of its job (job-a~4x) and runs after that run ends.");
   });
 
   it("readiness not ready gives the line; ready or absent gives nothing", () => {
@@ -89,29 +91,30 @@ describe("popup model", () => {
     assert.doesNotMatch(html, /<form|<textarea|id="(add|prompt|preset|add-btn|add-msg)"|Queue a task/);
     assert.match(html, /id="readiness"[^>]*hidden/);
     assert.match(html, /id="limits"[^>]*hidden/);
-    assert.ok(html.includes(`<p id="empty" class="muted" hidden>${EMPTY_TEXT}</p>`));
-    assert.equal(EMPTY_TEXT, "No tasks queued. Ask your agent to schedule one.");
+    assert.match(html, /<p id="empty"[^>]*hidden/);
+    assert.equal(OWN.empty, "Nothing waiting. Ask your agent to queue a task.");
     assert.equal(typeof api.addTask, "undefined");
   });
 
   it("the empty text says no other tasks when the badge counts hidden job runs", () => {
-    assert.equal(OTHER_EMPTY_TEXT, "No other tasks queued.");
-    assert.equal(emptyText(1, 0), OTHER_EMPTY_TEXT);
-    assert.equal(emptyText(0, 0), EMPTY_TEXT);
-    assert.equal(emptyText(3, 3), EMPTY_TEXT);
-    assert.equal(emptyText(undefined, 0), EMPTY_TEXT);
+    assert.equal(OWN.otherEmpty, "Nothing else waiting.");
+    assert.equal(emptyText(1, 0), OWN.otherEmpty);
+    assert.equal(emptyText(0, 0), OWN.empty);
+    assert.equal(emptyText(3, 3), OWN.empty);
+    assert.equal(emptyText(undefined, 0), OWN.empty);
   });
 
   it("a 400 shows the server's message", () => {
-    assert.deepEqual(statusFor({ state: "error", status: 400, message: "deadline must be in the future" }), { kind: "error", text: "deadline must be in the future", options: false });
+    assert.deepEqual(statusFor({ state: "error", status: 400, message: "deadline must be in the future" }), { kind: "error", title: "deadline must be in the future", hint: "", button: "retry" });
   });
 
   it("each status maps to its message", () => {
-    assert.deepEqual(statusFor({ state: "unpaired", message: UNPAIRED_MESSAGE }), { kind: "unpaired", text: UNPAIRED_MESSAGE, options: true });
-    assert.match(statusFor({ state: "unpaired", message: NO_TOKEN_MESSAGE }).text, /not paired/i);
-    assert.match(statusFor({ state: "unpaired", message: UNPAIRED_MESSAGE }).text, /not paired.*revoked, or tidegap is older than 0\.19/i);
-    assert.deepEqual(statusFor({ state: "offline", message: OFFLINE_MESSAGE }), { kind: "offline", text: OFFLINE_MESSAGE, options: false });
-    assert.match(OFFLINE_MESSAGE, /run `tidegap ui`/i);
+    const refused = statusFor({ state: "unpaired", message: UNPAIRED_MESSAGE });
+    assert.deepEqual([refused.kind, refused.title, refused.button], ["refused", UNPAIRED_MESSAGE, "options"]);
+    assert.match(refused.hint, /revoked, or Tidegap is older than 0\.19/);
+    assert.equal(statusFor({ state: "unpaired", message: NO_TOKEN_MESSAGE }).kind, "unpaired");
+    const off = statusFor({ state: "offline", message: OFFLINE_MESSAGE });
+    assert.deepEqual([off.kind, off.title, off.button, off.command], ["offline", OFFLINE_MESSAGE, "retry", "tidegap ui"]);
   });
 
   it("the header line shows the clean window", () => {
@@ -187,43 +190,43 @@ describe("popup jobs section", () => {
   const COUNTS = { jobs: { active: 1, paused: 1 } };
 
   it("builds one row per job: title, next and last line, buttons per actions", () => {
-    const section = jobSection(COUNTS, ok([job("job-a", { title: "Mail triage" }), job("job-b", { title: "Weekly audit", status: "paused", pause_reason: "auto: exit 1", consecutive_failures: 3, next_run: null, actions: PAUSED })]), NOW);
+    const section = jobSection(COUNTS, ok([job("job-a", { title: "Mail triage" }), job("job-b", { title: "Weekly audit", status: "paused", pause_reason: "auto: exit 1", consecutive_failures: 3, next_run: null, actions: PAUSED })]), LABELS, NOW);
     assert.deepEqual(
       section.rows.map(({ id, title, line }) => ({ id, title, line })),
       [
-        { id: "job-a", title: "Mail triage", line: "next Sun 02:00 - last ok 03:12" },
+        { id: "job-a", title: "Mail triage", line: "next Sun 02:00 · last ok 03:12" },
         { id: "job-b", title: "Weekly audit", line: "paused after 3 failures" },
       ],
     );
-    assert.deepEqual(jobButtons(section.rows[0]), [
+    assert.deepEqual(pick(jobButtons(section.rows[0])), [
       { action: "runJobNow", label: "Run now", disabled: false },
       { action: "pause", label: "Pause", disabled: false },
     ]);
-    assert.deepEqual(jobButtons(section.rows[1]), [{ action: "resume", label: "Resume", disabled: false }]);
+    assert.deepEqual(pick(jobButtons(section.rows[1])), [{ action: "resume", label: "Resume", disabled: false }]);
   });
 
   it("never offers Edit or Remove, even when the server allows them", () => {
-    const [row] = jobSection(COUNTS, ok([job("j", { actions: { edit: true, pause: true, resume: false, run_now: true, remove: true } })]), NOW).rows;
+    const [row] = jobSection(COUNTS, ok([job("j", { actions: { edit: true, pause: true, resume: false, run_now: true, remove: true } })]), LABELS, NOW).rows;
     assert.deepEqual(jobButtons(row).map((b) => b.label), ["Run now", "Pause"]);
   });
 
   it("a running job keeps Run now, disabled; a manual pause says paused; no run yet says so", () => {
     const running = job("r", { next_run: { status: "running" }, last_run: null, actions: { pause: true, resume: false, run_now: false } });
     const manual = job("m", { status: "paused", pause_reason: "manual", next_run: null, actions: PAUSED });
-    const [r, m] = jobSection(COUNTS, ok([running, manual]), NOW).rows;
-    assert.equal(r.line, "running - no run yet");
-    assert.deepEqual(jobButtons(r)[0], { action: "runJobNow", label: "Run now", disabled: true });
+    const [r, m] = jobSection(COUNTS, ok([running, manual]), LABELS, NOW).rows;
+    assert.equal(r.line, "running · no run yet");
+    assert.deepEqual(pick(jobButtons(r))[0], { action: "runJobNow", label: "Run now", disabled: true });
     assert.equal(m.line, "paused");
   });
 
   it("is hidden for an older server (no jobs counts, or 404) and when there are no jobs", () => {
-    assert.equal(jobSection({}, ok([job("j")]), NOW), null);
-    assert.equal(jobSection(COUNTS, { state: "error", status: 404, message: "tidegap ui answered 404." }, NOW), null);
-    assert.equal(jobSection({ jobs: { active: 0, paused: 0 } }, ok([]), NOW), null);
+    assert.equal(jobSection({}, ok([job("j")]), LABELS, NOW), null);
+    assert.equal(jobSection(COUNTS, { state: "error", status: 404, message: "tidegap ui answered 404." }, LABELS, NOW), null);
+    assert.equal(jobSection({ jobs: { active: 0, paused: 0 } }, ok([]), LABELS, NOW), null);
   });
 
   it("another failure keeps the section with the message", () => {
-    assert.deepEqual(jobSection(COUNTS, { state: "error", status: 500, message: "tidegap ui answered 500." }, NOW), { rows: [], message: "tidegap ui answered 500." });
+    assert.deepEqual(jobSection(COUNTS, { state: "error", status: 500, message: "Tidegap answered 500." }, LABELS, NOW), { rows: [], message: "Tidegap answered 500." });
   });
 
   it("job runs are left out of the queue rows", () => {
@@ -232,22 +235,21 @@ describe("popup jobs section", () => {
   });
 
   it("Run now asks first; Pause and Resume do not", () => {
-    assert.equal(CONFIRM.runJobNow.question, "Run this job on the next tick?");
+    assert.equal(jobRunQuestion("Mail triage").title, "Run “Mail triage” once more now?");
     assert.equal(CONFIRM.pause, undefined);
     assert.equal(CONFIRM.resume, undefined);
+    assert.equal(CONFIRM.runJobNow, undefined);
   });
 
   it("each job action reports one line", () => {
     assert.equal(doneLine("pause"), "Paused.");
     assert.equal(doneLine("resume"), "Resumed.");
-    assert.equal(doneLine("runJobNow"), "Runs on the next tick.");
+    assert.equal(doneLine("runJobNow"), "Runs within 5 minutes.");
   });
 
-  it("the popup has a hidden jobs section with the note and a Manage jobs link, and no job authoring", () => {
+  it("the popup has a hidden jobs section, the page-only note, and no job authoring", () => {
     assert.match(html, /<section id="jobs"[^>]*hidden/);
-    assert.ok(html.includes(JOBS_NOTE));
-    assert.equal(JOBS_NOTE, "Create or edit jobs in the Tidegap page or the Mac app.");
-    assert.match(html, /id="manage-jobs"[^>]*>Manage jobs</);
+    assert.equal(OWN.pageOnly, "Reply and job editing are on the Tidegap page.");
     assert.doesNotMatch(html, />Edit</);
     for (const name of ["addJob", "createJob", "updateJob", "removeJob"]) assert.equal(api[name], undefined);
   });
@@ -260,10 +262,10 @@ describe("popup jobs against a fake tidegap ui", () => {
   });
   after(() => fake.close());
 
-  const section = async () => jobSection((await api.summary(fake.settings)).body, await api.jobs(fake.settings), NOW);
+  const section = async () => jobSection((await api.summary(fake.settings)).body, await api.jobs(fake.settings), LABELS, NOW);
 
   it("the summary's counts and /api/jobs give the section", async () => {
-    assert.deepEqual((await section()).rows.map((r) => [r.title, r.line]), [["Mail triage", "next Sun 02:00 - last ok 03:12"]]);
+    assert.deepEqual((await section()).rows.map((r) => [r.title, r.line]), [["Mail triage", "next Sun 02:00 · last ok 03:12"]]);
   });
 
   it("Pause posts to the job route; the refreshed row is paused with Resume", async () => {
@@ -278,7 +280,7 @@ describe("popup jobs against a fake tidegap ui", () => {
     try {
       const r = await api.pauseJob(paused.settings, "job-p");
       assert.equal(r.status, 409);
-      assert.equal(statusFor(r).text, "job is already paused");
+      assert.equal(statusFor(r).title, "job is already paused");
     } finally {
       await paused.close();
     }
@@ -296,7 +298,7 @@ describe("popup jobs against a fake tidegap ui", () => {
   it("an older server hides the section", async () => {
     const old = await startFakeServer();
     try {
-      assert.equal(jobSection((await api.summary(old.settings)).body, await api.jobs(old.settings), NOW), null);
+      assert.equal(jobSection((await api.summary(old.settings)).body, await api.jobs(old.settings), LABELS, NOW), null);
     } finally {
       await old.close();
     }

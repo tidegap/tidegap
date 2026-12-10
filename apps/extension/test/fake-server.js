@@ -48,19 +48,33 @@ export function job(id, extra = {}) {
 const PAUSED_ACTIONS = { edit: false, pause: false, resume: true, run_now: false, remove: false };
 const ACTIVE_ACTIONS = { edit: false, pause: true, resume: false, run_now: true, remove: false };
 
+/** Item fields only `states=1` asks for: an older server never sends them. */
+const STATE_FIELDS = ["action_states", "action_note", "status_line", "group"];
+
+function withoutStates(item, url) {
+  if (url.searchParams.get("states") === "1") return item;
+  const out = { ...item };
+  for (const k of STATE_FIELDS) delete out[k];
+  return out;
+}
+
 /**
  * Starts the server on a free port. `readiness` and `limits` are the
  * summary's objects of those names (undefined: the field is left out).
  * `jobs` undefined plays a server older than the job routes: no `jobs`
- * summary counts and 404 on `/api/jobs*`.
+ * summary counts and 404 on `/api/jobs*`. `next` plays a server newer than
+ * 0.32: `{ needs_you, badge, tooltip, words, failed }` are the summary's
+ * fields, the words view's answer and the failed unread tasks; without it
+ * /api/view/words answers 404 and the summary has none of them.
  */
-export async function startFakeServer({ tasks = [task("t1")], readiness, limits, jobs } = {}) {
+export async function startFakeServer({ tasks = [task("t1")], readiness, limits, jobs, next } = {}) {
   const state = {
     tasks: new Map(tasks.map((t) => [t.task_id, structuredClone(t)])),
     jobs: jobs === undefined ? null : new Map(jobs.map((j) => [j.job_id, structuredClone(j)])),
     requests: [],
     readiness,
     limits,
+    next: next ? structuredClone(next) : null,
   };
   const send = (res, status, body) => {
     res.writeHead(status, { "content-type": "application/json" });
@@ -81,10 +95,22 @@ export async function startFakeServer({ tasks = [task("t1")], readiness, limits,
         const all = [...state.jobs.values()];
         body.jobs = { active: all.filter((j) => j.status === "active").length, paused: all.filter((j) => j.status === "paused").length };
       }
+      if (state.next) Object.assign(body, { needs_you: state.next.needs_you, badge: state.next.badge, tooltip: state.next.tooltip });
       return send(res, 200, body);
     }
+    if (req.method === "GET" && url.pathname === "/api/view/words") {
+      return state.next?.words ? send(res, 200, { version: 1, words: state.next.words, as_of: "2026-10-17T10:00:00.000Z" }) : send(res, 404, { error: "not found" });
+    }
+    if (url.pathname.startsWith("/api/view/")) return send(res, 403, { error: "this view is not for an extension token" });
+    if (url.pathname.startsWith("/api/settings")) return send(res, 403, { error: "Settings are not for an extension token" });
     if (url.pathname.startsWith("/api/jobs")) return jobRoute(req, res, url, raw);
-    if (req.method === "GET" && url.pathname === "/api/tasks") return send(res, 200, { last_tick_at: null, tasks: [...state.tasks.values()] });
+    if (req.method === "GET" && url.pathname === "/api/tasks" && url.searchParams.get("status") === "failed") {
+      return send(res, 200, { last_tick_at: null, tasks: state.next?.failed ?? [] });
+    }
+    if (req.method === "GET" && url.pathname === "/api/tasks") {
+      const active = [...state.tasks.values()].filter((t) => t.status !== "cancelled" && t.status !== "failed");
+      return send(res, 200, { last_tick_at: null, tasks: active.map((t) => withoutStates(t, url)) });
+    }
     const m = /^\/api\/tasks\/([^/]+)\/(postpone|cancel|run-now)$/.exec(url.pathname);
     if (req.method !== "POST" || !m) return send(res, 404, { error: "not found" });
     const t = state.tasks.get(decodeURIComponent(m[1]));
@@ -96,6 +122,8 @@ export async function startFakeServer({ tasks = [task("t1")], readiness, limits,
       if (!opt.available) return send(res, 409, { error: opt.reason });
       Object.assign(t, { not_before: opt.not_before, scheduled_for: opt.not_before });
     } else if (m[2] === "cancel") {
+      // Like the real route: `waiting: true` refuses a task that started meanwhile.
+      if (JSON.parse(raw || "{}").waiting === true && !["queued", "scheduled"].includes(t.status)) return send(res, 409, { error: "The task started before the cancel. It was not cancelled." });
       Object.assign(t, { status: "cancelled", actions: { ...t.actions, cancel: false, runNow: false, later: false } });
     } else {
       if (!t.actions.runNow) return send(res, 409, { error: "task cannot run now" });
@@ -107,7 +135,7 @@ export async function startFakeServer({ tasks = [task("t1")], readiness, limits,
     if (!state.jobs) return send(res, 404, { error: "not found" });
     // Like the real checkBody: these routes take no body.
     if (req.method === "POST" && raw !== "") return send(res, 400, { error: "this route takes no body" });
-    if (req.method === "GET" && url.pathname === "/api/jobs") return send(res, 200, { jobs: [...state.jobs.values()] });
+    if (req.method === "GET" && url.pathname === "/api/jobs") return send(res, 200, { jobs: [...state.jobs.values()].map((j) => withoutStates(j, url)) });
     const m = /^\/api\/jobs\/([^/]+)\/(pause|resume|run-now)$/.exec(url.pathname);
     if (req.method !== "POST" || !m) return send(res, 404, { error: "not found" });
     const j = state.jobs.get(decodeURIComponent(m[1]));

@@ -76,17 +76,17 @@ export function toNotification(event) {
     const name = t.title || t.task_id;
     return {
       id: `tidegap-task-${t.task_id}`,
-      title: plain(`${t.status === "failed" ? "Failed" : "Done"}: ${name}`, TITLE_MAX),
-      message: plain(t.status === "failed" ? "The task failed. Open tidegap ui for details." : "Open tidegap ui to read the result.", MESSAGE_MAX),
+      title: plain(`${t.status === "failed" ? "Task failed" : "Task completed"}: ${name}`, TITLE_MAX),
+      message: plain(t.status === "failed" ? "Open Tidegap to read the cause." : "Open Tidegap to read the result.", MESSAGE_MAX),
     };
   }
   const w = event.window;
-  const until = w.end ? ` until ${clock(w.end)}` : "";
-  const where = event.region ? ` in ${event.region}` : "";
+  const range = w.end ? ` ${clock(w.start)}–${clock(w.end)}` : "";
+  const where = event.region ? ` · ${event.region}` : "";
   return {
     id: `tidegap-window-${w.start}`,
-    title: plain("Clean grid window now", TITLE_MAX),
-    message: plain(`The grid${where} is clean${until}. A good time for queued work.`, MESSAGE_MAX),
+    title: plain("Clean window now", TITLE_MAX),
+    message: plain(`Clean grid${range}${where}. Waiting tasks can run.`, MESSAGE_MAX),
   };
 }
 

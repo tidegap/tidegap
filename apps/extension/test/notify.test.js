@@ -97,20 +97,20 @@ describe("notification text", () => {
     const ext = { runtime: { getURL: (p) => `chrome-extension://id/${p}` }, notifications: { create: async (id, opts) => created.push({ id, opts }) } };
     await browserNotifications(ext).send({ kind: "task_finished", task: task("a", "<b>x</b>") });
     assert.equal(created[0].id, "tidegap-task-a");
-    assert.equal(created[0].opts.title, "Done: <b>x</b>");
+    assert.equal(created[0].opts.title, "Task completed: <b>x</b>");
     assert.equal(created[0].opts.type, "basic");
   });
 
   it("titles stop at 100 characters and bodies at 200, on one line", () => {
     const n = toNotification({ kind: "task_finished", task: task("a", `${"x".repeat(150)}\nline2`, "failed") });
     assert.equal(n.title.length, 100);
-    assert.ok(n.title.startsWith("Failed: "));
+    assert.ok(n.title.startsWith("Task failed: "));
     assert.ok(n.message.length <= 200);
     const short = toNotification({ kind: "task_finished", task: task("a", "a\nb\u0000c\td\u007f") });
-    assert.equal(short.title, "Done: a b c d");
+    assert.equal(short.title, "Task completed: a b c d");
     assert.doesNotMatch(short.title, /[\u0000-\u001f\u007f]/);
     const w = toNotification({ kind: "clean_window", window: win(0), region: "FR" });
-    assert.equal(w.message, "The grid in FR is clean until 12:00. A good time for queued work.");
+    assert.equal(w.message, "Clean grid 09:00–12:00 · FR. Waiting tasks can run.");
   });
 });
 

@@ -7,10 +7,11 @@
 // Server text is shown only for the one-line 400/409 errors; anything else
 // gets a fixed message (dependency-free-task-ui-patterns.md).
 
-export const NO_TOKEN_MESSAGE = "Not paired. Paste a client token in the extension options.";
-export const UNPAIRED_MESSAGE = "Not paired: token not accepted (revoked, or tidegap is older than 0.19).";
-export const OFFLINE_MESSAGE = "tidegap ui is not running. Run `tidegap ui` in a terminal.";
-const FORBIDDEN_MESSAGE = "tidegap ui refused the request (403). Use a client token from `tidegap clients add`, not the page link.";
+// The texts before any answer: the server has none to send then (design.md, "Extension").
+export const NO_TOKEN_MESSAGE = "Not connected yet.";
+export const UNPAIRED_MESSAGE = "Tidegap did not accept this token.";
+export const OFFLINE_MESSAGE = "Tidegap's page is not running.";
+export const FORBIDDEN_MESSAGE = "Tidegap refused the request. Use an access token from Settings › Browser extension, not the page link.";
 
 /** A server that accepts the connection and never answers counts as offline. */
 const TIMEOUT_MS = 10_000;
@@ -61,32 +62,50 @@ export async function request(settings, path, { method = "GET", body, fetchImpl 
     try {
       return { state: "ok", status: res.status, body: await res.json() };
     } catch {
-      return { state: "error", status: res.status, message: "tidegap ui sent an answer this extension cannot read." };
+      return { state: "error", status: res.status, message: "Tidegap sent an answer this extension cannot read." };
     }
   }
   // 429: the job write limit; the server's sentence says how long to wait.
   if (res.status === 400 || res.status === 409 || res.status === 429) {
     const msg = await serverMessage(res);
-    return { state: "error", status: res.status, message: msg || `tidegap ui refused the request (${res.status}).` };
+    return { state: "error", status: res.status, message: msg || `Tidegap refused the request (${res.status}).` };
   }
   if (res.status === 403) return { state: "error", status: 403, message: FORBIDDEN_MESSAGE };
-  return { state: "error", status: res.status, message: `tidegap ui answered ${res.status}.` };
+  return { state: "error", status: res.status, message: `Tidegap answered ${res.status}.` };
 }
 
 const ACTIVE = "queued,scheduled,running,submitted";
 /** Rows requested: job runs are dropped client-side, so ask for more than the popup shows (TASK_LIMIT in model.js). */
 const ACTIVE_PAGE = 100;
+/** The failed tasks not read yet: the "Needs you" rows. */
+const NEEDS_PAGE = 20;
 
+/** `&tz=<zone>`: the server writes its times and sentences in the browser's zone. */
+export function tzParam(zone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  return zone ? `&tz=${encodeURIComponent(zone)}` : "";
+}
+
+function summaryPath(since) {
+  const query = `${since ? `&since=${encodeURIComponent(since)}` : ""}${tzParam()}`;
+  return `/api/summary${query ? `?${query.slice(1)}` : ""}`;
+}
+
+// `states=1` adds each action's state (allowed, reason, question) and a
+// job's status line; an older server ignores it and the popup falls back.
 export const api = {
-  summary: (s, since, opts) => request(s, `/api/summary${since ? `?since=${encodeURIComponent(since)}` : ""}`, opts),
-  activeTasks: (s, opts) => request(s, `/api/tasks?status=${ACTIVE}&limit=${ACTIVE_PAGE}`, opts),
+  summary: (s, since, opts) => request(s, summaryPath(since), opts),
+  activeTasks: (s, opts) => request(s, `/api/tasks?status=${ACTIVE}&limit=${ACTIVE_PAGE}&states=1${tzParam()}`, opts),
+  failedUnread: (s, opts) => request(s, `/api/tasks?status=failed&unread=1&limit=${NEEDS_PAGE}${tzParam()}`, opts),
+  /** The page's words: the one view an extension token may read. */
+  words: (s, opts) => request(s, "/api/view/words", opts),
   /** "Later": `choice` is `{preset}`, `{until}` or `{delay_minutes}` (spec, postpone). */
   postpone: (s, id, choice, opts) => request(s, itemPath("tasks", id, "postpone"), { ...opts, method: "POST", body: choice }),
-  cancel: (s, id, opts) => request(s, itemPath("tasks", id, "cancel"), { ...opts, method: "POST", body: {} }),
+  /** `body` `{waiting: true}` refuses the cancel when the task started meanwhile. */
+  cancel: (s, id, opts, body = {}) => request(s, itemPath("tasks", id, "cancel"), { ...opts, method: "POST", body }),
   runNow: (s, id, opts) => request(s, itemPath("tasks", id, "run-now"), { ...opts, method: "POST" }),
   // Jobs: read, pause, resume and run now only. Authoring routes answer 403
   // to an extension, so the client has none.
-  jobs: (s, opts) => request(s, "/api/jobs", opts),
+  jobs: (s, opts) => request(s, `/api/jobs?states=1${tzParam()}`, opts),
   pauseJob: (s, id, opts) => request(s, itemPath("jobs", id, "pause"), { ...opts, method: "POST" }),
   resumeJob: (s, id, opts) => request(s, itemPath("jobs", id, "resume"), { ...opts, method: "POST" }),
   runJobNow: (s, id, opts) => request(s, itemPath("jobs", id, "run-now"), { ...opts, method: "POST" }),
