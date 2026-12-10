@@ -1,36 +1,49 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tidegap options</title>
+  <link rel="stylesheet" href="../popup/tokens.css">
   <link rel="stylesheet" href="options.css">
   <script type="module" src="options.js"></script>
 </head>
 <body>
   <main>
-    <h1>Tidegap</h1>
-    <p class="lead">Connect the extension to <code>tidegap ui</code> on this computer.</p>
-    <form id="form" autocomplete="off">
-      <label for="port">Port</label>
-      <input id="port" name="port" type="number" min="1" max="65535" required>
-      <p class="hint">47821 unless you start <code>tidegap ui --port &lt;n&gt;</code>.</p>
+    <h1 class="brand"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 14c2.4-4.5 4.8-4.5 7 0s4.6 4.5 7 0 4.4-4.5 6-1.5"/></svg>Tidegap <span class="tag">Preview</span></h1>
+    <p class="hint lead">Connect the extension to Tidegap on this computer.</p>
+    <form id="form" class="form" autocomplete="off" novalidate>
+      <div class="fld">
+        <label for="port">Port</label>
+        <input id="port" name="port" type="text" inputmode="numeric" aria-describedby="port-hint">
+        <p id="port-err" class="err" hidden></p>
+        <p id="port-hint" class="hint">47821 unless Tidegap's page was started with another port.</p>
+      </div>
 
-      <label for="token">Client token</label>
-      <input id="token" name="token" type="password" spellcheck="false" placeholder="tgc_…">
-      <p class="hint">Run <code>tidegap clients add --name browser --kind extension</code>, or use "Connect an app" in the tidegap ui page. Paste the token here.</p>
+      <div class="fld">
+        <label for="token">Access token</label>
+        <div class="tok">
+          <input id="token" name="token" type="password" spellcheck="false" autocapitalize="off" aria-describedby="token-hint">
+          <button id="show" class="btn qt sm" type="button" aria-pressed="false" aria-controls="token" aria-label="Show the access token">Show</button>
+        </div>
+        <p id="token-hint" class="hint">Make one on the Tidegap page: Settings › Browser extension › Connect the browser extension.</p>
+      </div>
 
-      <fieldset id="notifications">
-        <legend>Notifications</legend>
-        <label class="check"><input id="notify-finished" type="checkbox"> A task finishes</label>
-        <label class="check"><input id="notify-window" type="checkbox"> A clean grid window starts</label>
+      <fieldset id="notifications" class="fld" aria-describedby="notify-why">
+        <legend class="lab">Notify me when</legend>
+        <label class="cb"><input id="notify-finished" type="checkbox"> A task finishes or fails</label>
+        <label class="cb"><input id="notify-window" type="checkbox"> A clean window starts</label>
+        <p id="notify-why" class="why" hidden></p>
       </fieldset>
 
-      <div class="actions">
-        <button id="save" type="submit">Save</button>
-        <button id="test" type="button">Test connection</button>
+      <div class="acts">
+        <button id="save" class="btn pri lg" type="submit">Save</button>
+        <span class="dw">
+          <button id="test" class="btn lg" type="button" aria-describedby="test-why">Test connection</button>
+          <span id="test-why" class="why" hidden></span>
+        </span>
       </div>
-      <p id="status" role="status" aria-live="polite"></p>
+      <div id="status" class="call" role="status" aria-live="polite"></div>
     </form>
   </main>
 </body>

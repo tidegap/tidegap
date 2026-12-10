@@ -8,6 +8,10 @@
 // API (storage, runtime, tabs) and draws the popup where the mockup does: at
 // the browser bar's right edge over the page. The token never leaves this
 // process and the page: it is not printed and not in a picture.
+//
+// extension-options: the built options page the same way, its shim holding
+// storage, the host permission (granted unless the variant refuses it) and
+// notifications; the token is only in the masked field.
 
 import { readFileSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
@@ -38,8 +42,24 @@ function shim(cfg) {
   });
 }
 
+/** The browser's extension API as the options page uses it: storage, the host permission (granted or not) and notifications. */
+function optionsShim({ cfg, grant }) {
+  const store = { ...cfg };
+  globalThis.chrome = {
+    storage: { local: { get: async () => ({ ...store }), set: async (patch) => void Object.assign(store, patch) } },
+    runtime: { getURL: (p) => `/__ext/${p}` },
+    permissions: { request: async () => grant, contains: async () => grant },
+    notifications: {},
+  };
+}
+
 /** Serves dist/chrome under /__ext/ and opens the popup with `cfg` in its storage. */
-async function openPopup({ page, base }, cfg) {
+async function openPopup(hook, cfg) {
+  await openPage(hook, "popup/popup.html", shim, cfg);
+}
+
+/** Serves dist/chrome under /__ext/ and opens `path` with `init(arg)` run first. */
+async function openPage({ page, base }, path, init, arg) {
   await page.route(`${base}/__ext/**`, (route) => {
     const rel = normalize(new URL(route.request().url()).pathname.slice("/__ext/".length));
     if (rel.startsWith("..")) return route.fulfill({ status: 404, body: "" });
@@ -49,8 +69,8 @@ async function openPopup({ page, base }, cfg) {
       return route.fulfill({ status: 404, body: "" });
     }
   });
-  await page.addInitScript(shim, cfg);
-  await page.goto(`${base}/__ext/popup/popup.html`, { waitUntil: "load" });
+  await page.addInitScript(init, arg);
+  await page.goto(`${base}/__ext/${path}`, { waitUntil: "load" });
 }
 
 const port = (base) => Number(new URL(base).port);
@@ -109,10 +129,38 @@ export default [
   {
     id: "extension-options",
     surface: "extension",
-    scenario: "none",
-    viewport: "wide",
+    scenario: "day",
+    viewport: "window",
     chrome: "browser bar",
-    note: "the options page",
-    ready: false,
+    note: "the options page after Test connection; variants: first open, a saved token, a refused token, the server not running, a refused save, no access to 127.0.0.1",
+    prepare: (ctx) => ({ extToken: JSON.parse(runCli(ctx, ["clients", "add", "--name", "Browser", "--kind", "extension", "--json"])).token }),
+    async open(hook) {
+      const v = hook.variant;
+      const cfg = v === "empty" ? {} : { port: v === "server-down" ? NO_SERVER_PORT : port(hook.base), token: v === "bad-token" ? "tgc_not_a_token_of_this_page" : hook.built.extToken };
+      await openPage(hook, "options/options.html", optionsShim, { cfg, grant: v !== "no-access" });
+    },
+    async steps({ page, variant }) {
+      await page.locator("#token[type=password]").waitFor({ state: "attached" });
+      if (variant === "empty" || variant === "saved") return;
+      if (variant === "refused") {
+        await page.fill("#port", "70000");
+        await page.click("#save");
+        await page.locator("#port-err").waitFor({ state: "visible" });
+        await page.mouse.move(0, 0);
+        return;
+      }
+      if (variant === "no-access") {
+        await page.click("#save");
+        await page.locator("#status.w").waitFor({ state: "visible" });
+        await page.mouse.move(0, 0);
+        return;
+      }
+      await page.click("#test");
+      await page.waitForFunction(() => !document.getElementById("test").disabled && document.getElementById("status").textContent !== "Testing…");
+      // The pointer off the button: the picture shows its resting state, not hover.
+      await page.mouse.move(0, 0);
+    },
+    variants: [{}, { name: "empty" }, { name: "saved" }, { name: "bad-token" }, { name: "server-down" }, { name: "refused" }, { name: "no-access" }],
+    ready: true,
   },
 ];

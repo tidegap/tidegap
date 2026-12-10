@@ -323,6 +323,98 @@ try {
     expect(light !== dark, `same background ${light} in both schemes`);
   });
 
+  // Options in the new look (U31): each step opens its own page with the
+  // stored settings of 3b (the real server's port and token) and leaves them so.
+  const optionsFor = async (scheme = "light") => {
+    const p = await context.newPage();
+    const paths = [];
+    p.on("request", (r) => paths.push(new URL(r.url()).pathname));
+    await p.emulateMedia({ colorScheme: scheme });
+    await p.goto(extUrl("options/options.html"));
+    await p.waitForFunction(() => document.getElementById("token").value !== "", null, { timeout: 5_000 });
+    return Object.assign(p, { paths });
+  };
+  const statusIs = (p, start) => p.waitForFunction((s) => document.getElementById("status").textContent.startsWith(s), start, { timeout: 10_000 });
+  const testDone = (p) => p.waitForFunction(() => !document.getElementById("test").disabled && document.getElementById("status").textContent !== "Testing…", null, { timeout: 10_000 });
+
+  await step("3v options: names, Tab follows the drawing, every field one width and one right edge", async () => {
+    const p = await optionsFor();
+    const nameless = await p.$$eval("button, input", (els) => els.filter((e) => !(e.labels?.[0]?.textContent.trim() || e.getAttribute("aria-label") || e.textContent.trim())).length);
+    expect(nameless === 0, `${nameless} controls without a name`);
+    const want = ["port", "token", "show", "notify-finished", "notify-window", "save", "test"];
+    const tabbed = [];
+    for (let i = 0; i < want.length; i++) {
+      await p.keyboard.press("Tab");
+      tabbed.push(await p.evaluate(() => document.activeElement?.id));
+    }
+    expect(JSON.stringify(tabbed) === JSON.stringify(want), `Tab order ${tabbed.join(",")}`);
+    const edges = await p.$$eval("#port, #token, #status, .hint", (els) => [...new Set(els.map((e) => { const r = e.getBoundingClientRect(); return `${Math.round(r.left)}-${Math.round(r.right)}`; }))]);
+    expect(edges.length === 1, `fields and hints end at ${edges.join(", ")}`);
+    const cut = await p.$$eval(".hint, .why, .btn, label", (els) => els.filter((e) => e.offsetParent && e.scrollWidth > e.clientWidth + 1).length);
+    expect(cut === 0, `${cut} text boxes are cut`);
+    await p.close();
+  });
+
+  await step("3w options: the token stays masked in its field only; Show reveals it, Save masks it again", async () => {
+    const p = await optionsFor();
+    expect((await p.getAttribute("#token", "type")) === "password", "the stored token is not masked");
+    expect(!(await p.content()).includes(token), "the token is in the page's DOM outside its field value");
+    await p.click("#show");
+    expect((await p.getAttribute("#token", "type")) === "text" && (await p.getAttribute("#show", "aria-pressed")) === "true", "Show did not reveal");
+    await p.click("#save");
+    await statusIs(p, "Saved");
+    expect((await p.getAttribute("#token", "type")) === "password", "Save left the token shown");
+    await p.click("#test");
+    await statusIs(p, "Connected.");
+    expect(!(await p.content()).includes(token), "the token is in the DOM after Test connection");
+    expect(!p.paths.some((x) => x.startsWith("/api/settings")), "the options asked a Settings route");
+    await p.close();
+  });
+
+  await step("3x options: one request per press; a wrong token is refused with the token field invalid", async () => {
+    const p = await optionsFor();
+    await p.fill("#token", "tgc_not_a_token_of_this_page");
+    await p.evaluate(() => {
+      const b = document.getElementById("test");
+      b.click();
+      b.click();
+    });
+    await testDone(p);
+    const asked = p.paths.filter((x) => x === "/api/summary").length;
+    expect(asked === 1, `${asked} summary requests for one press`);
+    expect((await p.textContent("#status")).startsWith("Tidegap did not accept this token."), "no refusal text");
+    expect((await p.getAttribute("#token", "aria-invalid")) === "true", "the token field is not invalid");
+    expect((await p.getAttribute("#token", "aria-describedby")) === "status token-hint", "the token field is not described by the refusal");
+    await p.close();
+  });
+
+  await step("3y options: the server not running and a refused save, in words beside the field", async () => {
+    const p = await optionsFor();
+    await p.fill("#port", String(await freePort()));
+    await p.click("#test");
+    await testDone(p);
+    expect((await p.textContent("#status")).startsWith("Tidegap's page is not running."), "no offline text");
+    await p.fill("#port", "70000");
+    await p.click("#save");
+    await p.waitForSelector("#port-err", { state: "visible", timeout: 5_000 });
+    expect((await p.getAttribute("#port", "aria-invalid")) === "true", "the port is not invalid");
+    expect((await p.getAttribute("#port", "aria-describedby")) === "port-err port-hint", "the port is not described by its error");
+    const stored = await p.evaluate(() => chrome.storage.local.get(["port"]));
+    expect(stored.port === port, `a refused save stored port ${stored.port}`);
+    await p.close();
+  });
+
+  await step("3z options: both themes follow the browser's colour scheme", async () => {
+    const bg = async (scheme) => {
+      const p = await optionsFor(scheme);
+      const c = await p.evaluate(() => getComputedStyle(document.body).backgroundColor);
+      await p.close();
+      return c;
+    };
+    const [light, dark] = [await bg("light"), await bg("dark")];
+    expect(light !== dark, `same background ${light} in both schemes`);
+  });
+
   await step("3i a finished task sends one notification", async () => {
     const pick = activeList.find((t) => !used.has(t.task_id) && t.status === "scheduled") ?? activeList.find((t) => !used.has(t.task_id));
     const store = new TaskStore({ dbPath: db });

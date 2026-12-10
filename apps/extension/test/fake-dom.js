@@ -10,14 +10,17 @@ export class El {
   setAttribute(k, v) {
     this.attrs[k] = v;
   }
+  removeAttribute(k) {
+    delete this.attrs[k];
+  }
   addEventListener(type, fn) {
     this.listeners[type] = fn;
   }
   append(...nodes) {
     this.children.push(...nodes);
   }
-  replaceChildren() {
-    this.children = [];
+  replaceChildren(...nodes) {
+    this.children = nodes;
   }
   set textContent(v) {
     this.text = v;
