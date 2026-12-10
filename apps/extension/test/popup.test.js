@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
 import { NO_TOKEN_MESSAGE, OFFLINE_MESSAGE, UNPAIRED_MESSAGE, api } from "../src/lib/api.js";
-import { CONFIRM, LABELS, jobRunQuestion, OWN, TASK_LIMIT, emptyText, doneLine, headerLine, jobButtons, jobSection, limitsLine, readinessLine, rowButtons, rowsFrom, statusFor } from "../src/popup/model.js";
+import { CONFIRM, LABELS, jobRunQuestion, OWN, TASK_LIMIT, emptyText, doneLine, headerLine, jobSection, limitsLine, readinessLine, rowsFrom, statusFor } from "../src/popup/model.js";
 import { job, laterOptions, startFakeServer, task } from "./fake-server.js";
 
 const NOW = Date.parse("2026-10-17T09:00:00.000Z");
@@ -42,7 +42,7 @@ describe("popup model", () => {
 
   it("a row with actions.runNow false renders Run now disabled", () => {
     const [row] = rowsFrom({ tasks: [task("t", { actions: { cancel: true, runNow: false, later: true } })] }, NOW);
-    assert.deepEqual(pick(rowButtons(row)), [
+    assert.deepEqual(pick(row.actions), [
       { action: "later", label: "Later", disabled: false },
       { action: "cancel", label: "Cancel", disabled: false },
       { action: "runNow", label: "Run now", disabled: true },
@@ -62,7 +62,7 @@ describe("popup model", () => {
   it("a 0.19.0 item without later_options gets no Later button", () => {
     const [row] = rowsFrom({ tasks: [{ ...task("t"), later_options: undefined }] }, NOW);
     assert.equal(row.later, null);
-    assert.deepEqual(rowButtons(row).map((b) => b.action), ["cancel", "runNow"]);
+    assert.deepEqual(row.actions.map((b) => b.action), ["cancel", "runNow"]);
   });
 
   it("Cancel and Run now ask for confirmation", () => {
@@ -198,16 +198,16 @@ describe("popup jobs section", () => {
         { id: "job-b", title: "Weekly audit", line: "paused after 3 failures" },
       ],
     );
-    assert.deepEqual(pick(jobButtons(section.rows[0])), [
+    assert.deepEqual(pick(section.rows[0].actions), [
       { action: "runJobNow", label: "Run now", disabled: false },
       { action: "pause", label: "Pause", disabled: false },
     ]);
-    assert.deepEqual(pick(jobButtons(section.rows[1])), [{ action: "resume", label: "Resume", disabled: false }]);
+    assert.deepEqual(pick(section.rows[1].actions), [{ action: "resume", label: "Resume", disabled: false }]);
   });
 
   it("never offers Edit or Remove, even when the server allows them", () => {
     const [row] = jobSection(COUNTS, ok([job("j", { actions: { edit: true, pause: true, resume: false, run_now: true, remove: true } })]), LABELS, NOW).rows;
-    assert.deepEqual(jobButtons(row).map((b) => b.label), ["Run now", "Pause"]);
+    assert.deepEqual(row.actions.map((b) => b.label), ["Run now", "Pause"]);
   });
 
   it("a running job keeps Run now, disabled; a manual pause says paused; no run yet says so", () => {
@@ -215,7 +215,7 @@ describe("popup jobs section", () => {
     const manual = job("m", { status: "paused", pause_reason: "manual", next_run: null, actions: PAUSED });
     const [r, m] = jobSection(COUNTS, ok([running, manual]), LABELS, NOW).rows;
     assert.equal(r.line, "running · no run yet");
-    assert.deepEqual(pick(jobButtons(r))[0], { action: "runJobNow", label: "Run now", disabled: true });
+    assert.deepEqual(pick(r.actions)[0], { action: "runJobNow", label: "Run now", disabled: true });
     assert.equal(m.line, "paused");
   });
 
@@ -272,7 +272,7 @@ describe("popup jobs against a fake tidegap ui", () => {
     assert.equal((await api.pauseJob(fake.settings, "job-a")).state, "ok");
     const [row] = (await section()).rows;
     assert.equal(row.line, "paused");
-    assert.deepEqual(jobButtons(row).map((b) => b.action), ["resume"]);
+    assert.deepEqual(row.actions.map((b) => b.action), ["resume"]);
   });
 
   it("a 409 gives the server's sentence", async () => {

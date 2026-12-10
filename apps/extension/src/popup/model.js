@@ -96,7 +96,7 @@ export function emptyText(active, listed, own = OWN) {
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** "14:00" today, "Sat 14:00" another day, "" without a time. */
-export function runLabel(iso, now = Date.now()) {
+function runLabel(iso, now = Date.now()) {
   const d = new Date(iso ?? NaN);
   if (!Number.isFinite(d.getTime())) return "";
   const today = new Date(now);
@@ -212,7 +212,7 @@ function taskActions(t, words, later) {
 }
 
 /** The reasons of the disabled actions, each once, in button order. */
-export function reasonsOf(actions) {
+function reasonsOf(actions) {
   return [
     ...new Set(
       actions.filter((a) => a.disabled && a.reason).map((a) => a.reason),
@@ -271,11 +271,6 @@ export function queueFrom(body, words = LABELS, now = Date.now()) {
 /** The queue rows alone (queueFrom). */
 export function rowsFrom(body, now = Date.now()) {
   return queueFrom(body, LABELS, now).rows;
-}
-
-/** A task row's buttons (kept name of 0.32). */
-export function rowButtons(row) {
-  return row.actions;
 }
 
 /** "paused", or "paused after 3 failures" when the server paused it. */
@@ -361,11 +356,6 @@ export function jobSection(summary, result, words = LABELS, now = Date.now()) {
       };
     }),
   };
-}
-
-/** A job row's buttons (kept name of 0.32). */
-export function jobButtons(row) {
-  return row.actions;
 }
 
 /**

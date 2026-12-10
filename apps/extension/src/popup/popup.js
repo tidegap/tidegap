@@ -36,6 +36,8 @@ const pending = new Map();
 /** The enabled items of each drawn Later menu and the highlighted one's index, by row key. */
 const menuItems = new Map();
 const menuAt = new Map();
+/** Each row's Later button, so Escape can return to it. */
+const laterButtons = new Map();
 /** True while an action request is in flight; every action button is disabled then. */
 let busy = false;
 
@@ -151,13 +153,9 @@ function menuKey(row, event) {
   if (event.key === "Escape") {
     event.preventDefault?.();
     toggle(row.id, "later");
-    laterButton(row.id)?.focus?.();
+    laterButtons.get(row.id)?.focus?.();
   }
 }
-
-const laterButton = (id) => laterButtons.get(id);
-/** Each row's Later button, so Escape can return to it. */
-const laterButtons = new Map();
 
 const CALLS = {
   later: (row, choice) => api.postpone(settings, row.id, choice),
