@@ -182,7 +182,9 @@ try {
     const p = await openPopup();
     await p.waitForSelector("#rows li", { timeout: 10_000 });
     const line = await p.$eval("#readiness", (el) => (el.hidden ? "" : el.textContent));
-    expect(line === seeded.readiness.line, `readiness line "${line}", want "${seeded.readiness.line}"`);
+    // The page banner's sentence when the server names it; 0.32's readiness line otherwise.
+    const want = seeded.lines?.readiness ?? seeded.readiness.line;
+    expect(line === want, `readiness line "${line}", want "${want}"`);
     const quickAdd = await p.$$("form, textarea, #add, #prompt");
     expect(quickAdd.length === 0, "a quick-add element is still in the popup");
     await p.screenshot({ path: join(OUT, "readiness.png") });
@@ -267,8 +269,10 @@ try {
       tabbed.push(await p.evaluate(() => document.activeElement?.getAttribute("aria-label") || document.activeElement?.textContent.trim()));
     }
     expect(JSON.stringify(tabbed) === JSON.stringify(drawn), `Tab order differs from the drawing at ${tabbed.findIndex((t, i) => t !== drawn[i])}`);
-    // Nothing is cut: no text box is clipped across its width.
-    const cut = await p.$$eval(".row-title, .row-meta, .why, .hint, .btn, .mh, #window, #limits", (els) => els.filter((e) => e.offsetParent && e.scrollWidth > e.clientWidth + 1).length);
+    // Nothing is cut: no text box is clipped across its width. A title ends in an ellipsis on purpose, its full text in `title`.
+    const cut = await p.$$eval(".row-title, .row-meta, .why, .hint, .btn, .mh, #window, #limits", (els) =>
+      els.filter((e) => e.offsetParent && e.scrollWidth > e.clientWidth + 1 && !(e.classList.contains("row-title") && e.getAttribute("title") === e.textContent)).length,
+    );
     expect(cut === 0, `${cut} text boxes are cut`);
     const width = await p.evaluate(() => document.body.getBoundingClientRect().width);
     expect(width === 360, `popup width ${width}`);
@@ -468,7 +472,7 @@ try {
   const fake = await startFakeServer({ tasks: [], jobs: [job("job-a", { title: "Mail triage" }), job("job-b", { title: "Weekly digest" })] });
   try {
     await step("3u 200 tasks: the list scrolls inside the popup, 20 rows and the rest as a link", async () => {
-      const many = await startFakeServer({ tasks: Array.from({ length: 200 }, (_, i) => task(`t${i}`, { display_title: `Task number ${i} with a long title that wraps over two lines in the popup` })) });
+      const many = await startFakeServer({ tasks: Array.from({ length: 200 }, (_, i) => task(`t${i}`, { display_title: `Task number ${i} with a long title that would wrap over two lines in the popup` })) });
       try {
         await page.evaluate((cfg) => chrome.storage.local.set(cfg), { port: many.settings.port, token: many.settings.token });
         const p = await openPopup();
@@ -483,8 +487,15 @@ try {
         expect(m.body.width === 360 && m.body.height <= 600 && m.page <= 360, `popup ${m.body.width}x${m.body.height}, content width ${m.page}`);
         await p.locator("#more").scrollIntoViewIfNeeded();
         expect(await p.locator("#more").isVisible(), "the more link cannot be reached");
-        const cut = await p.$$eval(".row-title, .row-meta", (els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).length);
-        expect(cut === 0, `${cut} titles or times are cut`);
+        // A time is never cut; a long title is one line with an ellipsis, its full text in `title`, its time on its line.
+        const cut = await p.$$eval(".row-meta", (els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).length);
+        expect(cut === 0, `${cut} times are cut`);
+        const titles = await p.$$eval("#rows .row-title", (els) =>
+          els.map((e) => ({ full: e.getAttribute("title") === e.textContent, oneLine: e.getBoundingClientRect().height < 24, ellipsis: getComputedStyle(e).textOverflow === "ellipsis" })),
+        );
+        expect(titles.every((t) => t.full && t.oneLine && t.ellipsis), "a title is not one line with its full text in title");
+        const sameLine = await p.$eval("#rows > li", (li) => Math.abs(li.querySelector(".row-title").getBoundingClientRect().top - li.querySelector(".row-meta").getBoundingClientRect().top) < 6);
+        expect(sameLine, "the time is not on the title's line");
         await p.screenshot({ path: join(OUT, "many.png") });
         await p.close();
       } finally {

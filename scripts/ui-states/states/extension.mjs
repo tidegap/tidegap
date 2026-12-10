@@ -81,7 +81,8 @@ export default [
   {
     id: "extension-popup",
     surface: "extension",
-    scenario: "day",
+    // The day with Claude's limit read: the header draws the limit line as the mockup does.
+    scenario: "usage",
     viewport: "window",
     chrome: "browser bar",
     note: "the popup with an extension token; variants: the states before an answer and a refused act",
