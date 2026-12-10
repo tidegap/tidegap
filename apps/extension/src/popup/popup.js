@@ -64,6 +64,12 @@ function toggle(key, open) {
   if (pending.get(key) === open) pending.delete(key);
   else pending.set(key, open);
   render();
+  // The opened menu or question in view (the list scrolls inside the popup), its first control focused.
+  // A question focuses its safe answer (Keep, Not now), never the act.
+  const id = globalThis.CSS?.escape ? CSS.escape(key) : key;
+  const panel = pending.get(key) && document.querySelector?.(`[data-task="${id}"] .pop, [data-task="${id}"] [data-confirm], [data-job="${id}"] [data-confirm]`);
+  panel?.scrollIntoView?.({ block: "nearest" });
+  panel?.querySelector?.(".mi:not([disabled]), .no")?.focus?.();
 }
 
 const CALLS = {
@@ -110,19 +116,27 @@ function laterMenu(row) {
     h(
       "ul",
       { "aria-label": `${words.later}: ${row.title}` },
-      row.later.map((o) =>
-        h(
+      row.later.map((o) => {
+        const whyId = o.available || !o.reason ? undefined : `later-${row.id}-${o.preset}-why`;
+        return h(
           "li",
           {},
           h(
             "button",
-            { type: "button", class: "mi", "data-preset": o.preset, disabled: !o.available || busy, onclick: () => act(row, "later", { choice: { preset: o.preset } }) },
+            {
+              type: "button",
+              class: "mi",
+              "data-preset": o.preset,
+              disabled: !o.available || busy,
+              "aria-describedby": whyId,
+              onclick: () => act(row, "later", { choice: { preset: o.preset } }),
+            },
             h("span", {}, o.label),
             o.when ? h("span", { class: "k" }, o.when) : null,
           ),
-          o.available || !o.reason ? null : h("span", { class: "mi-why" }, o.reason),
-        ),
-      ),
+          whyId ? h("span", { class: "mi-why", id: whyId }, o.reason) : null,
+        );
+      }),
     ),
     h("p", { class: "hint" }, OWN.laterHint),
   );

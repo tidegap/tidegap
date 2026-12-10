@@ -110,7 +110,9 @@ try {
     return res.json();
   };
   const seeded = await apiGet("/api/summary");
-  const activeList = (await apiGet("/api/tasks?status=queued,scheduled,running,submitted&limit=20")).tasks;
+  const activeList = (await apiGet("/api/tasks?status=queued,scheduled,running,submitted&limit=20&states=1")).tasks;
+  // What the popup draws: the server's action state, else the booleans of 0.32.
+  const allowed = (x, act) => (x.action_states ? x.action_states[act]?.allowed === true : x.actions?.[act] === true);
 
   // 3a. The extension loads and its service worker registers.
   const profile = join(work, "profile");
@@ -155,7 +157,8 @@ try {
     const res = await poll();
     expect(res?.state === "ok", `poll state ${res?.state}`);
     const text = await badge();
-    const want = `${notReady ? "!" : ""}${seeded.active > 99 ? "99+" : String(seeded.active)}`;
+    // The server's badge when it sends one; else the rule of 0.32.
+    const want = seeded.badge?.text ?? `${notReady ? "!" : ""}${seeded.active > 99 ? "99+" : String(seeded.active)}`;
     expect(text === want, `badge "${text}", want "${want}"`);
   });
 
@@ -163,8 +166,10 @@ try {
     const p = await openPopup();
     await p.waitForSelector("#rows li", { timeout: 10_000 });
     const titles = await p.$$eval("#rows li .row-title", (els) => els.map((e) => e.textContent));
-    expect(titles.length === activeList.length, `${titles.length} rows, want ${activeList.length}`);
-    for (const t of activeList) expect(titles.includes(t.display_title), `missing row "${t.display_title}"`);
+    // Job runs are drawn under Jobs, not as rows.
+    const own = activeList.filter((t) => !t.job_id);
+    expect(titles.length === own.length, `${titles.length} rows, want ${own.length}`);
+    for (const t of own) expect(titles.includes(t.display_title), `missing row "${t.display_title}"`);
     const line = await p.textContent("#window");
     expect(line.trim().length > 0, "clean-window line is empty");
     await p.screenshot({ path: join(OUT, "popup.png") });
@@ -197,13 +202,13 @@ try {
     p.waitForFunction((want) => document.getElementById("action-msg").textContent.startsWith(want), prefix, { timeout: 10_000 });
 
   await step("3f Later moves a task to a preset", async () => {
-    const t = pickRow((x) => x.actions?.later && x.later_options?.some((o) => o.available));
+    const t = pickRow((x) => allowed(x, "later") && x.later_options?.some((o) => o.available));
     const option = t.later_options.find((o) => o.available);
     const p = await openPopup();
     await p.waitForSelector(rowSel(t.task_id), { timeout: 10_000 });
     await p.click(`${rowSel(t.task_id)} [data-action="later"]`);
-    const disabled = await p.$$eval(`${rowSel(t.task_id)} .later-options button:disabled`, (els) => els.length);
-    const reasons = await p.$$eval(`${rowSel(t.task_id)} .later-options .reason`, (els) => els.length);
+    const disabled = await p.$$eval(`${rowSel(t.task_id)} .pop .mi:disabled`, (els) => els.length);
+    const reasons = await p.$$eval(`${rowSel(t.task_id)} .pop .mi-why`, (els) => els.length);
     expect(disabled === reasons, `${disabled} disabled presets, ${reasons} reasons shown`);
     await p.screenshot({ path: join(OUT, "later.png") });
     await p.click(`${rowSel(t.task_id)} [data-preset="${option.preset}"]`);
@@ -213,21 +218,21 @@ try {
     expect(after.not_before && Date.parse(after.not_before) >= Date.parse(option.not_before), `not_before ${after.not_before}, want ${option.not_before}`);
   });
 
-  await step("3g Run now asks, then marks the task due", async () => {
-    const t = pickRow((x) => x.actions?.runNow);
+  // A temp HOME has no background service, so the server refuses Run now with its reason
+  // (the confirm and the post of Run now are covered by the unit tests and by 3m).
+  await step("3g Run now is refused while the service is off: disabled, the server's reason beside it", async () => {
+    const t = pickRow((x) => !x.job_id && x.action_states?.runNow && !x.action_states.runNow.allowed && x.status !== "running" && x.status !== "submitted");
+    const reason = t.action_states.runNow.reason;
     const p = await openPopup();
     await p.waitForSelector(rowSel(t.task_id), { timeout: 10_000 });
-    await p.click(`${rowSel(t.task_id)} [data-action="runNow"]`);
-    await p.waitForSelector(`${rowSel(t.task_id)} [data-confirm="runNow"]`, { timeout: 5_000 });
-    await p.click(`${rowSel(t.task_id)} [data-confirm="runNow"] .yes`);
-    await waitMsg(p, "Runs on the next tick");
+    expect(await p.isDisabled(`${rowSel(t.task_id)} [data-action="runNow"]`), "Run now is enabled");
+    const why = await p.textContent(`${rowSel(t.task_id)} .why`);
+    expect(why.includes(reason), `reason "${why}", want "${reason}"`);
     await p.close();
-    const after = await taskById(t.task_id);
-    expect(Date.parse(after.scheduled_for ?? "") <= Date.now() + 60_000, `scheduled_for ${after.scheduled_for} is not due`);
   });
 
   await step("3h Cancel asks, then cancels the task", async () => {
-    const t = pickRow((x) => x.actions?.cancel && x.status !== "running" && x.status !== "submitted");
+    const t = pickRow((x) => allowed(x, "cancel") && x.status !== "running" && x.status !== "submitted");
     const p = await openPopup();
     await p.waitForSelector(rowSel(t.task_id), { timeout: 10_000 });
     await p.click(`${rowSel(t.task_id)} [data-action="cancel"]`);
@@ -241,6 +246,81 @@ try {
     await p.close();
     const after = await taskById(t.task_id);
     expect(after.status === "cancelled", `status ${after.status}`);
+  });
+
+  // New look (U30): each step opens its own popup and seeds what it reads.
+  const popupFor = async (scheme = "light") => {
+    const p = await openPopup();
+    await p.emulateMedia({ colorScheme: scheme });
+    await p.waitForSelector("#loading", { state: "hidden", timeout: 10_000 });
+    return p;
+  };
+
+  await step("3q every control has a name; Tab follows the drawing order; no control is cut", async () => {
+    const p = await popupFor();
+    const nameless = await p.$$eval("button, a[href], input", (els) => els.filter((e) => e.offsetParent && !(e.getAttribute("aria-label") || e.textContent.trim())).length);
+    expect(nameless === 0, `${nameless} controls without a name`);
+    const drawn = await p.$$eval("button:not([disabled])", (els) => els.filter((e) => e.offsetParent).map((e) => e.getAttribute("aria-label") || e.textContent.trim()));
+    const tabbed = [];
+    for (let i = 0; i < drawn.length; i++) {
+      await p.keyboard.press("Tab");
+      tabbed.push(await p.evaluate(() => document.activeElement?.getAttribute("aria-label") || document.activeElement?.textContent.trim()));
+    }
+    expect(JSON.stringify(tabbed) === JSON.stringify(drawn), `Tab order differs from the drawing at ${tabbed.findIndex((t, i) => t !== drawn[i])}`);
+    // Nothing is cut: no text box is clipped across its width.
+    const cut = await p.$$eval(".row-title, .row-meta, .why, .hint, .btn, .mh, #window, #limits", (els) => els.filter((e) => e.offsetParent && e.scrollWidth > e.clientWidth + 1).length);
+    expect(cut === 0, `${cut} text boxes are cut`);
+    const width = await p.evaluate(() => document.body.getBoundingClientRect().width);
+    expect(width === 360, `popup width ${width}`);
+    await p.close();
+  });
+
+  await step("3r a refused act is drawn disabled with its reason as text beside it", async () => {
+    // Seed: one task running, so its Run now and Later are refused with a reason.
+    const t = activeList.find((x) => !x.job_id && x.status === "running") ?? activeList.find((x) => !x.job_id && !used.has(x.task_id));
+    used.add(t.task_id);
+    if (t.status !== "running") {
+      const store = new TaskStore({ dbPath: db });
+      try {
+        store.upsert({ ...store.get(t.task_id), status: "running" });
+      } finally {
+        store.close();
+      }
+    }
+    const p = await popupFor();
+    const row = rowSel(t.task_id);
+    await p.waitForSelector(row, { timeout: 10_000 });
+    const off = await p.$$eval(`${row} button[data-action]:disabled`, (els) => els.map((e) => e.getAttribute("aria-describedby")));
+    expect(off.length > 0, "the running task has no refused act");
+    const why = await p.$eval(`${row} .why`, (e) => ({ id: e.id, text: e.textContent, shown: !!e.offsetParent }));
+    expect(why.shown && why.text.length > 0, "no visible reason");
+    expect(off.every((id) => id === why.id), "a refused act does not point at its reason");
+    await p.close();
+  });
+
+  await step("3s the page's words and states only: no Settings route, no stream", async () => {
+    const p = await context.newPage();
+    const paths = [];
+    p.on("request", (r) => paths.push(new URL(r.url()).pathname + new URL(r.url()).search));
+    await p.goto(extUrl("popup/popup.html"));
+    await p.waitForSelector("#loading", { state: "hidden", timeout: 10_000 });
+    const api = paths.filter((x) => x.startsWith("/api/"));
+    expect(!api.some((x) => x.startsWith("/api/settings") || x.startsWith("/api/events") || x.includes("stream")), `asked ${api.join(", ")}`);
+    expect(api.some((x) => x === "/api/view/words"), "the words view was not read");
+    expect(api.some((x) => x.startsWith("/api/tasks?") && x.includes("states=1")), "tasks without states=1");
+    expect(!(await p.content()).includes(token), "the token is in the popup's DOM");
+    await p.close();
+  });
+
+  await step("3t both themes follow the browser's colour scheme", async () => {
+    const bg = async (scheme) => {
+      const p = await popupFor(scheme);
+      const c = await p.evaluate(() => getComputedStyle(document.body).backgroundColor);
+      await p.close();
+      return c;
+    };
+    const [light, dark] = [await bg("light"), await bg("dark")];
+    expect(light !== dark, `same background ${light} in both schemes`);
   });
 
   await step("3i a finished task sends one notification", async () => {
@@ -269,7 +349,8 @@ try {
     const p = await openPopup();
     await p.waitForSelector("#status:not([hidden])", { timeout: 10_000 });
     const msg = await p.textContent("#status");
-    expect(/not paired/i.test(msg), `popup says "${msg}"`);
+    expect(msg.includes("did not accept this token"), `popup says "${msg}"`);
+    expect(!(await p.content()).includes(token), "the token is in the popup's DOM");
     await p.close();
   });
 
@@ -291,9 +372,34 @@ try {
   });
 
   // Jobs run against the fake tidegap ui of the unit tests: the seeded server has no jobs.
-  const { startFakeServer, job } = await import(pathToFileURL(join(here, "../test/fake-server.js")).href);
+  const { startFakeServer, job, task } = await import(pathToFileURL(join(here, "../test/fake-server.js")).href);
   const fake = await startFakeServer({ tasks: [], jobs: [job("job-a", { title: "Mail triage" }), job("job-b", { title: "Weekly digest" })] });
   try {
+    await step("3u 200 tasks: the list scrolls inside the popup, 20 rows and the rest as a link", async () => {
+      const many = await startFakeServer({ tasks: Array.from({ length: 200 }, (_, i) => task(`t${i}`, { display_title: `Task number ${i} with a long title that wraps over two lines in the popup` })) });
+      try {
+        await page.evaluate((cfg) => chrome.storage.local.set(cfg), { port: many.settings.port, token: many.settings.token });
+        const p = await openPopup();
+        await p.waitForSelector("#rows li", { timeout: 10_000 });
+        const m = await p.evaluate(() => {
+          const main = document.getElementById("main");
+          return { rows: document.querySelectorAll("#rows > li").length, more: document.getElementById("more").textContent, scrolls: main.scrollHeight > main.clientHeight, body: document.body.getBoundingClientRect(), page: document.body.scrollWidth };
+        });
+        expect(m.rows === 20, `${m.rows} rows`);
+        expect(m.more === "180 more in Tidegap", `more link "${m.more}"`);
+        expect(m.scrolls, "the list does not scroll inside the popup");
+        expect(m.body.width === 360 && m.body.height <= 600 && m.page <= 360, `popup ${m.body.width}x${m.body.height}, content width ${m.page}`);
+        await p.locator("#more").scrollIntoViewIfNeeded();
+        expect(await p.locator("#more").isVisible(), "the more link cannot be reached");
+        const cut = await p.$$eval(".row-title, .row-meta", (els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).length);
+        expect(cut === 0, `${cut} titles or times are cut`);
+        await p.screenshot({ path: join(OUT, "many.png") });
+        await p.close();
+      } finally {
+        await many.close();
+      }
+    });
+
     await step("3l jobs: pair the options page with the fake server", async () => {
       await page.goto(extUrl("options/options.html"));
       await page.fill("#port", String(fake.settings.port));
@@ -316,7 +422,7 @@ try {
       await p.waitForSelector(`${jobSel("job-b")} [data-confirm="runJobNow"]`, { timeout: 5_000 });
       expect(posts().length === 0, "Run now posted before the confirm");
       await p.click(`${jobSel("job-b")} [data-confirm="runJobNow"] .yes`);
-      await jobsMsg(p, "Runs on the next tick.");
+      await jobsMsg(p, "Runs within 5 minutes.");
       const post = posts().at(-1);
       expect(post?.path === "/api/jobs/job-b/run-now" && post.body === "", `post ${post?.path} body "${post?.body}"`);
       await p.screenshot({ path: join(OUT, "jobs.png") });
@@ -345,10 +451,11 @@ try {
       await p.close();
     });
 
-    await step("3p jobs: Manage jobs opens a tab on the jobs view", async () => {
+    await step("3p Open Tidegap opens a tab on the page", async () => {
       const p = await jobsPopup();
-      const [tab] = await Promise.all([context.waitForEvent("page", { timeout: 5_000 }), p.click("#manage-jobs")]);
-      expect(tab.url().endsWith("&view=jobs"), `tab url ${tab.url()}`);
+      const [tab] = await Promise.all([context.waitForEvent("page", { timeout: 5_000 }), p.click("#open")]);
+      // The url holds the token: compared, never printed.
+      expect(tab.url().startsWith(`http://127.0.0.1:${fake.settings.port}/#token=`), "the tab is not the page");
       await tab.close();
       await p.close();
     });
@@ -367,7 +474,7 @@ if (failed.length) {
   console.log(`FAIL ${failed.join("; ")}`);
   process.exit(1);
 }
-for (const shot of ["options.png", "popup.png", "readiness.png", "later.png", "offline.png", "jobs.png"]) {
+for (const shot of ["options.png", "popup.png", "readiness.png", "later.png", "offline.png", "jobs.png", "many.png"]) {
   if (!existsSync(join(OUT, shot))) {
     console.log(`FAIL missing screenshot ${shot}`);
     process.exit(1);
