@@ -58,7 +58,7 @@ The **Jobs** tab of `tidegap ui` lists recurring jobs with their guarantee, the 
 
 ### Browser extension {#extension}
 
-Preview. One extension for Chrome, Edge, Firefox and Safari: the queue and the next clean window in the toolbar. It never creates tasks. A Jobs section lists the jobs with **Pause**, **Resume** and **Run now**; **Manage jobs** opens the page. The extension cannot create or edit jobs. Build it from source and paste the client token in its options. Steps: [apps/extension/README.md](https://github.com/tidegap/tidegap/blob/main/apps/extension/README.md).
+Preview. One extension for Chrome, Edge, Firefox and Safari, in the look and words of the Tidegap page: the clean window, the Claude limit and what needs you in the toolbar. It never creates tasks. The badge shows the number of tasks that need you, `now` during a clean window, or a `!` when tasks will not run. The popup lists the failed tasks you have not read (**Needs you**, each with its cause and **Open in Tidegap**), the waiting tasks with **Later**, **Cancel** and **Run now**, and the jobs with **Run now…**, **Pause** and **Resume**. An act that is not possible now stays greyed out with the reason; Cancel and Run now ask first. Reply and job editing are on the Tidegap page. Build it from source, then paste an access token in its options and press **Test connection**. Steps: [apps/extension/README.md](https://github.com/tidegap/tidegap/blob/main/apps/extension/README.md).
 
 ### Tidegap for Mac {#mac}
 

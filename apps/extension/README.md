@@ -1,11 +1,14 @@
 # Tidegap browser extension
 
-Your Tidegap queue and the next clean grid window in the browser toolbar. One extension for Chrome, Edge, Firefox and Safari. It talks only to `tidegap ui` on this computer (`http://127.0.0.1`), with a client token you paste once.
+Your Tidegap queue and the next clean grid window in the browser toolbar, in the look and words of the Tidegap page. One extension for Chrome, Edge, Firefox and Safari. It talks only to `tidegap ui` on this computer (`http://127.0.0.1`), with an access token you paste once.
 
-- **Badge:** `?` not paired, `off` tidegap ui is not running, the active task count, `now` during a clean window, or the time to the next one (`45m`, `5h`). When tasks will not run (no tick daemon, no runner), the text gets a `!` in front (`!3`) and turns amber.
-- **Popup:** the active tasks and the clean window. When tasks will not run, one line says why and how to fix it. Each task has **Later** (one hour later, tonight, tomorrow morning, after limit reset, each with its time; a preset that does not apply is greyed out with the reason), **Cancel** and **Run now**. Cancel and Run now ask once before they act. The popup never creates tasks: your agent does.
-- **Jobs:** the popup lists recurring jobs with **Pause**, **Resume** and **Run now**, and **Manage jobs** opens the page. The extension cannot create or edit jobs.
-- **Notifications:** a task finishes; a clean grid window starts. Both can be turned off in the options.
+- **Badge:** what the page server sends: the number of tasks that need you, `now` during a clean window, the time to the next one (`45m`), and a `!` in amber when tasks will not run. Without a server answer: `?` not connected, `off` Tidegap's page is not running. A server older than the badge field (0.32 and earlier) gets the extension's own rule.
+- **Popup:** the clean window line (`Clean now until 17:00 · FR`), the Claude limit line, and the page's sentence when tasks will not run. **Needs you** lists the failed tasks you have not read, each with its cause and **Open in Tidegap**. **Waiting** lists the tasks with **Later** (presets with their times; one that does not apply is greyed out with the reason), **Cancel** and **Run now**; an act that is not possible now stays visible, greyed out, with the reason under it. Cancel and Run now ask once before they act; there is no undo. More than 20 tasks: "21 more in Tidegap". The popup never creates tasks: your agent does.
+- **Jobs:** the popup lists recurring jobs with their status line, **Run now…** (asks first), **Pause** and **Resume**. Reply and job editing are on the Tidegap page: **Open Tidegap** opens it.
+- **Notifications:** a task completes or fails; a clean window starts. Both can be turned off in the options.
+- **Errors:** one plain state with one button each: not connected yet (Open options), the token was not accepted (Open options), Tidegap's page is not running (`tidegap ui`, Try again).
+
+The words, counts, reasons and questions come from the page server (`/api/view/words`, `states=1`, the summary's `lines`); against an older `tidegap ui` the extension keeps the words of 0.32.
 
 The API contract is `docs/spec/ui-client-api.md`.
 
@@ -31,9 +34,9 @@ The version follows `packages/core-ts/package.json`.
 ## Pair
 
 1. Run `tidegap ui` (0.19 or later). It listens on port 47821 unless that port is taken.
-2. Get a client token: "Connect an app" in the tidegap ui page, or `tidegap clients add --name browser --kind extension`.
-3. Open the extension options, paste the token, check the port, and click Save. Firefox and Safari ask for access to 127.0.0.1 here; allow it.
-4. Click "Test connection". It says "Connected" and the active task count.
+2. Get an access token on the Tidegap page ("Connect an app"; on the new page, Settings › Browser extension › Connect the browser extension), or run `tidegap clients add --name browser --kind extension`.
+3. Open the extension options, paste the token under **Access token**, check the **Port**, and click **Save**. Firefox and Safari ask for access to 127.0.0.1 here; allow it. If you do not, the options say "Saved, but access to 127.0.0.1 was not granted." and **Test connection** stays greyed out with the reason.
+4. Click **Test connection**. It says "Connected." and the page server's line (`23 waiting tasks, 2 need you.`).
 
 Revoke the token in the page's "Connected apps" panel or with `tidegap clients revoke <id>`. The badge then shows `?`.
 
