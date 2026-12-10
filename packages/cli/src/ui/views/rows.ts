@@ -208,6 +208,19 @@ function failureLine(r: TaskRecord<unknown>): string {
   return clipEnd(failureSentence(r.error, taskProvider(r)), LINE_MAX);
 }
 
+/**
+ * {@link clipEnd} at the last space before `max`, so the cut never splits a
+ * word or a number; a text already cut with `…` loses its cut word too. A
+ * single word longer than the line is cut as before.
+ */
+export function clipWords(text: string, max: number): string {
+  const one = text.replace(/\s+/g, " ").trim();
+  const cut = one.endsWith("…");
+  if (!cut && one.length <= max) return one;
+  const space = one.lastIndexOf(" ", Math.min(max, one.length) - 1);
+  return space > 0 ? `${one.slice(0, space).replace(/[\s,;:.]+$/, "")}…` : clipEnd(one, max);
+}
+
 /** The short word or time at the right of a popup row: "running", "in a batch", "15:00", "Sun 08:00"; null without a time. */
 function popupWhen(r: TaskRecord<unknown>, fmt: Formatter): string | null {
   if (r.status === "running") return WORDS.extension.running;
@@ -225,7 +238,7 @@ export function popupRowWords(r: TaskRecord<unknown>, states: ActionStates, fmt:
   return {
     when_short: popupWhen(r, fmt),
     action_line: popupActionLine(states),
-    ...(r.status === "failed" ? { failure_line: failureLine(r) } : {}),
+    ...(r.status === "failed" ? { failure_line: clipWords(failureSentence(r.error, taskProvider(r)), LINE_MAX) } : {}),
   };
 }
 

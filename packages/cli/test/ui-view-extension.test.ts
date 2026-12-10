@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CANCEL_STARTED, handleApi, type ApiContext } from "../src/ui/api.js";
 import { ASKED, askedJobStates, askedTaskStates, popupActionLine, REASONS, taskActionStates } from "../src/ui/views/actions.js";
 import { queueLine, summaryLines } from "../src/ui/views/needs-you.js";
+import { clipWords } from "../src/ui/views/rows.js";
 import { Formatter, WORDS } from "../src/ui/views/words.js";
 
 const MIN = 60_000;
@@ -184,6 +185,22 @@ describe("the routes, for an extension caller and for the page", () => {
     expect(ids(await get(ext, "/api/tasks", query)).at(-1)).toBe("fail");
     expect(ids(await get(ctx, "/api/tasks", query))).toEqual(ids(await get(ctx, "/api/tasks", query.replace("&states=1", ""))));
     expect(ids(await get({ ...ext, caller: "page" }, "/api/tasks", query))).toEqual(ids(await get(ctx, "/api/tasks", query)));
+  });
+
+  it("a long failure line is cut between words, never inside a number; the page's row keeps its own cut", async () => {
+    const error = `Upstream answered: ${Array.from({ length: 30 }, (_, i) => `retry ${1000 + i}`).join(" ")}`;
+    store.upsert(row("long", { status: "failed", error, completedAt: iso(T0 - MIN), scheduledFor: undefined }));
+    const query = "status=failed&states=1&tz=Europe/Paris";
+    const line = byId(await get(ext, "/api/tasks", query)).get("long")!.failure_line as string;
+    expect(line.length).toBeLessThanOrEqual(200);
+    expect(line.endsWith("…")).toBe(true);
+    const words = line.slice(0, -1).split(" ");
+    expect(error.split(" ").slice(0, words.length)).toEqual(words);
+    expect(byId(await get(ctx, "/api/tasks", query)).get("long")!.failure_line).toBeUndefined();
+    expect(clipWords("a 123456", 6)).toBe("a…");
+    expect(clipWords("short", 200)).toBe("short");
+    expect(clipWords("abcdefghij", 5)).toBe("abcd…");
+    expect(clipWords("retry 1000 retr…", 200)).toBe("retry 1000…");
   });
 
   it("the page's rows stay as before: undo, no popup words", async () => {

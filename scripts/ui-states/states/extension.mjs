@@ -77,6 +77,31 @@ const port = (base) => Number(new URL(base).port);
 /** The popup has its first answer: the skeleton is gone. */
 const answered = (page) => page.locator("#loading").waitFor({ state: "hidden" });
 
+/** The fields a 0.32.0 server does not send (apps/extension/test/compat-0.32.test.js), by route. */
+const NEWER = {
+  summary: ["needs_you", "badge", "tooltip", "lines", "jobs"],
+  item: ["action_states", "action_note", "when_short", "action_line", "failure_line"],
+};
+
+/** Answers of the seed's server cut to the 0.32.0 shape: no words view, no field 0.32.0 lacks. */
+async function asTidegap032({ page, base }) {
+  await page.route(`${base}/api/**`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/view/words") return route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"not found"}' });
+    const res = await route.fetch();
+    const body = await res.json();
+    if (url.pathname === "/api/summary") for (const k of NEWER.summary) delete body[k];
+    for (const item of [...(body.tasks ?? []), ...(body.jobs ?? [])]) for (const k of [...NEWER.item, "status_line"]) delete item[k];
+    return route.fulfill({ response: res, json: body });
+  });
+}
+
+/** Throws unless the popup's list shows its top: the picture starts where the popup opens. */
+async function fromTop(page) {
+  const top = await page.locator("main").evaluate((m) => m.scrollTop);
+  if (top !== 0) throw new Error(`the popup's list is scrolled by ${top}px`);
+}
+
 export default [
   {
     id: "extension-popup",
@@ -85,7 +110,7 @@ export default [
     scenario: "usage",
     viewport: "window",
     chrome: "browser bar",
-    note: "the popup with an extension token; variants: the states before an answer and a refused act",
+    note: "the popup with an extension token, from its top; variants: the Later menu on the last row shown, the states before an answer, a refused act, a 0.32.0 server",
     // An extension client token, made in the scenario's home; kept in `built`, never printed.
     prepare: (ctx) => ({ extToken: JSON.parse(runCli(ctx, ["clients", "add", "--name", "Browser", "--kind", "extension", "--json"])).token }),
     async open(hook) {
@@ -102,6 +127,7 @@ export default [
           for (const id of ids) q.run(id);
         });
       }
+      if (v === "old-tidegap") await asTidegap032(hook);
       await openPopup(hook, { port: p, token });
     },
     async steps({ page, db, variant }) {
@@ -110,7 +136,7 @@ export default [
         return;
       }
       await answered(page);
-      if (variant === "empty") return;
+      if (variant !== "menu" && variant !== "refused") return fromTop(page);
       if (variant === "refused") {
         // The task starts between the question and the answer: the server refuses the cancel.
         const row = page.locator("#rows li[data-task]").filter({ has: page.locator('button[data-action="cancel"]:not([disabled])') }).first();
@@ -121,10 +147,26 @@ export default [
         await page.locator("#action-msg.bad").waitFor({ state: "visible" });
         return;
       }
-      await page.locator('#rows button[data-action="later"]:not([disabled])').first().click();
+      // Later on the last row the popup shows without scrolling: its menu must open whole, never cut by the popup's edge.
+      const id = await page.locator("main").evaluate((m) => {
+        const box = m.getBoundingClientRect();
+        const shown = [...m.querySelectorAll("#rows li[data-task]")].filter((li) => {
+          const later = li.querySelector('button[data-action="later"]:not([disabled])');
+          return later && later.getBoundingClientRect().bottom <= box.bottom;
+        });
+        return shown.at(-1)?.dataset.task ?? null;
+      });
+      if (!id) throw new Error("no row with Later in the popup's first screen");
+      await page.locator(`#rows li[data-task="${id}"] button[data-action="later"]`).click();
       await page.locator("#rows .pop").waitFor({ state: "visible" });
+      const cut = await page.locator("main").evaluate((m) => {
+        const box = m.getBoundingClientRect();
+        const pop = m.querySelector("#rows .pop").getBoundingClientRect();
+        return pop.top < box.top - 0.5 || pop.bottom > box.bottom + 0.5 ? `${Math.round(pop.top)}..${Math.round(pop.bottom)} outside ${Math.round(box.top)}..${Math.round(box.bottom)}` : null;
+      });
+      if (cut) throw new Error(`the Later menu is cut by the popup's edge: ${cut}`);
     },
-    variants: [{}, { name: "empty" }, { name: "no-token" }, { name: "bad-token" }, { name: "server-down" }, { name: "refused" }],
+    variants: [{}, { name: "menu" }, { name: "empty" }, { name: "no-token" }, { name: "bad-token" }, { name: "server-down" }, { name: "refused" }, { name: "old-tidegap" }],
     ready: true,
   },
   {

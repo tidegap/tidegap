@@ -503,6 +503,28 @@ try {
       }
     });
 
+    await step("3ab a long failed reason: Open in Tidegap whole on its own line, the reason wraps between words", async () => {
+      const reason = `Upstream answered: ${Array.from({ length: 12 }, (_, i) => `retry ${1000 + i}`).join(" ")}…`;
+      const failedTask = task("f1", { status: "failed", display_title: "Summarize the review", when_short: "07:36", failure_line: reason });
+      const sick = await startFakeServer({ tasks: [task("w1")], next: { needs_you: { count: 1, failed: 1, late: 0, new_results: 0 }, failed: [failedTask] } });
+      try {
+        await page.evaluate((cfg) => chrome.storage.local.set(cfg), { port: sick.settings.port, token: sick.settings.token });
+        const p = await openPopup();
+        await p.waitForSelector("#needs-rows li .fail-line", { timeout: 10_000 });
+        const m = await p.$eval("#needs-rows li", (li) => {
+          const link = li.querySelector(".lnk").getBoundingClientRect();
+          const line = li.querySelector(".fail-line");
+          const lh = parseFloat(getComputedStyle(li.querySelector(".lnk")).lineHeight) || 16;
+          return { linkOneLine: link.height < lh * 1.6, linkInside: link.right <= li.getBoundingClientRect().right + 0.5, text: line.textContent, cut: line.scrollWidth > line.clientWidth + 1 };
+        });
+        expect(m.linkOneLine && m.linkInside, "Open in Tidegap splits or overflows");
+        expect(m.text === reason && !m.cut, "the reason is cut");
+        await p.close();
+      } finally {
+        await sick.close();
+      }
+    });
+
     await step("3l jobs: pair the options page with the fake server", async () => {
       await page.goto(extUrl("options/options.html"));
       await page.fill("#port", String(fake.settings.port));

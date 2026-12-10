@@ -294,7 +294,9 @@ main {
   outline-offset: 1px;
 }
 
+/* A link never splits inside its words: with a long reason it takes its own line. */
 .lnk {
+  white-space: nowrap;
   border: 0;
   padding: 0;
   background: none;
@@ -327,7 +329,6 @@ main {
   color: var(--danger);
 }
 
-/* The Later menu: in the flow under the row, so a long list never covers it. */
 /* The Later menu: the page's popover, in the flow so the rows below move down (as the mockup draws). */
 .pop {
   width: 290px;
