@@ -12,6 +12,7 @@ export const NO_TOKEN_MESSAGE = "Not connected yet.";
 export const UNPAIRED_MESSAGE = "Tidegap did not accept this token.";
 export const OFFLINE_MESSAGE = "Tidegap's page is not running.";
 export const FORBIDDEN_MESSAGE = "Tidegap refused the request. Use an access token from Settings › Browser extension, not the page link.";
+const UNREADABLE_MESSAGE = "Tidegap sent an answer this extension cannot read.";
 
 /** A server that accepts the connection and never answers counts as offline. */
 const TIMEOUT_MS = 10_000;
@@ -62,7 +63,7 @@ export async function request(settings, path, { method = "GET", body, fetchImpl 
     try {
       return { state: "ok", status: res.status, body: await res.json() };
     } catch {
-      return { state: "error", status: res.status, message: "Tidegap sent an answer this extension cannot read." };
+      return { state: "error", status: res.status, message: UNREADABLE_MESSAGE };
     }
   }
   // 429: the job write limit; the server's sentence says how long to wait.
@@ -85,6 +86,16 @@ export function tzParam(zone = Intl.DateTimeFormat().resolvedOptions().timeZone)
   return zone ? `&tz=${encodeURIComponent(zone)}` : "";
 }
 
+/**
+ * A 200 whose body is no summary (`null`, a list, another program's JSON)
+ * is an unreadable answer, so no caller draws or counts from it.
+ */
+function summaryOnly(result) {
+  const b = result.state === "ok" ? result.body : null;
+  if (result.state !== "ok" || (b && typeof b === "object" && Number.isFinite(b.active))) return result;
+  return { state: "error", status: result.status, message: UNREADABLE_MESSAGE };
+}
+
 function summaryPath(since) {
   const query = `${since ? `&since=${encodeURIComponent(since)}` : ""}${tzParam()}`;
   return `/api/summary${query ? `?${query.slice(1)}` : ""}`;
@@ -93,7 +104,7 @@ function summaryPath(since) {
 // `states=1` adds each action's state (allowed, reason, question) and a
 // job's status line; an older server ignores it and the popup falls back.
 export const api = {
-  summary: (s, since, opts) => request(s, summaryPath(since), opts),
+  summary: async (s, since, opts) => summaryOnly(await request(s, summaryPath(since), opts)),
   activeTasks: (s, opts) => request(s, `/api/tasks?status=${ACTIVE}&limit=${ACTIVE_PAGE}&states=1${tzParam()}`, opts),
   failedUnread: (s, opts) => request(s, `/api/tasks?status=failed&unread=1&limit=${NEEDS_PAGE}&states=1${tzParam()}`, opts),
   /** The page's words: the one view an extension token may read. */
