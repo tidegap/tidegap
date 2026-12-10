@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { build, coreVersion, manifestFor, zipName } from "../scripts/build.mjs";
+import { build, coreVersion, manifestFor, TOKENS_CSS, zipName } from "../scripts/build.mjs";
 
 const version = coreVersion();
 let out;
@@ -67,6 +67,12 @@ describe("build", () => {
       const listing = execFileSync("unzip", ["-Z1", results[target].zip], { encoding: "utf8" }).split("\n");
       assert.ok(listing.includes("manifest.json"));
       assert.ok(listing.includes("popup/popup.html"));
+      assert.ok(listing.includes("popup/tokens.css"));
+    });
+
+    it(`${target}: the popup's tokens are the page's tokens, byte for byte`, () => {
+      assert.equal(readFileSync(join(results[target].dir, "popup", "tokens.css"), "utf8"), readFileSync(TOKENS_CSS, "utf8"));
+      assert.match(readFileSync(join(results[target].dir, "popup", "popup.html"), "utf8"), /<html[^>]*data-theme="system"[\s\S]*href="tokens\.css"/);
     });
   }
 

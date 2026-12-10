@@ -1,28 +1,283 @@
-:root {
-  color-scheme: light dark;
-  --fg: #1f2937;
-  --muted: #6b7280;
-  --bg: #ffffff;
-  --line: #d1d5db;
-  --accent: #0f766e;
-  --bad: #b91c1c;
+/* The options page in the page's look (design.html #extension-options). The
+   colours and scales are the page's own tokens.css (copied into popup/ at
+   build); both themes follow the browser's colour scheme. Native controls
+   keep their own drawing: only size, border and accent colour are set. */
+
+html,
+body {
+  background: var(--surface);
 }
-@media (prefers-color-scheme: dark) {
-  :root { --fg: #e5e7eb; --muted: #9ca3af; --bg: #111827; --line: #374151; --accent: #2dd4bf; --bad: #f87171; }
+
+[hidden] {
+  display: none !important;
 }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
-main { max-width: 32rem; margin: 2rem auto; padding: 0 1rem; }
-h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
-.lead, .hint { color: var(--muted); }
-.hint { margin: .25rem 0 1rem; font-size: .85rem; }
-label { display: block; font-weight: 600; margin-top: .75rem; }
-input[type="number"], input[type="password"] { width: 100%; box-sizing: border-box; padding: .45rem .5rem; margin-top: .25rem; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; font: inherit; }
-fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 1rem 0; }
-.check { font-weight: 400; margin: .35rem 0; }
-.actions { display: flex; gap: .5rem; }
-button { padding: .45rem .9rem; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; font: inherit; cursor: pointer; }
-button[type="submit"] { background: var(--accent); border-color: var(--accent); color: #fff; }
-button:disabled { opacity: .6; cursor: default; }
-#status { min-height: 1.4em; margin-top: 1rem; }
-#status.bad { color: var(--bad); }
-code { font-size: .9em; }
+
+main {
+  max-width: var(--form);
+  margin: 0 auto;
+  /* The mockup's 28 px above the brand. */
+  padding: calc(var(--sp-6) + var(--sp-1)) var(--sp-4);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.brand .i {
+  width: var(--ic-brand);
+  height: var(--ic-brand);
+  stroke: var(--accent);
+  fill: none;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  height: var(--tag-h);
+  padding: 0 var(--tag-pad);
+  margin-left: var(--sp-15);
+  border-radius: var(--r-tag);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  background: var(--surface-3);
+  color: var(--fg-2);
+  line-height: 1;
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--fg-3);
+  line-height: 1.45;
+}
+
+.lead {
+  margin: var(--sp-1) 0 var(--sp-45);
+}
+
+/* One column: every field the same width, one right edge. */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-35);
+  width: 100%;
+}
+
+.fld {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-label);
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.fld > label,
+.fld > .lab {
+  font-weight: 550;
+  font-size: var(--fs-label);
+  color: var(--fg);
+  padding: 0;
+}
+
+/* A legend does not take the flex gap: the space under it is its own. */
+legend.lab {
+  margin-bottom: var(--gap-label);
+}
+
+input[type="text"],
+input[type="password"] {
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--field-h);
+  margin: 0;
+  padding: 0 var(--sp-25);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-ctl);
+  background: var(--surface);
+  color: var(--fg);
+  font: var(--fs-row) var(--font);
+}
+
+#token {
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+  /* Room for Show inside the field's right edge. */
+  padding-right: 64px;
+}
+
+input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 var(--halo) var(--accent-soft);
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 var(--halo) var(--danger-soft);
+}
+
+.tok {
+  position: relative;
+  width: 100%;
+}
+
+.tok .btn {
+  position: absolute;
+  right: var(--sp-1);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.err {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--danger);
+}
+
+.cb {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: center;
+  font-size: var(--fs-row);
+}
+
+.cb input {
+  margin: 0;
+  accent-color: var(--accent-bg);
+}
+
+.cb:has(input:disabled) {
+  opacity: var(--cb-off);
+}
+
+.why {
+  font-size: var(--fs-small);
+  color: var(--fg-3);
+  line-height: 1.35;
+}
+
+.acts {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-start;
+}
+
+.dw {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--gap-reason);
+}
+
+/* Buttons: the page's .btn. */
+.btn {
+  height: var(--btn-h);
+  padding: 0 var(--sp-25);
+  border-radius: var(--r-btn);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--fg);
+  font: 500 var(--fs-label)/1 var(--font);
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+}
+
+.btn:hover {
+  background: var(--surface-2);
+}
+
+.btn.lg {
+  height: var(--btn-h-lg);
+  padding: 0 var(--sp-35);
+  font-size: var(--fs-row);
+}
+
+.btn.sm {
+  height: var(--btn-h-sm);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-meta);
+}
+
+.btn.pri {
+  background: var(--accent-bg);
+  border-color: transparent;
+  color: var(--accent-fg);
+}
+
+.btn.qt {
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+}
+
+.btn.qt:hover {
+  background: var(--surface-3);
+}
+
+.btn:disabled {
+  opacity: var(--disabled);
+  cursor: not-allowed;
+}
+
+.btn:focus-visible {
+  outline: var(--ring) solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The answer under the buttons. Empty, it takes no room but stays a live region. */
+.call {
+  border-radius: var(--r-call);
+  padding: var(--sp-25) var(--sp-3);
+  background: var(--surface-2);
+  font-size: var(--fs-label);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.call:empty {
+  padding: 0;
+  background: none;
+}
+
+.call.f {
+  background: var(--danger-soft);
+}
+
+.call.w {
+  background: var(--warn-soft);
+}
+
+.call .ttl {
+  font-weight: 600;
+}
+
+.sdot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  color: var(--ok);
+}
+
+.sdot::before {
+  content: "";
+  width: var(--dot-s);
+  height: var(--dot-s);
+  border-radius: 50%;
+  background: currentColor;
+}

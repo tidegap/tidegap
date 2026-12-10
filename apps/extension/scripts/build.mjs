@@ -20,6 +20,9 @@ const REPO_ROOT = resolve(EXT_ROOT, "../..");
 
 export const TARGETS = ["chrome", "firefox", "safari"];
 
+/** The page's tokens (packages/cli/ui/next), copied into each build. */
+export const TOKENS_CSS = join(REPO_ROOT, "packages/cli/ui/next/tokens.css");
+
 /** The lockstep version, e.g. "0.19.0". */
 export function coreVersion() {
   return JSON.parse(readFileSync(join(REPO_ROOT, "packages/core-ts/package.json"), "utf8")).version;
@@ -71,6 +74,8 @@ export function build({ targets = TARGETS, outDir = join(EXT_ROOT, "dist") } = {
       filter: (src) => !src.endsWith("manifest.base.json"),
     });
     cpSync(join(EXT_ROOT, "icons"), join(dir, "icons"), { recursive: true });
+    // The page's design tokens, as they are: the popup draws with the same values.
+    cpSync(TOKENS_CSS, join(dir, "popup", "tokens.css"));
     writeFileSync(join(dir, "manifest.json"), `${JSON.stringify(manifestFor(target, version), null, 2)}\n`);
     const zip = join(outDir, zipName(target, version));
     rmSync(zip, { force: true });

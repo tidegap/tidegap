@@ -32,7 +32,7 @@ describe("api", () => {
     const r = await request(settings, "/api/summary", { fetchImpl });
     assert.equal(r.state, "unpaired");
     assert.equal(r.message, UNPAIRED_MESSAGE);
-    assert.match(r.message, /revoked, or tidegap is older than 0\.19/);
+    assert.equal(r.message, "Tidegap did not accept this token.");
   });
 
   it("429 gives error with the server's wait sentence", async () => {
@@ -59,8 +59,10 @@ describe("api", () => {
     const { calls, fetchImpl } = stub(200, {});
     await api.summary(settings, "2026-10-17T10:00:00.000Z", { fetchImpl });
     await api.activeTasks(settings, { fetchImpl });
-    assert.equal(calls[0].url, "http://127.0.0.1:47999/api/summary?since=2026-10-17T10%3A00%3A00.000Z");
-    assert.equal(calls[1].url, "http://127.0.0.1:47999/api/tasks?status=queued,scheduled,running,submitted&limit=100");
+    // The server formats its lines in the browser's zone.
+    const tz = `&tz=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`;
+    assert.equal(calls[0].url, `http://127.0.0.1:47999/api/summary?since=2026-10-17T10%3A00%3A00.000Z${tz}`);
+    assert.equal(calls[1].url, `http://127.0.0.1:47999/api/tasks?status=queued,scheduled,running,submitted&limit=100&states=1${tz}`);
     for (const c of calls) assert.equal(c.init.headers.authorization, "Bearer tgc_abc");
     assert.equal(calls[0].init.headers["content-type"], undefined);
   });
@@ -131,6 +133,7 @@ describe("job actions against a fake tidegap ui", () => {
     assert.deepEqual(r.body.jobs.map((j) => j.job_id), ["job 1", "job-2"]);
     const req = fake.state.requests.at(-1);
     assert.deepEqual([req.method, req.path, req.auth], ["GET", "/api/jobs", "Bearer tgc_fake"]);
+    assert.match(req.search, /^\?states=1&tz=/);
   });
 
   it("pause, resume and run-now post with no body to the job routes", async () => {

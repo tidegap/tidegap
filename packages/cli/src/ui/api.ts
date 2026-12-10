@@ -77,10 +77,11 @@ import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
 import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary, type JobsContext } from "./jobs-api.js";
-import { commandOf, taskActionStates } from "./views/actions.js";
-import { jobRouteStates } from "./views/jobs.js";
-import { badgeOf, holdingTask, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, tooltipLines } from "./views/needs-you.js";
+import { ASKED, askedTaskStates, commandOf, taskActionStates } from "./views/actions.js";
+import { askedJobRouteStates, jobRouteStates } from "./views/jobs.js";
+import { badgeOf, holdingTask, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, summaryLines, tooltipLines } from "./views/needs-you.js";
 import { handleView } from "./views/router.js";
+import { popupRowWords } from "./views/rows.js";
 import { createdTitle, NAME_REFUSED } from "./views/tokens.js";
 import { formatterFor } from "./views/words.js";
 import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
@@ -335,7 +336,9 @@ async function listItems(ctx: ApiContext, rows: readonly TaskRecord<unknown>[], 
 /**
  * With `states=1` (redesign KTD3): each item's `action_states` and
  * `action_note`, for this caller, at the readiness of this request.
- * Undefined without it, so the item stays as before.
+ * Undefined without it, so the item stays as before. An extension caller
+ * asks before each act (no undo) and gets its row's words after them:
+ * `when_short`, `action_line` and, on a failed task, `failure_line`.
  */
 async function itemStates(ctx: ApiContext, params: URLSearchParams): Promise<ItemExtra | undefined> {
   if (params.get("states") !== "1") return undefined;
@@ -351,7 +354,9 @@ async function itemStates(ctx: ApiContext, params: URLSearchParams): Promise<Ite
   return (r) => {
     const job = r.status === "failed" && r.jobId ? jobOf(r.jobId) : undefined;
     const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: off, fmt, ...(job ? { job } : {}) });
-    return { action_states: states, action_note: note };
+    if (ctx.caller !== "extension") return { action_states: states, action_note: note };
+    const asked = askedTaskStates(r, states);
+    return { action_states: asked, action_note: note, ...popupRowWords(r, asked, fmt) };
   };
 }
 
@@ -370,6 +375,15 @@ const ISO_SECOND = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
  */
 function limitBound(cutoff: string | undefined): string | undefined {
   return cutoff !== undefined && ISO_SECOND.test(cutoff) ? cutoff.slice(0, 19) : undefined;
+}
+
+/** Rows by their start time, soonest first; rows with no start keep their order after them. */
+function byStart(rows: TaskRecord<unknown>[]): TaskRecord<unknown>[] {
+  const at = (r: TaskRecord<unknown>) => {
+    const ms = r.scheduledFor ? Date.parse(r.scheduledFor) : NaN;
+    return Number.isFinite(ms) ? ms : Infinity;
+  };
+  return [...rows].sort((a, b) => at(a) - at(b));
 }
 
 async function listTasks(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
@@ -413,11 +427,14 @@ async function listTasks(ctx: ApiContext, params: URLSearchParams): Promise<ApiR
     );
     rows = rows.filter((r) => keep.has(r.taskId));
   }
+  const states = await itemStates(ctx, params);
+  // The popup draws the list as it comes: soonest start first, no start last.
+  if (states && ctx.caller === "extension") rows = byStart(rows);
   return {
     status: 200,
     body: {
       last_tick_at: ctx.store.getMeta(LAST_TICK_META_KEY) ?? null,
-      tasks: await listItems(ctx, rows, await itemStates(ctx, params)),
+      tasks: await listItems(ctx, rows, states),
     },
   };
 }
@@ -651,7 +668,7 @@ function cancelAction(ctx: ApiContext, taskId: string, body: Body): Promise<ApiR
     }
     // A Cancel the page undid for 5 seconds: a run that started meanwhile is
     // stopped only after its own question, never by the delayed send.
-    if (body.waiting === true && current.status !== "queued" && current.status !== "scheduled") throw new TaskActionError(CANCEL_STARTED);
+    if (body.waiting === true && current.status !== "queued" && current.status !== "scheduled") throw new TaskActionError(ctx.caller === "extension" ? ASKED.cancelStarted : CANCEL_STARTED);
     return s.cancelTask(taskId, { series: body.series === true, actor: ctx.actor });
   });
 }
@@ -1012,20 +1029,22 @@ function needsYouFields(
   const window = body.clean_window as CleanWindow | null;
   const needs = needsYouCounts({ unread: body.unread as number, failed: ctx.store.countUnread({ status: "failed" }), pending: read.pending, now, readiness });
   const fmt = formatterFor(params, now);
+  const input = {
+    needs,
+    readinessLine: notReadyLine(readiness, holdingTask(ctx.store, readiness), fmt, now),
+    window,
+    forecastOk: body.forecast_ok === true,
+    region: read.region,
+    running: counts.running ?? 0,
+    waiting: (counts.queued ?? 0) + (counts.scheduled ?? 0) + (counts.submitted ?? 0),
+    limits: read.limits,
+    fmt,
+  };
   return {
     needs_you: needs,
     badge: badgeOf(needs.count, readiness?.ready, window, now),
-    tooltip: tooltipLines({
-      needs,
-      readinessLine: notReadyLine(readiness, holdingTask(ctx.store, readiness), fmt, now),
-      window,
-      forecastOk: body.forecast_ok === true,
-      region: read.region,
-      running: counts.running ?? 0,
-      waiting: (counts.queued ?? 0) + (counts.scheduled ?? 0) + (counts.submitted ?? 0),
-      limits: read.limits,
-      fmt,
-    }),
+    tooltip: tooltipLines(input),
+    lines: summaryLines(input),
   };
 }
 
@@ -1191,7 +1210,7 @@ export async function handleApi(
   }
   if (route[0] === "jobs") {
     return handleJobs(
-      { ...jobsContext(ctx), states: jobRouteStates },
+      { ...jobsContext(ctx), states: ctx.caller === "extension" ? askedJobRouteStates : jobRouteStates },
       method,
       route,
       params,

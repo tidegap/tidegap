@@ -18,7 +18,7 @@ import { firstErrorLine, getMany, JOB_AUTO_PAUSE_FAILURES, jobAutoPauseReason, t
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams, type JobsContext, type JobView } from "../jobs-api.js";
-import type { ActionStates } from "./actions.js";
+import { askedJobStates, type ActionStates } from "./actions.js";
 import { agendaForecast } from "./agenda.js";
 import {
   CORRUPT_TEMPLATE,
@@ -807,7 +807,7 @@ export async function jobsView(ctx: ApiContext, params: URLSearchParams): Promis
  * events, their last runs and the starts of the running ones, one grouped
  * read each, not one per job. Remove's counts stay one read per job.
  */
-export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: readonly JobRecord[]): ((job: JobRecord, view: JobView) => JobView) | undefined {
+export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: readonly JobRecord[], asks = false): ((job: JobRecord, view: JobView) => JobView) | undefined {
   if (params.get("states") !== "1") return undefined;
   const now = ctx.now?.() ?? new Date();
   const fmt = formatterFor(params, now);
@@ -826,6 +826,10 @@ export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: 
     const lastRun = job.lastTaskId ? lasts.get(job.lastTaskId) : undefined;
     const started = f.next ? (dispatched.get(f.next.taskId)?.at(-1)?.at ?? null) : null;
     const line = statusLine(f, state, { fmt, nowMs: now.getTime(), serviceOff: false, last: lastRun && runOutcome(lastRun) ? lastRun : undefined, started });
-    return { ...view, action_states: jobStatesOfFacts(f, store, ctx.canAuthorJobs !== false, now, fmt), group: GROUP_OF[state], status_line: line };
+    const states = jobStatesOfFacts(f, store, ctx.canAuthorJobs !== false, now, fmt);
+    return { ...view, action_states: asks ? askedJobStates(job.title, states) : states, group: GROUP_OF[state], status_line: line };
   };
 }
+
+/** {@link jobRouteStates} for the extension's popup: it asks before a job's Run now (design.md "Extension"). */
+export const askedJobRouteStates = (ctx: JobsContext, params: URLSearchParams, jobs: readonly JobRecord[]) => jobRouteStates(ctx, params, jobs, true);

@@ -358,6 +358,45 @@ describe("tidegap ui token scopes and origins (native clients KTD3)", () => {
     }
   });
 
+  it("an extension token from an extension origin: every route of the popup and the options answers it; Settings, reply, authoring, other views and token routes refuse it", async () => {
+    const o = EXT[0];
+    const json = { "content-type": "application/json" };
+    const popup: [string, string, string?][] = [
+      ["GET", "/api/summary?tz=Europe/Paris"],
+      ["GET", "/api/tasks?status=queued,scheduled,running,submitted&limit=100&states=1&tz=Europe/Paris"],
+      ["GET", "/api/tasks?status=failed&unread=1&limit=50&states=1&tz=Europe/Paris"],
+      ["GET", "/api/view/words"],
+      ["GET", "/api/jobs?states=1&tz=Europe/Paris"],
+      ["POST", "/api/tasks/sched-abs/postpone", '{"delay_minutes":60}'],
+      ["POST", "/api/tasks/sched-abs/run-now", "{}"],
+      ["POST", "/api/tasks/sched-quota/cancel", '{"waiting":true}'],
+      ["POST", "/api/jobs/job-none/pause", "{}"],
+      ["POST", "/api/jobs/job-none/resume", "{}"],
+      ["POST", "/api/jobs/job-none/run-now", "{}"],
+    ];
+    for (const [method, path, body] of popup) {
+      const got = await status(path, clientToken, o, method, body ? json : {}, body ?? "");
+      expect([path, [401, 403].includes(got)]).toEqual([path, false]);
+    }
+    const refused: [string, string, string?][] = [
+      ["POST", "/api/tasks", '{"prompt":"x"}'],
+      ["POST", "/api/tasks/done-1/reply", '{"prompt":"x"}'],
+      ["POST", "/api/jobs", "{}"],
+      ["POST", "/api/jobs/job-none/remove", "{}"],
+      ["GET", "/api/view/agenda"],
+      ["GET", "/api/view/settings"],
+      ["POST", "/api/view/limits", "{}"],
+      ["GET", "/api/settings/region"],
+      ["GET", "/api/settings/limits"],
+      ["GET", "/api/integrations"],
+      ["GET", "/api/clients"],
+      ["POST", `/api/clients/${clientId}/revoke`, "{}"],
+    ];
+    for (const [method, path, body] of refused) {
+      expect([path, await status(path, clientToken, o, method, body ? json : {}, body ?? "")]).toEqual([path, 403]);
+    }
+  });
+
   it("matrix row: foreign Origin (and null). 403 whatever the token (AE1)", async () => {
     for (const o of ["https://evil.example", "null", "http://evil.example", `http://localhost:${ui.port + 1}`]) {
       for (const t of [TOKEN, clientToken, null]) {

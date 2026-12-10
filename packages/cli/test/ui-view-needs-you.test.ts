@@ -89,7 +89,7 @@ describe("needs you through the summary and the view", () => {
     expect(body.tooltip[0]).toBe("Tidegap");
     expect(body.tooltip).toContain("3 need you · 12 new results · 1 waiting");
     // The new fields come after every older one, in this order.
-    expect(Object.keys(body).slice(-3)).toEqual(["needs_you", "badge", "tooltip"]);
+    expect(Object.keys(body).slice(-4)).toEqual(["needs_you", "badge", "tooltip", "lines"]);
     const v = await view();
     expect(v).toMatchObject({ count: 3, failed: 2, late: 1, new_results: 12, tz: "Europe/Paris", readiness_line: null });
     expect(v.failed_groups).toEqual([
@@ -207,7 +207,7 @@ describe("needs you through the summary and the view", () => {
     const res = await handleApi(ctx, "GET", "/api/summary", new URLSearchParams());
     expect(res.status).toBe(200);
     const body = res.body as Record<string, unknown>;
-    for (const key of ["needs_you", "badge", "tooltip"]) expect([key, key in body]).toEqual([key, false]);
+    for (const key of ["needs_you", "badge", "tooltip", "lines"]) expect([key, key in body]).toEqual([key, false]);
     expect(Object.keys(body).slice(-2)).toEqual(["region_source", "readiness"]);
   });
 

@@ -2,52 +2,11 @@ process.env.TZ = "UTC";
 // popup.js against the fake tidegap ui, with a minimal DOM (no jsdom in the
 // workspace): covers act() and the job wiring that model.js tests cannot.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
+import { installFakeDom } from "./fake-dom.js";
 import { job, startFakeServer, task } from "./fake-server.js";
 
-class El {
-  constructor(tag, id = "") {
-    Object.assign(this, { tag, id, children: [], attrs: {}, listeners: {}, hidden: false, className: "", text: "" });
-  }
-  setAttribute(k, v) {
-    this.attrs[k] = v;
-  }
-  addEventListener(type, fn) {
-    this.listeners[type] = fn;
-  }
-  append(...nodes) {
-    this.children.push(...nodes);
-  }
-  replaceChildren() {
-    this.children = [];
-  }
-  set textContent(v) {
-    this.text = v;
-    this.children = [];
-  }
-  get textContent() {
-    return this.text + this.children.map((c) => c.textContent).join("");
-  }
-  get disabled() {
-    return "disabled" in this.attrs;
-  }
-  click() {
-    return this.listeners.click?.();
-  }
-  find(pred, out = []) {
-    for (const c of this.children) if (c instanceof El) (pred(c) && out.push(c), c.find(pred, out));
-    return out;
-  }
-}
-
-const ids = [...readFileSync(new URL("../src/popup/popup.html", import.meta.url), "utf8").matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
-const els = Object.fromEntries(ids.map((id) => [id, new El("x", id)]));
-globalThis.document = {
-  getElementById: (id) => els[id],
-  createElement: (tag) => new El(tag),
-  createTextNode: (text) => ({ textContent: text }),
-};
+const els = installFakeDom(new URL("../src/popup/popup.html", import.meta.url));
 
 const tick = () => new Promise((ok) => setTimeout(ok, 25));
 const settle = async () => {
@@ -81,7 +40,7 @@ describe("popup.js job wiring", () => {
   it("a queued job run alone shows the no-other-tasks text, not the empty-queue text", () => {
     assert.equal(els.rows.children.length, 0);
     assert.equal(els.empty.hidden, false);
-    assert.equal(els.empty.textContent, "No other tasks queued.");
+    assert.equal(els.empty.textContent, "Nothing else waiting.");
   });
 
   it("Pause acts at once, with no confirm, and the row flips to Resume", async () => {
@@ -93,17 +52,28 @@ describe("popup.js job wiring", () => {
     assert.equal(jobRow("job-a").find((e) => e.attrs["data-confirm"]).length, 0);
   });
 
+  it("a double press sends one request", async () => {
+    const before = posts().length;
+    btn(jobRow("job-a"), "resume").click();
+    btn(jobRow("job-a"), "resume").click();
+    await settle();
+    assert.deepEqual(posts().slice(before), ["/api/jobs/job-a/resume"]);
+    btn(jobRow("job-a"), "pause").click();
+    await settle();
+    assert.deepEqual(posts().slice(before), ["/api/jobs/job-a/resume", "/api/jobs/job-a/pause"]);
+  });
+
   it("Run now opens the confirm first, then posts with no body", async () => {
     const before = posts().length;
     btn(jobRow("job-b"), "runJobNow").click();
     await settle();
     assert.equal(posts().length, before);
-    const yes = jobRow("job-b").find((e) => e.attrs["data-confirm"] === "runJobNow")[0].find((e) => e.className === "yes" || e.attrs.class === "yes")[0];
+    const yes = jobRow("job-b").find((e) => e.attrs["data-confirm"] === "runJobNow")[0].find((e) => String(e.attrs.class).split(" ").includes("yes"))[0];
     yes.click();
     await settle();
     assert.equal(posts().at(-1), "/api/jobs/job-b/run-now");
     assert.equal(fake.state.requests.filter((r) => r.path === "/api/jobs/job-b/run-now").at(-1).body, "");
-    assert.equal(els["jobs-msg"].text, "Runs on the next tick.");
+    assert.equal(els["jobs-msg"].text, "Runs within 5 minutes.");
   });
 
   it("a 409 shows the server's sentence and refreshes the stale row", async () => {
@@ -128,8 +98,8 @@ describe("popup.js job wiring", () => {
     fake.close = async () => {};
   });
 
-  it("Manage jobs opens the page on the jobs view", () => {
-    els["manage-jobs"].click();
-    assert.ok(tabs.at(-1).endsWith("&view=jobs"), tabs.at(-1));
+  it("Open Tidegap opens the page with the token in the fragment", () => {
+    els.open.click();
+    assert.match(tabs.at(-1), /^http:\/\/127\.0\.0\.1:\d+\/#token=tgc_fake$/);
   });
 });

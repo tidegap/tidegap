@@ -16,6 +16,14 @@ const COLORS = {
   notReady: "#d97706",
 };
 
+/** The colour of each badge tone the server sends (ui-client-api.md, summary `badge`). */
+const TONES = {
+  warn: "#b45309",
+  attention: "#4c42d9",
+  clean: "#2a6b46",
+  none: "#6a6a71",
+};
+
 const pad2 = (n) => String(n).padStart(2, "0");
 
 /** "14:00" in local time. */
@@ -68,8 +76,20 @@ export function readinessLine(body) {
   return typeof r.line === "string" && r.line ? r.line : "Tasks will not run.";
 }
 
+/**
+ * The server's badge and tooltip as sent, or null for a server without them
+ * (0.32 and older): the client's rule below draws the badge then.
+ */
+function serverBadge(body) {
+  const b = body?.badge;
+  if (!b || typeof b !== "object" || typeof b.text !== "string" || !Array.isArray(body.tooltip)) return null;
+  return { text: b.text, color: TONES[b.tone] ?? TONES.none, title: body.tooltip.map(String).join("\n") };
+}
+
 /** { text, color, title } for one api result. `now` is epoch ms. */
 export function badgeFor(result, now = Date.now()) {
+  const sent = result.state === "ok" ? serverBadge(result.body) : null;
+  if (sent) return sent;
   const badge = baseBadge(result, now);
   const line = result.state === "ok" ? readinessLine(result.body) : null;
   if (!line) return badge;
