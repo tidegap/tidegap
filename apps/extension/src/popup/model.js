@@ -233,13 +233,16 @@ export function queueFrom(body, words = LABELS, now = Date.now()) {
   const own = Array.isArray(body?.tasks)
     ? body.tasks.filter((t) => !t.job_id)
     : [];
-  const tasks = own.slice(0, TASK_LIMIT);
   const at = (t) => {
     const ms = Date.parse(t.scheduled_for ?? "");
     return Number.isFinite(ms) ? ms : Infinity;
   };
-  const rows = [...tasks]
-    .sort((a, b) => at(a) - at(b))
+  // A server with the row words sends the list in its order; 0.32 sends it unordered.
+  const ordered = own.some((t) => typeof t.when_short === "string")
+    ? own
+    : [...own].sort((a, b) => at(a) - at(b));
+  const tasks = ordered.slice(0, TASK_LIMIT);
+  const rows = tasks
     .map((t) => {
       const later = laterOptions(t, now);
       const actions = taskActions(t, words, later);

@@ -22,6 +22,16 @@ describe("popup model", () => {
     assert.deepEqual(ids, own.slice(0, 20).map((t) => t.task_id));
   });
 
+  it("a list with the server's row words is drawn in the server's order; 0.32's list is sorted before the first 20 are kept", () => {
+    const server = [
+      { task_id: "late", status: "scheduled", scheduled_for: "2026-10-18T14:00:00.000Z", when_short: "Sun 14:00" },
+      { task_id: "soon", status: "queued", scheduled_for: "2026-10-17T11:00:00.000Z", when_short: "11:00" },
+    ];
+    assert.deepEqual(rowsFrom({ tasks: server }, NOW).map((r) => r.id), ["late", "soon"]);
+    const old = Array.from({ length: 25 }, (_, i) => ({ task_id: `t${i}`, status: "queued", scheduled_for: new Date(Date.UTC(2026, 9, 18, 0, 25 - i)).toISOString() }));
+    assert.equal(rowsFrom({ tasks: old }, NOW)[0].id, "t24");
+  });
+
   it("maps a list answer to rows in scheduled_for order, titles as text", () => {
     const body = {
       tasks: [

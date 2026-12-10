@@ -173,6 +173,19 @@ describe("the routes, for an extension caller and for the page", () => {
     expect(JSON.stringify([...rows.values()].map((t) => t.action_states))).not.toMatch(/undo/i);
   });
 
+  it("the extension's list comes soonest start first, no start last; the page's list keeps the store's order", async () => {
+    store.upsert(row("later", { scheduledFor: iso(T0 + 300 * MIN) }));
+    store.upsert(row("soon", { scheduledFor: iso(T0 + MIN) }));
+    const query = "status=queued,scheduled,running,submitted,failed&states=1&tz=Europe/Paris";
+    const ids = (body: Record<string, any>) => body.tasks.map((t: Record<string, any>) => t.task_id);
+    const at = (body: Record<string, any>) => body.tasks.map((t: Record<string, any>) => (t.scheduled_for ? Date.parse(t.scheduled_for) : Infinity));
+    const extOrder = at(await get(ext, "/api/tasks", query));
+    expect(extOrder).toEqual([...extOrder].sort((a: number, b: number) => a - b));
+    expect(ids(await get(ext, "/api/tasks", query)).at(-1)).toBe("fail");
+    expect(ids(await get(ctx, "/api/tasks", query))).toEqual(ids(await get(ctx, "/api/tasks", query.replace("&states=1", ""))));
+    expect(ids(await get({ ...ext, caller: "page" }, "/api/tasks", query))).toEqual(ids(await get(ctx, "/api/tasks", query)));
+  });
+
   it("the page's rows stay as before: undo, no popup words", async () => {
     const rows = byId(await get(ctx, "/api/tasks", "status=queued,scheduled,running,submitted,failed&states=1&tz=Europe/Paris"));
     for (const t of rows.values()) expect(Object.keys(t).slice(-2)).toEqual(["action_states", "action_note"]);

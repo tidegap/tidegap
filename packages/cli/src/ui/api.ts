@@ -377,6 +377,15 @@ function limitBound(cutoff: string | undefined): string | undefined {
   return cutoff !== undefined && ISO_SECOND.test(cutoff) ? cutoff.slice(0, 19) : undefined;
 }
 
+/** Rows by their start time, soonest first; rows with no start keep their order after them. */
+function byStart(rows: TaskRecord<unknown>[]): TaskRecord<unknown>[] {
+  const at = (r: TaskRecord<unknown>) => {
+    const ms = r.scheduledFor ? Date.parse(r.scheduledFor) : NaN;
+    return Number.isFinite(ms) ? ms : Infinity;
+  };
+  return [...rows].sort((a, b) => at(a) - at(b));
+}
+
 async function listTasks(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
   const statuses = (params.get("status") ?? "")
     .split(",")
@@ -418,11 +427,14 @@ async function listTasks(ctx: ApiContext, params: URLSearchParams): Promise<ApiR
     );
     rows = rows.filter((r) => keep.has(r.taskId));
   }
+  const states = await itemStates(ctx, params);
+  // The popup draws the list as it comes: soonest start first, no start last.
+  if (states && ctx.caller === "extension") rows = byStart(rows);
   return {
     status: 200,
     body: {
       last_tick_at: ctx.store.getMeta(LAST_TICK_META_KEY) ?? null,
-      tasks: await listItems(ctx, rows, await itemStates(ctx, params)),
+      tasks: await listItems(ctx, rows, states),
     },
   };
 }
