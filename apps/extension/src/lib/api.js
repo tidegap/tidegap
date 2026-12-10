@@ -95,7 +95,7 @@ function summaryPath(since) {
 export const api = {
   summary: (s, since, opts) => request(s, summaryPath(since), opts),
   activeTasks: (s, opts) => request(s, `/api/tasks?status=${ACTIVE}&limit=${ACTIVE_PAGE}&states=1${tzParam()}`, opts),
-  failedUnread: (s, opts) => request(s, `/api/tasks?status=failed&unread=1&limit=${NEEDS_PAGE}${tzParam()}`, opts),
+  failedUnread: (s, opts) => request(s, `/api/tasks?status=failed&unread=1&limit=${NEEDS_PAGE}&states=1${tzParam()}`, opts),
   /** The page's words: the one view an extension token may read. */
   words: (s, opts) => request(s, "/api/view/words", opts),
   /** "Later": `choice` is `{preset}`, `{until}` or `{delay_minutes}` (spec, postpone). */

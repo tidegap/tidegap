@@ -156,18 +156,20 @@ main {
   background: var(--surface-2);
 }
 
-/* A title wraps between words, never cut inside one (a long unbroken token breaks last). */
+/* A title takes one line and ends in an ellipsis; its time or state stays whole beside it. */
 .tt {
   font-weight: 500;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--sp-15);
   min-width: 0;
 }
 
 .tt > .x {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .tt.failed {
@@ -180,7 +182,6 @@ main {
   flex: none;
   width: var(--ic-s);
   height: var(--ic-s);
-  margin-top: 2px;
   background: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='8.5'/%3E%3Cpath d='M9 9l6 6M15 9l-6 6'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='8.5'/%3E%3Cpath d='M9 9l6 6M15 9l-6 6'/%3E%3C/svg%3E") center / contain no-repeat;
@@ -188,6 +189,13 @@ main {
 
 .xrow > .hint {
   white-space: nowrap;
+  align-self: center;
+}
+
+/* A failed row's cause, before its link (the Agenda's sentence). */
+.fail-line {
+  font-size: var(--fs-small);
+  color: var(--fg-2);
 }
 
 .ac {
@@ -355,7 +363,8 @@ main {
   cursor: pointer;
 }
 
-.mi:hover:not(:disabled) {
+.mi:hover:not(:disabled),
+.mi.hl {
   background: var(--accent-soft);
 }
 

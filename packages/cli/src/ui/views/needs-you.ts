@@ -253,6 +253,35 @@ export function tooltipLines(input: {
   ];
 }
 
+/** "23 waiting tasks, 2 need you.": the options page's line after "Connected." (design "Extension"). */
+export function queueLine(needs: NeedsYouCounts, waiting: number): string {
+  const tasks = waiting > 0 ? plural(waiting, "waiting task", "waiting tasks") : "No waiting tasks";
+  return needs.count > 0 ? `${tasks}, ${countText(needs.count)} ${needs.count === 1 ? "needs" : "need"} you.` : `${tasks}.`;
+}
+
+/** The summary's lines by name, for a client that draws them apart (the extension's popup and options). */
+export interface SummaryLines {
+  /** The page banner's sentence when tasks cannot start, else null. */
+  readiness: string | null;
+  window: string;
+  counts: string;
+  /** "Claude 5h 72% · resets 16:30 · tasks run", or null without a reading. */
+  limits: string | null;
+  queue: string;
+}
+
+export function summaryLines(input: Parameters<typeof tooltipLines>[0]): SummaryLines {
+  const limits = limitsLine(input.limits, input.fmt);
+  return {
+    readiness: input.readinessLine,
+    window: windowLine(input.window, input.forecastOk, input.region, input.fmt),
+    counts: countsLine(input.needs, input.running, input.waiting),
+    // The readiness sentence says why tasks do not run; without one they run.
+    limits: limits && !input.readinessLine ? `${limits} · tasks run` : limits,
+    queue: queueLine(input.needs, input.waiting),
+  };
+}
+
 /** One group of unread failures that share a cause. */
 export interface FailedGroup {
   /** The first line of the error, as the notices show it; empty when the task left none. */

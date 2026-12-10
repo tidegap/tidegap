@@ -21,7 +21,7 @@ import {
 } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import { commandOf, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
+import { commandOf, popupActionLine, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
 import { failureSentence, plainText } from "./failures.js";
 import { dueAt, RUNNER_NAMES, waitsForText, type HoldingTask, type LateCause } from "./needs-you.js";
 import { bandOf, durationText, gramsText, machine, WORDS, type Formatter } from "./words.js";
@@ -206,6 +206,27 @@ export function lastLines(text: string | undefined): string | null {
 /** The cause sentence of a failed row: the plain sentence of its error (the error's first line when its kind is unknown). */
 function failureLine(r: TaskRecord<unknown>): string {
   return clipEnd(failureSentence(r.error, taskProvider(r)), LINE_MAX);
+}
+
+/** The short word or time at the right of a popup row: "running", "in a batch", "15:00", "Sun 08:00"; null without a time. */
+function popupWhen(r: TaskRecord<unknown>, fmt: Formatter): string | null {
+  if (r.status === "running") return WORDS.extension.running;
+  if (r.status === "submitted") return WORDS.extension.inBatch;
+  const at = Date.parse((r.status === "failed" || r.status === "completed" || r.status === "cancelled" ? r.completedAt : r.scheduledFor) ?? "");
+  return Number.isFinite(at) ? shortWhen(fmt, at) : null;
+}
+
+/**
+ * A task row's words in the extension's popup: `when_short`, `action_line`
+ * (its refused acts in one sentence, named as its buttons) and, on a failed
+ * task, `failure_line` (the cause, as the Agenda's failed row says it).
+ */
+export function popupRowWords(r: TaskRecord<unknown>, states: ActionStates, fmt: Formatter): Record<string, string | null> {
+  return {
+    when_short: popupWhen(r, fmt),
+    action_line: popupActionLine(states),
+    ...(r.status === "failed" ? { failure_line: failureLine(r) } : {}),
+  };
 }
 
 /** `today 23:59`, `Sun 08:00`: a time in a row's line, the day named as the row's time column names it. */

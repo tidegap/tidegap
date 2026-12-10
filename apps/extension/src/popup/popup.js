@@ -2,7 +2,20 @@ import { api, pageUrl } from "../lib/api.js";
 import { ext } from "../lib/browser.js";
 import { fill, h } from "../lib/dom.js";
 import { loadSettings } from "../lib/settings.js";
-import { CONFIRM, doneLine, emptyText, headerFrom, jobRunQuestion, jobSection, LABELS, moreText, needsFrom, OWN, queueFrom, statusFor, wordsFrom } from "./model.js";
+import {
+  CONFIRM,
+  doneLine,
+  emptyText,
+  headerFrom,
+  jobRunQuestion,
+  jobSection,
+  LABELS,
+  moreText,
+  needsFrom,
+  queueFrom,
+  statusFor,
+  wordsFrom,
+} from "./model.js";
 
 const $ = (id) => document.getElementById(id);
 let settings = null;
@@ -20,6 +33,9 @@ let wordsCall = null;
  * Task rows are keyed by task id, job rows by `job:<id>`.
  */
 const pending = new Map();
+/** The enabled items of each drawn Later menu and the highlighted one's index, by row key. */
+const menuItems = new Map();
+const menuAt = new Map();
 /** True while an action request is in flight; every action button is disabled then. */
 let busy = false;
 
@@ -38,13 +54,41 @@ function showStatus(result) {
   box.dataset.kind = st.kind;
   const button =
     st.button === "options"
-      ? h("button", { type: "button", class: st.primary ? "btn pri" : "btn", onclick: () => ext.runtime.openOptionsPage() }, "Open options")
-      : h("button", { type: "button", class: "btn", onclick: () => refresh() }, "Try again");
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: st.primary ? "btn pri" : "btn",
+            onclick: () => ext.runtime.openOptionsPage(),
+          },
+          "Open options",
+        )
+      : h(
+          "button",
+          { type: "button", class: "btn", onclick: () => refresh() },
+          "Try again",
+        );
   fill(
     box,
     h("b", {}, st.title),
     st.hint ? h("p", { class: "hint" }, st.hint) : null,
-    st.command ? h("span", { class: "cpy" }, h("span", {}, st.command), h("button", { type: "button", "aria-label": `Copy ${st.command}`, onclick: () => navigator.clipboard?.writeText(st.command).catch(() => {}) }, "Copy")) : null,
+    st.command
+      ? h(
+          "span",
+          { class: "cpy" },
+          h("span", {}, st.command),
+          h(
+            "button",
+            {
+              type: "button",
+              "aria-label": `Copy ${st.command}`,
+              onclick: () =>
+                navigator.clipboard?.writeText(st.command).catch(() => {}),
+            },
+            "Copy",
+          ),
+        )
+      : null,
     st.command ? h("div", {}, button) : button,
   );
   for (const id of SECTIONS) $(id).hidden = true;
@@ -63,19 +107,63 @@ function message(text, bad = false, id = "action-msg") {
 function toggle(key, open) {
   if (pending.get(key) === open) pending.delete(key);
   else pending.set(key, open);
+  menuAt.delete(key);
   render();
   // The opened menu or question in view (the list scrolls inside the popup), its first control focused.
   // A question focuses its safe answer (Keep, Not now), never the act.
   const id = globalThis.CSS?.escape ? CSS.escape(key) : key;
-  const panel = pending.get(key) && document.querySelector?.(`[data-task="${id}"] .pop, [data-task="${id}"] [data-confirm], [data-job="${id}"] [data-confirm]`);
+  const panel =
+    pending.get(key) &&
+    document.querySelector?.(
+      `[data-task="${id}"] .pop, [data-task="${id}"] [data-confirm], [data-job="${id}"] [data-confirm]`,
+    );
   panel?.scrollIntoView?.({ block: "nearest" });
-  panel?.querySelector?.(".mi:not([disabled]), .no")?.focus?.();
+  // The Later menu opens on its first enabled item, focused and highlighted.
+  if (open === "later") return menuMove(key, 0);
+  panel?.querySelector?.(".no")?.focus?.();
 }
+
+/** Highlights and focuses the menu item at `index` (wrapping); the menu remembers it. */
+function menuMove(key, index) {
+  const items = menuItems.get(key) ?? [];
+  if (!items.length) return;
+  const i = ((index % items.length) + items.length) % items.length;
+  for (const [n, b] of items.entries())
+    b.setAttribute("class", n === i ? "mi hl" : "mi");
+  items[i].focus?.();
+  menuAt.set(key, i);
+}
+
+/** Arrow keys move, Home and End jump, Enter picks, Escape closes and returns to Later. */
+function menuKey(row, event) {
+  const at = menuAt.get(row.id) ?? 0;
+  const step = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[
+    event.key
+  ];
+  if (step !== undefined) {
+    event.preventDefault?.();
+    return menuMove(row.id, step);
+  }
+  if (event.key === "Enter") {
+    event.preventDefault?.();
+    return menuItems.get(row.id)?.[at]?.click?.();
+  }
+  if (event.key === "Escape") {
+    event.preventDefault?.();
+    toggle(row.id, "later");
+    laterButton(row.id)?.focus?.();
+  }
+}
+
+const laterButton = (id) => laterButtons.get(id);
+/** Each row's Later button, so Escape can return to it. */
+const laterButtons = new Map();
 
 const CALLS = {
   later: (row, choice) => api.postpone(settings, row.id, choice),
-  // A cancel the server offers undo for is a waiting task's: `waiting` refuses it when the task started meanwhile.
-  cancel: (row, _choice, a) => api.cancel(settings, row.id, undefined, a?.undo ? { waiting: true } : {}),
+  // The body the server says to send after its question (`waiting` refuses a task that started meanwhile); 0.32 sends none.
+  cancel: (row, _choice, a) =>
+    api.cancel(settings, row.id, undefined, a?.send?.body ?? {}),
   runNow: (row) => api.runNow(settings, row.id),
   pause: (row) => api.pauseJob(settings, row.id),
   resume: (row) => api.resumeJob(settings, row.id),
@@ -83,10 +171,14 @@ const CALLS = {
 };
 
 /** `key` is the row's pending key; `msgId` the status line it reports in. */
-async function act(row, action, { choice, key = row.id, msgId = "action-msg" } = {}) {
+async function act(
+  row,
+  action,
+  { choice, key = row.id, msgId = "action-msg" } = {},
+) {
   if (busy) return;
   busy = true;
-  message(OWN.working, false, msgId);
+  message(words.own.working, false, msgId);
   render();
   try {
     const a = row.actions.find((x) => x.action === action);
@@ -96,7 +188,8 @@ async function act(row, action, { choice, key = row.id, msgId = "action-msg" } =
       pending.delete(key);
       message(result.message, true, msgId);
       // Another client changed the item (409) or removed it (404): replace the stale row.
-      if (result.status === 409 || result.status === 404) await refresh({ keepMessage: true });
+      if (result.status === 409 || result.status === 404)
+        await refresh({ keepMessage: true });
       return;
     }
     pending.delete(key);
@@ -109,52 +202,97 @@ async function act(row, action, { choice, key = row.id, msgId = "action-msg" } =
   }
 }
 
+/** The Later menu: a list of presets; the highlighted one is the one the keys move (menuKey). */
 function laterMenu(row) {
+  const enabled = [];
+  const items = row.later.map((o) => {
+    const whyId =
+      o.available || !o.reason ? undefined : `later-${row.id}-${o.preset}-why`;
+    const button = h(
+      "button",
+      {
+        type: "button",
+        class: "mi",
+        "data-preset": o.preset,
+        disabled: !o.available || busy,
+        "aria-describedby": whyId,
+        onclick: () => act(row, "later", { choice: { preset: o.preset } }),
+      },
+      h("span", {}, o.label),
+      o.when ? h("span", { class: "k" }, o.when) : null,
+    );
+    if (o.available && !busy) enabled.push(button);
+    return h(
+      "li",
+      {},
+      button,
+      whyId ? h("span", { class: "mi-why", id: whyId }, o.reason) : null,
+    );
+  });
+  menuItems.set(row.id, enabled);
+  // A redraw keeps the highlight where the keys left it.
+  enabled[Math.min(menuAt.get(row.id) ?? 0, enabled.length - 1)]?.setAttribute(
+    "class",
+    "mi hl",
+  );
   return h(
     "div",
     { class: "pop", id: `later-${row.id}` },
     h(
       "ul",
-      { "aria-label": `${words.later}: ${row.title}` },
-      row.later.map((o) => {
-        const whyId = o.available || !o.reason ? undefined : `later-${row.id}-${o.preset}-why`;
-        return h(
-          "li",
-          {},
-          h(
-            "button",
-            {
-              type: "button",
-              class: "mi",
-              "data-preset": o.preset,
-              disabled: !o.available || busy,
-              "aria-describedby": whyId,
-              onclick: () => act(row, "later", { choice: { preset: o.preset } }),
-            },
-            h("span", {}, o.label),
-            o.when ? h("span", { class: "k" }, o.when) : null,
-          ),
-          whyId ? h("span", { class: "mi-why", id: whyId }, o.reason) : null,
-        );
-      }),
+      {
+        "aria-label": `${words.later}: ${row.title}`,
+        onkeydown: (e) => menuKey(row, e),
+      },
+      items,
     ),
-    h("p", { class: "hint" }, OWN.laterHint),
+    h("p", { class: "hint" }, words.own.laterHint),
   );
 }
 
 /** The question: the server's words when it sends them, else the kept ones. */
 function confirmBox(row, action, opts = {}) {
   const a = row.actions.find((x) => x.action === action);
-  const q = a?.question ?? (action === "runJobNow" ? jobRunQuestion(row.title) : CONFIRM[action]);
+  const q =
+    a?.question ??
+    (action === "runJobNow" ? jobRunQuestion(row.title) : CONFIRM[action]);
   const key = opts.key ?? row.id;
   return h(
     "div",
-    { class: "confirm", "data-confirm": action, role: "group", "aria-label": q.title },
+    {
+      class: "confirm",
+      "data-confirm": action,
+      role: "group",
+      "aria-label": q.title,
+    },
     h("b", {}, q.title),
     q.body ? h("p", { class: "hint" }, q.body) : null,
-    h("button", { type: "button", class: action === "cancel" ? "btn sm dngf yes" : "btn sm pri yes", disabled: busy, onclick: () => act(row, action, opts) }, q.go),
-    h("button", { type: "button", class: "btn sm no", onclick: () => toggle(key, action) }, q.keep),
+    h(
+      "button",
+      {
+        type: "button",
+        class: action === "cancel" ? "btn sm dngf yes" : "btn sm pri yes",
+        disabled: busy,
+        onclick: () => act(row, action, opts),
+      },
+      q.go,
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "btn sm no",
+        onclick: () => toggle(key, action),
+      },
+      q.keep,
+    ),
   );
+}
+
+/** Remembers a task row's Later button (Escape in its menu returns to it). */
+function keepLater(row, b, el) {
+  if (b.action === "later") laterButtons.set(row.id, el);
+  return el;
 }
 
 /** One row: title, time or state, the buttons, the reasons of the disabled ones, then any open panel. */
@@ -163,29 +301,43 @@ function rowItem(attr, row, meta, onButton, open, ...panels) {
   return h(
     "li",
     { [attr]: row.id, class: open ? "xrow open" : "xrow" },
-    h("span", { class: "tt" }, h("span", { class: "x row-title", title: row.title }, row.title)),
+    h(
+      "span",
+      { class: "tt" },
+      h("span", { class: "x row-title", title: row.title }, row.title),
+    ),
     h("span", { class: "hint row-meta" }, meta),
     h(
       "div",
       { class: "ac row-actions" },
       row.actions.map((b) =>
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn sm",
-            "data-action": b.action,
-            disabled: b.disabled || busy,
-            "aria-label": `${b.label}: ${row.title}`,
-            "aria-describedby": b.disabled && b.reason ? reasonId : undefined,
-            "aria-expanded": b.action === "later" ? String(open === "later") : undefined,
-            "aria-controls": b.action === "later" && open === "later" ? `later-${row.id}` : undefined,
-            onclick: () => onButton(b.action),
-          },
-          b.label,
+        keepLater(
+          row,
+          b,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn sm",
+              "data-action": b.action,
+              disabled: b.disabled || busy,
+              "aria-label": `${b.label}: ${row.title}`,
+              "aria-describedby": b.disabled && b.reason ? reasonId : undefined,
+              "aria-expanded":
+                b.action === "later" ? String(open === "later") : undefined,
+              "aria-controls":
+                b.action === "later" && open === "later"
+                  ? `later-${row.id}`
+                  : undefined,
+              onclick: () => onButton(b.action),
+            },
+            b.label,
+          ),
         ),
       ),
-      row.reasons.length ? h("span", { class: "why", id: reasonId }, row.reasons.join(" ")) : null,
+      row.reasons.length
+        ? h("span", { class: "why", id: reasonId }, row.reasons.join(" "))
+        : null,
       ...panels,
     ),
     row.note ? h("span", { class: "hint note" }, row.note) : null,
@@ -202,9 +354,28 @@ function renderNeeds() {
       h(
         "li",
         { class: "xrow", "data-needs": r.id },
-        h("span", { class: "tt failed" }, h("span", { class: "x row-title", title: r.title }, r.title)),
-        h("span", { class: "hint" }, r.when),
-        h("div", { class: "ac" }, h("button", { type: "button", class: "lnk", "aria-label": `${OWN.openInTidegap}: ${r.title}`, onclick: () => openPage() }, OWN.openInTidegap)),
+        h(
+          "span",
+          { class: "tt failed" },
+          h("span", { class: "x row-title", title: r.title }, r.title),
+        ),
+        h("span", { class: "hint row-meta" }, r.when),
+        h(
+          "div",
+          { class: "ac" },
+          // The server's cause first, then the way to read the rest.
+          r.failure ? h("span", { class: "fail-line" }, r.failure) : null,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "lnk",
+              "aria-label": `${words.own.openInTidegap}: ${r.title}`,
+              onclick: () => openPage(),
+            },
+            words.own.openInTidegap,
+          ),
+        ),
       ),
     ),
   );
@@ -228,9 +399,9 @@ function renderRows() {
     }),
   );
   $("empty").hidden = rows.length > 0;
-  $("empty").textContent = emptyText(activeCount, rows.length);
+  $("empty").textContent = emptyText(activeCount, rows.length, words.own);
   $("more-line").hidden = more <= 0;
-  $("more").textContent = more > 0 ? moreText(more) : "";
+  $("more").textContent = more > 0 ? moreText(more, words.own) : "";
 }
 
 /** Job rows: Run now asks first; Pause and Resume act at once. */
@@ -245,9 +416,14 @@ function renderJobs() {
         "data-job",
         r,
         r.line,
-        (action) => (action === "runJobNow" ? toggle(key, action) : act(r, action, { key, msgId: "jobs-msg" })),
+        (action) =>
+          action === "runJobNow"
+            ? toggle(key, action)
+            : act(r, action, { key, msgId: "jobs-msg" }),
         open,
-        open === "runJobNow" ? confirmBox(r, open, { key, msgId: "jobs-msg" }) : null,
+        open === "runJobNow"
+          ? confirmBox(r, open, { key, msgId: "jobs-msg" })
+          : null,
       );
     }),
   );
@@ -261,15 +437,30 @@ function render() {
 
 async function refresh({ keepMessage = false } = {}) {
   // A server older than the job routes answers 404 on /api/jobs; jobSection hides the section then.
-  const [summary, list, jobs, said] = await Promise.all([api.summary(settings), api.activeTasks(settings), api.jobs(settings), wordsCall]);
+  const [summary, list, jobs, said] = await Promise.all([
+    api.summary(settings),
+    api.activeTasks(settings),
+    api.jobs(settings),
+    wordsCall,
+  ]);
   if (said) {
     words = wordsFrom(said);
     wordsCall = null;
+    // The page's own lines, in the server's words when it sent them.
+    for (const [id, key] of [
+      ["preview", "preview"],
+      ["page-only", "pageOnly"],
+      ["open", "openTidegap"],
+      ["options", "options"],
+    ])
+      $(id).textContent = words.own[key];
   }
   const failed = [summary, list].find((r) => r.state !== "ok");
   if (failed) return showStatus(failed);
   // Only a server with `needs_you` (newer than 0.32) has the Needs you rows to read.
-  const failedList = summary.body.needs_you ? await api.failedUnread(settings) : null;
+  const failedList = summary.body.needs_you
+    ? await api.failedUnread(settings)
+    : null;
   $("status").hidden = true;
   $("loading").hidden = true;
   $("queue").hidden = false;

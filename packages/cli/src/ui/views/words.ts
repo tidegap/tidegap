@@ -356,6 +356,22 @@ export const WORDS = {
     help: "Help",
     docs: "Docs",
   },
+  /** The browser extension's popup (design.md "Extension"); a row's time word is `when_short` of `/api/tasks?states=1`. */
+  extension: {
+    preview: "Preview",
+    openInTidegap: "Open in Tidegap",
+    /** "21 more in Tidegap". */
+    more: "{n} more in Tidegap",
+    laterHint: "Exact times: open the task in Tidegap.",
+    pageOnly: "Reply and job editing are on the Tidegap page.",
+    openTidegap: "Open Tidegap",
+    options: "Options",
+    runJobNow: "Run now…",
+    empty: "Nothing waiting. Ask your agent to queue a task.",
+    otherEmpty: "Nothing else waiting.",
+    running: "running",
+    inBatch: "in a batch",
+  },
   loading: {
     loading: "Loading…",
     saving: "Saving…",

@@ -27,11 +27,14 @@ export const TEXT = Object.freeze({
 });
 
 /**
- * The counts line of the summary as the server wrote it: the tooltip's line
- * after the window line ("2 need you · 23 waiting"). A server without the
- * tooltip (0.32) gets the active count in the client's words.
+ * The counts line of the summary as the server wrote it: its named `queue`
+ * line ("23 waiting tasks, 2 need you."), else the tooltip's line after the
+ * window line ("2 need you · 23 waiting"). A server without either (0.32)
+ * gets the active count in the client's words.
  */
 export function countsLine(summary) {
+  const queue = summary?.lines?.queue;
+  if (typeof queue === "string" && queue) return queue;
   const lines = Array.isArray(summary?.tooltip) ? summary.tooltip : null;
   if (lines) {
     const line = lines[readinessLine(summary) ? 3 : 2];

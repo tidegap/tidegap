@@ -6,10 +6,33 @@
 // summary's lines. A server older than those fields gets the drawing of
 // 0.32: the labels below and the client's own lines.
 
-import { clock, limitsLine, readinessLine, windowText } from "../lib/summary.js";
+import {
+  clock,
+  limitsLine,
+  readinessLine,
+  windowText,
+} from "../lib/summary.js";
 import { FORBIDDEN_MESSAGE, NO_TOKEN_MESSAGE } from "../lib/api.js";
 
 export { limitsLine, readinessLine };
+
+/**
+ * The popup's own texts as 0.32 drew them; a newer server sends them in the
+ * words' `extension` group (wordsFrom), which replaces them.
+ */
+export const OWN = Object.freeze({
+  preview: "Preview",
+  openInTidegap: "Open in Tidegap",
+  more: "{n} more in Tidegap",
+  laterHint: "Exact times: open the task in Tidegap.",
+  pageOnly: "Reply and job editing are on the Tidegap page.",
+  openTidegap: "Open Tidegap",
+  options: "Options",
+  runJobNow: "Run now",
+  working: "Working…",
+  empty: "Nothing waiting. Ask your agent to queue a task.",
+  otherEmpty: "Nothing else waiting.",
+});
 
 /** The labels before the words answer, and for a server without /api/view/words. */
 export const LABELS = Object.freeze({
@@ -25,38 +48,32 @@ export const LABELS = Object.freeze({
   resume: "Resume",
   keep: "Keep",
   tasksRun: "Tasks run",
+  own: OWN,
 });
 
-/**
- * The texts the extension holds itself. No field of the server's answer
- * carries them yet (a server finding of the redesign, PR11 state file).
- */
-export const OWN = Object.freeze({
-  preview: "Preview",
-  openInTidegap: "Open in Tidegap",
-  laterHint: "Exact times: open the task in Tidegap.",
-  pageOnly: "Reply and job editing are on the Tidegap page.",
-  openTidegap: "Open Tidegap",
-  options: "Options",
-  working: "Working…",
-  empty: "Nothing waiting. Ask your agent to queue a task.",
-  otherEmpty: "Nothing else waiting.",
-});
-
-/** "21 more in Tidegap". */
-export const moreText = (n) => `${n} more in Tidegap`;
+/** "21 more in Tidegap", in the server's words when it sent them. */
+export const moreText = (n, own = OWN) => own.more.replace("{n}", String(n));
 
 /** The words view's labels over LABELS; a missing or failed answer keeps LABELS. */
 export function wordsFrom(result) {
   const w = result?.state === "ok" ? result.body?.words : null;
   if (!w || typeof w !== "object") return LABELS;
-  const pick = (value, key) => (typeof value === "string" && value ? value : LABELS[key]);
+  const pick = (value, key) =>
+    typeof value === "string" && value ? value : LABELS[key];
+  const x = w.extension && typeof w.extension === "object" ? w.extension : {};
+  const own = Object.fromEntries(
+    Object.keys(OWN).map((k) => [
+      k,
+      typeof x[k] === "string" && x[k] ? x[k] : OWN[k],
+    ]),
+  );
   return Object.freeze({
+    own: Object.freeze(own),
     needsYou: pick(w.agenda?.needsYou, "needsYou"),
     waiting: pick(w.states?.waiting, "waiting"),
     jobs: pick(w.jobs?.title, "jobs"),
-    running: pick(w.states?.running, "running"),
-    batch: pick(w.states?.batch, "batch"),
+    batch: pick(x.inBatch ?? w.states?.batch, "batch"),
+    running: pick(x.running ?? w.states?.running, "running"),
     later: pick(w.agenda?.later, "later"),
     cancel: pick(w.acts?.cancel, "cancel"),
     runNow: pick(w.acts?.runNow, "runNow"),
@@ -72,8 +89,8 @@ export function wordsFrom(result) {
  * too, but the list hides them: when the count is larger than the listed
  * rows, only this list is empty.
  */
-export function emptyText(active, listed) {
-  return Number(active) > listed ? OWN.otherEmpty : OWN.empty;
+export function emptyText(active, listed, own = OWN) {
+  return Number(active) > listed ? own.otherEmpty : own.empty;
 }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -83,7 +100,10 @@ export function runLabel(iso, now = Date.now()) {
   const d = new Date(iso ?? NaN);
   if (!Number.isFinite(d.getTime())) return "";
   const today = new Date(now);
-  const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+  const sameDay =
+    d.getFullYear() === today.getFullYear() &&
+    d.getMonth() === today.getMonth() &&
+    d.getDate() === today.getDate();
   return sameDay ? clock(iso) : `${DAYS[d.getDay()]} ${clock(iso)}`;
 }
 
@@ -106,31 +126,66 @@ function laterOptions(task, now) {
 /** The questions kept from 0.32 (design.md "Extension"), for an action the server sends no question for. */
 export const CONFIRM = Object.freeze({
   cancel: { title: "Cancel this task?", go: "Yes, cancel", keep: "Keep" },
-  runNow: { title: "Run this task within 5 minutes?", go: "Yes, run now", keep: "Not now" },
+  runNow: {
+    title: "Run this task within 5 minutes?",
+    go: "Yes, run now",
+    keep: "Not now",
+  },
 });
 
 /** The question before a job's Run now: "Run “Nightly report” once more now?". */
 export function jobRunQuestion(title) {
-  return { title: `Run “${title}” once more now?`, go: "Yes, run now", keep: "Not now" };
+  return {
+    title: `Run “${title}” once more now?`,
+    go: "Yes, run now",
+    keep: "Not now",
+  };
 }
 
-/** The server's question, as sent: {title, body?, keep, go}. */
+/** The server's question, as sent: {title, body?, keep, go}; null without one. */
 function serverQuestion(c) {
   if (!c || typeof c !== "object" || typeof c.title !== "string") return null;
-  return { title: c.title, body: typeof c.body === "string" ? c.body : "", keep: String(c.keep ?? CONFIRM.cancel.keep), go: String(c.go ?? CONFIRM.cancel.go) };
+  return {
+    title: c.title,
+    body: typeof c.body === "string" ? c.body : "",
+    keep: String(c.keep ?? CONFIRM.cancel.keep),
+    go: String(c.go ?? CONFIRM.cancel.go),
+  };
+}
+
+/** The request the server says to send after the question, when it says one. */
+function serverSend(s) {
+  return s && typeof s === "object" && s.body && typeof s.body === "object"
+    ? { body: s.body }
+    : null;
 }
 
 /**
- * One drawn action: { action, label, disabled, reason, confirm, body }.
+ * One drawn action: { action, label, disabled, reason, question, send }.
  * `state` is the item's `action_states[key]` (allowed, reason, confirm,
- * undo); `fallback` the 0.32 boolean when the server sends no states.
+ * send); `fallback` the 0.32 boolean when the server sends no states. The
+ * popup asks before every act and offers no undo: an `undo` is not read.
  */
 function actionOf(action, label, state, fallback) {
   if (state) {
     const allowed = state.allowed === true;
-    return { action, label, disabled: !allowed, reason: allowed ? "" : String(state.reason ?? ""), question: serverQuestion(state.confirm), undo: Boolean(state.undo) };
+    return {
+      action,
+      label,
+      disabled: !allowed,
+      reason: allowed ? "" : String(state.reason ?? ""),
+      question: serverQuestion(state.confirm),
+      send: serverSend(state.send),
+    };
   }
-  return { action, label, disabled: fallback !== true, reason: "", question: null, undo: false };
+  return {
+    action,
+    label,
+    disabled: fallback !== true,
+    reason: "",
+    question: null,
+    send: null,
+  };
 }
 
 /**
@@ -140,7 +195,10 @@ function actionOf(action, label, state, fallback) {
  * the booleans of `actions` decide and no reason is drawn.
  */
 function taskActions(t, words, later) {
-  const st = t.action_states && typeof t.action_states === "object" ? t.action_states : null;
+  const st =
+    t.action_states && typeof t.action_states === "object"
+      ? t.action_states
+      : null;
   const out = [];
   const add = (action, fallback) => {
     if (st && !st[action]) return;
@@ -155,7 +213,11 @@ function taskActions(t, words, later) {
 
 /** The reasons of the disabled actions, each once, in button order. */
 export function reasonsOf(actions) {
-  return [...new Set(actions.filter((a) => a.disabled && a.reason).map((a) => a.reason))];
+  return [
+    ...new Set(
+      actions.filter((a) => a.disabled && a.reason).map((a) => a.reason),
+    ),
+  ];
 }
 
 /** Task rows the popup shows; the request asks for more (api.js) because job runs are filtered out first. */
@@ -168,7 +230,9 @@ export const TASK_LIMIT = 20;
  * tasks did not fit.
  */
 export function queueFrom(body, words = LABELS, now = Date.now()) {
-  const own = Array.isArray(body?.tasks) ? body.tasks.filter((t) => !t.job_id) : [];
+  const own = Array.isArray(body?.tasks)
+    ? body.tasks.filter((t) => !t.job_id)
+    : [];
   const tasks = own.slice(0, TASK_LIMIT);
   const at = (t) => {
     const ms = Date.parse(t.scheduled_for ?? "");
@@ -183,9 +247,20 @@ export function queueFrom(body, words = LABELS, now = Date.now()) {
         id: t.task_id,
         title: String(t.display_title || t.title || t.task_id),
         status: t.status,
-        when: t.status === "running" ? words.running : t.status === "submitted" ? words.batch : runLabel(t.scheduled_for, now),
+        when:
+          typeof t.when_short === "string"
+            ? t.when_short
+            : t.status === "running"
+              ? words.running
+              : t.status === "submitted"
+                ? words.batch
+                : runLabel(t.scheduled_for, now),
         actions,
-        reasons: reasonsOf(actions),
+        // The server's one line names the acts as the buttons do; 0.32 has the reasons alone.
+        reasons:
+          typeof t.action_line === "string" && t.action_line
+            ? [t.action_line]
+            : reasonsOf(actions),
         note: typeof t.action_note === "string" ? t.action_note : "",
         later,
       };
@@ -206,7 +281,9 @@ export function rowButtons(row) {
 /** "paused", or "paused after 3 failures" when the server paused it. */
 function pausedLine(j) {
   const n = Number(j.consecutive_failures);
-  return String(j.pause_reason ?? "").startsWith("auto") && n > 0 ? `paused after ${n} failures` : "paused";
+  return String(j.pause_reason ?? "").startsWith("auto") && n > 0
+    ? `paused after ${n} failures`
+    : "paused";
 }
 
 /** 0.32's job line: "next Fri 02:00 · last ok 03:12"; a running run says its status. */
@@ -219,7 +296,9 @@ function jobLine(j, now) {
       ? next.status
       : `next ${runLabel(next.scheduled_for ?? next.earliest, now)}`.trim();
   const last = j.last_run;
-  const lastText = last ? `last ${last.outcome} ${runLabel(last.completed_at ?? last.started_at, now)}`.trim() : "no run yet";
+  const lastText = last
+    ? `last ${last.outcome} ${runLabel(last.completed_at ?? last.started_at, now)}`.trim()
+    : "no run yet";
   return [nextText, lastText].filter(Boolean).join(" · ");
 }
 
@@ -230,8 +309,15 @@ function jobLine(j, now) {
  * on an active job that cannot run now.
  */
 function jobActions(j, words) {
-  const st = j.action_states && typeof j.action_states === "object" ? j.action_states : null;
-  const label = { runJobNow: words.runNow, pause: words.pause, resume: words.resume };
+  const st =
+    j.action_states && typeof j.action_states === "object"
+      ? j.action_states
+      : null;
+  const label = {
+    runJobNow: words.own.runJobNow,
+    pause: words.pause,
+    resume: words.resume,
+  };
   if (st) {
     return [
       ["runJobNow", st.run_now],
@@ -243,7 +329,8 @@ function jobActions(j, words) {
   }
   const a = j.actions ?? {};
   const out = [];
-  if (a.run_now === true || j.status === "active") out.push(actionOf("runJobNow", label.runJobNow, null, a.run_now === true));
+  if (a.run_now === true || j.status === "active")
+    out.push(actionOf("runJobNow", label.runJobNow, null, a.run_now === true));
   if (a.pause === true) out.push(actionOf("pause", label.pause, null, true));
   if (a.resume === true) out.push(actionOf("resume", label.resume, null, true));
   return out;
@@ -256,7 +343,8 @@ function jobActions(j, words) {
  */
 export function jobSection(summary, result, words = LABELS, now = Date.now()) {
   if (!summary?.jobs || typeof summary.jobs !== "object") return null;
-  if (result.state !== "ok") return result.status === 404 ? null : { rows: [], message: result.message };
+  if (result.state !== "ok")
+    return result.status === 404 ? null : { rows: [], message: result.message };
   const jobs = Array.isArray(result.body?.jobs) ? result.body.jobs : [];
   if (jobs.length === 0) return null;
   return {
@@ -266,7 +354,8 @@ export function jobSection(summary, result, words = LABELS, now = Date.now()) {
         id: j.job_id,
         title: String(j.title || j.job_id),
         status: j.status,
-        line: typeof j.status_line === "string" ? j.status_line : jobLine(j, now),
+        line:
+          typeof j.status_line === "string" ? j.status_line : jobLine(j, now),
         actions,
         reasons: reasonsOf(actions),
       };
@@ -287,10 +376,22 @@ export function jobButtons(row) {
 export function needsFrom(summary, result, now = Date.now()) {
   const n = summary?.needs_you;
   if (!n || typeof n !== "object" || !(Number(n.count) > 0)) return null;
-  const tasks = result?.state === "ok" && Array.isArray(result.body?.tasks) ? result.body.tasks : [];
+  const tasks =
+    result?.state === "ok" && Array.isArray(result.body?.tasks)
+      ? result.body.tasks
+      : [];
   return {
     count: Number(n.count),
-    rows: tasks.map((t) => ({ id: t.task_id, title: String(t.display_title || t.title || t.task_id), when: runLabel(t.completed_at, now) })),
+    rows: tasks.map((t) => ({
+      id: t.task_id,
+      title: String(t.display_title || t.title || t.task_id),
+      when:
+        typeof t.when_short === "string"
+          ? t.when_short
+          : runLabel(t.completed_at, now),
+      // The cause in the Agenda's words; 0.32 sends none and the row keeps its link alone.
+      failure: typeof t.failure_line === "string" ? t.failure_line : "",
+    })),
   };
 }
 
@@ -299,7 +400,9 @@ export function doneLine(action, item, now = Date.now()) {
   if (action === "cancel") return "Cancelled.";
   if (action === "runNow" || action === "runJobNow") {
     // A run of a job waits while another run of the job is running or submitted (the page says the same).
-    return item?.waits_for ? `Waits for another run of its job (${item.waits_for}) and runs after that run ends.` : "Runs within 5 minutes.";
+    return item?.waits_for
+      ? `Waits for another run of its job (${item.waits_for}) and runs after that run ends.`
+      : "Runs within 5 minutes.";
   }
   if (action === "pause") return "Paused.";
   if (action === "resume") return "Resumed.";
@@ -310,20 +413,33 @@ export function doneLine(action, item, now = Date.now()) {
 /** 0.32's header line: the clean window, or why there is none. */
 export function headerLine(summary) {
   if (!summary) return "";
-  if (summary.clean_window) return windowText(summary.clean_window, summary.region);
+  if (summary.clean_window)
+    return windowText(summary.clean_window, summary.region);
   return summary.forecast_ok === false ? "Forecast unavailable" : "";
 }
 
 /**
- * The top of the popup: { window, limits, readiness }. A summary with a
- * `tooltip` gives the window line as the server wrote it: the line after
- * "Tidegap" and the readiness sentence (ui-client-api.md, summary). The
- * limit line is the server's, with "Tasks run" after it when they do.
+ * The top of the popup: { window, limits, readiness }. A summary with
+ * `lines` gives all three as the server wrote them (the readiness sentence
+ * is the page banner's). One with only a `tooltip` gives the window line
+ * after "Tidegap" and the readiness sentence; 0.32 keeps the client's lines.
  */
 export function headerFrom(summary, words = LABELS) {
+  const named =
+    summary?.lines && typeof summary.lines === "object" ? summary.lines : null;
+  if (named && typeof named.window === "string") {
+    const text = (v) => (typeof v === "string" && v ? v : null);
+    return {
+      window: named.window,
+      limits: text(named.limits),
+      readiness: text(named.readiness),
+    };
+  }
   const readiness = readinessLine(summary);
   const lines = Array.isArray(summary?.tooltip) ? summary.tooltip : null;
-  const window = lines ? String(lines[readiness ? 2 : 1] ?? "") : headerLine(summary);
+  const window = lines
+    ? String(lines[readiness ? 2 : 1] ?? "")
+    : headerLine(summary);
   let limits = limitsLine(summary);
   if (limits && lines && !readiness) limits = `${limits} · ${words.tasksRun}`;
   return { window, limits, readiness };
@@ -336,14 +452,37 @@ export function headerFrom(summary, words = LABELS) {
  */
 export function statusFor(result) {
   if (result.state === "unpaired" && result.message === NO_TOKEN_MESSAGE) {
-    return { kind: "unpaired", title: result.message, hint: "Paste an access token in the options. Get one on the Tidegap page: Settings › Browser extension.", button: "options", primary: true };
+    return {
+      kind: "unpaired",
+      title: result.message,
+      hint: "Paste an access token in the options. Get one on the Tidegap page: Settings › Browser extension.",
+      button: "options",
+      primary: true,
+    };
   }
   if (result.state === "unpaired") {
-    return { kind: "refused", title: result.message, hint: "It was revoked, or Tidegap is older than 0.19. Create a new one on the Tidegap page.", button: "options" };
+    return {
+      kind: "refused",
+      title: result.message,
+      hint: "It was revoked, or Tidegap is older than 0.19. Create a new one on the Tidegap page.",
+      button: "options",
+    };
   }
   if (result.state === "offline") {
-    return { kind: "offline", title: result.message, hint: "Start it in a terminal, or open the Mac app.", button: "retry", command: "tidegap ui" };
+    return {
+      kind: "offline",
+      title: result.message,
+      hint: "Start it in a terminal, or open the Mac app.",
+      button: "retry",
+      command: "tidegap ui",
+    };
   }
-  if (result.status === 403) return { kind: "error", title: FORBIDDEN_MESSAGE, hint: "", button: "options" };
+  if (result.status === 403)
+    return {
+      kind: "error",
+      title: FORBIDDEN_MESSAGE,
+      hint: "",
+      button: "options",
+    };
   return { kind: "error", title: result.message, hint: "", button: "retry" };
 }

@@ -35,6 +35,13 @@ export class El {
   click() {
     return this.listeners.click?.();
   }
+  focus() {
+    globalThis.document.activeElement = this;
+  }
+  /** Sends a key to the element's keydown listener. */
+  key(key) {
+    return this.listeners.keydown?.({ key, preventDefault() {} });
+  }
   find(pred, out = []) {
     for (const c of this.children) if (c instanceof El) (pred(c) && out.push(c), c.find(pred, out));
     return out;

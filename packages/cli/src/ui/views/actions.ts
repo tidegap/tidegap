@@ -11,7 +11,7 @@
 import { BATCH_SUBMIT_INTERRUPTED_ERROR, isBatchLostError, isRepeating, JOB_AUTO_PAUSE_FAILURES, type JobRecord, jobRunTotals, runNowRefusal, taskActions, taskProvider, type TaskRecord, type TaskStore } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
-import { countText, machine, plainText, type Formatter } from "./words.js";
+import { countText, machine, plainText, WORDS, type Formatter } from "./words.js";
 
 /** The words of a question asked before the action; `keep` is the way back. */
 export interface Confirm {
@@ -47,10 +47,11 @@ export interface Undo {
 
 /**
  * An action is allowed (with the question it asks first or its undo toast,
- * and a grey line that says what it does now when that differs from its
- * label), or not allowed now with the reason.
+ * a grey line that says what it does now when that differs from its label,
+ * and the request to send after the question when it is not the action's
+ * plain route), or not allowed now with the reason.
  */
-export type ActionState = { allowed: true; confirm?: Confirm; undo?: Undo; note?: string } | { allowed: false; reason: string };
+export type ActionState = { allowed: true; confirm?: Confirm; undo?: Undo; note?: string; send?: Send } | { allowed: false; reason: string };
 
 export type ActionStates = Record<string, ActionState>;
 
@@ -236,6 +237,70 @@ export function taskActionStates(r: TaskRecord<unknown>, input: TaskStateInput):
   }
   if (r.status === "cancelled") note = r.jobId ? NOTES.cancelledJobRun : command ? NOTES.cancelledCommand : NOTES.cancelled;
   return { states, note };
+}
+
+/**
+ * The questions of a caller that asks before every act and offers no undo:
+ * the extension's popup (design.md "Extension", the questions kept from 0.32).
+ */
+export const ASKED = {
+  runNow: { title: "Run this task within 5 minutes?", body: "", keep: "Not now", go: "Yes, run now" },
+  /** The refusal of an asked Cancel (`waiting: true`) when the task started between the question and the answer. */
+  cancelStarted: "It started before you confirmed, so it was not cancelled. Cancel it again to stop its run.",
+} as const;
+
+/** The question before Cancel of a task that waits, for a caller that asks instead of offering Undo. */
+function askedCancel(r: TaskRecord<unknown>): Confirm {
+  const title = String(taskSummary(r).display_title);
+  return { title: r.jobId ? "Cancel this run?" : "Cancel this task?", body: `“${title}” does not run.${cancelAfter(r)}`, keep: KEEP, go: "Yes, cancel" };
+}
+
+/** A task's states for a caller that asks first: Cancel of a waiting task and Run now ask, nothing offers Undo. */
+export function askedTaskStates(r: TaskRecord<unknown>, states: ActionStates): ActionStates {
+  const out = { ...states };
+  const cancel = out.cancel;
+  // The answer sends `waiting: true`, so a task that started meanwhile is refused, never stopped unasked.
+  if (cancel?.allowed && cancel.undo) out.cancel = { allowed: true, confirm: askedCancel(r), send: { method: "POST", path: `/api/tasks/${encodeURIComponent(r.taskId)}/cancel`, body: { waiting: true } } };
+  if (out.runNow?.allowed && !out.runNow.confirm) out.runNow = { ...out.runNow, confirm: { ...ASKED.runNow } };
+  return out;
+}
+
+/** A job's states for a caller that asks first: Run now asks "Run “Nightly report” once more now?". */
+export function askedJobStates(title: string, states: ActionStates): ActionStates {
+  const run = states.run_now;
+  if (!run?.allowed || run.confirm) return states;
+  return { ...states, run_now: { ...run, confirm: { title: `Run “${plainText(title)}” once more now?`, body: "", keep: "Not now", go: "Yes, run now" } } };
+}
+
+/** A task's buttons in the extension's popup, in its order, with their labels (the page's words). */
+const POPUP_ACTS = [
+  ["later", WORDS.agenda.later],
+  ["cancel", WORDS.acts.cancel],
+  ["runNow", WORDS.acts.runNow],
+] as const;
+
+/** A shared reason that reads after the names of the acts it turns off. */
+const OFF_BECAUSE: Readonly<Record<string, string>> = {
+  [REASONS.whileRunning]: "are off while a task runs.",
+  [REASONS.sentToProvider]: "are off: already sent to the provider.",
+};
+
+/**
+ * The one line under a task's buttons in the popup, naming each act as its
+ * button does: "Later and Run now are off: already sent to the provider.";
+ * the reasons each once otherwise; null when every act is allowed.
+ */
+export function popupActionLine(states: ActionStates): string | null {
+  const off = POPUP_ACTS.flatMap(([key, label]) => {
+    const s = states[key];
+    return s && !s.allowed ? [{ label, reason: s.reason }] : [];
+  });
+  if (off.length === 0) return null;
+  const reasons = [...new Set(off.map((o) => o.reason))];
+  const shared = reasons.length === 1 ? OFF_BECAUSE[reasons[0]!] : undefined;
+  if (shared && off.length > 1) return `${off.map((o) => o.label).join(" and ")} ${shared}`;
+  if (shared) return `${off[0]!.label} is ${shared.slice("are ".length)}`;
+  return reasons.map((r) => (/[.!?]$/.test(r) ? r : `${r}.`)).join(" ");
 }
 
 /** The user agent mark of a Mac app whose window saves downloads with a save panel. */

@@ -10,12 +10,18 @@ import { startFakeServer, task, TOKEN } from "./fake-server.js";
 
 const ok = (body) => ({ state: "ok", status: 200, body });
 const COUNTS = "2 need you · 23 waiting";
+const QUEUE = "23 waiting tasks, 2 need you.";
 
 describe("options model: the words of each answer", () => {
   it("the counts line is the server's, after the window line, and after the readiness sentence when there is one", () => {
     assert.equal(countsLine({ tooltip: ["Tidegap", "Clean now until 17:00 · FR", COUNTS, "Claude 5h 72%"] }), COUNTS);
     const notReady = { readiness: { ready: false, line: "Tasks will not run: start it." }, tooltip: ["Tidegap", "Tasks will not run: start it.", "Forecast unavailable", "Nothing waiting"] };
     assert.equal(countsLine(notReady), "Nothing waiting");
+  });
+
+  it("the summary's named queue line comes first: the mockup's line, whatever the tooltip says", () => {
+    assert.equal(countsLine({ lines: { queue: QUEUE }, tooltip: ["Tidegap", "w", COUNTS] }), QUEUE);
+    assert.equal(countsLine({ lines: { queue: "" }, tooltip: ["Tidegap", "w", COUNTS] }), COUNTS);
   });
 
   it("a summary of 0.32 (no tooltip) gets the active count in the client's words", () => {
@@ -49,7 +55,7 @@ describe("options.js against a fake tidegap ui", () => {
   const sets = [];
   let grant = true;
   before(async () => {
-    fake = await startFakeServer({ tasks: [task("t1")], next: { tooltip: ["Tidegap", "Clean now until 17:00 · FR", COUNTS] } });
+    fake = await startFakeServer({ tasks: [task("t1")], next: { tooltip: ["Tidegap", "Clean now until 17:00 · FR", COUNTS], lines: { readiness: null, window: "Clean now until 17:00 · FR", counts: COUNTS, limits: null, queue: QUEUE } } });
     // What 0.32 left in storage.local: the same keys a user who updates keeps.
     store = { port: fake.settings.port, token: TOKEN, cursor: "c1", seen: ["a"], notify: { finished: true, cleanWindow: false } };
     globalThis.chrome = {
@@ -71,7 +77,7 @@ describe("options.js against a fake tidegap ui", () => {
     assert.equal(els["notify-window"].checked, false);
     els.test.click();
     await settle();
-    assert.equal(els.status.textContent, `Connected. ${COUNTS}`);
+    assert.equal(els.status.textContent, `Connected. ${QUEUE}`);
     assert.equal(summaries().at(-1).auth, `Bearer ${TOKEN}`);
     assert.ok(!els.status.textContent.includes(TOKEN));
   });
