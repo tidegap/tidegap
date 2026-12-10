@@ -52,6 +52,17 @@ describe("popup.js job wiring", () => {
     assert.equal(jobRow("job-a").find((e) => e.attrs["data-confirm"]).length, 0);
   });
 
+  it("a double press sends one request", async () => {
+    const before = posts().length;
+    btn(jobRow("job-a"), "resume").click();
+    btn(jobRow("job-a"), "resume").click();
+    await settle();
+    assert.deepEqual(posts().slice(before), ["/api/jobs/job-a/resume"]);
+    btn(jobRow("job-a"), "pause").click();
+    await settle();
+    assert.deepEqual(posts().slice(before), ["/api/jobs/job-a/resume", "/api/jobs/job-a/pause"]);
+  });
+
   it("Run now opens the confirm first, then posts with no body", async () => {
     const before = posts().length;
     btn(jobRow("job-b"), "runJobNow").click();
