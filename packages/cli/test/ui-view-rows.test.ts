@@ -68,7 +68,7 @@ describe("presentRow", () => {
     expect(out).toEqual([
       "scheduled/anthropic: Waiting | 14:40 | cleanest hour before today 23:40 | by 23:40 · Anthropic | Run now,Move…",
       "scheduled/claude-code: Waiting | 14:40 | cleanest hour before today 23:40 | by 23:40 · Claude Code | Run now,Move…",
-      "scheduled/command: Waiting | 14:40 | - | by 23:40 · Command | Cancel",
+      "scheduled/command: Waiting | 14:40 | - | by 23:40 · Command | Run now,Move…",
       "running/anthropic: Running |  | - | Anthropic | Cancel",
       "running/claude-code: Running |  | - | Claude Code | Cancel",
       "running/command: Running |  | - | Command | Cancel",
@@ -77,7 +77,8 @@ describe("presentRow", () => {
       "submitted/command: In a provider batch | Batch | - | In a provider batch · answer by 23:40 | ",
       "completed/anthropic: Completed | 10:40 | line one  line two | - | Reply,Mark read",
       "completed/claude-code: Completed | 10:40 | line one  line two | - | Reply,Mark read",
-      "completed/command: Completed | 10:40 | line one  line two | - | Mark read",
+      // Reply is grey on a command: it has no conversation to answer.
+      "completed/command: Completed | 10:40 | line one  line two | - | Reply,Mark read",
       // The failure line is the plain sentence of the error, named for the task's runner.
       "failed/anthropic: Failed | 10:40 | Anthropic refused the request: too many requests this minute. | - | Retry,Dismiss",
       "failed/claude-code: Failed | 10:40 | Claude Code refused the request: too many requests this minute. | - | Retry,Dismiss",
@@ -122,8 +123,11 @@ describe("presentRow", () => {
     const r = presentRow(task("scheduled"), "waiting", ctx({ serviceOff: true }));
     expect(r.acts.find((a) => a.key === "runNow")!.state).toEqual({ allowed: false, reason: "Tasks cannot run now: the background service is off." });
     const cmd = presentRow(task("scheduled", "command"), "waiting", ctx({ serviceOff: true }));
-    expect(cmd.acts.map((a) => a.key)).toEqual(["cancel"]);
-    expect(cmd.action_note).toBe("A command task runs at the time it was given. It cannot be moved, run early or replied to.");
+    expect(cmd.acts.map((a) => [a.key, a.state])).toEqual([
+      ["runNow", { allowed: false, reason: "Tasks cannot run now: the background service is off." }],
+      ["later", { allowed: true }],
+    ]);
+    expect(cmd.action_note).toBeNull();
   });
 
   it("the row menu (read when it opens): every act with its key; a grey act keeps its reason (mockup row-menu)", () => {
@@ -164,11 +168,42 @@ describe("presentRow", () => {
     const cmd = menuOf(cmdTask, ctx());
     expect(menu(cmd)).toEqual([
       ["Open", "↵", null],
+      ["Run now", "n", null],
+      ["Move…", "m", null],
       ["Copy command", null, null],
       ["Cancel", "c", null],
     ]);
+    // A finished command: Reply grey with the reason beside it.
+    expect(menu(menuOf(task("completed", "command"), ctx()))).toEqual([
+      ["Open", "↵", null],
+      ["Reply", "R", "A command has no conversation to answer."],
+      ["Copy command", null, null],
+      ["Mark read", "u", null],
+    ]);
     expect(cmd.find((m) => m.key === "copyCommand")!.copy).toBe("make");
     expect(presentRow(cmdTask, "waiting", ctx()).line).toBeNull();
+  });
+
+  it("a command task's acts in every place follow a prompt task's; only Reply is grey with its reason", () => {
+    const places: Array<[TaskStatus, RowPlace, Partial<TaskRecord<unknown>>]> = [
+      ["scheduled", "waiting", {}],
+      ["scheduled", "later", { scheduledFor: iso(T0 + 30 * HOUR) }],
+      ["scheduled", "late", { scheduledFor: iso(T0 - 3 * HOUR) }],
+      ["running", "running", {}],
+      ["completed", "result", {}],
+      ["failed", "failed", {}],
+    ];
+    const acts = (r: ReturnType<typeof presentRow>) => r.acts.map((a) => [a.key, a.state.allowed ? "ok" : a.state.reason]);
+    const out = places.map(([status, place, extra]) => [place, acts(presentRow(task(status, "command", extra), place, ctx())), acts(presentRow(task(status, "anthropic", extra), place, ctx()))]);
+    expect(out).toEqual([
+      ["waiting", [["runNow", "ok"], ["later", "ok"]], [["runNow", "ok"], ["later", "ok"]]],
+      ["later", [["runNow", "ok"], ["later", "ok"]], [["runNow", "ok"], ["later", "ok"]]],
+      ["late", [["runNow", "ok"], ["later", "ok"]], [["runNow", "ok"], ["later", "ok"]]],
+      ["running", [["cancel", "ok"]], [["cancel", "ok"]]],
+      ["result", [["reply", "A command has no conversation to answer."], ["markRead", "ok"]], [["reply", "ok"], ["markRead", "ok"]]],
+      ["failed", [["retry", "ok"], ["dismiss", "ok"]], [["retry", "ok"], ["dismiss", "ok"]]],
+    ]);
+    for (const [status, place, extra] of places) expect([place, presentRow(task(status, "command", extra), place, ctx()).action_note]).toEqual([place, null]);
   });
 
   it("a late row says why and since when; waiting for a running task links to it", () => {

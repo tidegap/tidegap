@@ -420,7 +420,7 @@ export async function moveView(ctx: ApiContext, params: URLSearchParams, id: str
   const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: serviceOff(await readinessOrNone(ctx)), fmt });
   const title = clipEnd(String(taskSummary(r).display_title), 300);
   const head = { version: ctx.store.ledgerChangeCount(), tz: fmt.zone, task_id: id, title: `Move “${clipEnd(title, 80)}”` };
-  // Move is never applicable (a command task), or not now (it runs, it is in a batch, it ended).
+  // Move is never applicable (the task ended): 409; not now (it runs, it is in a batch): its grey state.
   const state = states.later;
   if (!state) return { status: 409, body: { error: "this task cannot move", reason: note ?? MOVE_WORDS.notMovable } };
   if (!state.allowed) return { status: 200, body: { ...head, state, presets: [], pick: null, note: null } };

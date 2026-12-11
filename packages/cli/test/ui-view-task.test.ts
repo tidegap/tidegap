@@ -306,7 +306,7 @@ describe("GET /api/view/task/<id>", () => {
     expect(section(b, "result")).toBeUndefined();
     expect(section(b, "receipt").numbers.map((n: any) => n.label)).not.toContain("Tokens");
     expect(section(b, "receipt").mark).toEqual({ text: "unsigned", tone: "muted" });
-    expect(acts(b)).toEqual(["Copy output", "Mark read"]);
+    expect(acts(b)).toEqual(["Reply (A command has no conversation to answer.)", "Copy output", "Mark read"]);
     // A receipt without a measured value still has the forecast's estimate; with neither, no number.
     expect(b.head.line).toBe("ran today 09:40 · 0.1 g CO₂e · unsigned");
   });

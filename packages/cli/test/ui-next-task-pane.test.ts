@@ -129,7 +129,7 @@ function commandAnswer(): Any {
       { key: "markRead", label: "Mark read", state: ALLOWED },
     ],
     action_states: { retry, markRead: ALLOWED },
-    action_note: "A command task runs at the time it was given. It cannot be moved, run early or replied to.",
+    action_note: null,
     sections: [
       { id: "failure", title: null, sentence: "The command stopped with exit code 2.", help: "Its last line: “index: no such file”", copy: null, tried: null, body: "Its last line: “index: no such file”" },
       { id: "output", title: "Output", text: "index: no such file", more: null },
@@ -404,9 +404,8 @@ describe("acts by the server's states", () => {
   it("Run again of a command asks with the command and its folder; Keep sends nothing, Run again posts the retry", async () => {
     const { root, posts } = setup({ id: "t-cmd", group: "failed", answers: [commandAnswer()] });
     await flush();
-    // The failure leads, above the note on the acts it lacks, then the acts.
-    expect(root.querySelectorAll(".pnb .call").map((c) => c.classList.contains("pfl"))).toEqual([true, false]);
-    expect(texts(root.querySelectorAll(".pnb .call")[1]!)).toEqual(["A command task runs at the time it was given. It cannot be moved, run early or replied to."]);
+    // The failure leads, then the acts: a command lacks no act a failed task has, so no note.
+    expect(root.querySelectorAll(".pnb .call").map((c) => c.classList.contains("pfl"))).toEqual([true]);
     buttonNamed(root, "Run again…").click();
     await flush();
     const dlg = doc.body.querySelector(".dlg")!;

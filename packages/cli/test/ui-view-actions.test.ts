@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { assessReadiness, DEFAULT_JOB_CAPS, mockGridFeed, Scheduler, TaskStore, type JobRecord, type Readiness, type TaskRecord, type TaskStatus } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { CommandAdapter } from "../src/providers/command.js";
 import { handleApi, type ApiContext } from "../src/ui/api.js";
 import { jobActionStates, NOTES, REASONS, taskActionStates, type ActionStates } from "../src/ui/views/actions.js";
 import { Formatter } from "../src/ui/views/words.js";
@@ -64,19 +65,21 @@ describe("task action states", () => {
     ["scheduled", "model", page, { cancel: "ok", ...MOVE }, null],
     ["queued", "claude-code", page, { cancel: "ok", ...MOVE }, null],
     ["scheduled", "model", { ...page, serviceOff: true }, { cancel: "ok", ...MOVE, runNow: REASONS.cannotRun }, null],
-    ["scheduled", "command", page, { cancel: "ok" }, NOTES.command],
+    ["scheduled", "command", page, { cancel: "ok", ...MOVE }, null],
+    ["scheduled", "command", { ...page, serviceOff: true }, { cancel: "ok", ...MOVE, runNow: REASONS.cannotRun }, null],
     ["scheduled", "job", page, { cancel: "ok", ...MOVE }, null],
     ["running", "model", page, { cancel: "ok", reschedule: REASONS.whileRunning, runNow: REASONS.whileRunning, later: REASONS.whileRunning }, null],
-    ["running", "command", page, { cancel: "ok" }, NOTES.command],
+    ["running", "command", page, { cancel: "ok", reschedule: REASONS.whileRunning, runNow: REASONS.whileRunning, later: REASONS.whileRunning }, null],
     ["submitted", "model", page, { cancel: "ok", reschedule: REASONS.sentToProvider, runNow: REASONS.sentToProvider, later: REASONS.sentToProvider }, null],
     ["completed", "model", page, { reply: "ok", markRead: "ok" }, null],
     ["completed", "model", extension, { markRead: "ok" }, null],
     ["completed", "claude-code", page, { reply: "ok", markRead: "ok" }, null],
-    ["completed", "command", page, { markRead: "ok" }, NOTES.command],
+    ["completed", "command", page, { reply: REASONS.commandReply, markRead: "ok" }, null],
+    ["completed", "command", extension, { markRead: "ok" }, null],
     ["completed", "job", extension, { markRead: "ok" }, null],
     ["failed", "model", page, { markRead: "ok", retry: "ok" }, null],
     ["failed", "model", extension, { markRead: "ok", retry: "ok" }, null],
-    ["failed", "command", page, { markRead: "ok", retry: "ok?" }, NOTES.command],
+    ["failed", "command", page, { markRead: "ok", retry: "ok?" }, null],
     ["failed", "job", page, { markRead: "ok", retry: NOTES.jobRetry }, null],
     ["cancelled", "model", page, {}, NOTES.cancelled],
     ["cancelled", "command", page, {}, NOTES.cancelledCommand],
@@ -93,13 +96,18 @@ describe("task action states", () => {
     expect(taskActionStates(task("scheduled", "model"), { ...page, serviceOff: true }).states.runNow).toEqual({ allowed: false, reason: "Tasks cannot run now: the background service is off." });
   });
 
-  it("a command task has no Run now, Move or Reply in any state, for any caller", () => {
+  it("a command task has Run now and Move as a prompt task has them, in every state and for every caller; only Reply differs", () => {
     for (const status of ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"] as TaskStatus[]) {
       for (const input of [page, extension, { ...page, serviceOff: true }]) {
-        const { states } = taskActionStates(task(status, "command"), input);
-        for (const key of ["runNow", "reschedule", "later", "reply"]) expect([status, key, key in states]).toEqual([status, key, false]);
+        const command = taskActionStates(task(status, "command"), input).states;
+        const prompt = taskActionStates(task(status, "model"), input).states;
+        for (const key of ["runNow", "reschedule", "later"]) expect([status, key, command[key]]).toEqual([status, key, prompt[key]]);
       }
     }
+    // Reply: grey with the reason on a finished command, for a caller that may reply; absent for an extension.
+    expect(taskActionStates(task("completed", "command"), page).states.reply).toEqual({ allowed: false, reason: "A command has no conversation to answer." });
+    expect(taskActionStates(task("completed", "command"), { ...page, serviceOff: true }).states.reply).toEqual({ allowed: false, reason: "A command has no conversation to answer." });
+    expect("reply" in taskActionStates(task("completed", "command"), extension).states).toBe(false);
   });
 
   it("an extension caller never gets reply", () => {
@@ -172,37 +180,37 @@ const MATRIX: Record<TaskStatus, Record<Runner, [Record<string, string>, string 
   queued: {
     model: [{ cancel: "ok", ...MOVE }, null],
     "claude-code": [{ cancel: "ok", ...MOVE }, null],
-    command: [{ cancel: "ok" }, NOTES.command],
+    command: [{ cancel: "ok", ...MOVE }, null],
     job: [{ cancel: "ok", ...MOVE }, null],
   },
   scheduled: {
     model: [{ cancel: "ok", ...MOVE }, null],
     "claude-code": [{ cancel: "ok", ...MOVE }, null],
-    command: [{ cancel: "ok" }, NOTES.command],
+    command: [{ cancel: "ok", ...MOVE }, null],
     job: [{ cancel: "ok", ...MOVE }, null],
   },
   running: {
     model: [{ cancel: "ok", reschedule: REASONS.whileRunning, runNow: REASONS.whileRunning, later: REASONS.whileRunning }, null],
     "claude-code": [{ cancel: "ok", reschedule: REASONS.whileRunning, runNow: REASONS.whileRunning, later: REASONS.whileRunning }, null],
-    command: [{ cancel: "ok" }, NOTES.command],
+    command: [{ cancel: "ok", reschedule: REASONS.whileRunning, runNow: REASONS.whileRunning, later: REASONS.whileRunning }, null],
     job: [{ cancel: "ok", reschedule: REASONS.whileRunning, runNow: REASONS.whileRunning, later: REASONS.whileRunning }, null],
   },
   submitted: {
     model: [{ cancel: "ok", reschedule: REASONS.sentToProvider, runNow: REASONS.sentToProvider, later: REASONS.sentToProvider }, null],
     "claude-code": [{ cancel: "ok", reschedule: REASONS.sentToProvider, runNow: REASONS.sentToProvider, later: REASONS.sentToProvider }, null],
-    command: [{ cancel: "ok" }, NOTES.command],
+    command: [{ cancel: "ok", reschedule: REASONS.sentToProvider, runNow: REASONS.sentToProvider, later: REASONS.sentToProvider }, null],
     job: [{ cancel: "ok", reschedule: REASONS.sentToProvider, runNow: REASONS.sentToProvider, later: REASONS.sentToProvider }, null],
   },
   completed: {
     model: [{ reply: "ok", markRead: "ok" }, null],
     "claude-code": [{ reply: "ok", markRead: "ok" }, null],
-    command: [{ markRead: "ok" }, NOTES.command],
+    command: [{ reply: REASONS.commandReply, markRead: "ok" }, null],
     job: [{ reply: "ok", markRead: "ok" }, null],
   },
   failed: {
     model: [{ markRead: "ok", retry: "ok" }, null],
     "claude-code": [{ markRead: "ok", retry: "ok" }, null],
-    command: [{ markRead: "ok", retry: "ok?" }, NOTES.command],
+    command: [{ markRead: "ok", retry: "ok?" }, null],
     job: [{ markRead: "ok", retry: NOTES.jobRetry }, null],
   },
   cancelled: {
@@ -310,16 +318,49 @@ describe("the server's own routes agree with the states", () => {
         const ok = res.status < 300;
         // Mark read has no refusal of its own: on a waiting task it is absent, not refused.
         if (action === "markRead" && !states.markRead) continue;
-        // Known gap, kept as 0.32.0 has it: the server still takes Run now, Move and Later on a waiting
-        // command task, which the page never offers (design: it runs at the time it was given).
-        if (["reschedule", "runNow", "later"].includes(action) && runner === "command" && (status === "queued" || status === "scheduled")) {
-          expect([action, ok, action in states]).toEqual([action, true, false]);
-          continue;
-        }
         expect([action, ok, res.status === 409 || res.status === 400 || ok ? "" : JSON.stringify(res.body)]).toEqual([action, states[action]?.allowed === true, ""]);
       }
     },
   );
+});
+
+describe("a command task: the page's Move and Run now routes move it and start it", () => {
+  let dir: string;
+  let scheduler: Scheduler;
+  let ctx: ApiContext;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-view-actions-command-"));
+    const dbPath = join(dir, "queue.db");
+    scheduler = new Scheduler({ dbPath, feed: mockGridFeed(), eager: false, signing: false });
+    ctx = { store: scheduler.ledger()!, dbPath, feed: mockGridFeed(), defaultRegion: "FR", quota: () => ({}), daemonStatus: () => "unknown", scheduler, actor: "page", canReply: true, jobSecretNames: () => [] };
+  });
+  afterEach(() => {
+    scheduler.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const post = (id: string, route: string, body: Record<string, unknown> = {}) => handleApi(ctx, "POST", `/api/tasks/${id}/${route}`, new URLSearchParams(), body);
+  const due = (id: string) => Date.parse(ctx.store.get(id)!.scheduledFor!);
+
+  it("Move to an exact time, Later and Run now each change its time; the tick then runs the harmless command", async () => {
+    const t = await scheduler.enqueueCommandTask({ run: "true", cwd: dir }, { deadline: new Date(Date.now() + 20 * 3_600_000), region: "FR" });
+    const { states } = taskActionStates(ctx.store.get(t.taskId)!, page);
+    expect(shape(states)).toMatchObject(MOVE);
+    const at = new Date(Date.now() + 5 * 3_600_000);
+    expect((await post(t.taskId, "reschedule", { at: at.toISOString() })).status).toBe(200);
+    expect(due(t.taskId)).toBe(at.getTime());
+    expect((await post(t.taskId, "postpone", { delay_minutes: 60 })).status).toBe(200);
+    expect(due(t.taskId)).toBeGreaterThan(at.getTime());
+    expect((await post(t.taskId, "run-now")).status).toBe(200);
+    expect(due(t.taskId)).toBeLessThanOrEqual(Date.now());
+    const command = new CommandAdapter({ adapters: {}, jobRunner: () => undefined, readSecrets: () => ({ values: {}, missing: [] }), env: { PATH: "/usr/bin:/bin", HOME: dir }, home: dir });
+    await scheduler.tick({ command });
+    expect(ctx.store.get(t.taskId)!.status).toBe("completed");
+    // A finished command: Reply is grey with its reason, and the route refuses it.
+    expect(taskActionStates(ctx.store.get(t.taskId)!, page).states.reply).toEqual({ allowed: false, reason: REASONS.commandReply });
+    expect((await post(t.taskId, "reply", { text: "And?" })).status).toBe(409);
+  }, 20_000);
 });
 
 function jobRecord(jobId: string, status: JobRecord["status"], extra: Partial<JobRecord> = {}): JobRecord {
