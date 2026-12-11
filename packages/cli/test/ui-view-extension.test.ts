@@ -69,7 +69,7 @@ describe("the extension's own tests", () => {
     const dir = join(dirname(fileURLToPath(import.meta.url)), "../../../apps/extension/test");
     const quoted = readdirSync(dir)
       .filter((f) => f.endsWith(".js"))
-      .flatMap((f) => [...readFileSync(join(dir, f), "utf8").matchAll(/(?:action_note:|_NOTE =) "((?:[^"\\]|\\.)*)"/g)].map((m) => [f, m[1]!]));
+      .flatMap((f) => [...readFileSync(join(dir, f), "utf8").matchAll(/(?:action_note:|_NOTE =) "((?:[^"\\]|\\.)*)"/g)].map((m): [string, string] => [f, m[1]!]));
     expect(quoted.length).toBeGreaterThan(0);
     const notes: string[] = Object.values(NOTES);
     for (const [f, text] of quoted) expect([f, text, notes.includes(text)]).toEqual([f, text, true]);
