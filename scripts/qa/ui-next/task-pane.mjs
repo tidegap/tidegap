@@ -298,6 +298,17 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     const task = async () => (await api(`/api/tasks/${encodeURIComponent(id)}`)).json();
     const rowOf = (x) => `#content .row[data-id="${x}"]`;
     let row = rowOf(id);
+    /** Waits for the row, pressing a day's "Show N more" while it is not drawn (earlier flows add tasks). */
+    const reveal = async (p) => {
+      await drawn(p);
+      for (let i = 0; i < 6 && !(await p.$(row)); i++) {
+        const more = await p.$("#content .slot button:not([aria-disabled=true])");
+        if (!more) break;
+        await more.click();
+        await p.waitForTimeout(300);
+      }
+      await p.waitForSelector(row, { timeout: 10_000 });
+    };
     /** Opens the row's menu and returns its items as [label, grey]. */
     const openMenu = async (p) => {
       await p.focus(row);
@@ -316,7 +327,7 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     };
 
     const p = await newPage(link);
-    await p.waitForSelector(row, { timeout: 10_000 });
+    await reveal(p);
     const waitingItems = await openMenu(p);
     for (const label of ["Run now", "Move…"]) expect(waitingItems.some(([t, grey]) => t.startsWith(label) && !grey), `${label} is not an allowed item: ${JSON.stringify(waitingItems)}`);
     await shoot(p, "command-task-row");
@@ -328,7 +339,7 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     const moved = await waitFor(async () => ((await task()).scheduled_for !== before ? (await task()).scheduled_for : null), 12_000, 250);
     expect(Boolean(moved), `Move did not change the planned time ${before}`);
     // Run now: due at once.
-    await p.waitForSelector(row, { timeout: 10_000 });
+    await reveal(p);
     await p.keyboard.press("Escape");
     await openMenu(p);
     await clickItem(p, "Run now");
@@ -340,7 +351,7 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     const reason = "A command has no conversation to answer.";
     row = rowOf(doneId);
     const q = await newPage(link);
-    await q.waitForSelector(row, { timeout: 10_000 });
+    await reveal(q);
     await q.evaluate((s) => document.querySelector(`${s} .tt`).click(), row);
     await paneDrawn(q);
     const paneReply = await q.evaluate(() => {
