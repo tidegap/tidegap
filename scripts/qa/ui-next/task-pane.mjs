@@ -11,7 +11,7 @@
 
 import { ROW_FORMS, rowProblems } from "../ui-next-rows.mjs";
 
-export default async function taskPane({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
+export default async function taskPane({ step, newPage, link, base, token, pageErrors, expect, waitFor, cli, seed, home, shot }) {
   const api = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
   const drawn = (p) => p.waitForSelector("#content .grp", { timeout: 10_000 });
   const paneDrawn = (p) => p.waitForSelector("#pane .pnb h2", { timeout: 10_000 });
@@ -273,5 +273,85 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
       await p.close();
     }
     expect(bad.length === 0, bad.slice(0, 12).join("; "));
+  });
+
+  await step("N4.11", "a command task: Move from the row menu moves it, Run now from it makes it due; a finished one has Reply grey with the reason in its pane and menu", async () => {
+    /** Queues the harmless command `true` on the page's ledger; its id. */
+    const addCommand = (title) => {
+      const add = cli(["queue", "add", "--runner", "command", "--cwd", home, "--by", "6h", "--title", title, "--db", seed, "true"]);
+      const id = add.stdout.trim().split("\n")[0];
+      expect(add.code === 0 && Boolean(id), `queue add exit ${add.code}`);
+      return id;
+    };
+    const id = addCommand("qa command task");
+    const doneId = addCommand("qa finished command task");
+    // A tick a moment ago: the service counts as on, so Run now is not grey for that reason (no tick runs here).
+    // The second task as a tick leaves a finished command; it never runs either.
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(seed);
+    try {
+      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_tick_at', ?)").run(new Date().toISOString());
+      db.prepare("UPDATE tasks SET status = 'completed', completed_at = ?, result_json = ? WHERE task_id = ?").run(new Date().toISOString(), JSON.stringify({ text: "done\n" }), doneId);
+    } finally {
+      db.close();
+    }
+    const task = async () => (await api(`/api/tasks/${encodeURIComponent(id)}`)).json();
+    const rowOf = (x) => `#content .row[data-id="${x}"]`;
+    let row = rowOf(id);
+    /** Opens the row's menu and returns its items as [label, grey]. */
+    const openMenu = async (p) => {
+      await p.focus(row);
+      await p.keyboard.press(".");
+      await p.waitForSelector("body > .pop [role=menu] .mi");
+      return p.$$eval("body > .pop .mi", (els) => els.map((e) => [e.textContent, e.getAttribute("aria-disabled") === "true"]));
+    };
+    const clickItem = (p, label) => p.evaluate((l) => [...document.querySelectorAll("body > .pop .mi")].find((b) => b.textContent.startsWith(l)).click(), label);
+    const shoot = async (p, name) => {
+      for (const scheme of ["light", "dark"]) {
+        await p.emulateMedia({ colorScheme: scheme });
+        await p.waitForTimeout(150);
+        await p.screenshot({ path: shot(`${name}-${scheme}`) });
+      }
+      await p.emulateMedia({ colorScheme: null });
+    };
+
+    const p = await newPage(link);
+    await p.waitForSelector(row, { timeout: 10_000 });
+    const waitingItems = await openMenu(p);
+    for (const label of ["Run now", "Move…"]) expect(waitingItems.some(([t, grey]) => t.startsWith(label) && !grey), `${label} is not an allowed item: ${JSON.stringify(waitingItems)}`);
+    await shoot(p, "command-task-row");
+    // Move: the first allowed preset, held 5 seconds, then sent.
+    const before = (await task()).scheduled_for;
+    await clickItem(p, "Move…");
+    await p.waitForSelector("body > .pop.mv [role=menu] .mi");
+    await p.evaluate(() => [...document.querySelectorAll("body > .pop.mv .mi")].find((b) => b.getAttribute("aria-disabled") !== "true").click());
+    const moved = await waitFor(async () => ((await task()).scheduled_for !== before ? (await task()).scheduled_for : null), 12_000, 250);
+    expect(Boolean(moved), `Move did not change the planned time ${before}`);
+    // Run now: due at once.
+    await p.waitForSelector(row, { timeout: 10_000 });
+    await p.keyboard.press("Escape");
+    await openMenu(p);
+    await clickItem(p, "Run now");
+    const due = await waitFor(async () => Date.parse((await task()).scheduled_for) <= Date.now() + 60_000, 10_000, 250);
+    expect(due, `Run now left it at ${(await task()).scheduled_for}`);
+    await p.close();
+
+    // The finished task: Reply grey with the reason, in the pane and in the row menu.
+    const reason = "A command has no conversation to answer.";
+    row = rowOf(doneId);
+    const q = await newPage(link);
+    await q.waitForSelector(row, { timeout: 10_000 });
+    await q.evaluate((s) => document.querySelector(`${s} .tt`).click(), row);
+    await paneDrawn(q);
+    const paneReply = await q.evaluate(() => {
+      const b = [...document.querySelectorAll("#pane button")].find((x) => x.textContent.trim() === "Reply");
+      return b ? [b.getAttribute("aria-disabled"), b.closest(".dw")?.querySelector(".why")?.textContent ?? null] : null;
+    });
+    expect(paneReply?.[0] === "true" && paneReply[1] === reason, `the pane's Reply: ${JSON.stringify(paneReply)}`);
+    await shoot(q, "command-task-pane");
+    const doneItems = await openMenu(q);
+    const menuReply = doneItems.find(([t]) => t.startsWith("Reply"));
+    expect(menuReply?.[1] === true && menuReply[0].includes(reason), `the menu's Reply: ${JSON.stringify(menuReply)}`);
+    await q.close();
   });
 }
