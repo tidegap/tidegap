@@ -530,6 +530,35 @@ describe("tidegap ui token scopes and origins (native clients KTD3)", () => {
     expect(await status("/api/tasks/sched-abs/cancel", clientToken, EXT[0], "POST", json, "{}")).toBe(200);
   });
 
+  it("an extension client token moves, runs now and cancels a command task as it does a prompt task", async () => {
+    const json = { "content-type": "application/json" };
+    const db = join(dir, "queue.db");
+    const at = (id: string) => {
+      const s = new TaskStore({ dbPath: db });
+      try {
+        return s.get(id)!;
+      } finally {
+        s.close();
+      }
+    };
+    const s = new TaskStore({ dbPath: db });
+    const prompt = s.get("sched-abs")!;
+    for (const id of ["cmd-a", "prompt-a"]) {
+      const bodyJson = id === "cmd-a" ? JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "", command: { run: "true", cwd: dir } }) : prompt.bodyJson;
+      s.upsert({ ...prompt, taskId: id, bodyJson });
+    }
+    s.close();
+    for (const id of ["cmd-a", "prompt-a"]) {
+      const before = Date.parse(at(id).scheduledFor!);
+      expect([id, "postpone", await status(`/api/tasks/${id}/postpone`, clientToken, EXT[0], "POST", json, '{"delay_minutes":90}')]).toEqual([id, "postpone", 200]);
+      expect([id, Date.parse(at(id).scheduledFor!) > before]).toEqual([id, true]);
+      expect([id, "run-now", await status(`/api/tasks/${id}/run-now`, clientToken, EXT[0], "POST")]).toEqual([id, "run-now", 200]);
+      expect([id, Date.parse(at(id).scheduledFor!) <= Date.now()]).toEqual([id, true]);
+      expect([id, "cancel", await status(`/api/tasks/${id}/cancel`, clientToken, EXT[0], "POST", json, '{"waiting":true}')]).toEqual([id, "cancel", 200]);
+      expect([id, at(id).status]).toEqual([id, "cancelled"]);
+    }
+  });
+
   it("a client token revoked while the server runs gets 401 on the next request (AE2)", async () => {
     expect(await status("/api/tasks", clientToken, EXT[0])).toBe(200);
     new ClientRegistry(dir).revoke(clientId);

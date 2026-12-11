@@ -6,15 +6,16 @@
  * as they were. Time is injected; nothing reads the wall clock.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { assessReadiness, DEFAULT_JOB_CAPS, mockGridFeed, Scheduler, TaskStore, type JobRecord, type Readiness, type ReadinessFacts, type TaskRecord } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { CANCEL_STARTED, handleApi, type ApiContext } from "../src/ui/api.js";
-import { ASKED, askedJobStates, askedTaskStates, popupActionLine, REASONS, taskActionStates } from "../src/ui/views/actions.js";
+import { ASKED, askedJobStates, askedTaskStates, NOTES, popupActionLine, REASONS, taskActionStates } from "../src/ui/views/actions.js";
 import { queueLine, summaryLines } from "../src/ui/views/needs-you.js";
 import { clipWords } from "../src/ui/views/rows.js";
 import { Formatter, WORDS } from "../src/ui/views/words.js";
@@ -62,6 +63,18 @@ function job(jobId: string, title: string): JobRecord {
     retryUsed: 0,
   };
 }
+
+describe("the extension's own tests", () => {
+  it("quote the server's current notes: a note fixture is a note the server still sends", () => {
+    const dir = join(dirname(fileURLToPath(import.meta.url)), "../../../apps/extension/test");
+    const quoted = readdirSync(dir)
+      .filter((f) => f.endsWith(".js"))
+      .flatMap((f) => [...readFileSync(join(dir, f), "utf8").matchAll(/(?:action_note:|_NOTE =) "((?:[^"\\]|\\.)*)"/g)].map((m) => [f, m[1]!]));
+    expect(quoted.length).toBeGreaterThan(0);
+    const notes: string[] = Object.values(NOTES);
+    for (const [f, text] of quoted) expect([f, text, notes.includes(text)]).toEqual([f, text, true]);
+  });
+});
 
 describe("the popup's reason line names each act as its button does", () => {
   const states = (r: TaskRecord<unknown>, serviceOff = false) => taskActionStates(r, { canReply: false, serviceOff, fmt }).states;

@@ -303,7 +303,7 @@ describe("GET /api/view/timeline", () => {
     expect((await view()).list.batch_line).toBeNull();
   });
 
-  it("each line says why its hour was picked: a job's window, a time you picked, the earliest start, none for a one-off command", async () => {
+  it("each line says why its hour was picked: a job's window, a time you picked, the earliest start, the cleanest hour for a one-off command as for a prompt", async () => {
     ctx.feed = liveFeed(() => now, shape);
     const command = JSON.stringify({ type: "provider_call", provider: "command", command: "echo hi" });
     store.upsert(row("picked", { scheduledFor: iso(paris("2026-12-05T18:00:00")), notBefore: iso(paris("2026-12-05T18:00:00")) }));
@@ -313,7 +313,7 @@ describe("GET /api/view/timeline", () => {
     const body = await view();
     expect(body.list.items.map((i: any) => [i.time, i.task_id, i.line])).toEqual([
       ["18:00", "picked", "you picked this exact time"],
-      ["20:00", "cmd", null],
+      ["20:00", "cmd", "cleanest hour before Mon 11:40"],
       ["Sun 07:00", "run", "cleanest hour in its window 06:00–09:00"],
       ["Sun 10:00", "from", "cleanest hour from Sun 09:00 before Mon 08:00"],
     ]);

@@ -110,6 +110,18 @@ describe("task action states", () => {
     expect("reply" in taskActionStates(task("completed", "command"), extension).states).toBe(false);
   });
 
+  it("a command job's run: Move, Run now and Retry follow the job rules as a prompt job's run does", () => {
+    for (const status of ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"] as TaskStatus[]) {
+      for (const input of [page, extension, { ...page, serviceOff: true }]) {
+        const command = taskActionStates(task(status, "command", { jobId: "job-1" }), input);
+        const prompt = taskActionStates(task(status, "job"), input);
+        for (const key of ["runNow", "reschedule", "later", "retry", "cancel"]) expect([status, key, command.states[key]]).toEqual([status, key, prompt.states[key]]);
+        expect([status, command.note]).toEqual([status, prompt.note]);
+      }
+    }
+    expect(taskActionStates(task("failed", "command", { jobId: "job-1" }), page).states.retry).toEqual({ allowed: false, reason: NOTES.jobRetry });
+  });
+
   it("an extension caller never gets reply", () => {
     for (const status of ["completed", "failed", "scheduled"] as TaskStatus[]) {
       expect("reply" in taskActionStates(task(status, "model"), extension).states).toBe(false);

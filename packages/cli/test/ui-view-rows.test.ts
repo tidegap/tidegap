@@ -68,7 +68,7 @@ describe("presentRow", () => {
     expect(out).toEqual([
       "scheduled/anthropic: Waiting | 14:40 | cleanest hour before today 23:40 | by 23:40 · Anthropic | Run now,Move…",
       "scheduled/claude-code: Waiting | 14:40 | cleanest hour before today 23:40 | by 23:40 · Claude Code | Run now,Move…",
-      "scheduled/command: Waiting | 14:40 | - | by 23:40 · Command | Run now,Move…",
+      "scheduled/command: Waiting | 14:40 | cleanest hour before today 23:40 | by 23:40 · Command | Run now,Move…",
       "running/anthropic: Running |  | - | Anthropic | Cancel",
       "running/claude-code: Running |  | - | Claude Code | Cancel",
       "running/command: Running |  | - | Command | Cancel",
@@ -181,7 +181,8 @@ describe("presentRow", () => {
       ["Mark read", "u", null],
     ]);
     expect(cmd.find((m) => m.key === "copyCommand")!.copy).toBe("make");
-    expect(presentRow(cmdTask, "waiting", ctx()).line).toBeNull();
+    // A command task is planned at the cleanest hour as a prompt task is: the same line.
+    expect(presentRow(cmdTask, "waiting", ctx()).line).toBe(presentRow(task("scheduled", "anthropic"), "waiting", ctx()).line);
   });
 
   it("a command task's acts in every place follow a prompt task's; only Reply is grey with its reason", () => {

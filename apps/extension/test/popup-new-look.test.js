@@ -13,6 +13,8 @@ import { job, startFakeServer, task } from "./fake-server.js";
 const NOW = Date.parse("2026-10-17T10:00:00.000Z");
 const ok = (body) => ({ state: "ok", status: 200, body });
 const BATCH_REASON = "Already sent to the provider";
+/** The server's note on a failed task the provider may have billed (NOTES.mayHaveBilled). */
+const BILLED_NOTE = "No Retry: the provider may have run this task and billed it. Check the provider's batch list before you ask for it again.";
 const WORDS = {
   agenda: { needsYou: "Needs you", later: "Later" },
   states: { waiting: "Waiting", running: "Running", batch: "In a provider batch" },
@@ -100,14 +102,15 @@ describe("new look: the model draws the server's fields", () => {
   it("an action the server leaves out is not drawn; a refused one is disabled with its reason, once per row", () => {
     const body = {
       tasks: [
-        task("cmd", { action_states: { cancel: { allowed: true } }, action_note: "A command task runs at the time it was given." }),
+        // As the server answers for a failed task the provider may have billed: Mark read only, which the popup does not draw.
+        task("billed", { status: "failed", action_states: { markRead: { allowed: true } }, action_note: BILLED_NOTE }),
         task("batch", { status: "submitted", action_states: batchStates() }),
       ],
     };
     const { rows } = queueFrom(body, LABELS, NOW);
-    const cmd = rows.find((r) => r.id === "cmd");
-    assert.deepEqual(cmd.actions.map((a) => a.action), ["cancel"]);
-    assert.equal(cmd.note, "A command task runs at the time it was given.");
+    const billed = rows.find((r) => r.id === "billed");
+    assert.deepEqual(billed.actions, []);
+    assert.equal(billed.note, BILLED_NOTE);
     const batch = rows.find((r) => r.id === "batch");
     assert.deepEqual(batch.actions.map((a) => [a.action, a.disabled, a.reason]), [["later", true, BATCH_REASON], ["cancel", false, ""], ["runNow", true, BATCH_REASON]]);
     assert.deepEqual(batch.reasons, [BATCH_REASON]);
