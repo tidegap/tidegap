@@ -323,7 +323,7 @@ const GOLDEN_DIR = join(import.meta.dirname, "fixtures", "api-golden-0.32.0");
 /** Keys `states=1` adds to a job of `/api/jobs` and `/api/jobs/<id>`, in this order, after its 0.32.0 keys. */
 const JOB_STATES_KEYS: readonly string[] = ["action_states", "group", "status_line"];
 /** Keys `/api/summary` gained after 0.32.0; a client that knows none of them sees the 0.32.0 answer. */
-const SUMMARY_NEW_KEYS = ["needs_you", "badge", "tooltip", "lines"];
+const SUMMARY_NEW_KEYS = ["needs_you", "badge", "tooltip", "lines", "menu_bar"];
 
 const GOLDEN_REQUESTS: readonly string[] = [
   "/api/summary",

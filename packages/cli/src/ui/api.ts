@@ -79,7 +79,7 @@ import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary, type JobsContext } from "./jobs-api.js";
 import { ASKED, askedTaskStates, commandOf, taskActionStates } from "./views/actions.js";
 import { askedJobRouteStates, jobRouteStates } from "./views/jobs.js";
-import { badgeOf, holdingTask, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, summaryLines, tooltipLines } from "./views/needs-you.js";
+import { badgeOf, holdingTask, menuBarOf, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, summaryLines, tooltipLines } from "./views/needs-you.js";
 import { handleView } from "./views/router.js";
 import { popupRowWords } from "./views/rows.js";
 import { createdTitle, NAME_REFUSED } from "./views/tokens.js";
@@ -1018,7 +1018,7 @@ function appendedFields(read: () => Record<string, unknown>): Record<string, unk
   }
 }
 
-/** `needs_you`, `badge` and `tooltip` of the summary, from what it already read plus one count of unread failures. */
+/** `needs_you`, `badge`, `tooltip`, `lines` and `menu_bar` of the summary, from what it already read plus one count of unread failures. */
 function needsYouFields(
   ctx: ApiContext,
   params: URLSearchParams,
@@ -1045,6 +1045,7 @@ function needsYouFields(
     badge: badgeOf(needs.count, readiness?.ready, window, now),
     tooltip: tooltipLines(input),
     lines: summaryLines(input),
+    menu_bar: menuBarOf(needs.count, readiness?.ready, input.running),
   };
 }
 

@@ -12,7 +12,7 @@ import { assessReadiness, mockGridFeed, TaskStore, type Readiness, type TaskReco
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
-import { badgeOf, lateCauses } from "../src/ui/views/needs-you.js";
+import { badgeOf, lateCauses, menuBarOf } from "../src/ui/views/needs-you.js";
 import type { CleanWindow } from "../src/ui/summary.js";
 
 const MIN = 60_000;
@@ -89,7 +89,8 @@ describe("needs you through the summary and the view", () => {
     expect(body.tooltip[0]).toBe("Tidegap");
     expect(body.tooltip).toContain("3 need you · 12 new results · 1 waiting");
     // The new fields come after every older one, in this order.
-    expect(Object.keys(body).slice(-4)).toEqual(["needs_you", "badge", "tooltip", "lines"]);
+    expect(Object.keys(body).slice(-5)).toEqual(["needs_you", "badge", "tooltip", "lines", "menu_bar"]);
+    expect(body.menu_bar).toEqual({ text: "3", state: "needs_you", label: "Tidegap: 3 need you" });
     const v = await view();
     expect(v).toMatchObject({ count: 3, failed: 2, late: 1, new_results: 12, tz: "Europe/Paris", readiness_line: null });
     expect(v.failed_groups).toEqual([
@@ -207,7 +208,7 @@ describe("needs you through the summary and the view", () => {
     const res = await handleApi(ctx, "GET", "/api/summary", new URLSearchParams());
     expect(res.status).toBe(200);
     const body = res.body as Record<string, unknown>;
-    for (const key of ["needs_you", "badge", "tooltip", "lines"]) expect([key, key in body]).toEqual([key, false]);
+    for (const key of ["needs_you", "badge", "tooltip", "lines", "menu_bar"]) expect([key, key in body]).toEqual([key, false]);
     expect(Object.keys(body).slice(-2)).toEqual(["region_source", "readiness"]);
   });
 
@@ -215,6 +216,23 @@ describe("needs you through the summary and the view", () => {
     ctx.readiness = undefined;
     store.upsert(row("a", { scheduledFor: iso(T0 - 30 * MIN) }));
     expect((await summary()).badge).toEqual({ text: "1", tone: "attention" });
+  });
+});
+
+describe("the Mac menu bar title", () => {
+  it("! before the number when tasks will not run, the number, a dot while a task runs, else nothing", () => {
+    expect(menuBarOf(2, false, 1)).toEqual({ text: "! 2", state: "cannot_run", label: "Tidegap: tasks will not run, 2 need you" });
+    expect(menuBarOf(0, false, 0)).toEqual({ text: "!", state: "cannot_run", label: "Tidegap: tasks will not run" });
+    expect(menuBarOf(1, true, 1)).toEqual({ text: "1", state: "needs_you", label: "Tidegap: 1 needs you" });
+    expect(menuBarOf(120, true, 0)).toEqual({ text: "99+", state: "needs_you", label: "Tidegap: 120 need you" });
+    expect(menuBarOf(0, true, 1)).toEqual({ text: "•", state: "runs", label: "Tidegap: a task runs" });
+    expect(menuBarOf(0, true, 3)).toEqual({ text: "•", state: "runs", label: "Tidegap: 3 tasks run" });
+    expect(menuBarOf(0, true, 0)).toEqual({ text: "", state: "quiet", label: "Tidegap: nothing needs you" });
+  });
+
+  it("a summary without readiness never adds the !", () => {
+    expect(menuBarOf(0, undefined, 0).state).toBe("quiet");
+    expect(menuBarOf(2, undefined, 0).text).toBe("2");
   });
 });
 

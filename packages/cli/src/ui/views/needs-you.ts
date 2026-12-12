@@ -199,6 +199,29 @@ export function badgeOf(count: number, ready: boolean | undefined, window: Clean
   return { text: "", tone: "none" };
 }
 
+export interface MenuBar {
+  /** The title next to the Mac menu bar icon: `! 2`, `!`, `2`, `•` or empty. */
+  text: string;
+  state: "cannot_run" | "needs_you" | "runs" | "quiet";
+  /** The item's accessible name: the title in words. */
+  label: string;
+}
+
+/**
+ * The Mac menu bar title (design "Mac app"): like the badge, but a dot while
+ * a task runs in place of the clean-window time, so the item never reads
+ * like a clock. `?` and `off` stay with the app, the only one that sees them.
+ */
+export function menuBarOf(count: number, ready: boolean | undefined, running: number): MenuBar {
+  const needYou = count > 0 ? `${countText(count)} ${count === 1 ? "needs" : "need"} you` : "";
+  if (ready === false) {
+    return { text: count > 0 ? `! ${capped(count)}` : "!", state: "cannot_run", label: `Tidegap: tasks will not run${needYou ? `, ${needYou}` : ""}` };
+  }
+  if (count > 0) return { text: capped(count), state: "needs_you", label: `Tidegap: ${needYou}` };
+  if (running > 0) return { text: "•", state: "runs", label: `Tidegap: ${running === 1 ? "a task runs" : `${countText(running)} tasks run`}` };
+  return { text: "", state: "quiet", label: "Tidegap: nothing needs you" };
+}
+
 /** The tooltip's clean-window line. */
 function windowLine(window: CleanWindow | null, forecastOk: boolean, region: string, fmt: Formatter): string {
   if (!window) return forecastOk ? `No forecast hour ahead · ${region}` : "Forecast unavailable";
