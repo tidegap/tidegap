@@ -27,6 +27,7 @@ import { join } from "node:path";
 import {
   assessReadiness,
   LAST_TICK_META_KEY,
+  problemLine,
   oldestTickRun,
   pendingProvidersFromStore,
   readTickRunners,
@@ -35,6 +36,7 @@ import {
   runnersFromSnapshot,
   snapshotIsFresh,
   TaskStore,
+  TICKER_CODES,
   tickIntervalFor,
   type DaemonFact,
   type OldestRun,
@@ -96,14 +98,30 @@ export interface ServiceCheck {
   line: string | null;
 }
 
-/** The readiness answer of the page server: {@link Readiness} plus its loaded check (an addition). */
-export type ServerReadiness = Readiness & { service_check?: ServiceCheck };
+/**
+ * The readiness answer of the page server: {@link Readiness} plus its loaded
+ * check (an addition). `checking`: the background service's line waits for a
+ * check that has not answered yet; until then the answer has no service
+ * problem and no "first check" note, and this is the server's sentence.
+ */
+export type ServerReadiness = Readiness & { service_check?: ServiceCheck; checking?: string };
+
+/** The server's "checking" sentence when the service line waits for a check, else undefined. */
+export function checkingLine(readiness: Readiness | undefined): string | undefined {
+  return (readiness as ServerReadiness | undefined)?.checking;
+}
 
 /** Background checks that answer at once from what they last heard (the page server). */
 export interface LiveChecks {
+  /** Starts both checks (the server's start), so the first read finds answers. */
+  start(platform: NodeJS.Platform, home: string, at: { nowMs: number; uid?: number }): void;
   daemon(platform: NodeJS.Platform, home: string, at: { nowMs: number; uid?: number; fresh?: boolean; onDone?: () => void }): DaemonProbe & { check?: ServiceCheck };
-  sleep(platform: NodeJS.Platform, at: { nowMs: number; onDone?: () => void }): SleepReading | null;
+  /** `check` is set while the first reading has not come (`reading` is null then). */
+  sleep(platform: NodeJS.Platform, at: { nowMs: number; onDone?: () => void }): { reading: SleepReading | null; check?: ServiceCheck };
 }
+
+/** The first-tick note of a service that is on disk and has never ticked. */
+const FIRST_TICK_NOTE = "first tick within 5 minutes";
 
 const PROBE_TTL_MS = 30_000;
 
@@ -262,13 +280,12 @@ export async function gatherReadiness(opts: GatherReadinessOptions = {}): Promis
   const intervalS = tickIntervalFor(daemon);
   const ledger = ledgerFacts(opts.dbPath ?? defaultDbPath(), opts.onLedgerError);
   // `sysctl` runs only for a gap that could raise a problem.
-  const sleepNow = !sleepReadNeeded(ledger.lastTickSleep, ledger.lastTickAt, now, intervalS)
-    ? null
-    : opts.sleepNow !== undefined
-      ? opts.sleepNow
-      : opts.live
-        ? opts.live.sleep(platform, { nowMs, ...(onDone ? { onDone } : {}) })
-        : readSleep(platform, opts.exec);
+  let sleepCheck: ServiceCheck | undefined;
+  let sleepNow: SleepReading | null;
+  if (!sleepReadNeeded(ledger.lastTickSleep, ledger.lastTickAt, now, intervalS)) sleepNow = null;
+  else if (opts.sleepNow !== undefined) sleepNow = opts.sleepNow;
+  else if (opts.live) ({ reading: sleepNow, check: sleepCheck } = opts.live.sleep(platform, { nowMs, ...(onDone ? { onDone } : {}) }));
+  else sleepNow = readSleep(platform, opts.exec);
   const runners =
     ledger.snapshot && snapshotIsFresh(ledger.snapshot, now, intervalS)
       ? runnersFromSnapshot(ledger.snapshot)
@@ -286,5 +303,21 @@ export async function gatherReadiness(opts: GatherReadinessOptions = {}): Promis
     oldestRun: ledger.oldestRun,
     now,
   });
-  return probed.check ? { ...readiness, service_check: probed.check } : readiness;
+  const answer: ServerReadiness = probed.check ? { ...readiness, service_check: probed.check } : readiness;
+  // A recent tick decides on its own; else the service line waits for a check that has not answered.
+  const waiting = readiness.ticker.recent ? undefined : [probed.check, sleepCheck].find((c) => c?.state === "checking");
+  return waiting?.line ? withheld(answer, waiting.line) : answer;
+}
+
+/** The answer without a verdict on the background service: its problems and its first-tick note wait for the check. */
+function withheld(readiness: ServerReadiness, line: string): ServerReadiness {
+  const problems = readiness.problems.filter((p) => !TICKER_CODES.includes(p.code));
+  return {
+    ...readiness,
+    ready: problems.length === 0,
+    problems,
+    line: problems[0] ? problemLine(problems[0]) : null,
+    notes: readiness.notes.filter((n) => n !== FIRST_TICK_NOTE),
+    checking: line,
+  };
 }

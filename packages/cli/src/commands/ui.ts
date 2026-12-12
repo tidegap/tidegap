@@ -10,6 +10,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
+import { homedir } from "node:os";
 
 import {
   buildDefaultGridFeed,
@@ -212,6 +213,7 @@ export async function startUi(
   const qa = qaServiceManager();
   // The loaded check and the sleep counter run in the background: a status read never waits on them.
   const live = serviceChecks(qa ? { exec: qa.check } : {});
+  live.start(process.platform, homedir(), { nowMs: Date.now() });
   const launcher = resolveLauncher(undefined, [], undefined, undefined, PAGE_GUARD);
   const { server, warning } = await listenWithFallback(
     {

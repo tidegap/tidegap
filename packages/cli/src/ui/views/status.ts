@@ -14,7 +14,7 @@ import { resolveTidegapHome, TICKER_CODES, type Readiness, type ReadinessProblem
 
 import { envFilePath } from "../../commands/env-file.js";
 import type { ApiContext, ApiResponse } from "../api.js";
-import type { ServerReadiness } from "../../readiness.js";
+import { checkingLine, type ServerReadiness } from "../../readiness.js";
 import type { DispatcherState } from "../dispatcher.js";
 import { INSTALL_COMMAND } from "../service-install.js";
 import { agendaForecast, timelineHint } from "./agenda.js";
@@ -22,7 +22,8 @@ import { heldFor, holdingTask, plural, problemText, readinessOrNone, RUNNER_NAME
 import { durationText, formatterFor, machine, type Formatter } from "./words.js";
 import { cancelConfirm, type ActionState, type Confirm } from "./actions.js";
 
-export type StatusState = "run" | "may_not_run" | "will_not_run" | "unknown";
+/** `checking`: no problem, and the background service's line waits for a check that has not answered. */
+export type StatusState = "run" | "may_not_run" | "will_not_run" | "checking" | "unknown";
 
 /** One way to fix a problem. A button carries its state; a copy chip its value. */
 export interface Fix {
@@ -55,6 +56,7 @@ const TITLES: Readonly<Record<StatusState, string>> = {
   run: "Tasks run",
   may_not_run: "Tasks may not run",
   will_not_run: "Tasks will not run",
+  checking: "Will tasks run?",
   unknown: "Will tasks run?",
 };
 
@@ -171,7 +173,7 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
 /** Tasks will not run only while a problem stops every task (a `danger` one); a problem that stops some, or may, is "may not run". */
 function stateOf(readiness: Readiness | undefined): StatusState {
   if (!readiness) return "unknown";
-  if (readiness.problems.length === 0) return "run";
+  if (readiness.problems.length === 0) return checkingLine(readiness) ? "checking" : "run";
   return readiness.problems.some((p) => problemTone(p.code) === "danger") ? "will_not_run" : "may_not_run";
 }
 
@@ -181,6 +183,7 @@ function statusLine(state: StatusState, f: Facts | null): string {
   const last = f.readiness.ticker.last_tick_at;
   const first = f.readiness.problems[0];
   if (state === "run") return last ? `Checked ${f.fmt.ago(last)}` : "First check within 5 minutes";
+  if (state === "checking") return "Checking the background service…";
   switch (first?.code) {
     case "no_daemon":
     case "daemon_not_loaded":
@@ -241,7 +244,8 @@ function readyLine(readiness: Readiness, fmt: Formatter, nowMs: number): string 
 function notesOf(readiness: ServerReadiness): string[] {
   const out: string[] = [];
   // The page server's loaded check: running with no answer yet, or not answered.
-  if (readiness.service_check?.line) out.push(readiness.service_check.line);
+  if (readiness.checking && readiness.problems.length > 0) out.push(readiness.checking);
+  if (readiness.service_check?.line && readiness.service_check.line !== readiness.checking) out.push(readiness.service_check.line);
   if (readiness.ticker.recent && readiness.ticker.slept_s >= 60) out.push(`Checks paused while the ${machine()} slept.`);
   const namesASetting = (note: string) => note.startsWith("TIDEGAP_");
   out.push(...readiness.notes.filter(namesASetting));
@@ -289,6 +293,8 @@ export async function statusView(ctx: ApiContext, params: URLSearchParams): Prom
   let dialogLine: string;
   if (!facts) {
     dialogLine = "Tidegap could not check. Nothing changed; it tries again on the next refresh.";
+  } else if (state === "checking") {
+    dialogLine = `${checkingLine(facts.readiness)} This updates by itself when it answers.`;
   } else if (problems.length === 0) {
     dialogLine = readyLine(facts.readiness, fmt, nowMs);
   } else {
@@ -315,12 +321,12 @@ export async function statusView(ctx: ApiContext, params: URLSearchParams): Prom
       version,
       tz: fmt.zone,
       state,
-      tone: state === "run" ? "ok" : state === "may_not_run" ? "attention" : "warn",
+      tone: state === "run" ? "ok" : state === "checking" ? "checking" : state === "may_not_run" ? "attention" : "warn",
       title: TITLES[state],
       line: statusLine(state, facts),
       banner,
       dialog: {
-        title: state === "run" ? "Will tasks run? Yes." : state === "unknown" ? "Will tasks run?" : "Will tasks run? No.",
+        title: state === "run" ? "Will tasks run? Yes." : state === "unknown" || state === "checking" ? "Will tasks run?" : "Will tasks run? No.",
         line: dialogLine,
         problems,
         notes: facts ? notesOf(facts.readiness) : [],

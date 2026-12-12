@@ -103,7 +103,7 @@ export function serviceChecks(opts: ServiceCheckOptions = {}): LiveChecks {
   const probes = new Map<string, Answers<DaemonProbe>>();
   let sleep: Answers<SleepReading | null> | undefined;
 
-  return {
+  const checks: LiveChecks = {
     daemon(platform, home, at) {
       const onDisk = daemonStatus({ platform, home });
       if (onDisk !== "installed") return { fact: onDisk, lastExit: null };
@@ -139,7 +139,7 @@ export function serviceChecks(opts: ServiceCheckOptions = {}): LiveChecks {
 
     sleep(platform, at) {
       // Only macOS spawns for it; Linux reads two clocks.
-      if (platform !== "darwin") return readSleep(platform);
+      if (platform !== "darwin") return { reading: readSleep(platform) };
       sleep ??= new Answers(
         async () => {
           const out = await exec("sysctl", ["-n", "kern.boottime", "kern.waketime", "kern.wake_abs_time", "hw.tbfrequency"]);
@@ -148,7 +148,16 @@ export function serviceChecks(opts: ServiceCheckOptions = {}): LiveChecks {
         timeoutMs,
         reuseMs,
       );
-      return sleep.read(at.nowMs, false, at.onDone).last?.value ?? null;
+      const { last, missed } = sleep.read(at.nowMs, false, at.onDone);
+      // Before the first reading a gap may be sleep: the read says checking instead of late. A check that did not answer reads as no reading.
+      if (!last && !missed) return { reading: null, check: { state: "checking", age_s: null, line: `Checking whether the ${machine()} slept since the last check…` } };
+      return { reading: last?.value ?? null };
+    },
+
+    start(platform, home, at) {
+      checks.daemon(platform, home, at);
+      checks.sleep(platform, at);
     },
   };
+  return checks;
 }

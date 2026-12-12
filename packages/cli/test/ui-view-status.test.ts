@@ -99,6 +99,23 @@ describe("the status view", () => {
     expect(tokyo.as_of).toBe("22:08");
   });
 
+  it("the background service's line waits for a check: no OK and no failure, no banner; the dialog says checking", async () => {
+    const base = assess({ daemon: "installed", lastTickAt: null });
+    readiness = { ...base, notes: [], checking: "Checking whether the background service is running…" } as Readiness;
+    const v = await view();
+    expect(v).toMatchObject({ state: "checking", tone: "checking", title: "Will tasks run?", line: "Checking the background service…", banner: null });
+    expect(v.dialog).toMatchObject({ title: "Will tasks run?", line: "Checking whether the background service is running… This updates by itself when it answers.", problems: [], notes: [] });
+  });
+
+  it("a check in flight beside another problem: that problem is shown, and the checking line is a note", async () => {
+    const base = assess({ runners: { providers: [], unknown: [], source: "snapshot" }, pendingByProvider: { gemini: 2 } });
+    readiness = { ...base, checking: "Checking whether the background service is running…" } as Readiness;
+    const v = await view();
+    expect(v.state).toBe("may_not_run");
+    expect(v.dialog.problems.map((p: { code: string }) => p.code)).toEqual(["no_runner"]);
+    expect(v.dialog.notes).toContain("Checking whether the background service is running…");
+  });
+
   it("a runner fact adds that every runner is ready", async () => {
     readiness = assess({ runners: { providers: ["gemini"], unknown: [], source: "snapshot" } });
     expect((await view()).dialog.line).toBe("Last check 2 minutes ago; the next in 3 minutes. Every runner your waiting tasks need is ready.");

@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { mockGridFeed } from "@tidegap/core";
+import { LAST_TICK_META_KEY, mockGridFeed, TaskStore, TICK_SLEEP_META_KEY } from "@tidegap/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { gatherReadiness, type ReadinessCreds, type ServerReadiness } from "../src/readiness.js";
@@ -49,6 +49,119 @@ function homeWithPlist(dir: string): string {
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
+
+describe("a readiness check in flight claims no state it has not checked", () => {
+  const MIN = 60_000;
+  const T = Date.parse("2026-12-05T13:08:00.000Z");
+  let dir: string;
+  let home: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-service-checking-"));
+    home = homeWithPlist(dir);
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** A ledger whose last tick was `ago` ms before T, with the tick's sleep reading when given. */
+  function ledger(name: string, ago: number, sleep?: { boot_at: number; slept_ms: number }): string {
+    const dbPath = join(dir, `${name}.db`);
+    const store = new TaskStore({ dbPath });
+    store.setMeta(LAST_TICK_META_KEY, new Date(T - ago).toISOString());
+    if (sleep) store.setMeta(TICK_SLEEP_META_KEY, JSON.stringify({ ...sleep, at: T - ago }));
+    store.close();
+    return dbPath;
+  }
+
+  const read = (live: ReturnType<typeof serviceChecks>, dbPath: string, nowMs = T, extra: { sleepNow?: null; fresh?: boolean } = { sleepNow: null }) =>
+    gatherReadiness({ dbPath, platform: "darwin", home, uid: 501, live, now: new Date(nowMs), creds: NO_KEYS, ...extra }) as Promise<ServerReadiness>;
+
+  it("an unloaded service, last tick 20 min ago, on the first read: neither late nor fine, the answer says checking; the answer then says not loaded", async () => {
+    const m = manager();
+    m.state.loaded = false;
+    const live = serviceChecks({ exec: m.exec });
+    const db = ledger("stale", 20 * MIN);
+    const first = await read(live, db);
+    expect(first.problems).toEqual([]);
+    expect(first.ready).toBe(true);
+    expect(first.line).toBeNull();
+    expect(first.checking).toBe("Checking whether the background service is running…");
+    m.release();
+    await settle();
+    const second = await read(live, db, T + 1_000);
+    expect(second.problems.map((p) => p.code)).toEqual(["daemon_not_loaded"]);
+    expect(second.checking).toBeUndefined();
+  });
+
+  it("after Start it or an install (a fresh read), the kept answer is gone: the read says checking, not the old fact", async () => {
+    const m = manager();
+    const live = serviceChecks({ exec: m.exec });
+    const db = ledger("fresh", 20 * MIN);
+    await read(live, db);
+    m.release();
+    await settle();
+    expect((await read(live, db, T + 1_000)).problems.map((p) => p.code)).toEqual(["daemon_stale"]);
+    m.hold();
+    const fresh = await read(live, db, T + 2_000, { sleepNow: null, fresh: true });
+    expect(fresh.problems).toEqual([]);
+    expect(fresh.checking).toBe("Checking whether the background service is running…");
+    m.release();
+  });
+
+  it("a service on disk that never ticked: no \"first check within 5 minutes\" while the check runs", async () => {
+    const m = manager();
+    m.state.loaded = false;
+    const r = await read(serviceChecks({ exec: m.exec }), join(dir, "none.db"));
+    expect(r.notes).not.toContain("first tick within 5 minutes");
+    expect(r.checking).toBe("Checking whether the background service is running…");
+    m.release();
+  });
+
+  it("a recent tick decides alone: no checking while the check runs", async () => {
+    const m = manager();
+    const r = await read(serviceChecks({ exec: m.exec }), ledger("recent", 2 * MIN));
+    expect(r.ready).toBe(true);
+    expect(r.checking).toBeUndefined();
+    m.release();
+  });
+
+  it("before the first sleep reading, a gap is not called late: the answer says checking; the reading then explains the gap", async () => {
+    let releaseSleep!: () => void;
+    const sleepGate = new Promise<void>((r) => (releaseSleep = r));
+    const bootSec = Math.floor((T - 600 * MIN) / 1000);
+    const wokeSec = Math.floor((T - 2 * MIN) / 1000);
+    // Awake 600 - 28 min of the 598 min from boot to the wake: asleep 26 min, after the last tick.
+    const awakeTicks = (598 - 26) * 60 * 24_000_000;
+    const exec: CheckExec = async (cmd) => {
+      if (cmd === "launchctl") return { status: 0, stdout: "last exit code = 0\n" };
+      await sleepGate;
+      return { status: 0, stdout: `{ sec = ${bootSec}, usec = 0 }\n{ sec = ${wokeSec}, usec = 0 }\n${awakeTicks}\n24000000\n` };
+    };
+    const live = serviceChecks({ exec });
+    const db = ledger("slept", 30 * MIN, { boot_at: bootSec * 1000, slept_ms: 0 });
+    await read(live, db, T, {});
+    await settle();
+    const first = await read(live, db, T + 500, {});
+    expect(first.ticker.daemon).toBe("loaded");
+    expect(first.problems).toEqual([]);
+    expect(first.checking).toBe(`Checking whether the ${MACHINE} slept since the last check…`);
+    releaseSleep();
+    await settle();
+    const second = await read(live, db, T + 1_000, {});
+    expect(second.checking).toBeUndefined();
+    expect(second.problems).toEqual([]);
+    expect(second.ticker.recent).toBe(true);
+    expect(second.ticker.slept_s).toBeGreaterThan(20 * 60);
+  });
+
+  it("start() runs both checks before any read", async () => {
+    const calls: string[] = [];
+    const exec: CheckExec = async (cmd) => {
+      calls.push(cmd);
+      return { status: 0, stdout: "" };
+    };
+    serviceChecks({ exec }).start("darwin", home, { nowMs: T, uid: 501 });
+    expect(calls.sort()).toEqual(["launchctl", "sysctl"]);
+  });
+});
 
 describe("serviceChecks", () => {
   let dir: string;
@@ -187,8 +300,10 @@ describe("the page server while the service manager hangs in a readiness check",
     const [view, summary, status] = await Promise.all([get("api/view/status"), get("api/summary"), get("api/status")]);
     expect(Date.now() - started).toBeLessThan(1_000);
     expect([view.status, summary.status, status.status]).toEqual([200, 200, 200]);
-    const drawn = (await view.json()) as { dialog: { notes: string[] } };
-    expect(drawn.dialog.notes).toContain("Checking whether the background service is running…");
+    const drawn = (await view.json()) as { state: string; tone: string; banner: unknown; dialog: { line: string; notes: string[] } };
+    expect(drawn).toMatchObject({ state: "checking", tone: "checking", title: "Will tasks run?", line: "Checking the background service…", banner: null });
+    expect(drawn.dialog.line).toBe("Checking whether the background service is running… This updates by itself when it answers.");
+    expect(drawn.dialog.notes).toEqual([]);
     expect(((await summary.json()) as { readiness: ServerReadiness }).readiness.service_check).toMatchObject({ state: "checking" });
     expect(((await status.json()) as { readiness: ServerReadiness }).readiness.service_check).toMatchObject({ state: "checking" });
     expect(m.state.calls).toBe(1);
@@ -197,7 +312,8 @@ describe("the page server while the service manager hangs in a readiness check",
     const after = (await (await get("api/status")).json()) as { readiness: ServerReadiness };
     expect(after.readiness.ticker.daemon).toBe("loaded");
     expect(after.readiness.service_check).toMatchObject({ state: "answered", line: null });
-    const redrawn = (await (await get("api/view/status")).json()) as { dialog: { notes: string[] } };
+    const redrawn = (await (await get("api/view/status")).json()) as { state: string; dialog: { line: string; notes: string[] } };
+    expect(redrawn.state).toBe("run");
     expect(redrawn.dialog.notes).not.toContain("Checking whether the background service is running…");
   });
 });

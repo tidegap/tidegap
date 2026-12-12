@@ -666,6 +666,17 @@ describe("status and the Claude limit", () => {
     expect(texts(down)).toEqual(["Disconnected", "Retrying in 4 s"]);
   });
 
+  it("checking: no OK dot, no alert, no banner; the dot is the quiet one", () => {
+    const checking = { ...STATUS_RUN, state: "checking", tone: "checking", title: "Will tasks run?", line: "Checking the background service…", banner: null };
+    const block = status.statusSidebar(checking, { connection: "live", words, onOpen: vi.fn(), onFix });
+    expect(texts(block)).toEqual(["Will tasks run?", "Checking the background service…"]);
+    expect(block.querySelector(".okd")).toBeNull();
+    expect(block.querySelector(".i-alert")).toBeNull();
+    expect(block.classList.contains("w") || block.classList.contains("d")).toBe(false);
+    expect(status.statusBanner(checking, { onFix, onWhy: vi.fn() })).toBeNull();
+    expect(status.statusRailDot(checking, { onOpen: vi.fn() }).querySelector(".sdot")!.classList.contains("off")).toBe(true);
+  });
+
   it("the banner carries the fixes and Why?; offline, a fix that writes is grey with the reason", () => {
     expect(status.statusBanner(STATUS_RUN, { onFix, onWhy: vi.fn() })).toBeNull();
     const onWhy = vi.fn();

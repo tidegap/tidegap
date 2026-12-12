@@ -130,6 +130,13 @@ describe("the summary's named lines", () => {
     expect(summaryLines({ ...base, limits: null }).limits).toBeNull();
   });
 
+  it("while the background service's line waits for a check, the limit line says neither tasks run nor why not", () => {
+    const limits = { window: "five_hour", pct: 72.4, resets_at: "2026-12-05T15:30:00.000Z" };
+    const lines = summaryLines({ ...base, checking: true, limits });
+    expect(lines.limits).toBe("Claude 5h 72% · resets 16:30");
+    expect(lines.readiness).toBeNull();
+  });
+
   it("the options' line in the mockup's words", () => {
     expect(summaryLines({ ...base, limits: null }).queue).toBe("23 waiting tasks, 2 need you.");
     expect(queueLine({ count: 1, failed: 1, late: 0, new_results: 0 }, 1)).toBe("1 waiting task, 1 needs you.");

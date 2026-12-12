@@ -9,7 +9,8 @@
  *   ("tasks cannot run"). Otherwise a task is late once two checks passed
  *   after its due time without a start, so a task due "now" (Run now, Retry,
  *   a reply) is never late at once. The cause: a running task holds it, the
- *   computer was asleep, or it did not start.
+ *   computer was asleep, or it did not start. While the background service's
+ *   line waits for a check (`checking`), time passed makes no task late.
  * - New results: unread completed tasks.
  *
  * The number on the badge counts failed and late tasks only; new results go
@@ -19,6 +20,7 @@
 import { firstErrorLine, listUnreadFailures, type Readiness, type ReadinessProblem, type TaskRecord, type TaskStore, TICKER_CODES } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
+import { checkingLine } from "../../readiness.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { CleanWindow } from "../summary.js";
 import { dueAt, jobsNeedYouCount } from "./job-rules.js";
@@ -70,12 +72,13 @@ export function lateCauses(pending: readonly TaskRecord<unknown>[], now: Date, r
   const graceMs = LATE_AFTER_CHECKS * (readiness?.ticker.interval_s ?? DEFAULT_CHECK_S) * 1000;
   const held = readiness?.problems.some((p) => p.code === "long_run") === true;
   const slept = (readiness?.ticker.slept_s ?? 0) > 0;
+  const checking = checkingLine(readiness) !== undefined;
   for (const row of pending) {
     if (row.status !== "queued" && row.status !== "scheduled") continue;
     const due = dueAt(row);
     if (!Number.isFinite(due) || due > now.getTime()) continue;
     if (off) out.set(row.taskId, "cannot_run");
-    else if (now.getTime() - due >= graceMs) out.set(row.taskId, held ? "waits_for" : slept ? "asleep" : "not_started");
+    else if (!checking && now.getTime() - due >= graceMs) out.set(row.taskId, held ? "waits_for" : slept ? "asleep" : "not_started");
   }
   return out;
 }
@@ -258,6 +261,8 @@ function limitsLine(limits: unknown, fmt: Formatter): string | null {
 export function tooltipLines(input: {
   needs: NeedsYouCounts;
   readinessLine: string | null;
+  /** The background service's line waits for a check: no "tasks run". */
+  checking?: boolean;
   window: CleanWindow | null;
   forecastOk: boolean;
   region: string;
@@ -300,7 +305,7 @@ export function summaryLines(input: Parameters<typeof tooltipLines>[0]): Summary
     window: windowLine(input.window, input.forecastOk, input.region, input.fmt),
     counts: countsLine(input.needs, input.running, input.waiting),
     // The readiness sentence says why tasks do not run; without one they run.
-    limits: limits && !input.readinessLine ? `${limits} · tasks run` : limits,
+    limits: limits && !input.readinessLine && !input.checking ? `${limits} · tasks run` : limits,
     queue: queueLine(input.needs, input.waiting),
   };
 }

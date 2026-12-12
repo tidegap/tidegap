@@ -8,12 +8,12 @@ import { BOOT_WORDS, fill } from "./boot-words.js";
 import { actionButton, banner, button, callout, copyChip, dataTable, disclosure, h, keyValues, meter, spinner, statusBlock, statusDot, tag, uid } from "./kit.js";
 
 /** The status view's tone as the kit draws it. */
-const BLOCK_TONES = { ok: "plain", attention: "attention", warn: "warn" };
+const BLOCK_TONES = { ok: "plain", checking: "plain", attention: "attention", warn: "warn" };
 const CALLOUT_TONES = { attention: "warn", warn: "failed" };
 const BANNER_TONES = { attention: "warn", warn: "failed" };
 /** A readiness problem's own tone: `danger` when nothing starts until it is fixed, `warn` when some tasks stop or may. */
 const PROBLEM_TONES = { danger: "failed", warn: "warn" };
-const DOT_TONES = { ok: "ok", attention: "warn", warn: "failed" };
+const DOT_TONES = { ok: "ok", checking: "off", attention: "warn", warn: "failed" };
 /** Fixes the page carries out itself: a POST, or a route. */
 export const FIX_POSTS = { start: "/api/dispatcher/start", install: "/api/service/install" };
 
@@ -59,7 +59,8 @@ export function statusSidebar(status, { connection, retryIn, words, onOpen, onFi
   if (!status) return null;
   const start = status.banner?.fixes?.find((f) => f.kind === "start" && (f.state?.allowed ?? true));
   return statusBlock({
-    lead: status.tone === "ok" ? { dot: true } : { icon: "alert" },
+    // `checking`: the server has not heard from a check yet; no OK dot and no alert.
+    lead: status.tone === "ok" ? { dot: true } : status.tone === "checking" ? null : { icon: "alert" },
     tone: BLOCK_TONES[status.tone],
     title: status.title,
     line: status.line,

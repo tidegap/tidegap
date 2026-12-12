@@ -79,6 +79,7 @@ import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary, type JobsContext } from "./jobs-api.js";
 import { ASKED, askedTaskStates, commandOf, taskActionStates } from "./views/actions.js";
 import { askedJobRouteStates, jobRouteStates } from "./views/jobs.js";
+import { checkingLine } from "../readiness.js";
 import { badgeOf, holdingTask, menuBarOf, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, summaryLines, tooltipLines } from "./views/needs-you.js";
 import { cleanNotice, taskNotices } from "./views/notices.js";
 import { handleView } from "./views/router.js";
@@ -1044,6 +1045,7 @@ function needsYouFields(
   const input = {
     needs,
     readinessLine: notReadyLine(readiness, holdingTask(ctx.store, readiness), fmt, now),
+    checking: checkingLine(readiness) !== undefined,
     window,
     forecastOk: body.forecast_ok === true,
     region: read.region,
