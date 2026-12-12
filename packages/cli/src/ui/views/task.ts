@@ -49,7 +49,7 @@ import {
 import { taskSummary, taskProviderModel } from "../../commands/queue.js";
 import { ATTACH_KEEP_DAYS, attachmentExists, attachmentsRoot } from "../../jobs/attachments.js";
 import { cachedForecast, type ApiContext, type ApiResponse } from "../api.js";
-import { attachmentSaveState, commandOf, NOTES, REASONS, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
+import { attachmentOpenState, attachmentSaveState, commandOf, NOTES, REASONS, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
 import { jobRunNowState } from "./job-rules.js";
 import { listPlace } from "./agenda.js";
 import { journalPlace } from "./journal.js";
@@ -676,7 +676,8 @@ function saveName(name: string, ext: string): string {
  * The attachments of a completed run: by name, kind and size. Open only for
  * a file the browser shows itself (an image the server serves inline); Save
  * by host (KTD13: grey with "Saving works in the browser" in a Mac window
- * that cannot save yet). One act per target: the design defines no other
+ * that cannot save yet); in a Mac window that saves, Open is grey with its
+ * reason (that window opens no new tab). One act per target: the design defines no other
  * place for "Open in browser" than the same tab Open opens, so Open stands
  * for both.
  */
@@ -685,12 +686,13 @@ function attachmentsSection(ctx: ApiContext, r: TaskRecord<unknown>): Section | 
   const skipped = taskAttachmentsSkipped(r);
   if (files.length === 0 && skipped.length === 0) return null;
   const save = attachmentSaveState(ctx.caller, ctx.userAgent);
+  const open = attachmentOpenState(ctx.userAgent);
   const items: Attachment[] = [
     ...files.map((a) => {
       const kind = ATTACHMENT_TYPES[a.type];
       const path = a.expired ? null : `/api/tasks/${encodeURIComponent(r.taskId)}/attachments/${a.index}`;
       const acts: PaneAct[] = path
-        ? [...(kind.inline ? [{ key: "open_file", label: WORDS.acts.open, state: ALLOWED }] : []), { key: "save_file", label: WORDS.pane.save, state: save }]
+        ? [...(kind.inline ? [{ key: "open_file", label: WORDS.acts.open, state: open }] : []), { key: "save_file", label: WORDS.pane.save, state: save }]
         : [];
       return {
         name: line1(a.name, 120),
