@@ -65,10 +65,26 @@ public struct MenuSend: Codable, Equatable, Sendable {
     /// The Move presets the server offers (`postponeOptions`).
     static let presets: Set<String> = ["1h", "tonight", "tomorrow_morning", "after_limit_reset"]
 
-    private static let idCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_~")
+    private static let idCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~")
 
+    /// One id as the server writes it in a path (`encodeURIComponent`): unreserved characters and `%XX`
+    /// escapes, never an escaped `/` or `\`, never a segment of dots alone (`..` would climb the path).
     private static func isId(_ s: Substring) -> Bool {
-        !s.isEmpty && s.count <= 200 && s.allSatisfy(idCharacters.contains)
+        guard !s.isEmpty, s.count <= 600 else { return false }
+        var decoded: [UInt8] = []
+        var rest = s[...]
+        while let c = rest.first {
+            if c == "%" {
+                guard rest.count >= 3, let byte = UInt8(rest.dropFirst().prefix(2), radix: 16), byte != 0x2F, byte != 0x5C else { return false }
+                decoded.append(byte)
+                rest = rest.dropFirst(3)
+            } else {
+                guard idCharacters.contains(c), let ascii = c.asciiValue else { return false }
+                decoded.append(ascii)
+                rest = rest.dropFirst()
+            }
+        }
+        return !decoded.allSatisfy { $0 == 0x2E }
     }
 }
 

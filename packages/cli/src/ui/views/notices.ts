@@ -3,8 +3,8 @@
  * words each finished task of the answer and the next clean window as a
  * macOS notification, so the app only posts them. A completed task says the
  * start of its result, a failed one its cause (the Journal's line); a failed
- * one-off task offers Retry when it needs no confirm, and every task notice
- * offers Open (its task pane). A job's run never offers Retry: its cause
+ * one-off task offers Retry when it needs no confirm, and every failed one
+ * offers Open; a click on any task notice opens its task pane. A job's run never offers Retry: its cause
  * line says when the job tries again. `read` tells the app that the outcome
  * was already opened on the page or in the extension, so it stays silent.
  */

@@ -296,7 +296,7 @@ final class AppModel {
             jobsRequest += 1
             setJobs([], supported: false)
             menuRequest += 1
-            menuSource = MenuSource()
+            if menuSource != MenuSource() { menuSource = MenuSource() }
         }
         updateStream()
     }

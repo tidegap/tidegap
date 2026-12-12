@@ -379,6 +379,9 @@ func find(_ lines: [MenuLine], _ id: String) -> MenuLine? {
             MenuSend(path: "/api/jobs/disk/run-now"),
             MenuSend(path: "/api/jobs/disk/pause"),
             MenuSend(path: "/api/jobs/disk/resume"),
+            // A task id of the scheduler's own choosing, written by the server with encodeURIComponent.
+            MenuSend(path: "/api/tasks/nightly.2026-12-05/retry"),
+            MenuSend(path: "/api/tasks/a%3Ab%20c/retry"),
         ]
         for send in safe { #expect(send.isSafe, "\(send.path) \(String(describing: send.body))") }
         let unsafe = [
@@ -394,6 +397,15 @@ func find(_ lines: [MenuLine], _ id: String) -> MenuLine? {
             MenuSend(path: "/api/tasks//run-now"),
             MenuSend(path: "/api/tasks/../run-now"),
             MenuSend(path: "/api/tasks/t%2F1/run-now"),
+            MenuSend(path: "/api/tasks/t%2f1/run-now"),
+            MenuSend(path: "/api/tasks/t%5C1/run-now"),
+            MenuSend(path: "/api/tasks/.../run-now"),
+            MenuSend(path: "/api/tasks/%2E%2e/run-now"),
+            MenuSend(path: "/api/tasks/t%zz/run-now"),
+            MenuSend(path: "/api/tasks/t%2/run-now"),
+            MenuSend(path: "/api/tasks/t:1/run-now"),
+            MenuSend(path: "/api/tasks/t 1/run-now"),
+            MenuSend(path: "/api/tasks/" + String(repeating: "a", count: 601) + "/run-now"),
             MenuSend(path: "/api/tasks/t1/run-now?x=1"),
             MenuSend(path: "api/tasks/t1/run-now"),
             MenuSend(method: "DELETE", path: "/api/tasks/t1/read"),
