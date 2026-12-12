@@ -35,7 +35,7 @@ import {
 import { dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 import { AGENT_HOSTS, CLI_AGENTS_BLOCK, resolveTidegapHome, TaskStore, TIDEGAP_HOME_DIR } from "@tidegap/core";
-import { tryFileLock, writeFileAtomic } from "../atomic-file.js";
+import { tryFileLock, writeFileAtomic, type LockStaleness } from "../atomic-file.js";
 import { readEnvCredentials } from "../env.js";
 import {
   currentPlatform,
@@ -64,13 +64,44 @@ export const RELOAD_PENDING_FILE = "launchd-reload-pending";
  * One install at a time per data home: `tidegap install` in a terminal, the
  * page's "Start it with the Mac" and a second page all take
  * `<data home>/install.lock` (O_EXCL, the env file's lock) before they write
- * a unit. The holder touches it every {@link INSTALL_LOCK_TOUCH_MS}; a lock
- * not touched for {@link INSTALL_LOCK_STALE_MS} was left by an installer that
- * died and is taken over.
+ * a unit. The holder writes its pid and the system's monotonic clock into it
+ * and touches it every {@link INSTALL_LOCK_TOUCH_MS}. The lock is stale when
+ * that pid is gone (an installer that was killed or crashed frees it at
+ * once), or when its clock reading is more than {@link INSTALL_LOCK_STALE_MS}
+ * old or ahead of now (a restart). The monotonic clock does not move while
+ * the machine sleeps or when the wall clock is set, so neither hands a held
+ * lock to a second installer. A lock without that text falls back to its
+ * mtime.
  */
 const INSTALL_LOCK_FILE = "install";
 const INSTALL_LOCK_STALE_MS = 60_000;
 const INSTALL_LOCK_TOUCH_MS = 5_000;
+
+/** The system's monotonic clock in ms: the same for every process, still while the machine sleeps. */
+const monotonicMs = (): number => Number(process.hrtime.bigint() / 1_000_000n);
+
+/** False only when no process `pid` exists; signal 0 sends nothing. */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+export const INSTALL_LOCK_STALENESS: LockStaleness = {
+  stamp: () => `${process.pid} ${monotonicMs()}\n`,
+  isStale: (text) => {
+    const m = /^(\d+) (\d+)\n?$/.exec(text);
+    if (!m) return undefined;
+    const pid = Number(m[1]);
+    const at = Number(m[2]);
+    if (pid > 1 && !pidAlive(pid)) return true;
+    const now = monotonicMs();
+    return now < at || now - at > INSTALL_LOCK_STALE_MS;
+  },
+};
 
 /** Thrown by {@link runInstall} when another install holds the lock; nothing was written. */
 export class InstallBusyError extends Error {
@@ -83,7 +114,7 @@ export class InstallBusyError extends Error {
 /** Take the install lock of `dataHome` and keep it fresh; returns its release. Throws {@link InstallBusyError}. */
 function takeInstallLock(dataHome: string): () => void {
   mkdirSync(dataHome, { recursive: true, mode: 0o700 });
-  const lock = tryFileLock(join(dataHome, INSTALL_LOCK_FILE), INSTALL_LOCK_STALE_MS);
+  const lock = tryFileLock(join(dataHome, INSTALL_LOCK_FILE), INSTALL_LOCK_STALE_MS, INSTALL_LOCK_STALENESS);
   if (!lock) throw new InstallBusyError();
   const touch = setInterval(() => lock.touch(), INSTALL_LOCK_TOUCH_MS);
   touch.unref();

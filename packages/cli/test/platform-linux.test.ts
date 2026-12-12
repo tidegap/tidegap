@@ -151,4 +151,16 @@ describe("runCommand, the real platform exec (run here on node, never on a servi
     expect(out.stderr).toMatch(/did not answer in 1 s/);
     expect((await runCommand("/nonexistent/tidegap-no-such-command", [])).status).toBeNull();
   });
+
+  it("a command that ignores SIGTERM, or leaves a process holding its output, still answers soon after its timeout", async () => {
+    const t0 = Date.now();
+    const stubborn = await runCommand(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], 100);
+    expect(stubborn.status).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    const t1 = Date.now();
+    const holder = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'inherit' }); setInterval(() => {}, 1000)";
+    const held = await runCommand(process.execPath, ["-e", holder], 100);
+    expect(held).toEqual({ status: null, stdout: "", stderr: expect.stringMatching(/did not answer in 1 s/) });
+    expect(Date.now() - t1).toBeLessThan(2_500);
+  });
 });

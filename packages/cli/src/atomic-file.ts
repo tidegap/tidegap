@@ -25,7 +25,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, fstatSync, fsyncSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, fstatSync, fsyncSync, ftruncateSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 /** A lock this old belongs to a writer that died; a real write takes milliseconds. */
@@ -89,13 +89,22 @@ export interface FileLock {
   release(): void;
 }
 
+/** How a lock tells a live holder from a dead one, beyond its mtime. */
+export interface LockStaleness {
+  /** The text the holder writes into the lock when it takes it and at each touch. */
+  stamp(): string;
+  /** Stale or not from the lock's text; undefined (text not ours, unreadable) falls back to the mtime rule. */
+  isStale(text: string): boolean | undefined;
+}
+
 /**
  * One attempt at `<target>.lock`, with the stale takeover of
  * {@link withFileLock}; undefined when another process holds a lock younger
  * than `staleMs`. A holder that runs longer than `staleMs` calls `touch()`
- * more often than that.
+ * more often than that. With `staleness`, the lock's text decides first and
+ * its mtime only when the text does not.
  */
-export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS): FileLock | undefined {
+export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS, staleness?: LockStaleness): FileLock | undefined {
   const lock = `${target}.lock`;
   for (;;) {
     let fd: number;
@@ -103,8 +112,18 @@ export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS): Fi
       fd = openSync(lock, "wx", 0o600);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      if (takeOverStale(lock, staleMs)) continue;
+      if (takeOverStale(lock, staleMs, staleness)) continue;
       return undefined;
+    }
+    const stamp = () => {
+      if (!staleness) return;
+      ftruncateSync(fd, 0);
+      writeSync(fd, staleness.stamp(), 0);
+    };
+    try {
+      stamp();
+    } catch {
+      // best effort: the mtime rule still holds
     }
     const mine = fstatSync(fd);
     let open = true;
@@ -112,6 +131,7 @@ export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS): Fi
       touch: () => {
         if (!open) return;
         try {
+          stamp();
           const now = new Date();
           futimesSync(fd, now, now);
         } catch {
@@ -134,12 +154,26 @@ export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS): Fi
  * again at once. The lock is first renamed to a name only this writer knows,
  * so of two writers that saw it stale only one moves it. When the moved file
  * turns out to be fresh (another writer replaced the stale lock between our
- * stat and our rename), it is put back, not deleted.
+ * stat and our rename), it is put back, not deleted. A symlink at the lock's
+ * path is judged and moved as itself, never followed: a dangling one is not
+ * "released" forever.
  */
-function takeOverStale(lock: string, staleMs: number): boolean {
-  const isStale = (st: Stats) => Date.now() - st.mtimeMs > staleMs;
+function takeOverStale(lock: string, staleMs: number, staleness?: LockStaleness): boolean {
+  const isStale = (path: string) => {
+    const st = lstatSync(path);
+    if (staleness && st.isFile()) {
+      let verdict: boolean | undefined;
+      try {
+        verdict = staleness.isStale(readFileSync(path, "utf8"));
+      } catch {
+        // unreadable: the mtime decides
+      }
+      if (verdict !== undefined) return verdict;
+    }
+    return Date.now() - st.mtimeMs > staleMs;
+  };
   try {
-    if (!isStale(statSync(lock))) return false;
+    if (!isStale(lock)) return false;
   } catch {
     return true; // released between the open and the stat
   }
@@ -150,7 +184,7 @@ function takeOverStale(lock: string, staleMs: number): boolean {
     return true; // another writer moved or released it first
   }
   try {
-    if (!isStale(statSync(moved))) linkSync(moved, lock);
+    if (!isStale(moved)) linkSync(moved, lock);
   } catch {
     // A third writer holds the lock now; the moved one is gone for good.
   }
@@ -165,7 +199,7 @@ function takeOverStale(lock: string, staleMs: number): boolean {
 /** Delete `lock` when it is still the file this writer created. */
 function release(lock: string, mine: Stats): void {
   try {
-    const now = statSync(lock);
+    const now = lstatSync(lock);
     if (now.ino === mine.ino && now.dev === mine.dev) unlinkSync(lock);
   } catch {
     // taken over as stale
@@ -176,7 +210,7 @@ function release(lock: string, mine: Stats): void {
 export function writeFileAtomic(target: string, content: string, mode: number = 0o600): void {
   const tmp = `${target}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    const fd = openSync(tmp, "w", mode);
+    const fd = openSync(tmp, "wx", mode);
     try {
       writeSync(fd, content);
       fsyncSync(fd);

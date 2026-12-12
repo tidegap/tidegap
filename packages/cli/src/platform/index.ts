@@ -106,16 +106,31 @@ export type PlatformExec = (cmd: string, args: string[]) => ExecResult | Promise
 /** How long one platform command may run before it is stopped and counts as not run. */
 const EXEC_TIMEOUT_MS = 15_000;
 
-/** Run `cmd` without blocking; past `timeoutMs` it is stopped and its status is null. */
+/**
+ * Run `cmd` without blocking; past `timeoutMs` it is killed (SIGKILL, which
+ * it cannot ignore) and its status is null. A child that leaves a process
+ * holding its output open still answers 1 s after the timeout.
+ */
 export function runCommand(cmd: string, args: string[], timeoutMs: number = EXEC_TIMEOUT_MS): Promise<ExecResult> {
+  const late = `${cmd} did not answer in ${Math.ceil(timeoutMs / 1000)} s`;
   return new Promise((resolve) => {
-    execFile(cmd, args, { encoding: "utf8", timeout: timeoutMs }, (err, stdout, stderr) => {
-      if (!err) return resolve({ status: 0, stdout, stderr });
+    let guard: NodeJS.Timeout | undefined;
+    const finish = (r: ExecResult) => {
+      clearTimeout(guard);
+      resolve(r);
+    };
+    const child = execFile(cmd, args, { encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL" }, (err, stdout, stderr) => {
+      if (!err) return finish({ status: 0, stdout, stderr });
       const code = (err as { code?: unknown }).code;
-      if (typeof code === "number") return resolve({ status: code, stdout, stderr });
-      const why = err.killed ? `${cmd} did not answer in ${Math.ceil(timeoutMs / 1000)} s` : err.message;
-      resolve({ status: null, stdout: stdout ?? "", stderr: why });
+      if (typeof code === "number") return finish({ status: code, stdout, stderr });
+      finish({ status: null, stdout: stdout ?? "", stderr: err.killed ? late : err.message });
     });
+    guard = setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish({ status: null, stdout: "", stderr: late });
+    }, timeoutMs + 1_000);
   });
 }
 
