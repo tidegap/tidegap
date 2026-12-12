@@ -105,7 +105,7 @@ func find(_ lines: [MenuLine], _ id: String) -> MenuLine? {
                 Last run: ok today 03:00 [grey]
                 --
                 Edit on Page… -> jobs/edit/night
-              Weekly digest / next Mon 03:00 · last ok Thu 3 Dec 04:00 >
+              Weekly digest / next Mon 03:00 · last ok Thu >
                 Run Now -> /api/jobs/wd/run-now (asks)
                 Pause -> /api/jobs/wd/pause
                 Last run: ok Thu 04:00 [grey]

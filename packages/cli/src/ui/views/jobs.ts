@@ -393,6 +393,18 @@ function oneLineWhen(fmt: Formatter, ms: number, dayOnly = false): string {
   return `${weekday} ${day}`;
 }
 
+/**
+ * A job's last run in its one line (design "Jobs ▸": "next 02:00 · last ok
+ * 03:00", "next Mon 03:00 · last ok Thu"): the time today, the weekday within
+ * the past six days, else the short date (`3 Dec`).
+ */
+export function lastWhen(fmt: Formatter, ms: number): string {
+  const offset = fmt.dayOffset(ms);
+  if (offset === 0) return fmt.time(ms);
+  if (offset < 0 && offset > -7) return fmt.date(ms).split(" ")[0]!;
+  return fmt.shortDate(ms);
+}
+
 /** The Last run cell: "ok today 05:02 · 2.1 g", "failed today 05:12", or "no runs yet". */
 function lastCell(last: TaskRecord<unknown> | undefined, fmt: Formatter): { text: string; tone: "danger" | "muted" | null } {
   const outcome = last ? runOutcome(last) : undefined;
@@ -438,7 +450,7 @@ export function statusLine(f: JobFacts, state: JobState, w: WordsInput & { start
     case "late":
       return "waits for the next chance";
     default: {
-      const last = w.last && runOutcome(w.last) && w.last.completedAt ? `last ${runOutcome(w.last)} ${shortWhen(fmt, Date.parse(w.last.completedAt))}` : null;
+      const last = w.last && runOutcome(w.last) && w.last.completedAt ? `last ${runOutcome(w.last)} ${lastWhen(fmt, Date.parse(w.last.completedAt))}` : null;
       return [nextPart ?? "not planned yet", last].filter(Boolean).join(" · ");
     }
   }

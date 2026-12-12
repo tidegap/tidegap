@@ -1002,11 +1002,11 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
       ...(limits !== undefined ? { limits } : {}),
       // Redesign KTD4, after every older field: what needs the person, the badge and the tooltip.
       ...appendedFields(() => needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region })),
-      // Redesign U38, last: the Mac app's notifications, worded.
-      ...appendedFields(() => {
+      // Redesign U38, last: the Mac app's notifications, worded (not for the extension, which words its own).
+      ...(ctx.caller === "extension" ? {} : appendedFields(() => {
         const fmt = formatterFor(params, now);
         return { notices: { tasks: taskNotices(ctx.store, finished, fmt), clean_window: cleanNotice(body.clean_window as CleanWindow | null, region.region, fmt) } };
-      }),
+      })),
     },
   };
 }

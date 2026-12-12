@@ -13,7 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
 import { ASKED, REASONS } from "../src/ui/views/actions.js";
+import { lastWhen } from "../src/ui/views/jobs.js";
 import { MENU, type MenuEntry } from "../src/ui/views/menu.js";
+import { Formatter } from "../src/ui/views/words.js";
 import { jobRecord, run } from "./fixtures/view-jobs.js";
 
 const MIN = 60_000;
@@ -314,7 +316,7 @@ describe("GET /api/view/menu: the Mac app's fixtures", () => {
       "# Next",
       "Disk check / running since 14:02",
       "Nightly report / next Sun 02:00 · last ok 03:00",
-      "Weekly digest / next Mon 03:00 · last ok Thu 3 Dec 04:00",
+      "Weekly digest / next Mon 03:00 · last ok Thu",
       "--",
       "All 5 Jobs…",
       "New Job on Page…",
@@ -349,3 +351,19 @@ describe("GET /api/view/menu: the Mac app's fixtures", () => {
     expect(find(body.jobs, "jobs:all")!.title).toBe("All 12 Jobs…");
   });
 });
+
+describe("a job's one line: the short time form (design \"Jobs ▸\")", () => {
+  // Sat 5 Dec 2026 14:32 in Paris.
+  const fmt = new Formatter("Europe/Paris", new Date(T0));
+  const day = 24 * 60 * MIN;
+
+  it("the last run: the time today, the weekday within six days, else the short date", () => {
+    expect(lastWhen(fmt, Date.parse("2026-12-05T02:00:00.000Z"))).toBe("03:00");
+    expect(lastWhen(fmt, T0 - day)).toBe("Fri");
+    expect(lastWhen(fmt, Date.parse("2026-12-03T03:00:00.000Z"))).toBe("Thu");
+    expect(lastWhen(fmt, T0 - 6 * day)).toBe("Sun");
+    expect(lastWhen(fmt, T0 - 7 * day)).toBe("28 Nov");
+    expect(lastWhen(fmt, Date.parse("2025-12-30T12:00:00.000Z"))).toBe("30 Dec 2025");
+  });
+});
+

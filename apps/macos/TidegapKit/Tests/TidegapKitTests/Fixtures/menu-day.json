@@ -544,7 +544,7 @@
       "kind": "item",
       "id": "job:wd",
       "title": "Weekly digest",
-      "line": "next Mon 03:00 · last ok Thu 3 Dec 04:00",
+      "line": "next Mon 03:00 · last ok Thu",
       "enabled": true,
       "dot": null,
       "act": null,

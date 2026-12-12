@@ -139,6 +139,19 @@ describe("GET /api/summary notices", () => {
     expect(n.tasks.find((t) => t.task_id === "done")!.read).toBe(false);
   });
 
+  it("an extension caller gets no notices; the Mac app and the page do", async () => {
+    seed();
+    const query = new URLSearchParams(`since=${at("09:00").toISOString()}&tz=Europe/London`);
+    for (const caller of ["macos", "page", undefined] as const) {
+      const res = await handleApi({ ...ctx, caller }, "GET", "/api/summary", query);
+      expect((res.body as { notices?: Notices }).notices?.tasks.length, String(caller)).toBe(4);
+    }
+    const ext = await handleApi({ ...ctx, caller: "extension" }, "GET", "/api/summary", query);
+    expect(ext.status).toBe(200);
+    expect(ext.body).not.toHaveProperty("notices");
+    expect(ext.body).toHaveProperty("menu_bar");
+  });
+
   it("a job run whose job has no planned run says only its cause; a paused job too", async () => {
     seed("paused");
     const job = (await notices(null)).tasks.find((t) => t.task_id === "nr~1")!;

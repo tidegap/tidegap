@@ -356,7 +356,6 @@ export const WORDS = {
     help: "Help",
     docs: "Docs",
   },
-  /** The browser extension's popup (design.md "Extension"); a row's time word is `when_short` of `/api/tasks?states=1`. */
   /** The Mac menu (`GET /api/view/menu`), in macOS title case (design "Mac app"). */
   mac: {
     startService: "Tasks will not run: start the background service",
@@ -405,6 +404,7 @@ export const WORDS = {
     retry: "Retry",
     open: "Open",
   },
+  /** The browser extension's popup (design.md "Extension"); a row's time word is `when_short` of `/api/tasks?states=1`. */
   extension: {
     preview: "Preview",
     openInTidegap: "Open in Tidegap",
