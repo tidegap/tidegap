@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"Start it with the Mac" no longer holds up the page server, and one install runs at a time.** `tidegap install` and the page's install wait on `launchctl` and `systemctl` without blocking, so every open page and the Mac app keep their answers while the service manager works; a click that waits more than a minute answers that the service manager did not answer, and the status view shows the real result when the run ends. The page, a second page server, the Mac app and a terminal share one install lock: a second install answers busy before it writes anything, and a lock left by a crashed installer is taken over after a minute. Unit files are written through a temp file and a rename, and a reinstall does not restart the background service while a tick is starting. (#363)
 - **Pause works beside a grey Run now in the new Jobs list.** A refused Run now's reason (`A run already starts at 02:20, within 5 minutes.`) stays on one line under it; its box grew to the reason's width and covered the Pause button to its left, so a click on Pause did nothing while a job's run was within 5 minutes. The reason now overflows to the left without widening the box.
 
 ## [0.32.0] — 2026-12-06

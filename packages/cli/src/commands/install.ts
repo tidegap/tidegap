@@ -35,6 +35,7 @@ import {
 import { dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 import { AGENT_HOSTS, CLI_AGENTS_BLOCK, resolveTidegapHome, TaskStore, TIDEGAP_HOME_DIR } from "@tidegap/core";
+import { tryFileLock, writeFileAtomic } from "../atomic-file.js";
 import { readEnvCredentials } from "../env.js";
 import {
   currentPlatform,
@@ -49,14 +50,48 @@ import { LAUNCHD_LABEL, LEGACY_LAUNCHD_LABEL, launchdPlist } from "../platform/m
 import { LEGACY_SYSTEMD_UNIT, SYSTEMD_UNIT, systemdService, systemdTimer } from "../platform/linux.js";
 import { schtasksTemplate } from "../platform/windows.js";
 import { MACOS_GUARDED_DIRS, type GuardOptions } from "../providers/macos-privacy.js";
+import { daemonProbeCommand } from "../readiness.js";
 import { runStatus } from "./status.js";
-import { defaultDbPath } from "./tick.js";
+import { defaultDbPath, tickRunning } from "./tick.js";
 import { ensureEnvFile, envFilePath, oldEnvFileNotice } from "./env-file.js";
 
 export type InstallMode = "laptop" | "server";
 
 /** Marker in the data home: a reload of the tick plist was deferred and is still owed. */
 export const RELOAD_PENDING_FILE = "launchd-reload-pending";
+
+/**
+ * One install at a time per data home: `tidegap install` in a terminal, the
+ * page's "Start it with the Mac" and a second page all take
+ * `<data home>/install.lock` (O_EXCL, the env file's lock) before they write
+ * a unit. The holder touches it every {@link INSTALL_LOCK_TOUCH_MS}; a lock
+ * not touched for {@link INSTALL_LOCK_STALE_MS} was left by an installer that
+ * died and is taken over.
+ */
+const INSTALL_LOCK_FILE = "install";
+const INSTALL_LOCK_STALE_MS = 60_000;
+const INSTALL_LOCK_TOUCH_MS = 5_000;
+
+/** Thrown by {@link runInstall} when another install holds the lock; nothing was written. */
+export class InstallBusyError extends Error {
+  constructor() {
+    super("Another Tidegap install is running (in a terminal, the page or the Mac app). Wait for it to end, then try again.");
+    this.name = "InstallBusyError";
+  }
+}
+
+/** Take the install lock of `dataHome` and keep it fresh; returns its release. Throws {@link InstallBusyError}. */
+function takeInstallLock(dataHome: string): () => void {
+  mkdirSync(dataHome, { recursive: true, mode: 0o700 });
+  const lock = tryFileLock(join(dataHome, INSTALL_LOCK_FILE), INSTALL_LOCK_STALE_MS);
+  if (!lock) throw new InstallBusyError();
+  const touch = setInterval(() => lock.touch(), INSTALL_LOCK_TOUCH_MS);
+  touch.unref();
+  return () => {
+    clearInterval(touch);
+    lock.release();
+  };
+}
 
 export interface InstallOptions {
   /** `--laptop` / `--server`; omitted = picked from the machine (`detectInstallMode`). */
@@ -294,12 +329,15 @@ async function statusBlock(
   ctx: { dbPath: string; home: string; platform: NodeJS.Platform; exec: PlatformExec; uid: number },
 ): Promise<string> {
   if (opts.dryRun) return "";
+  // Status reads the service manager synchronously; ask it here, without blocking, and replay the answer.
+  const probe = ctx.platform === "win32" ? undefined : daemonProbeCommand(ctx.platform, ctx.home, ctx.uid);
+  const probed = probe ? (await ctx.exec(probe.cmd, probe.args)).status : null;
   const { rendered } = await runStatus({
     db: ctx.dbPath,
     home: ctx.home,
     platform: ctx.platform,
     uid: ctx.uid,
-    exec: (cmd, args) => ({ status: ctx.exec(cmd, args).status }),
+    exec: (cmd, args) => ({ status: probe && cmd === probe.cmd && args.join(" ") === probe.args.join(" ") ? probed : null }),
   });
   return `\n${rendered}\n`;
 }
@@ -316,13 +354,28 @@ function agentBlock(opts: InstallOptions): string {
   );
 }
 
-export async function runInstall(
-  opts: InstallOptions,
-): Promise<InstallArtifacts> {
-  const platform = opts.platform ?? currentPlatform();
+/**
+ * Write and load the tick unit; the code of `tidegap install` and of the
+ * page's "Start it with the Mac". Every service manager call is awaited, so
+ * the page server keeps answering while one runs. A real install holds the
+ * install lock throughout; a second one at the same time throws
+ * {@link InstallBusyError} before it writes anything.
+ */
+export async function runInstall(opts: InstallOptions): Promise<InstallArtifacts> {
   const home = opts.home ?? homedir();
+  if (opts.dryRun) return installWith(opts, home);
+  const release = takeInstallLock(resolveTidegapHome(opts.home !== undefined ? { home } : {}));
+  try {
+    return await installWith(opts, home);
+  } finally {
+    release();
+  }
+}
+
+async function installWith(opts: InstallOptions, home: string): Promise<InstallArtifacts> {
+  const platform = opts.platform ?? currentPlatform();
   const exec = opts.exec ?? defaultPlatformExec;
-  const picked = opts.mode ? undefined : detectInstallMode(platform, exec);
+  const picked = opts.mode ? undefined : await detectInstallMode(platform, exec);
   const mode: InstallMode = opts.mode ?? picked!.mode;
   const modeNote = picked
     ? `Picked --${picked.mode}: ${picked.reason}. Pass --${picked.mode === "laptop" ? "server" : "laptop"} to override.\n`
@@ -381,19 +434,16 @@ export async function runInstall(
       // launchd does not create the StandardOutPath parent directory.
       mkdirSync(dirname(logPath), { recursive: true });
       mkdirSync(dirname(plistPath), { recursive: true });
-      writeFileSync(plistPath, plistContent, "utf8");
+      writeFileAtomic(plistPath, plistContent, 0o644);
       mkdirSync(dirname(dbPath), { recursive: true });
       if (helperPath) {
         mkdirSync(dirname(helperPath), { recursive: true });
-        writeFileSync(helperPath, helperContent, {
-          encoding: "utf8",
-          mode: 0o755,
-        });
+        writeFileAtomic(helperPath, helperContent, 0o755);
       }
     }
 
     const load = shouldLoad
-      ? loadAgent({ kind: "launchd", label: LAUNCHD_LABEL, plistPath, uid, changed, busy: taskRunning(dbPath) }, exec)
+      ? await loadAgent({ kind: "launchd", label: LAUNCHD_LABEL, plistPath, uid, changed, busy: taskRunning(dbPath) || tickRunning(dbPath) }, exec)
       : null;
     if (!opts.dryRun) {
       if (load?.action === "loaded") rmSync(pendingMarker, { force: true });
@@ -476,19 +526,16 @@ export async function runInstall(
       // systemd `StandardOutput=append:` does not create the parent directory.
       mkdirSync(dirname(logPath), { recursive: true });
       mkdirSync(systemdDir, { recursive: true });
-      writeFileSync(servicePath, serviceContent, "utf8");
-      writeFileSync(timerPath, timerContent, "utf8");
+      writeFileAtomic(servicePath, serviceContent, 0o644);
+      writeFileAtomic(timerPath, timerContent, 0o644);
       mkdirSync(dirname(dbPath), { recursive: true });
       if (helperPath) {
         mkdirSync(dirname(helperPath), { recursive: true });
-        writeFileSync(helperPath, helperContent, {
-          encoding: "utf8",
-          mode: 0o755,
-        });
+        writeFileAtomic(helperPath, helperContent, 0o755);
       }
     }
 
-    const load = shouldLoad ? loadAgent({ kind: "systemd", unit: `${SYSTEMD_UNIT}.timer`, changed }, exec) : null;
+    const load = shouldLoad ? await loadAgent({ kind: "systemd", unit: `${SYSTEMD_UNIT}.timer`, changed }, exec) : null;
     const loadLine = load
       ? load.message
       : `Not enabled${opts.dryRun ? "" : " (--no-load)"}. Enable it with:\n` +

@@ -98,6 +98,18 @@ export function parseLastExit(stdout: string | undefined): number | null {
 
 const probeCache = new WeakMap<ProbeExec, Map<string, { at: number; probe: DaemonProbe }>>();
 
+/** The service manager command that tells whether the installed tick unit is loaded (macOS) or active (Linux). */
+export function daemonProbeCommand(platform: NodeJS.Platform, home: string, uid?: number): { cmd: string; args: string[] } {
+  if (platform === "darwin") {
+    const agents = join(home, "Library", "LaunchAgents");
+    const label = existsSync(join(agents, `${macos.LAUNCHD_LABEL}.plist`)) ? macos.LAUNCHD_LABEL : macos.LEGACY_LAUNCHD_LABEL;
+    return { cmd: "launchctl", args: ["print", `gui/${uid ?? process.getuid?.() ?? 0}/${label}`] };
+  }
+  const units = join(home, ".config", "systemd", "user");
+  const unit = existsSync(join(units, `${linux.SYSTEMD_UNIT}.timer`)) ? linux.SYSTEMD_UNIT : linux.LEGACY_SYSTEMD_UNIT;
+  return { cmd: "systemctl", args: ["--user", "is-active", `${unit}.timer`] };
+}
+
 /** The daemon fact: unit file on disk, then the cached loaded probe. */
 export function probeDaemon(
   opts: Pick<GatherReadinessOptions, "exec" | "uid" | "fresh">,
@@ -107,20 +119,7 @@ export function probeDaemon(
 ): DaemonProbe {
   const onDisk = daemonStatus({ platform, home });
   if (onDisk !== "installed") return { fact: onDisk, lastExit: null };
-  let cmd: string;
-  let args: string[];
-  if (platform === "darwin") {
-    const agents = join(home, "Library", "LaunchAgents");
-    const label = existsSync(join(agents, `${macos.LAUNCHD_LABEL}.plist`)) ? macos.LAUNCHD_LABEL : macos.LEGACY_LAUNCHD_LABEL;
-    const uid = opts.uid ?? process.getuid?.() ?? 0;
-    cmd = "launchctl";
-    args = ["print", `gui/${uid}/${label}`];
-  } else {
-    const units = join(home, ".config", "systemd", "user");
-    const unit = existsSync(join(units, `${linux.SYSTEMD_UNIT}.timer`)) ? linux.SYSTEMD_UNIT : linux.LEGACY_SYSTEMD_UNIT;
-    cmd = "systemctl";
-    args = ["--user", "is-active", `${unit}.timer`];
-  }
+  const { cmd, args } = daemonProbeCommand(platform, home, opts.uid);
   const exec = opts.exec ?? defaultExec;
   let cache = probeCache.get(exec);
   if (!cache) probeCache.set(exec, (cache = new Map()));

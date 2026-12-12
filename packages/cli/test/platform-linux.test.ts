@@ -7,6 +7,7 @@ import {
   systemdTimer,
   unloadSystemdUnit,
 } from "../src/platform/linux.js";
+import { runCommand } from "../src/platform/index.js";
 
 describe("rtcwakeCommand", () => {
   it("builds an `rtcwake -m no -t <epoch>` for a fixed UTC date", () => {
@@ -92,18 +93,18 @@ describe("loadSystemdUnit", () => {
       return { status: 0, stdout: "", stderr: "" };
     };
   }
-  it("runs daemon-reload then enable --now", () => {
+  it("runs daemon-reload then enable --now", async () => {
     const calls: string[] = [];
-    expect(loadSystemdUnit(unit, exec(false, calls)).action).toBe("loaded");
+    expect((await loadSystemdUnit(unit, exec(false, calls))).action).toBe("loaded");
     expect(calls.slice(1)).toEqual(["systemctl --user daemon-reload", "systemctl --user enable --now tidegap-tick.timer"]);
   });
-  it("active and unchanged: nothing", () => {
+  it("active and unchanged: nothing", async () => {
     const calls: string[] = [];
-    expect(loadSystemdUnit({ ...unit, changed: false }, exec(true, calls)).action).toBe("unchanged");
+    expect((await loadSystemdUnit({ ...unit, changed: false }, exec(true, calls))).action).toBe("unchanged");
     expect(calls).toHaveLength(1);
   });
-  it("a failed step reports the error and the manual command", () => {
-    const r = loadSystemdUnit(unit, exec(false, [], "daemon-reload"));
+  it("a failed step reports the error and the manual command", async () => {
+    const r = await loadSystemdUnit(unit, exec(false, [], "daemon-reload"));
     expect(r.ok).toBe(false);
     expect(r.message).toContain("Failed to connect to bus");
     expect(r.manual).toContain("enable --now tidegap-tick.timer");
@@ -119,13 +120,35 @@ describe("channelsSystemdService", () => {
     expect(unit).toContain("EnvironmentFile=-%h/.config/tidegap/env");
   });
 
-  it("unloadSystemdUnit runs disable --now", () => {
+  it("unloadSystemdUnit runs disable --now", async () => {
     const calls: string[] = [];
-    const res = unloadSystemdUnit("tidegap-channels.service", (cmd, args) => {
+    const res = await unloadSystemdUnit("tidegap-channels.service", (cmd, args) => {
       calls.push([cmd, ...args].join(" "));
       return { status: 0, stdout: "", stderr: "" };
     });
     expect(res.ok).toBe(true);
     expect(calls).toEqual(["systemctl --user disable --now tidegap-channels.service"]);
+  });
+});
+
+describe("runCommand, the real platform exec (run here on node, never on a service manager)", () => {
+  it("answers without blocking: timers run while the command runs, and the exit code comes back", async () => {
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 5);
+    try {
+      const out = await runCommand(process.execPath, ["-e", "setTimeout(() => process.exit(3), 300)"]);
+      expect(out.status).toBe(3);
+      expect(ticks).toBeGreaterThan(5);
+    } finally {
+      clearInterval(timer);
+    }
+    expect(await runCommand(process.execPath, ["-e", "process.stdout.write('ok')"])).toEqual({ status: 0, stdout: "ok", stderr: "" });
+  });
+
+  it("a command past its timeout is stopped and counts as not run, with the reason", async () => {
+    const out = await runCommand(process.execPath, ["-e", "setInterval(() => {}, 1000)"], 100);
+    expect(out.status).toBeNull();
+    expect(out.stderr).toMatch(/did not answer in 1 s/);
+    expect((await runCommand("/nonexistent/tidegap-no-such-command", [])).status).toBeNull();
   });
 });

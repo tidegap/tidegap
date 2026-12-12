@@ -16,7 +16,7 @@
  *   what {@link setLockWaitMs} set for this process.
  * - {@link tryFileLock} is the same lock without the wait, for a long
  *   holder (`tidegap tick`) that touches it to stay fresh.
- * - {@link writeFileAtomic} writes a 0600 temp file in the target's
+ * - {@link writeFileAtomic} writes a temp file (0600 unless asked) in the target's
  *   directory, fsyncs it, renames it over the target and fsyncs the
  *   directory, so a reader never sees half a file and the rename survives a
  *   power loss.
@@ -172,18 +172,18 @@ function release(lock: string, mine: Stats): void {
   }
 }
 
-/** Replace `target` with `content` through a 0600 temp file in its directory, fsync, rename and a directory fsync. */
-export function writeFileAtomic(target: string, content: string): void {
+/** Replace `target` with `content` through a temp file (0600 unless `mode`) in its directory, fsync, rename and a directory fsync. */
+export function writeFileAtomic(target: string, content: string, mode: number = 0o600): void {
   const tmp = `${target}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    const fd = openSync(tmp, "w", 0o600);
+    const fd = openSync(tmp, "w", mode);
     try {
       writeSync(fd, content);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    chmodSync(tmp, 0o600);
+    chmodSync(tmp, mode);
     renameSync(tmp, target);
   } catch (err) {
     try {
