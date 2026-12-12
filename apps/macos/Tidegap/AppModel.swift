@@ -16,10 +16,10 @@ final class AppModel {
     /// False until a server with jobs answers; hides the Jobs menu.
     private(set) var jobsSupported = false
     @ObservationIgnored private var jobsRequest = 0
-    /// The last readable `GET /api/view/menu` answer; asked only while the menu opens.
-    private(set) var menuAnswer: MenuAnswer?
-    /// False after a 404 or an answer the app cannot read: the menu shows the old Jobs submenu.
-    @ObservationIgnored private var menuReadable = true
+    /// The server's menu view or the old Jobs submenu; `GET /api/view/menu` is asked only while the menu opens.
+    private(set) var menuSource = MenuSource()
+    /// The last readable `GET /api/view/menu` answer.
+    var menuAnswer: MenuAnswer? { menuSource.answer }
     @ObservationIgnored private var menuRequest = 0
     /// Shows the page window; set by the app delegate to the status item's window.
     @ObservationIgnored var onShowWindow: () -> Void = {}
@@ -88,15 +88,12 @@ final class AppModel {
         }
     }
 
-    /// True for a server with `GET /api/view/menu` (the release after 0.32.0, whose summary has `menu_bar`).
-    private var serverWritesMenu: Bool { summary?.menuBar != nil && menuReadable }
-
     /// Polls `GET /api/jobs` with the summary, as 0.32 did, for a server
     /// without the menu view. A server whose summary has no `jobs` counts
     /// predates jobs: no request, the menu stays hidden.
     private func loadJobs(_ summary: Summary) {
         jobsRequest += 1
-        if summary.menuBar != nil && menuReadable { return }
+        if !menuSource.pollsJobs(menuBar: summary.menuBar != nil) { return }
         guard summary.jobs != nil, let client = controller.client() else {
             setJobs([], supported: false)
             return
@@ -122,22 +119,19 @@ final class AppModel {
     /// answer at once and redraws in place when this one lands.
     func loadMenu() {
         menuRequest += 1
-        guard serverWritesMenu, let client = controller.client() else { return }
+        guard menuSource.asksMenu(menuBar: summary?.menuBar != nil), let client = controller.client() else { return }
         let request = menuRequest
         Task { [weak self] in
             let result = await client.menu()
             guard let self, request == self.menuRequest else { return }
-            switch result {
-            case .ok(let answer?):
-                if self.menuAnswer != answer { self.menuAnswer = answer }
-            case .ok(nil), .error:
-                // A server without the view, or an answer this app cannot read: the old menu.
-                self.menuReadable = false
-                self.menuAnswer = nil
-                if let summary = self.summary { self.loadJobs(summary) }
-            case .unpaired: self.refresh()
-            case .offline: break
-            }
+            if case .unpaired = result { return self.refresh() }
+            var source = self.menuSource
+            source.apply(result)
+            guard source != self.menuSource else { return }
+            let wasPolling = self.menuSource.pollsJobs(menuBar: true)
+            self.menuSource = source
+            // A server without the view, or an answer this app cannot read: the old Jobs submenu until a readable answer.
+            if !wasPolling && source.pollsJobs(menuBar: true), let summary = self.summary { self.loadJobs(summary) }
         }
     }
 
@@ -302,8 +296,7 @@ final class AppModel {
             jobsRequest += 1
             setJobs([], supported: false)
             menuRequest += 1
-            menuAnswer = nil
-            menuReadable = true
+            menuSource = MenuSource()
         }
         updateStream()
     }

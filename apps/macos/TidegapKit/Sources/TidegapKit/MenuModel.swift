@@ -141,13 +141,20 @@ public enum MenuModel {
     // MARK: Server lines
 
     /// Server entries as menu lines. An act the app cannot do safely leaves its item disabled.
+    /// The server's entries as lines. Ids are unique on each level (a repeated one gets `~2`, `~3`), so the
+    /// in-place update never meets one id twice.
     static func entries(_ list: [ServerMenuEntry], path: String) -> [MenuLine] {
-        list.enumerated().map { index, entry in
+        var seen: [String: Int] = [:]
+        func unique(_ id: String) -> String {
+            seen[id, default: 0] += 1
+            return seen[id] == 1 ? id : "\(id)~\(seen[id]!)"
+        }
+        return list.enumerated().map { index, entry in
             switch entry {
-            case .separator: return .separator("\(path)--\(index)")
-            case .header(let title): return MenuLine(id: "\(path)#\(title)", kind: .header, title: title, enabled: false)
+            case .separator: return .separator(unique("\(path)--\(index)"))
+            case .header(let title): return MenuLine(id: unique("\(path)#\(title)"), kind: .header, title: title, enabled: false)
             case let .item(id, title, line, enabled, danger, act, items):
-                let key = path + id
+                let key = unique(path + id)
                 let children = items.map { entries($0, path: key + "/") }.flatMap { $0.isEmpty ? nil : $0 }
                 let command = act.flatMap(command)
                 let works = enabled && (command != nil || children != nil)
@@ -216,6 +223,19 @@ public enum MenuModel {
         }
         if out.last?.kind == .separator { out.removeLast() }
         return out
+    }
+
+    /// For each wanted line, the index of the current entry it keeps (same id, same kind), or nil for a new
+    /// entry. Each current entry is kept by one line at most.
+    public static func reuse(current: [(id: String?, kind: MenuLine.Kind?)], wanted: [MenuLine]) -> [Int?] {
+        var free: [String: [Int]] = [:]
+        for (index, entry) in current.enumerated() {
+            if let id = entry.id { free[id, default: []].append(index) }
+        }
+        return wanted.map { line in
+            guard let at = free[line.id]?.firstIndex(where: { current[$0].kind == line.kind }) else { return nil }
+            return free[line.id]!.remove(at: at)
+        }
     }
 
     /// Server text on one line: line breaks and tabs become spaces.

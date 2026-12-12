@@ -288,13 +288,10 @@ enum MenuRenderer {
     static func line(of entry: NSMenuItem) -> MenuLine? { (entry.representedObject as? Box)?.line }
 
     static func apply(_ lines: [MenuLine], to menu: NSMenu, target: AnyObject, action: Selector) {
-        var existing: [String: NSMenuItem] = [:]
-        for entry in menu.items {
-            if let id = entry.identifier?.rawValue { existing[id] = entry }
-        }
-        let wanted = lines.map { line -> NSMenuItem in
-            let reused = existing[line.id].flatMap { self.line(of: $0)?.kind == line.kind ? $0 : nil }
-            let entry = reused ?? make(line)
+        let current = menu.items
+        let keep = MenuModel.reuse(current: current.map { ($0.identifier?.rawValue, self.line(of: $0)?.kind) }, wanted: lines)
+        let wanted = zip(lines, keep).map { line, index -> NSMenuItem in
+            let entry = index.map { current[$0] } ?? make(line)
             configure(entry, line, target: target, action: action)
             return entry
         }
