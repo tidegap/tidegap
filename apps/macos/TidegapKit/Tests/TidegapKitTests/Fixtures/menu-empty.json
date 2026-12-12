@@ -1,0 +1,30 @@
+{
+  "version": 0,
+  "tz": "Europe/Paris",
+  "items": [],
+  "jobs": [
+    {
+      "kind": "item",
+      "id": "jobs:none",
+      "title": "No jobs",
+      "line": null,
+      "enabled": false,
+      "dot": null,
+      "act": null,
+      "items": null
+    },
+    {
+      "kind": "item",
+      "id": "jobs:new",
+      "title": "New Job on Page…",
+      "line": null,
+      "enabled": true,
+      "dot": null,
+      "act": {
+        "open": "jobs/new"
+      },
+      "items": null
+    }
+  ],
+  "as_of": "14:32"
+}

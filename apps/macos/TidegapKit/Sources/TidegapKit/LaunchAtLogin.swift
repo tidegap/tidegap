@@ -104,7 +104,7 @@ public final class LaunchAtLogin {
 
     /// The right-click menu item's title; it names a needed approval.
     public var menuTitle: String {
-        status == .requiresApproval ? "Launch at login (needs approval)" : "Launch at login"
+        status == .requiresApproval ? "Launch at Login (needs approval)" : "Launch at Login"
     }
 
     /// A click on the right-click menu item. It re-reads the state first.

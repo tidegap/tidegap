@@ -1,0 +1,122 @@
+{
+  "version": 2,
+  "tz": "Europe/Paris",
+  "items": [
+    {
+      "kind": "item",
+      "id": "next-run",
+      "title": "Next run 15:00",
+      "line": "Translate the onboarding guide into Polish",
+      "enabled": false,
+      "dot": null,
+      "act": null,
+      "items": null
+    }
+  ],
+  "jobs": [
+    {
+      "kind": "header",
+      "title": "Next"
+    },
+    {
+      "kind": "item",
+      "id": "job:night",
+      "title": "Nightly report",
+      "line": "not planned yet",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:night:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/night/run-now"
+            },
+            "confirm": {
+              "title": "Run “Nightly report” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:night:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/night/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:night:last",
+          "title": "Last run: no runs yet",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:night:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/night"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "separator"
+    },
+    {
+      "kind": "item",
+      "id": "jobs:all",
+      "title": "All Jobs…",
+      "line": null,
+      "enabled": true,
+      "dot": null,
+      "act": {
+        "open": "jobs"
+      },
+      "items": null
+    },
+    {
+      "kind": "item",
+      "id": "jobs:new",
+      "title": "New Job on Page…",
+      "line": null,
+      "enabled": true,
+      "dot": null,
+      "act": {
+        "open": "jobs/new"
+      },
+      "items": null
+    }
+  ],
+  "as_of": "14:32"
+}

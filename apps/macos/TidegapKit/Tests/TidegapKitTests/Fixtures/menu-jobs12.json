@@ -1,0 +1,972 @@
+{
+  "version": 36,
+  "tz": "Europe/Paris",
+  "items": [
+    {
+      "kind": "item",
+      "id": "needs-you",
+      "title": "2 need you",
+      "line": null,
+      "enabled": true,
+      "dot": "danger",
+      "act": null,
+      "items": [
+        {
+          "kind": "header",
+          "title": "Failed"
+        },
+        {
+          "kind": "item",
+          "id": "task:j11~1",
+          "title": "run j11~1",
+          "line": "failed 03:32 · exit 1",
+          "enabled": true,
+          "dot": "danger",
+          "act": null,
+          "items": [
+            {
+              "kind": "item",
+              "id": "j11~1:retry",
+              "title": "Retry",
+              "line": "The job retries its runs.",
+              "enabled": false,
+              "dot": null,
+              "act": null,
+              "items": null
+            },
+            {
+              "kind": "item",
+              "id": "j11~1:run-job-now",
+              "title": "Run the Job Now",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "send": {
+                  "method": "POST",
+                  "path": "/api/jobs/j11/run-now"
+                },
+                "confirm": {
+                  "title": "Run “Job 11” once more now?",
+                  "body": "",
+                  "keep": "Not now",
+                  "go": "Yes, run now"
+                }
+              },
+              "items": null
+            },
+            {
+              "kind": "item",
+              "id": "j11~1:dismiss",
+              "title": "Dismiss",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "send": {
+                  "method": "POST",
+                  "path": "/api/tasks/j11~1/read"
+                }
+              },
+              "items": null
+            },
+            {
+              "kind": "separator"
+            },
+            {
+              "kind": "item",
+              "id": "j11~1:open",
+              "title": "Open on Page…",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "open": "agenda/task/j11~1"
+              },
+              "items": null
+            },
+            {
+              "kind": "item",
+              "id": "j11~1:open-job",
+              "title": "Open Job on Page…",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "open": "jobs/j11"
+              },
+              "items": null
+            }
+          ]
+        },
+        {
+          "kind": "item",
+          "id": "task:j12~1",
+          "title": "run j12~1",
+          "line": "failed 02:32 · exit 1",
+          "enabled": true,
+          "dot": "danger",
+          "act": null,
+          "items": [
+            {
+              "kind": "item",
+              "id": "j12~1:retry",
+              "title": "Retry",
+              "line": "The job retries its runs.",
+              "enabled": false,
+              "dot": null,
+              "act": null,
+              "items": null
+            },
+            {
+              "kind": "item",
+              "id": "j12~1:run-job-now",
+              "title": "Run the Job Now",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "send": {
+                  "method": "POST",
+                  "path": "/api/jobs/j12/run-now"
+                },
+                "confirm": {
+                  "title": "Run “Job 12” once more now?",
+                  "body": "",
+                  "keep": "Not now",
+                  "go": "Yes, run now"
+                }
+              },
+              "items": null
+            },
+            {
+              "kind": "item",
+              "id": "j12~1:dismiss",
+              "title": "Dismiss",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "send": {
+                  "method": "POST",
+                  "path": "/api/tasks/j12~1/read"
+                }
+              },
+              "items": null
+            },
+            {
+              "kind": "separator"
+            },
+            {
+              "kind": "item",
+              "id": "j12~1:open",
+              "title": "Open on Page…",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "open": "agenda/task/j12~1"
+              },
+              "items": null
+            },
+            {
+              "kind": "item",
+              "id": "j12~1:open-job",
+              "title": "Open Job on Page…",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "open": "jobs/j12"
+              },
+              "items": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "new-results",
+      "title": "10 new results…",
+      "line": null,
+      "enabled": true,
+      "dot": null,
+      "act": {
+        "open": "journal"
+      },
+      "items": null
+    },
+    {
+      "kind": "item",
+      "id": "next-run",
+      "title": "Next run 15:32",
+      "line": "run j01~2",
+      "enabled": false,
+      "dot": null,
+      "act": null,
+      "items": null
+    }
+  ],
+  "jobs": [
+    {
+      "kind": "header",
+      "title": "Need you"
+    },
+    {
+      "kind": "item",
+      "id": "job:j11",
+      "title": "Job 11",
+      "line": "1 run failed · next Sun 01:32",
+      "enabled": true,
+      "dot": "danger",
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:j11:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j11/run-now"
+            },
+            "confirm": {
+              "title": "Run “Job 11” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j11:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j11/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j11:last",
+          "title": "Last run: failed today 03:32",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:j11:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/j11"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:j12",
+      "title": "Job 12",
+      "line": "1 run failed · next Sun 02:32",
+      "enabled": true,
+      "dot": "danger",
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:j12:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j12/run-now"
+            },
+            "confirm": {
+              "title": "Run “Job 12” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j12:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j12/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j12:last",
+          "title": "Last run: failed today 02:32",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:j12:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/j12"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "separator"
+    },
+    {
+      "kind": "header",
+      "title": "Next"
+    },
+    {
+      "kind": "item",
+      "id": "job:j01",
+      "title": "Job 1",
+      "line": "next 15:32 · last ok 13:32",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:j01:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j01/run-now"
+            },
+            "confirm": {
+              "title": "Run “Job 1” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j01:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j01/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j01:last",
+          "title": "Last run: ok today 13:32",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:j01:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/j01"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:j02",
+      "title": "Job 2",
+      "line": "next 16:32 · last ok 12:32",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:j02:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j02/run-now"
+            },
+            "confirm": {
+              "title": "Run “Job 2” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j02:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j02/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j02:last",
+          "title": "Last run: ok today 12:32",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:j02:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/j02"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:j03",
+      "title": "Job 3",
+      "line": "next 17:32 · last ok 11:32",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:j03:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j03/run-now"
+            },
+            "confirm": {
+              "title": "Run “Job 3” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j03:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j03/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j03:last",
+          "title": "Last run: ok today 11:32",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:j03:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/j03"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:j04",
+      "title": "Job 4",
+      "line": "next 18:32 · last ok 10:32",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:j04:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j04/run-now"
+            },
+            "confirm": {
+              "title": "Run “Job 4” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j04:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j04/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j04:last",
+          "title": "Last run: ok today 10:32",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:j04:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/j04"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:j05",
+      "title": "Job 5",
+      "line": "next 19:32 · last ok 09:32",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:j05:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j05/run-now"
+            },
+            "confirm": {
+              "title": "Run “Job 5” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j05:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j05/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j05:last",
+          "title": "Last run: ok today 09:32",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:j05:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/j05"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:j06",
+      "title": "Job 6",
+      "line": "next 20:32 · last ok 08:32",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:j06:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j06/run-now"
+            },
+            "confirm": {
+              "title": "Run “Job 6” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j06:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j06/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j06:last",
+          "title": "Last run: ok today 08:32",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:j06:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/j06"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:j07",
+      "title": "Job 7",
+      "line": "next 21:32 · last ok 07:32",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:j07:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j07/run-now"
+            },
+            "confirm": {
+              "title": "Run “Job 7” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j07:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j07/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j07:last",
+          "title": "Last run: ok today 07:32",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:j07:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/j07"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:j08",
+      "title": "Job 8",
+      "line": "next 22:32 · last ok 06:32",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:j08:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j08/run-now"
+            },
+            "confirm": {
+              "title": "Run “Job 8” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j08:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/j08/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:j08:last",
+          "title": "Last run: ok today 06:32",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:j08:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/j08"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "separator"
+    },
+    {
+      "kind": "item",
+      "id": "jobs:all",
+      "title": "All 12 Jobs…",
+      "line": null,
+      "enabled": true,
+      "dot": null,
+      "act": {
+        "open": "jobs"
+      },
+      "items": null
+    },
+    {
+      "kind": "item",
+      "id": "jobs:new",
+      "title": "New Job on Page…",
+      "line": null,
+      "enabled": true,
+      "dot": null,
+      "act": {
+        "open": "jobs/new"
+      },
+      "items": null
+    }
+  ],
+  "as_of": "14:32"
+}

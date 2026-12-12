@@ -40,7 +40,7 @@ export interface MenuSend {
   body?: Record<string, unknown>;
 }
 
-/** What a click does: open a page view (`agenda`, `journal`, `jobs`, `jobs/new`, `jobs/<id>`, `task/<id>`), or send one request after `confirm`. */
+/** What a click does: open a page view (`agenda`, `journal`, `jobs`, `jobs/new`, `jobs/<id>` (the job), `jobs/edit/<id>` (its form), `agenda/task/<id>` (the task)), or send one request after `confirm`. */
 export interface MenuAct {
   open?: string;
   send?: MenuSend;
@@ -82,7 +82,7 @@ function moveItems(r: TaskRecord<unknown>, reset: LimitReset | null, now: Date):
   const presets = postponeOptions(r, now, reset).map((o) =>
     o.available ? item(`${r.taskId}:move:${o.preset}`, o.label, { act: { send: post(taskPath(r, "postpone"), { preset: o.preset }) } }) : item(`${r.taskId}:move:${o.preset}`, o.label, { enabled: false, line: o.reason ?? null }),
   );
-  return [...presets, SEPARATOR, item(`${r.taskId}:move:pick`, WORDS.mac.pickTime, { act: { open: `task/${r.taskId}` } })];
+  return [...presets, SEPARATOR, item(`${r.taskId}:move:pick`, WORDS.mac.pickTime, { act: { open: `agenda/task/${r.taskId}` } })];
 }
 
 /** The acts of one failed or late task, in the row menu's order, for a caller that asks first. */
@@ -92,14 +92,14 @@ function taskItems(r: TaskRecord<unknown>, states: ActionStates, extra: { runJob
   const move = states.later;
   const out: (MenuEntry | null)[] = [
     actItem(`${id}:run-now`, WORDS.mac.runNow, states.runNow, { send: post(taskPath(r, "run-now")) }),
-    move ? (move.allowed && extra.moves ? item(`${id}:move`, WORDS.mac.move, { items: extra.moves }) : actItem(`${id}:move`, WORDS.mac.move, move, { open: `task/${id}` })) : null,
+    move ? (move.allowed && extra.moves ? item(`${id}:move`, WORDS.mac.move, { items: extra.moves }) : actItem(`${id}:move`, WORDS.mac.move, move, { open: `agenda/task/${id}` })) : null,
     actItem(`${id}:retry`, command ? WORDS.mac.runAgain : WORDS.mac.retry, states.retry, { send: post(taskPath(r, "retry")) }),
     r.jobId ? actItem(`${id}:run-job-now`, WORDS.mac.runJobNow, extra.runJobNow, { send: post(jobPath(r.jobId, "run-now")) }) : null,
-    actItem(`${id}:reply`, WORDS.mac.reply, states.reply, { open: `task/${id}` }),
+    actItem(`${id}:reply`, WORDS.mac.reply, states.reply, { open: `agenda/task/${id}` }),
     r.status === "failed" && !r.readAt ? actItem(`${id}:dismiss`, WORDS.mac.dismiss, states.markRead, { send: post(taskPath(r, "read")) }) : null,
     actItem(`${id}:cancel`, r.jobId ? WORDS.mac.cancelRun : WORDS.mac.cancel, states.cancel, { send: post(taskPath(r, "cancel"), { waiting: true }) }),
     SEPARATOR,
-    item(`${id}:open`, WORDS.mac.openOnPage, { act: { open: `task/${id}` } }),
+    item(`${id}:open`, WORDS.mac.openOnPage, { act: { open: `agenda/task/${id}` } }),
     r.jobId ? item(`${id}:open-job`, WORDS.mac.openJob, { act: { open: `jobs/${r.jobId}` } }) : null,
   ];
   return out.filter((e): e is MenuEntry => e !== null);
@@ -180,7 +180,7 @@ function jobItem(j: MenuJob): MenuEntry {
     actItem(`job:${id}:pause`, WORDS.mac.pause, j.states.pause, { send: post(jobPath(id, "pause")) }),
     actItem(`job:${id}:resume`, WORDS.mac.resume, j.states.resume, { send: post(jobPath(id, "resume")) }),
     item(`job:${id}:last`, fill(WORDS.mac.lastRun, { last: j.last }), { enabled: false }),
-    ...(j.states.edit?.allowed ? [SEPARATOR, item(`job:${id}:edit`, WORDS.mac.editOnPage, { act: { open: `jobs/${id}` } })] : []),
+    ...(j.states.edit?.allowed ? [SEPARATOR, item(`job:${id}:edit`, WORDS.mac.editOnPage, { act: { open: `jobs/edit/${id}` } })] : []),
   ];
   return item(`job:${id}`, clipEnd(j.title, MENU.title), { line: j.line, dot: j.group === "needs_you" ? "danger" : null, items: acts.filter((e): e is MenuEntry => e !== null) });
 }
@@ -200,7 +200,7 @@ async function jobsItems(ctx: ApiContext, params: URLSearchParams): Promise<Menu
     out.push(header(title), ...list.map(jobItem));
   }
   if (out.length > 0) out.push(SEPARATOR);
-  out.push(total > 0 ? item("jobs:all", fill(WORDS.mac.allJobs, { n: countText(total) }), { act: { open: "jobs" } }) : item("jobs:none", WORDS.mac.noJobs, { enabled: false }));
+  out.push(total > 0 ? item("jobs:all", total === 1 ? WORDS.mac.oneJob : fill(WORDS.mac.allJobs, { n: countText(total) }), { act: { open: "jobs" } }) : item("jobs:none", WORDS.mac.noJobs, { enabled: false }));
   if (canAuthor) out.push(item("jobs:new", WORDS.mac.newJob, { act: { open: "jobs/new" } }));
   return out;
 }

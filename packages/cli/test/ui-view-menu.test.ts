@@ -128,7 +128,7 @@ describe("GET /api/view/menu", () => {
     ]);
     expect(find(body.items, "new-results")!.act).toEqual({ open: "journal" });
     expect(find(body.items, "f1:dismiss")!.act).toEqual({ send: { method: "POST", path: "/api/tasks/f1/read" } });
-    expect(find(body.items, "f1:open")!.act).toEqual({ open: "task/f1" });
+    expect(find(body.items, "f1:open")!.act).toEqual({ open: "agenda/task/f1" });
   });
 
   it("asks before Run now and Cancel, with the request to send; a Move preset sends its preset", async () => {
@@ -141,7 +141,7 @@ describe("GET /api/view/menu", () => {
     const moves = find(body.items, "late1:move")!.items!;
     const preset = moves.find((e): e is Item => e.kind === "item" && e.enabled && !!e.act?.send)!;
     expect(preset.act!.send).toEqual({ method: "POST", path: "/api/tasks/late1/postpone", body: { preset: expect.any(String) } });
-    expect(find(moves, "late1:move:pick")).toMatchObject({ title: "Pick a Time on Page…", act: { open: "task/late1" } });
+    expect(find(moves, "late1:move:pick")).toMatchObject({ title: "Pick a Time on Page…", act: { open: "agenda/task/late1" } });
   });
 
   it("every request an act carries is one the server takes as it is", async () => {
@@ -210,7 +210,7 @@ describe("GET /api/view/menu", () => {
     expect(find(body.jobs, "job:disk:run-now")).toMatchObject({ enabled: false, line: REASONS.runRunning });
     expect(find(body.jobs, "job:disk:pause")!.act).toEqual({ send: { method: "POST", path: "/api/jobs/disk/pause" } });
     expect(find(body.jobs, "job:cal:last")).toMatchObject({ title: expect.stringMatching(/^Last run: failed/), enabled: false });
-    expect(find(body.jobs, "job:cal:edit")!.act).toEqual({ open: "jobs/cal" });
+    expect(find(body.jobs, "job:cal:edit")!.act).toEqual({ open: "jobs/edit/cal" });
     expect(lines.slice(-2)).toEqual(["All 2 Jobs…", "New Job on Page…"]);
   });
 

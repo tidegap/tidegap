@@ -80,6 +80,29 @@ public struct APIClient: Sendable {
             .map { JobsAnswer(jobs: $0?.jobs ?? [], supported: $0 != nil) }
     }
 
+    /// `GET /api/view/menu`: the right-click menu's server lines. `.ok(nil)`
+    /// from a server without it (404); an answer the app cannot read is `.error`.
+    public func menu(timeZone: TimeZone = .current) async -> APIResult<MenuAnswer?> {
+        var components = URLComponents(url: baseURL.appendingPathComponent("api/view/menu"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "tz", value: timeZone.identifier)]
+        return await send(request(components.url!), as: MenuAnswer.self, allowNotFound: true)
+    }
+
+    /// The one request of a menu act, as the server wrote it. A refusal is
+    /// `.error` with the server's sentence.
+    public func send(_ act: MenuSend) async -> APIResult<Void> {
+        guard act.isSafe, let url = URL(string: String(act.path.dropFirst()), relativeTo: baseURL) else {
+            return .error("unexpected answer from tidegap ui")
+        }
+        var req = request(url)
+        req.httpMethod = act.method
+        if let body = act.body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONEncoder().encode(body)
+        }
+        return await send(req, as: Ignored.self, allowNotFound: false).map { _ in () }
+    }
+
     /// `POST /api/jobs/<id>/pause`, no body: cancels the pending run.
     public func pauseJob(_ jobId: String) async -> APIResult<Job> {
         await jobAction(jobId, .pause)
@@ -158,6 +181,7 @@ public struct APIClient: Sendable {
             let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
             return .error(message ?? "HTTP \(http.statusCode)")
         }
+        if let ignored = Ignored() as? T { return .ok(ignored) }
         do {
             return .ok(try Wire.decoder().decode(T.self, from: data))
         } catch {
@@ -166,6 +190,9 @@ public struct APIClient: Sendable {
     }
 
     private struct ErrorBody: Decodable { let error: String }
+
+    /// An answer whose body is not read (a menu act's 200 or 204).
+    private struct Ignored: Decodable {}
 
     static let offlineCodes: Set<URLError.Code> = [
         .cannotConnectToHost, .networkConnectionLost, .timedOut, .cannotFindHost, .notConnectedToInternet,

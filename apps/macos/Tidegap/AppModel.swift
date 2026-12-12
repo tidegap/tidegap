@@ -10,11 +10,17 @@ import TidegapKit
 final class AppModel {
     private(set) var state: ConnectionState = .connecting
     private(set) var summary: Summary?
-    /// Active and paused jobs, fetched with each summary.
+    /// Active and paused jobs, fetched with each summary from a server without
+    /// `GET /api/view/menu` (its summary has no `menu_bar`).
     private(set) var jobs: [Job] = []
     /// False until a server with jobs answers; hides the Jobs menu.
     private(set) var jobsSupported = false
     @ObservationIgnored private var jobsRequest = 0
+    /// The last readable `GET /api/view/menu` answer; asked only while the menu opens.
+    private(set) var menuAnswer: MenuAnswer?
+    /// False after a 404 or an answer the app cannot read: the menu shows the old Jobs submenu.
+    @ObservationIgnored private var menuReadable = true
+    @ObservationIgnored private var menuRequest = 0
     /// Shows the page window; set by the app delegate to the status item's window.
     @ObservationIgnored var onShowWindow: () -> Void = {}
     /// The view the page window should show; set by "Integrations…" or "Edit on page".
@@ -77,10 +83,15 @@ final class AppModel {
         }
     }
 
-    /// Polls `GET /api/jobs` with the summary. A server whose summary has no
-    /// `jobs` counts predates jobs: no request, the menu stays hidden.
+    /// True for a server with `GET /api/view/menu` (the release after 0.32.0, whose summary has `menu_bar`).
+    private var serverWritesMenu: Bool { summary?.menuBar != nil && menuReadable }
+
+    /// Polls `GET /api/jobs` with the summary, as 0.32 did, for a server
+    /// without the menu view. A server whose summary has no `jobs` counts
+    /// predates jobs: no request, the menu stays hidden.
     private func loadJobs(_ summary: Summary) {
         jobsRequest += 1
+        if summary.menuBar != nil && menuReadable { return }
         guard summary.jobs != nil, let client = controller.client() else {
             setJobs([], supported: false)
             return
@@ -102,6 +113,48 @@ final class AppModel {
         if jobsSupported != supported { jobsSupported = supported }
     }
 
+    /// Asks `GET /api/view/menu` while the menu opens; the menu shows the last
+    /// answer at once and redraws in place when this one lands.
+    func loadMenu() {
+        menuRequest += 1
+        guard serverWritesMenu, let client = controller.client() else { return }
+        let request = menuRequest
+        Task { [weak self] in
+            let result = await client.menu()
+            guard let self, request == self.menuRequest else { return }
+            switch result {
+            case .ok(let answer?):
+                if self.menuAnswer != answer { self.menuAnswer = answer }
+            case .ok(nil), .error:
+                // A server without the view, or an answer this app cannot read: the old menu.
+                self.menuReadable = false
+                self.menuAnswer = nil
+                if let summary = self.summary { self.loadJobs(summary) }
+            case .unpaired: self.refresh()
+            case .offline: break
+            }
+        }
+    }
+
+    /// The one request of a menu act. Nil on success, else the line to show
+    /// (the server's sentence when it refuses).
+    func send(_ act: MenuSend) async -> String? {
+        guard let client = controller.client() else { return Self.unreachable }
+        let message: String?
+        switch await client.send(act) {
+        case .ok: message = nil
+        case .offline: message = Self.unreachable
+        case .unpaired: message = Self.revoked
+        case .error(let line): message = line
+        }
+        refresh()
+        loadMenu()
+        return message
+    }
+
+    static let unreachable = "Tidegap is not reachable."
+    static let revoked = "Access revoked. Reconnect in App Settings."
+
     /// Retry a failed task from its notification: due on the next tick
     /// (`POST /api/tasks/<id>/retry`). A refusal, an unreachable server or a
     /// revoked pairing opens the window, where the page shows the state.
@@ -120,14 +173,14 @@ final class AppModel {
     /// Pause, resume or run now through the attached server. Nil on
     /// success, else the one line to show (the server's sentence on a 409).
     func perform(_ action: JobAction, jobId: String) async -> String? {
-        guard let client = controller.client() else { return "Tidegap is not reachable" }
+        guard let client = controller.client() else { return Self.unreachable }
         let message: String?
         switch await client.jobAction(jobId, action) {
         case .ok(let job):
             if let index = jobs.firstIndex(where: { $0.jobId == job.jobId }) { jobs[index] = job }
             message = nil
-        case .offline: message = "Tidegap is not reachable"
-        case .unpaired: message = "Access revoked. Reconnect in Settings."
+        case .offline: message = Self.unreachable
+        case .unpaired: message = Self.revoked
         case .error(let line): message = line
         }
         refresh()
@@ -179,14 +232,12 @@ final class AppModel {
     /// Opens the page window on Settings → Integrations (KTD9).
     func showIntegrations() { show(.settings) }
 
-    /// Opens the page's job form for `jobId` (Edit on page).
-    func showJob(_ jobId: String) {
-        guard let view = PageView.job(jobId) else { return }
+
+    /// Opens a page view a menu item names (`MenuModel.pageView` checked it).
+    func showView(_ view: String) {
+        guard let view = PageView.menu(view) else { return }
         show(view)
     }
-
-    /// Opens the page's form for a new job.
-    func showNewJob() { show(.newJob) }
 
     private func show(_ view: PageView) {
         viewRequestCount += 1
@@ -232,6 +283,9 @@ final class AppModel {
             // Drop any jobs answer still in flight from the last connection.
             jobsRequest += 1
             setJobs([], supported: false)
+            menuRequest += 1
+            menuAnswer = nil
+            menuReadable = true
         }
         updateStream()
     }
@@ -297,17 +351,17 @@ struct AppPaths {
     }
 }
 
-/// A page view the app can ask for: `settings`, `jobs/new` or `jobs/<id>`.
-/// Only these constructors make one, so `value` is always URL- and
-/// script-safe (`Format.jobView` checks the id).
+/// A page view the app can ask for: `settings`, `jobs/<id>`, or a view a menu
+/// item names. Only these constructors make one, so `value` is always URL-
+/// and script-safe (`Format.jobView` and `MenuModel.pageView` check it).
 struct PageView: Equatable {
     let value: String
 
     private init(_ value: String) { self.value = value }
 
     static let settings = PageView("settings")
-    static let newJob = PageView(Format.newJobView)
     static func job(_ jobId: String) -> PageView? { Format.jobView(jobId).map(PageView.init) }
+    static func menu(_ view: String) -> PageView? { MenuModel.pageView(view).map(PageView.init) }
 }
 
 /// One request to show a view; `id` tells a repeated request from the last one.

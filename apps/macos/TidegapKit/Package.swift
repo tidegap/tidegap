@@ -9,7 +9,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "TidegapKit"),
-        .testTarget(name: "TidegapKitTests", dependencies: ["TidegapKit"]),
+        .testTarget(name: "TidegapKitTests", dependencies: ["TidegapKit"], resources: [.copy("Fixtures")]),
     ],
     swiftLanguageModes: [.v5]
 )

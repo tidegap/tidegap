@@ -12,8 +12,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let model: AppModel
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
-    private let launchAtLoginItem = NSMenuItem(title: "Launch at login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
-    private let jobsItem = NSMenuItem(title: "Jobs", action: nil, keyEquivalent: "")
+    private var menuOpen = false
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
 
@@ -43,7 +42,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
-    /// Re-renders the title, tooltip and subtitle on every state or summary change.
+    /// Re-renders the title, tooltip and subtitle on every state or summary
+    /// change, and the open menu in place when its answers change.
     private func observe() {
         withObservationTracking {
             render()
@@ -58,6 +58,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         item.button?.appearsDisabled = Format.itemDimmed(state: model.state, summary: model.summary)
         item.button?.setAccessibilityLabel(Format.accessibilityLabel(state: model.state, summary: model.summary))
         mainWindow?.subtitle = subtitle
+        if menuOpen {
+            renderMenu()
+        } else {
+            // Track the menu's answers too, so a redraw follows them once the menu is open.
+            _ = (model.menuAnswer, model.jobs, model.jobsSupported)
+        }
     }
 
     /// "Clean 04:00-09:00 · US-MIDA-PJM · 0 active · 1 unread", or the connection state.
@@ -71,137 +77,84 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     private func buildMenu() {
         menu.delegate = self
-        menu.addItem(ownItem("Open Tidegap", #selector(openTidegap)))
-        jobsItem.isHidden = true
-        menu.addItem(jobsItem)
-        menu.addItem(ownItem("Integrations…", #selector(openIntegrations)))
-        menu.addItem(ownItem("Settings…", #selector(showSettings), key: ","))
-        menu.addItem(.separator())
-        launchAtLoginItem.target = self
-        menu.addItem(launchAtLoginItem)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Tidegap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-    }
-
-    private func ownItem(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
-        let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        entry.target = self
-        return entry
+        menu.autoenablesItems = false
     }
 
     /// Attaching the menu only while it is open keeps a left click on the window toggle.
     private func showMenu() {
         model.launchAtLogin.refresh()
-        launchAtLoginItem.title = model.launchAtLogin.menuTitle
-        launchAtLoginItem.state = model.launchAtLogin.isOn ? .on : .off
-        updateJobsMenu()
+        menuOpen = true
+        renderMenu()
+        model.loadMenu()
         item.menu = menu
         item.button?.performClick(nil)
     }
 
     func menuDidClose(_ menu: NSMenu) {
         item.menu = nil
+        menuOpen = false
     }
 
-    // MARK: Jobs
+    /// The menu from the last answers; called on open and on every model change while open.
+    private func renderMenu() {
+        let lines = MenuModel.build(.init(
+            state: model.state, answer: model.menuAnswer, jobs: model.jobs, jobsSupported: model.jobsSupported,
+            launchAtLoginTitle: model.launchAtLogin.menuTitle, launchAtLoginOn: model.launchAtLogin.isOn
+        ))
+        MenuRenderer.apply(lines, to: menu, target: self, action: #selector(menuClicked(_:)))
+    }
 
-    /// The Jobs submenu: one item per job (title, then next and last run),
-    /// each with its actions; hidden while not connected or when the server
-    /// predates jobs.
-    private func updateJobsMenu() {
-        jobsItem.isHidden = !(model.state.isConnected && model.jobsSupported)
-        guard !jobsItem.isHidden else { return }
-        let submenu = NSMenu()
-        if model.jobs.isEmpty {
-            submenu.addItem(disabledItem("No jobs"))
+    @objc private func menuClicked(_ sender: NSMenuItem) {
+        guard let command = MenuRenderer.line(of: sender)?.command else { return }
+        switch command {
+        case .open(let view): model.showView(view)
+        case .send(let act, let confirm): send(act, asking: confirm)
+        case .job(let jobId, let action): perform(action, jobId: jobId)
+        case .openTidegap: model.showWindow()
+        case .notifications: model.showIntegrations()
+        case .appSettings: showSettings()
+        case .launchAtLogin: toggleLaunchAtLogin()
+        case .retry: model.retry()
+        case .quit: NSApp.terminate(nil)
         }
-        let now = Date()
-        for job in model.jobs {
-            submenu.addItem(jobItem(job, now: now))
+    }
+
+    /// One request per click, after the server's question when it has one; a refusal shows the server's sentence.
+    private func send(_ act: MenuSend, asking confirm: MenuConfirm?) {
+        Task { @MainActor [model] in
+            if let confirm {
+                let alert = NSAlert()
+                alert.messageText = confirm.title
+                alert.informativeText = confirm.body
+                alert.addButton(withTitle: confirm.go)
+                alert.addButton(withTitle: confirm.keep).keyEquivalent = "\u{1b}"
+                NSApp.activate()
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+            }
+            guard let message = await model.send(act) else { return }
+            Self.show(message)
         }
-        submenu.addItem(.separator())
-        submenu.addItem(ownItem("New job on page…", #selector(newJob)))
-        jobsItem.submenu = submenu
     }
 
-    private func jobItem(_ job: Job, now: Date) -> NSMenuItem {
-        let entry = NSMenuItem(title: Format.middleTruncate(oneLine(job.label)), action: nil, keyEquivalent: "")
-        let line = Format.jobLine(job, now: now)
-        entry.attributedTitle = twoLines(entry.title, line)
-        entry.toolTip = [job.guarantee, job.lastRun?.preview].compactMap { $0 }.joined(separator: "\n")
-        let actions = NSMenu()
-        if job.canRunNow { actions.addItem(jobAction("Run now", #selector(runJobNow), job)) }
-        if job.canPause { actions.addItem(jobAction("Pause", #selector(pauseJob), job)) }
-        if job.canResume { actions.addItem(jobAction("Resume", #selector(resumeJob), job)) }
-        if let preview = job.lastRun?.preview, !preview.isEmpty {
-            if !actions.items.isEmpty { actions.addItem(.separator()) }
-            actions.addItem(disabledItem("Last: " + Format.middleTruncate(oneLine(preview), limit: 60)))
-        }
-        if job.canEdit {
-            if !actions.items.isEmpty { actions.addItem(.separator()) }
-            actions.addItem(jobAction("Edit on page…", #selector(editJob), job))
-        }
-        entry.submenu = actions.items.isEmpty ? nil : actions
-        return entry
-    }
-
-    /// Server text on one menu line: line breaks become spaces.
-    private func oneLine(_ text: String) -> String {
-        text.split(whereSeparator: \.isNewline).joined(separator: " ")
-    }
-
-    private func disabledItem(_ title: String) -> NSMenuItem {
-        let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        entry.isEnabled = false
-        return entry
-    }
-
-    /// The title in the menu font, the detail line under it, smaller and grey.
-    private func twoLines(_ title: String, _ detail: String) -> NSAttributedString {
-        let text = NSMutableAttributedString(string: title, attributes: [.font: NSFont.menuFont(ofSize: 0)])
-        text.append(NSAttributedString(string: "\n" + detail, attributes: [
-            .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ]))
-        return text
-    }
-
-    private func jobAction(_ title: String, _ action: Selector, _ job: Job) -> NSMenuItem {
-        let entry = ownItem(title, action)
-        entry.representedObject = job.jobId
-        return entry
-    }
-
-    @objc private func runJobNow(_ sender: NSMenuItem) { perform(.runNow, sender) }
-    @objc private func pauseJob(_ sender: NSMenuItem) { perform(.pause, sender) }
-    @objc private func resumeJob(_ sender: NSMenuItem) { perform(.resume, sender) }
-
-    @objc private func editJob(_ sender: NSMenuItem) {
-        guard let jobId = sender.representedObject as? String else { return }
-        model.showJob(jobId)
-    }
-
-    @objc private func newJob() { model.showNewJob() }
-
-    /// One action per click; a refusal shows the server's sentence.
-    private func perform(_ action: JobAction, _ sender: NSMenuItem) {
-        guard let jobId = sender.representedObject as? String else { return }
+    /// A job act of the menu for a server without the menu view.
+    private func perform(_ action: JobAction, jobId: String) {
         Task { @MainActor [model] in
             guard let message = await model.perform(action, jobId: jobId) else { return }
-            let alert = NSAlert()
-            alert.messageText = message
-            alert.alertStyle = .warning
-            NSApp.activate()
-            alert.runModal()
+            Self.show(message)
         }
     }
 
-    @objc private func openTidegap() { model.showWindow() }
-    @objc private func openIntegrations() { model.showIntegrations() }
+    private static func show(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.alertStyle = .warning
+        NSApp.activate()
+        alert.runModal()
+    }
 
     /// A click never fails silently (KTD2, KTD5): a refused call shows its
     /// reason; a needed approval shows the hint with "Open Login Items".
-    @objc private func toggleLaunchAtLogin() {
+    private func toggleLaunchAtLogin() {
         let launchAtLogin = model.launchAtLogin
         guard let line = launchAtLogin.menuClick() else { return }
         let needsApproval = launchAtLogin.status == .requiresApproval
@@ -320,4 +273,110 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }
+}
+
+/// Draws `MenuLine`s into an `NSMenu` and updates it in place: an item keeps
+/// its `NSMenuItem` while its id stays, so a refresh does not flash and the
+/// highlighted item does not jump. Server text is set as plain strings only.
+@MainActor
+enum MenuRenderer {
+    private final class Box: NSObject {
+        let line: MenuLine
+        init(_ line: MenuLine) { self.line = line }
+    }
+
+    static func line(of entry: NSMenuItem) -> MenuLine? { (entry.representedObject as? Box)?.line }
+
+    static func apply(_ lines: [MenuLine], to menu: NSMenu, target: AnyObject, action: Selector) {
+        var existing: [String: NSMenuItem] = [:]
+        for entry in menu.items {
+            if let id = entry.identifier?.rawValue { existing[id] = entry }
+        }
+        let wanted = lines.map { line -> NSMenuItem in
+            let reused = existing[line.id].flatMap { self.line(of: $0)?.kind == line.kind ? $0 : nil }
+            let entry = reused ?? make(line)
+            configure(entry, line, target: target, action: action)
+            return entry
+        }
+        for entry in menu.items where !wanted.contains(where: { $0 === entry }) {
+            menu.removeItem(entry)
+        }
+        for (index, entry) in wanted.enumerated() {
+            if index < menu.items.count, menu.items[index] === entry { continue }
+            if entry.menu === menu { menu.removeItem(entry) }
+            menu.insertItem(entry, at: index)
+        }
+    }
+
+    private static func make(_ line: MenuLine) -> NSMenuItem {
+        let entry: NSMenuItem
+        switch line.kind {
+        case .separator: entry = .separator()
+        case .header: entry = .sectionHeader(title: line.title)
+        case .item: entry = NSMenuItem(title: line.title, action: nil, keyEquivalent: "")
+        }
+        entry.identifier = NSUserInterfaceItemIdentifier(line.id)
+        return entry
+    }
+
+    private static func configure(_ entry: NSMenuItem, _ line: MenuLine, target: AnyObject, action: Selector) {
+        var flat = line
+        flat.children = nil
+        var oldFlat = self.line(of: entry)
+        oldFlat?.children = nil
+        entry.representedObject = Box(line)
+        if oldFlat != flat {
+            switch line.kind {
+            case .separator: break
+            case .header: entry.title = line.title
+            case .item: draw(entry, line, target: target, action: action)
+            }
+        }
+        guard line.kind == .item else { return }
+        if let children = line.children {
+            let submenu = entry.submenu ?? NSMenu()
+            submenu.autoenablesItems = false
+            apply(children, to: submenu, target: target, action: action)
+            if entry.submenu !== submenu { entry.submenu = submenu }
+        } else if entry.submenu != nil {
+            entry.submenu = nil
+        }
+    }
+
+    private static func draw(_ entry: NSMenuItem, _ line: MenuLine, target: AnyObject, action: Selector) {
+        entry.title = line.title
+        entry.attributedTitle = line.line == nil ? nil : twoLines(line)
+        entry.isEnabled = line.enabled
+        entry.target = line.command == nil ? nil : target
+        entry.action = line.command == nil ? nil : action
+        entry.keyEquivalent = line.key
+        entry.keyEquivalentModifierMask = line.key.isEmpty ? [] : .command
+        entry.state = line.checked ? .on : .off
+        entry.image = line.danger ? dot : nil
+        entry.toolTip = line.tooltip
+        entry.setAccessibilityLabel(line.accessibilityName)
+    }
+
+    /// The title in the menu font, the grey line under it, smaller.
+    private static func twoLines(_ line: MenuLine) -> NSAttributedString {
+        let text = NSMutableAttributedString(string: line.title, attributes: [
+            .font: NSFont.menuFont(ofSize: 0),
+            .foregroundColor: line.enabled ? NSColor.labelColor : NSColor.disabledControlTextColor,
+        ])
+        text.append(NSAttributedString(string: "\n" + (line.line ?? ""), attributes: [
+            .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]))
+        return text
+    }
+
+    /// The red dot before an item that needs the person.
+    private static let dot: NSImage = {
+        let image = NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+            NSColor.systemRed.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5)).fill()
+            return true
+        }
+        return image
+    }()
 }

@@ -388,6 +388,7 @@ export const WORDS = {
     nextRun: "Next run {when}",
     /** "All 12 Jobs…". */
     allJobs: "All {n} Jobs…",
+    oneJob: "All Jobs…",
     /** "3 more on Page…". */
     more: "{n} more on Page…",
   },
