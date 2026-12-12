@@ -130,8 +130,9 @@ export function parseEnvFile(contents: string): Record<string, string> {
  */
 export const ENV_FILE_KEYS_VAR = "TIDEGAP_ENV_FILE_KEYS";
 
-function fileSourcedKeys(): Set<string> {
-  return new Set((process.env[ENV_FILE_KEYS_VAR] ?? "").split(",").filter((k) => ENV_KEY_RE.test(k)));
+/** The keys of `env` that the env file set, not the real environment. */
+export function fileSourcedKeys(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  return new Set((env[ENV_FILE_KEYS_VAR] ?? "").split(",").filter((k) => ENV_KEY_RE.test(k)));
 }
 
 /**
@@ -222,8 +223,9 @@ function lineKey(line: string): { key: string; active: boolean } | undefined {
  * active duplicates, else fills the template's `#KEY=` line, else appends.
  * Removing (`value` undefined) drops every active `KEY=` line; comments stay.
  * Removing from a missing file creates neither the file nor its folder, and
- * a file left empty stays. A symlinked file is written through to its
- * target. The write is atomic: a 0600 temp file in the same directory,
+ * a file left empty stays. Each line keeps its own ending and the file keeps
+ * its final newline or the lack of one; a new line takes CRLF only in a file
+ * that uses nothing else. A symlinked file is written through to its target. The write is atomic: a 0600 temp file in the same directory,
  * fsync, rename.
  */
 export function setEnvFileKey(path: string, key: string, value: string | undefined): void {
@@ -245,25 +247,53 @@ export function setEnvFileKeys(path: string, changes: readonly (readonly [key: s
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
-    const eol = before.includes("\r\n") ? "\r\n" : "\n";
-    let lines = before === "" ? [] : before.split(/\r?\n/);
-    // A trailing newline leaves one empty last element; keep it last.
-    const trailing = lines.length > 0 && lines[lines.length - 1] === "";
-    if (trailing) lines.pop();
-    for (const [key, value] of changes) lines = withKey(lines, key, value);
-    writeFileAtomic(target, lines.length > 0 ? lines.join(eol) + eol : "");
+    // A byte-order mark an editor wrote stays at the file's start, outside the first line.
+    const bom = before.startsWith("\uFEFF") ? "\uFEFF" : "";
+    const body = before.slice(bom.length);
+    const lines = splitLines(body);
+    // A new line takes CRLF only in a file whose every line ends so.
+    const eol = body.includes("\r\n") && lines.every((l) => l.eol !== "\n") ? "\r\n" : "\n";
+    const finalNewline = body === "" || body.endsWith("\n");
+    let next = lines;
+    for (const [key, value] of changes) next = withKey(next, key, value);
+    writeFileAtomic(target, bom + joinLines(next, eol, finalNewline));
   });
 }
 
+/** One line of a settings file and its own ending ("" on a last line with none). */
+interface Line {
+  text: string;
+  eol: string;
+}
+
+function splitLines(text: string): Line[] {
+  const out: Line[] = [];
+  for (const m of text.matchAll(/([^\n]*?)(\r?\n|$)/g)) {
+    if (m[0] === "") break;
+    out.push({ text: m[1]!, eol: m[2]! });
+  }
+  return out;
+}
+
+/** Each line with its own ending; a line with none takes `eol`, and the last one ends as the file did. */
+function joinLines(lines: readonly Line[], eol: string, finalNewline: boolean): string {
+  return lines
+    .map((l, i) => {
+      if (i < lines.length - 1) return l.text + (l.eol || eol);
+      return l.text + (finalNewline ? l.eol || eol : "");
+    })
+    .join("");
+}
+
 /** `lines` with `key` set to `value` (or removed), every other line as it was. */
-function withKey(lines: readonly string[], key: string, value: string | undefined): string[] {
-  const next: string[] = [];
+function withKey(lines: readonly Line[], key: string, value: string | undefined): Line[] {
+  const next: Line[] = [];
   let placed = value === undefined;
   for (const line of lines) {
-    const k = lineKey(line);
+    const k = lineKey(line.text);
     if (k?.key === key && k.active) {
       if (!placed) {
-        next.push(`${key}=${value}`);
+        next.push({ text: `${key}=${value}`, eol: line.eol });
         placed = true;
       }
       continue;
@@ -272,11 +302,11 @@ function withKey(lines: readonly string[], key: string, value: string | undefine
   }
   if (!placed) {
     const i = next.findIndex((l) => {
-      const k = lineKey(l);
+      const k = lineKey(l.text);
       return k?.key === key && !k.active;
     });
-    if (i >= 0) next[i] = `${key}=${value}`;
-    else next.push(`${key}=${value}`);
+    if (i >= 0) next[i] = { text: `${key}=${value}`, eol: next[i]!.eol };
+    else next.push({ text: `${key}=${value}`, eol: "" });
   }
   return next;
 }

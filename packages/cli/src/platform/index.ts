@@ -4,7 +4,7 @@
  * `pmsetScheduleWake`, etc.); only macOS is fully wired in v0.4.
  */
 
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -96,21 +96,47 @@ export function execFailure(out: ExecResult, cmd: string): string {
   return (out.stderr || out.stdout).trim() || (out.status === null ? `${cmd} did not run` : `exit ${out.status}`);
 }
 
-/** Runs a platform command (`pmset`, `launchctl`, `systemctl`); tests inject a fake. */
-export type PlatformExec = (cmd: string, args: string[]) => ExecResult;
+/**
+ * Runs a platform command (`pmset`, `launchctl`, `systemctl`); tests inject a
+ * fake, which may answer at once or later. The real one never blocks the
+ * event loop, so a hung service manager cannot freeze the page server.
+ */
+export type PlatformExec = (cmd: string, args: string[]) => ExecResult | Promise<ExecResult>;
 
+/** How long one platform command may run before it is stopped and counts as not run. */
 const EXEC_TIMEOUT_MS = 15_000;
 
+/**
+ * Run `cmd` without blocking; past `timeoutMs` it is killed (SIGKILL, which
+ * it cannot ignore) and its status is null. A child that leaves a process
+ * holding its output open still answers 1 s after the timeout.
+ */
+export function runCommand(cmd: string, args: string[], timeoutMs: number = EXEC_TIMEOUT_MS): Promise<ExecResult> {
+  const late = `${cmd} did not answer in ${Math.ceil(timeoutMs / 1000)} s`;
+  return new Promise((resolve) => {
+    let guard: NodeJS.Timeout | undefined;
+    const finish = (r: ExecResult) => {
+      clearTimeout(guard);
+      resolve(r);
+    };
+    const child = execFile(cmd, args, { encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL" }, (err, stdout, stderr) => {
+      if (!err) return finish({ status: 0, stdout, stderr });
+      const code = (err as { code?: unknown }).code;
+      if (typeof code === "number") return finish({ status: code, stdout, stderr });
+      finish({ status: null, stdout: stdout ?? "", stderr: err.killed ? late : err.message });
+    });
+    guard = setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish({ status: null, stdout: "", stderr: late });
+    }, timeoutMs + 1_000);
+  });
+}
+
 /** The real exec. Under a test runner it never spawns, so no test reaches launchd or systemd. */
-export const defaultPlatformExec: PlatformExec = (cmd, args) => {
-  if (underTest()) return { status: null, stdout: "", stderr: "not run under a test runner" };
-  const out = spawnSync(cmd, args, { encoding: "utf8", timeout: EXEC_TIMEOUT_MS });
-  return {
-    status: out.error ? null : out.status,
-    stdout: out.stdout ?? "",
-    stderr: out.error ? out.error.message : (out.stderr ?? ""),
-  };
-};
+export const defaultPlatformExec: PlatformExec = (cmd, args) =>
+  underTest() ? { status: null, stdout: "", stderr: "not run under a test runner" } : runCommand(cmd, args);
 
 /** The mode `tidegap install` picks without a flag, and why (coherence KTD9). */
 export interface InstallModeChoice {
@@ -119,7 +145,7 @@ export interface InstallModeChoice {
 }
 
 /** `--laptop` on a Mac with an internal battery, `--server` everywhere else. */
-export function detectInstallMode(platform: PlatformName, exec: PlatformExec = defaultPlatformExec): InstallModeChoice {
+export async function detectInstallMode(platform: PlatformName, exec: PlatformExec = defaultPlatformExec): Promise<InstallModeChoice> {
   if (platform === "macos") return macos.detectInstallMode(exec);
   return { mode: "server", reason: "this machine is not a Mac" };
 }
@@ -137,7 +163,7 @@ export interface LoadResult {
 }
 
 /** Load (or reload) an agent unit through `exec` (KTD9); U15 reuses it for the channels listener. */
-export function loadAgent(unit: AgentUnit, exec: PlatformExec = defaultPlatformExec): LoadResult {
+export function loadAgent(unit: AgentUnit, exec: PlatformExec = defaultPlatformExec): Promise<LoadResult> {
   return unit.kind === "launchd" ? macos.loadLaunchAgent(unit, exec) : linux.loadSystemdUnit(unit, exec);
 }
 
@@ -145,7 +171,7 @@ export function loadAgent(unit: AgentUnit, exec: PlatformExec = defaultPlatformE
 export function unloadAgent(
   unit: { kind: "launchd"; label: string; uid: number } | { kind: "systemd"; unit: string },
   exec: PlatformExec = defaultPlatformExec,
-): LoadResult {
+): Promise<LoadResult> {
   return unit.kind === "launchd" ? macos.unloadLaunchAgent(unit.label, unit.uid, exec) : linux.unloadSystemdUnit(unit.unit, exec);
 }
 

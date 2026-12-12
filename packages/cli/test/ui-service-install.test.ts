@@ -5,17 +5,18 @@
  * never for an extension.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { mockGridFeed, TaskStore } from "@tidegap/core";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { handleApi, postBodyKind, type ApiContext } from "../src/ui/api.js";
 import { ClientRegistry } from "../src/ui/clients.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
+import { tryFileLock } from "../src/atomic-file.js";
 import { SERVICE_INSTALLS_PER_MINUTE, ServiceInstaller } from "../src/ui/service-install.js";
 import type { PlatformExec } from "../src/platform/index.js";
 
@@ -35,6 +36,26 @@ function launchctl(state: { loaded: boolean; boot: number }, calls: string[][]):
     return { status: 0, stdout: "", stderr: "" };
   };
 }
+
+/** `exec` with `launchctl <on>` held until `release()`: a service manager that answers late, or never. `held` once a call waits. */
+function gated(exec: PlatformExec, on = "bootstrap"): { exec: PlatformExec; release: () => void; held: () => boolean } {
+  let release!: () => void;
+  let waiting = false;
+  const gate = new Promise<void>((r) => (release = r));
+  return {
+    release,
+    held: () => waiting,
+    exec: async (cmd, args) => {
+      if (args[0] === on) {
+        waiting = true;
+        await gate;
+      }
+      return exec(cmd, args);
+    },
+  };
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
 
 describe("ServiceInstaller", () => {
   let dir: string;
@@ -90,7 +111,7 @@ describe("ServiceInstaller", () => {
     state.boot = 5;
     const res = await install();
     expect(res.status).toBe(409);
-    expect(res.body).toEqual({ error: `The ${MACHINE}'s service manager did not start it. Run this in a terminal to see why:`, code: "refused", command: "tidegap install" });
+    expect(res.body).toEqual({ error: `The background service is written but the ${MACHINE}'s service manager did not start it. Run this in a terminal to see why:`, code: "refused", command: "tidegap install" });
     expect(await statusInstall()).toMatchObject({ state: "failed", command: "tidegap install" });
   });
 
@@ -114,6 +135,63 @@ describe("ServiceInstaller", () => {
     const view = (await handleApi(ctx, "GET", "/api/view/status", new URLSearchParams())).body as { dialog: { problems: { fixes: { kind: string; state?: unknown }[] }[] } };
     expect(view.dialog.problems[0]!.fixes.find((f) => f.kind === "install")!.state).toEqual({ allowed: false, reason: "Tidegap is setting it up now." });
     await first;
+  });
+
+  it("a service manager that answers late holds up nothing: other routes answer meanwhile, the status view shows it running, the click ends done", async () => {
+    const slow = gated(launchctl(state, calls));
+    const installer = new ServiceInstaller({ launcher: LAUNCHER, dbPath: ctx.dbPath, install: { platform: "macos", home: join(dir, "home"), uid: 501, mode: "server", exec: slow.exec } });
+    ctx.serviceInstall = installer;
+    const first = install();
+    await tick();
+    expect(installer.running).toBe(true);
+    expect(await statusInstall()).toEqual({ state: "running", line: "Setting it up…" });
+    expect((await handleApi(ctx, "GET", "/api/summary", new URLSearchParams())).status).toBe(200);
+    slow.release();
+    expect((await first).status).toBe(200);
+    expect(installer.running).toBe(false);
+    expect(await statusInstall()).toEqual({ state: "done", line: `The background service now starts with the ${MACHINE}.` });
+  });
+
+  it("a service manager that never answers: the click answers 504 after its timeout; the button stays grey until the run ends, which then writes the real outcome", async () => {
+    const hung = gated(launchctl(state, calls));
+    const installer = new ServiceInstaller({ launcher: LAUNCHER, dbPath: ctx.dbPath, timeoutMs: 20, install: { platform: "macos", home: join(dir, "home"), uid: 501, mode: "server", exec: hung.exec } });
+    ctx.serviceInstall = installer;
+    const res = await install();
+    const line = `The ${MACHINE}'s service manager did not answer in time. This shows the result when it does; to finish it yourself, run this in a terminal:`;
+    expect(res).toEqual({ status: 504, body: { error: line, code: "timeout", command: "tidegap install" } });
+    expect(await statusInstall()).toEqual({ state: "failed", line, command: "tidegap install" });
+    expect(installer.running).toBe(true);
+    expect((await install()).body).toMatchObject({ code: "busy" });
+    hung.release();
+    await vi.waitFor(() => expect(installer.running).toBe(false));
+    expect(await statusInstall()).toEqual({ state: "done", line: `The background service now starts with the ${MACHINE}.` });
+  });
+
+  it("another installer (a terminal, another page server) holds the install lock: busy, the last outcome stays, nothing written, launchctl never called", async () => {
+    const data = join(dir, "home", ".tidegap");
+    mkdirSync(data, { recursive: true });
+    const held = tryFileLock(join(data, "install"))!;
+    try {
+      expect(await install()).toEqual({ status: 409, body: { error: "Tidegap is setting it up now. Wait a moment.", code: "busy" } });
+      expect(await statusInstall()).toBeNull();
+      expect(existsSync(join(dir, "home", "Library", "LaunchAgents"))).toBe(false);
+      expect(calls).toEqual([]);
+    } finally {
+      held.release();
+    }
+    expect((await install()).status).toBe(200);
+  });
+
+  it("two page servers click at once: one installs, the other is busy, launchd gets one bootstrap", async () => {
+    const slow = gated(launchctl(state, calls));
+    const make = () => new ServiceInstaller({ launcher: LAUNCHER, dbPath: ctx.dbPath, install: { platform: "macos", home: join(dir, "home"), uid: 501, mode: "server", exec: slow.exec } });
+    const [a, b] = [make(), make()];
+    const first = a.install();
+    await vi.waitFor(() => expect(existsSync(join(dir, "home", ".tidegap", "install.lock"))).toBe(true));
+    expect((await b.install()).body).toMatchObject({ code: "busy" });
+    slow.release();
+    expect((await first).status).toBe(200);
+    expect(calls.filter((c) => c[1] === "bootstrap")).toHaveLength(1);
   });
 
   it("at most 5 a minute", async () => {
@@ -145,6 +223,32 @@ describe("ServiceInstaller", () => {
     expect(await statusInstall()).toMatchObject({ state: "failed", command: "tidegap install" });
   });
 
+  it("a key file linked into a folder macOS guards: the install neither opens nor creates it, and the answer says so", async () => {
+    const home = join(dir, "home");
+    const envFile = join(home, ".config", "tidegap", "env");
+    mkdirSync(join(home, ".config", "tidegap"), { recursive: true });
+    mkdirSync(join(home, "Documents"), { recursive: true });
+    symlinkSync(join(home, "Documents", "tidegap-env"), envFile);
+    ctx.serviceInstall = new ServiceInstaller({
+      launcher: LAUNCHER,
+      dbPath: ctx.dbPath,
+      guard: { home, platform: "darwin" },
+      install: { platform: "macos", home, uid: 501, mode: "server", exec: launchctl(state, calls) },
+    });
+    const res = await install();
+    expect(res.status).toBe(200);
+    const line = (res.body as { line: string }).line;
+    expect(line).toMatch(new RegExp(`^The background service now starts with the ${MACHINE}\\. Tidegap did not create its key file: ~/\\.config/tidegap/env links into ~/Documents, a folder macOS guards`));
+    expect(readdirSync(join(home, "Documents"))).toEqual([]);
+    expect(await statusInstall()).toEqual({ state: "done", line });
+  });
+
+  it("without the page's guard (the CLI), the install creates the key file template 0600", async () => {
+    await install();
+    const envFile = join(dir, "home", ".config", "tidegap", "env");
+    expect(statSync(envFile).mode & 0o777).toBe(0o600);
+  });
+
   it("where no service manager can start it, the route is not there", async () => {
     ctx.serviceInstall = new ServiceInstaller({ launcher: LAUNCHER, dbPath: ctx.dbPath, install: { platform: "windows" } });
     expect((await install()).status).toBe(404);
@@ -158,6 +262,8 @@ describe("the install route through the server", () => {
   let ext: string;
   let mac: string;
   const calls: string[][] = [];
+  const manager = launchctl({ loaded: false, boot: 0 }, calls);
+  let hold: ReturnType<typeof gated> | undefined;
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "tidegap-service-install-srv-"));
@@ -170,7 +276,7 @@ describe("the install route through the server", () => {
     const serviceInstall = new ServiceInstaller({
       launcher: LAUNCHER,
       dbPath: join(dir, "queue.db"),
-      install: { platform: "macos", home: join(dir, "home"), uid: 501, mode: "server", exec: launchctl({ loaded: false, boot: 0 }, calls) },
+      install: { platform: "macos", home: join(dir, "home"), uid: 501, mode: "server", exec: (cmd, args) => (hold ? hold.exec(cmd, args) : manager(cmd, args)) },
     });
     ui = await startUiServer({ token: TOKEN, port: 0, dbPath: join(dir, "queue.db"), stateDir: dir, assetDir, feed: mockGridFeed(), defaultRegion: "FR", quota: () => ({}), daemonStatus: () => "unknown", serviceInstall });
   });
@@ -179,6 +285,7 @@ describe("the install route through the server", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  const get = (path: string) => fetch(`${ui.url}${path}`, { headers: { authorization: `Bearer ${TOKEN}` } });
   const post = (token: string, origin?: string, body?: string) =>
     fetch(`${ui.url}api/service/install`, { method: "POST", headers: { authorization: `Bearer ${token}`, ...(origin ? { origin } : {}) }, ...(body ? { body } : {}) });
 
@@ -190,5 +297,24 @@ describe("the install route through the server", () => {
     expect((await post(TOKEN, undefined, "{}")).status).toBe(400);
     expect((await post(TOKEN)).status).toBe(200);
     expect((await post(mac)).status).toBe(200);
+  });
+
+  it("while launchctl hangs inside an install, the server answers the status view and the summary at once", async () => {
+    hold = gated(manager, "print");
+    try {
+      const first = post(TOKEN);
+      await vi.waitFor(() => expect(hold!.held()).toBe(true));
+      const started = Date.now();
+      const [status, summary] = await Promise.all([get("api/view/status"), get("api/summary")]);
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(status.status).toBe(200);
+      expect(summary.status).toBe(200);
+      expect(((await status.json()) as { install: unknown }).install).toEqual({ state: "running", line: "Setting it up…" });
+      hold.release();
+      expect((await first).status).toBe(200);
+    } finally {
+      hold?.release();
+      hold = undefined;
+    }
   });
 });

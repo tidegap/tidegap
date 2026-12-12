@@ -393,6 +393,7 @@ describe("acts", () => {
     expect(input.getAttribute("placeholder")).toBe("Filter by title, job or runner");
     views.length = 0;
     vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     for (const v of ["i", "in", "inb"]) {
       input.value = v;
       input.fire("input");
@@ -443,6 +444,7 @@ describe("held acts, the list's place and the link (review of PR8)", () => {
 
   it("a held row says Cancelling… and its count where its acts were; a second act on it holds nothing and sends nothing", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const { root, handle, posts, toasts, views } = setup({ answers: [heldAnswer()] });
     await vi.advanceTimersByTimeAsync(0);
     rowOf(root, "t-a").click();

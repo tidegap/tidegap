@@ -165,6 +165,16 @@ describe("needs you through the summary and the view", () => {
     expect((await view()).late_groups[0].line).toMatch(/^Late because the (Mac|computer) was off or asleep · oldest due 13:28$/);
   });
 
+  it("while the background service's line waits for a check, time passed makes no task late; the summary has no warning", async () => {
+    readiness = { ...ready(T0 - 40 * MIN), checking: "Checking whether the background service is running…" } as Readiness;
+    store.upsert(row("due", { scheduledFor: iso(T0 - 40 * MIN) }));
+    expect(lateCauses(store.list({ status: "scheduled" }), new Date(T0), readiness).size).toBe(0);
+    const s = await summary();
+    expect(s.needs_you.late).toBe(0);
+    expect(s.badge.tone).not.toBe("warn");
+    expect(s.menu_bar.state).not.toBe("cannot_run");
+  });
+
   it("a failure opened or dismissed leaves the count", async () => {
     failed("f1", "boom", 10);
     failed("f2", "other", 5);

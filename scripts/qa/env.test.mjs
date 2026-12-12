@@ -45,6 +45,7 @@ test("createQaEnv: temp HOME, no secrets, shimmed launchctl", () => {
     assert.equal(qa.env.TIDEGAP_TELEGRAM_BOT_TOKEN, undefined);
     assert.equal(qa.env.CLAUDECODE, undefined);
     assert.equal(qa.env.TIDEGAP_USAGE, "off");
+    assert.equal(qa.env.TIDEGAP_QA_SERVICE_MANAGER, "700");
     assert.equal(qa.env.TIDEGAP_TELEGRAM_API_BASE, "http://127.0.0.1:47951");
     assert.deepEqual(qa.ports, { ui: 47901, tg: 47951, sink: 47961, smtp: 47971 });
     assert.equal(qa.env.TIDEGAP_PUSHOVER_API_BASE, "http://127.0.0.1:47961");

@@ -42,7 +42,7 @@ import {
 } from "./commands/channels.js";
 import { runClientsAdd, runClientsList, runClientsRevoke } from "./commands/clients.js";
 import { GRID_MAX_HOURS, runGrid, runPlan } from "./commands/forecast.js";
-import { runInstall, type InstallMode } from "./commands/install.js";
+import { InstallBusyError, runInstall, type InstallArtifacts, type InstallMode } from "./commands/install.js";
 import {
   JobsCommandError,
   SECRET_VALUE_AS_ARGUMENT,
@@ -108,7 +108,7 @@ function readHookInput(source: unknown): string | undefined {
 }
 
 /** The install code, for the page server's "Start it with the Mac": it loads this file on the first click instead of carrying a copy. */
-export { launcherProblem, runInstall } from "./commands/install.js";
+export { InstallBusyError, launcherProblem, runInstall } from "./commands/install.js";
 
 /**
  * CLI version — read from this package's own `package.json` so there is
@@ -166,7 +166,16 @@ export function buildProgram(): Command {
       let mode: InstallMode | undefined;
       if (opts.laptop) mode = "laptop";
       if (opts.server) mode = "server";
-      const result = await runInstall({ mode, load: opts.load !== false });
+      let result: InstallArtifacts;
+      try {
+        result = await runInstall({ mode, load: opts.load !== false });
+      } catch (err) {
+        if (!(err instanceof InstallBusyError)) throw err;
+        // eslint-disable-next-line no-console
+        console.error(err.message);
+        process.exitCode = 1;
+        return;
+      }
       // eslint-disable-next-line no-console
       console.log(result.nextSteps);
       await offerStatuslineInteractive(hookLauncher(result.launcher));

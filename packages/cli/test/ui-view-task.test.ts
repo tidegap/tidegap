@@ -15,7 +15,7 @@ import { assessReadiness, DEFAULT_JOB_CAPS, loadOrCreateSigningKey, mockGridFeed
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
-import { attachmentSaveState } from "../src/ui/views/actions.js";
+import { attachmentOpenState, attachmentSaveState } from "../src/ui/views/actions.js";
 import { machine } from "../src/ui/views/words.js";
 
 interface RawDb {
@@ -516,7 +516,13 @@ describe("GET /api/view/task/<id>", () => {
       ["save_file", { allowed: false, reason: "Saving works in the browser" }],
     ]);
     ctx.userAgent = "Mozilla/5.0 AppleWebKit/605.1.15 TidegapMac/0.33.0 (downloads)";
-    expect(section(await view("files"), "attachments").items[0].acts.map((a: any) => a.key)).toEqual(["open_file", "save_file"]);
+    // The Mac window that saves opens no new tab: Open is grey with its reason, Save does the work.
+    expect(section(await view("files"), "attachments").items[0].acts.map((a: any) => [a.key, a.state])).toEqual([
+      ["open_file", { allowed: false, reason: "Open works in a browser. Here, use Save." }],
+      ["save_file", { allowed: true }],
+    ]);
+    expect(attachmentOpenState(undefined)).toEqual({ allowed: true });
+    expect(attachmentOpenState("Mozilla/5.0 AppleWebKit/605.1.15 TidegapMac/0.32.0")).toEqual({ allowed: true });
     expect(attachmentSaveState("page", undefined)).toEqual({ allowed: true });
     expect(attachmentSaveState("page", "TidegapMac/0.32.0")).toEqual({ allowed: false, reason: "Saving works in the browser" });
   });

@@ -1,9 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLI_AGENTS_BLOCK, TaskStore } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runInstall, type InstallOptions } from "../src/commands/install.js";
+import { tryFileLock } from "../src/atomic-file.js";
+import { INSTALL_LOCK_STALENESS, InstallBusyError, runInstall, type InstallOptions } from "../src/commands/install.js";
+
+const monotonicNow = (): number => Number(process.hrtime.bigint() / 1_000_000n);
 import type { ExecResult, PlatformExec } from "../src/platform/index.js";
 
 // A test launcher that stands in for `[process.execPath, realpath(argv1)]`.
@@ -457,6 +461,106 @@ describe("tidegap install: default mode and load", () => {
     expect(next.calls.some((c) => c.startsWith("launchctl bootstrap"))).toBe(true);
     const third = launchd({ loaded: true });
     expect((await runInstall(base({ mode: "server", exec: third.exec }))).load?.action).toBe("unchanged");
+  });
+
+  it("does not reload a changed plist while a tick holds its lock, before it marks a task running", async () => {
+    mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+    writeFileSync(plist(), "<old/>");
+    mkdirSync(join(home, ".tidegap"), { recursive: true });
+    writeFileSync(join(home, ".tidegap", "queue.db.tick.lock"), "");
+    const { exec, calls } = launchd({ loaded: true });
+    const r = await runInstall(base({ mode: "server", exec }));
+    expect(calls.some((c) => c.includes("bootout"))).toBe(false);
+    expect(r.load?.action).toBe("deferred");
+  });
+
+  it("one install at a time: a second one while the first waits on launchctl throws busy, writes nothing and calls nothing", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { exec: inner, calls } = launchd();
+    const slow: PlatformExec = async (cmd, args) => {
+      if (args[0] === "bootstrap") await gate;
+      return inner(cmd, args);
+    };
+    const first = runInstall(base({ mode: "server", exec: slow }));
+    await new Promise((r) => setImmediate(r));
+    const lock = join(home, ".tidegap", "install.lock");
+    expect(existsSync(lock)).toBe(true);
+    const second = launchd();
+    await expect(runInstall(base({ mode: "server", exec: second.exec }))).rejects.toBeInstanceOf(InstallBusyError);
+    expect(second.calls).toEqual([]);
+    release();
+    expect((await first).load?.action).toBe("loaded");
+    expect(calls.filter((c) => c.startsWith("launchctl bootstrap"))).toHaveLength(1);
+    expect(existsSync(lock)).toBe(false);
+    // The unit went through a temp file and a rename: nothing half-written is left beside it.
+    expect(readdirSync(join(home, "Library", "LaunchAgents"))).toEqual(["com.tidegap.tick.plist"]);
+    expect(statSync(plist()).mode & 0o777).toBe(0o644);
+  });
+
+  it("another process's install lock refuses; a lock not touched for a minute was left by a dead installer and is taken over", async () => {
+    mkdirSync(join(home, ".tidegap"), { recursive: true });
+    const held = tryFileLock(join(home, ".tidegap", "install"))!;
+    await expect(runInstall(base({ mode: "server", exec: launchd().exec }))).rejects.toThrow(/Another Tidegap install is running/);
+    expect(existsSync(plist())).toBe(false);
+    // The holder dies without releasing: its lock stays, untouched.
+    const old = new Date(Date.now() - 61_000);
+    utimesSync(join(home, ".tidegap", "install.lock"), old, old);
+    expect((await runInstall(base({ mode: "server", exec: launchd().exec }))).load?.action).toBe("loaded");
+    held.release();
+  });
+
+  it("the install lock holds the installer's pid and monotonic clock; a killed installer's lock is free at once", async () => {
+    mkdirSync(join(home, ".tidegap"), { recursive: true });
+    const path = join(home, ".tidegap", "install.lock");
+    const held = tryFileLock(join(home, ".tidegap", "install"), 60_000, INSTALL_LOCK_STALENESS)!;
+    expect(readFileSync(path, "utf8")).toMatch(new RegExp(`^${process.pid} \\d+\\n$`));
+    held.release();
+    // Killed (SIGKILL, Ctrl-C) a second ago: its pid is gone, its mtime is fresh.
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
+    writeFileSync(path, `${dead} ${monotonicNow()}\n`);
+    expect((await runInstall(base({ mode: "server", exec: launchd().exec }))).load?.action).toBe("loaded");
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("a live installer's lock stays held after a sleep or a clock change; its monotonic reading, not its mtime, ages it", async () => {
+    mkdirSync(join(home, ".tidegap"), { recursive: true });
+    const path = join(home, ".tidegap", "install.lock");
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    // A live holder (this process) whose mtime looks an hour old: the wall clock moved, the holder did not stop.
+    writeFileSync(path, `${process.pid} ${monotonicNow()}\n`);
+    utimesSync(path, hourAgo, hourAgo);
+    await expect(runInstall(base({ mode: "server", exec: launchd().exec }))).rejects.toBeInstanceOf(InstallBusyError);
+    // Not touched for 61 s of monotonic time: the holder hangs; taken over.
+    writeFileSync(path, `${process.pid} ${monotonicNow() - 61_000}\n`);
+    expect((await runInstall(base({ mode: "server", exec: launchd().exec }))).load?.action).toBe("loaded");
+    // A reading ahead of now was written before a restart: taken over.
+    writeFileSync(path, `${process.pid} ${monotonicNow() + 600_000}\n`);
+    expect((await runInstall(base({ mode: "server", exec: launchd().exec }))).load?.action).toBe("loaded");
+  });
+
+  it("a symlink at the install lock is judged as itself: a fresh one refuses at once, an old one is moved, its target untouched", async () => {
+    mkdirSync(join(home, ".tidegap"), { recursive: true });
+    const path = join(home, ".tidegap", "install.lock");
+    symlinkSync(join(home, "missing"), path);
+    // Before the fix a dangling link spun the open forever.
+    await expect(runInstall(base({ mode: "server", exec: launchd().exec }))).rejects.toBeInstanceOf(InstallBusyError);
+    const target = join(home, "kept");
+    writeFileSync(target, "keep");
+    rmSync(path);
+    symlinkSync(target, path);
+    const old = new Date(Date.now() - 61_000);
+    lutimesSync(path, old, old);
+    expect((await runInstall(base({ mode: "server", exec: launchd().exec }))).load?.action).toBe("loaded");
+    expect(readFileSync(target, "utf8")).toBe("keep");
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("a dry run takes no lock", async () => {
+    mkdirSync(join(home, ".tidegap"), { recursive: true });
+    const held = tryFileLock(join(home, ".tidegap", "install"))!;
+    await expect(runInstall(base({ mode: "server", dryRun: true }))).resolves.toMatchObject({ load: null });
+    held.release();
   });
 
   it("exits 1 with the launchctl error and the manual command when bootstrap fails", async () => {

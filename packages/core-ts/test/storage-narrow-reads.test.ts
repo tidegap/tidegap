@@ -352,11 +352,13 @@ describe("the tick's narrowed reads keep every row the JavaScript acts on", () =
       `INSERT INTO tasks (task_id, status, enqueued_at, region, body_json, ${column}) VALUES (?, ?, ?, 'DE', '{"type":"provider_call","provider":"anthropic"}', ?)`,
     );
     let n = 0;
+    raw.exec("BEGIN");
     for (const value of times(center)) {
       for (const status of ["scheduled", ...STATUSES.filter((s) => s !== "scheduled")].slice(0, n % 5 === 0 ? 7 : 1)) {
         insert.run(`t${String(n++).padStart(4, "0")}`, status, enqueuedAt(n % 9), value);
       }
     }
+    raw.exec("COMMIT");
     raw.close();
   }
 
@@ -417,12 +419,15 @@ describe("the tick's narrowed reads keep every row the JavaScript acts on", () =
       `INSERT INTO tasks (task_id, status, enqueued_at, region, body_json, not_before, scheduled_for, deadline, estimated_carbon_g) VALUES (?, ?, ?, 'DE', ?, ?, ?, ?, ?)`,
     );
     let n = 0;
+    // One transaction: as 2,268 separate commits, each waits for a disk sync, and under CI load that passed the 5 s limit.
+    raw.exec("BEGIN");
     for (const status of STATUSES)
       for (const body of [null, "", "{}"])
         for (const nb of [null, "", "2026-11-01T10:00:00.000Z"])
           for (const sf of [null, "", "2026-11-01T10:00:00.000Z", "2026-11-01T11:00:00.000Z"])
             for (const dl of [null, "", "2026-11-02T10:00:00.000Z"])
               for (const est of [null, 0, 1.5]) insert.run(`u${n++}`, status, enqueuedAt(n % 7), body, nb, sf, dl, est);
+    raw.exec("COMMIT");
     raw.close();
     const s = new TaskStore({ dbPath: path });
     try {
@@ -458,7 +463,9 @@ describe("the tick's narrowed reads keep every row the JavaScript acts on", () =
     const raw = openRawDb(path);
     const insert = raw.prepare(`INSERT INTO tasks (task_id, status, enqueued_at, region, body_json, origin_session_id) VALUES (?, ?, ?, 'DE', ?, ?)`);
     let n = 0;
+    raw.exec("BEGIN");
     for (const status of STATUSES) for (const body of bodies) for (const session of [null, "s-1"]) insert.run(`w${n++}`, status, enqueuedAt(n % 5), body, session);
+    raw.exec("COMMIT");
     raw.close();
     const s = new TaskStore({ dbPath: path });
     try {

@@ -1,6 +1,6 @@
 /** The channels listener unit and the `tidegap channels` registration (coherence U15). */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -46,6 +46,21 @@ describe("createInstallListener", () => {
     await createInstallListener({ platform: "darwin", home, exec: loaded.exec, uid: 501, out: () => {} })("unload");
     expect(loaded.calls).toEqual(["launchctl print gui/501/com.tidegap.channels", "launchctl bootout gui/501/com.tidegap.channels"]);
     expect(existsSync(plist)).toBe(false);
+  });
+
+  it("macOS: the plist is written through a temp file and a rename (0644), never through a link at its path", async () => {
+    const agents = join(home, "Library", "LaunchAgents");
+    mkdirSync(agents, { recursive: true });
+    const elsewhere = join(home, "elsewhere.plist");
+    writeFileSync(elsewhere, "keep");
+    const plist = join(agents, "com.tidegap.channels.plist");
+    symlinkSync(elsewhere, plist);
+    const { exec } = fakeExec((_cmd, args) => (args[0] === "print" ? { status: 113 } : {}));
+    await createInstallListener({ platform: "darwin", home, exec, uid: 501, launcher, dbPath: "/q.db", out: () => {} })("load");
+    expect(readFileSync(elsewhere, "utf8")).toBe("keep");
+    expect(lstatSync(plist).isFile()).toBe(true);
+    expect(statSync(plist).mode & 0o777).toBe(0o644);
+    expect(readdirSync(agents)).toEqual(["com.tidegap.channels.plist"]);
   });
 
   it("macOS: an unchanged, loaded plist is left alone", async () => {

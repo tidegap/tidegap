@@ -27,7 +27,7 @@ import { applyTheme, button, confirmDialog, focusables, h, openDialog, openPopov
 import * as settings from "./settings.js";
 import { bootFrame, buildShell, expiredPage, mainKey, parseRoute, routeHash, VIEWS } from "./shell.js";
 import { createState } from "./state.js";
-import { FIX_POSTS, offlineBanner, readinessContent, refreshBanner, statusBanner, statusPill, statusRailDot, statusSidebar, usagePanel, usagePill, usageSidebar } from "./status.js";
+import { FIX_POSTS, offlineBanner, readinessContent, refreshBanner, statusBanner, statusPill, statusRailDot, statusSidebar, testModeBanner, usagePanel, usagePill, usageSidebar } from "./status.js";
 import * as taskPane from "./task-pane.js";
 import * as timeline from "./timeline.js";
 
@@ -449,10 +449,11 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     swap(
       shell.notices,
       [
+        testModeBanner(status),
         offline() ? offlineBanner(words, { asOf: s.asOf, onRetry: () => store.retryNow() }) : s.refreshFailed ? refreshBanner({ onRetry: () => store.reloadAll() }) : null,
         statusBanner(status, { offline: offline(), onFix: runFix, onWhy: openReadiness }),
       ],
-      JSON.stringify([offline(), s.asOf, s.refreshFailed, status?.tone, status?.banner, status?.dialog?.problems?.[0]?.tone]),
+      JSON.stringify([status?.test_mode, offline(), s.asOf, s.refreshFailed, status?.tone, status?.banner, status?.dialog?.problems?.[0]?.tone]),
     );
     const pill = s.pending > 0 ? mounted.handle?.pill?.(s.pending) : null;
     swap(shell.pill, pill ? [h("div", { class: "livep" }, pill.text, button({ label: pill.show, kind: "quiet", size: "sm", onClick: () => store.showPending() }))] : [], JSON.stringify(pill ? [pill.text, pill.show] : null));

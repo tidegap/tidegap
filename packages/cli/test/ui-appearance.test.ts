@@ -65,6 +65,15 @@ describe("Appearance", () => {
     expect(changes).toEqual(["dark", "light", "system"]);
   });
 
+  it("a theme save keeps the config file's form: no final newline added, CRLF and mixed endings kept line by line", () => {
+    mkdirSync(join(dir, ".tidegap"));
+    writeFileSync(config, "# mine\r\nTIDEGAP_DEFAULT_REGION=PL\nTIDEGAP_NOTICE_LANGUAGE=de");
+    appearance.handle("POST", { theme: "dark" });
+    expect(readFileSync(config, "utf8")).toBe(`# mine\r\nTIDEGAP_DEFAULT_REGION=PL\nTIDEGAP_NOTICE_LANGUAGE=de\n${THEME_SETTING_KEY}=dark`);
+    appearance.handle("POST", { theme: "system" });
+    expect(readFileSync(config, "utf8")).toBe("# mine\r\nTIDEGAP_DEFAULT_REGION=PL\nTIDEGAP_NOTICE_LANGUAGE=de");
+  });
+
   it("a write of the stored value sends no change", () => {
     appearance.handle("POST", { theme: "dark" });
     appearance.handle("POST", { theme: "dark" });

@@ -302,6 +302,7 @@ describe("state: the stream and the timers", () => {
 
   it("reconnects with backoff, says when it retries, and a reconnect's hello reloads everything", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const f = fakeApi(views());
     // The top of each step's jitter range, so the waits read as the steps themselves.
     const st = state.createState({ api: f, doc, random: () => 1 });
@@ -338,6 +339,7 @@ describe("state: the stream and the timers", () => {
 
   it("each wait is drawn from the upper half of its step; a stream that stayed up starts the steps over", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const f = fakeApi(views());
     const st = state.createState({ api: f, doc, random: () => 0 });
     await st.load();
@@ -365,6 +367,7 @@ describe("state: the stream and the timers", () => {
 
   it("a stream silent for longer than three keep-alives is dropped, and stop() closes the open one", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const f = fakeApi(views());
     const aborted: number[] = [];
     // The fake stream errors when its request is aborted, as fetch's body does.
@@ -416,6 +419,8 @@ describe("state: the stream and the timers", () => {
 
   it("the status and usage views are refetched every 60 s while shown, not faster, and not while hidden", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
+    // Midday: a local midnight inside the test adds the day's refetch of every view.
     const f = fakeApi(views());
     const st = state.createState({ api: f, doc });
     await st.load();
@@ -666,6 +671,17 @@ describe("status and the Claude limit", () => {
     expect(texts(down)).toEqual(["Disconnected", "Retrying in 4 s"]);
   });
 
+  it("checking: no OK dot, no alert, no banner; the dot is the quiet one", () => {
+    const checking = { ...STATUS_RUN, state: "checking", tone: "checking", title: "Will tasks run?", line: "Checking the background service…", banner: null };
+    const block = status.statusSidebar(checking, { connection: "live", words, onOpen: vi.fn(), onFix });
+    expect(texts(block)).toEqual(["Will tasks run?", "Checking the background service…"]);
+    expect(block.querySelector(".okd")).toBeNull();
+    expect(block.querySelector(".i-alert")).toBeNull();
+    expect(block.classList.contains("w") || block.classList.contains("d")).toBe(false);
+    expect(status.statusBanner(checking, { onFix, onWhy: vi.fn() })).toBeNull();
+    expect(status.statusRailDot(checking, { onOpen: vi.fn() }).querySelector(".sdot")!.classList.contains("off")).toBe(true);
+  });
+
   it("the banner carries the fixes and Why?; offline, a fix that writes is grey with the reason", () => {
     expect(status.statusBanner(STATUS_RUN, { onFix, onWhy: vi.fn() })).toBeNull();
     const onWhy = vi.fn();
@@ -676,6 +692,12 @@ describe("status and the Claude limit", () => {
     const offline = status.statusBanner(STATUS_OFF, { offline: true, onFix, onWhy });
     expect(texts(offline)).toContain(BOOT_WORDS.offline_reason);
     expect(offline.querySelector("button")!.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("test mode: the server's line as a plain notice; none on a real server", () => {
+    expect(status.testModeBanner(STATUS_RUN)).toBeNull();
+    const line = "Test mode: the background service is simulated.";
+    expect(texts(status.testModeBanner({ ...STATUS_RUN, test_mode: line }))).toEqual([line]);
   });
 
   it("the readiness dialog: each problem with its buttons and copy chips, Details folded, Close", () => {

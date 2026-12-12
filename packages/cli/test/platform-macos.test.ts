@@ -95,17 +95,17 @@ describe("launchdPlist", () => {
 
 describe("detectInstallMode (macOS)", () => {
   const out = (stdout: string, status: number | null = 0) => () => ({ status, stdout, stderr: "" });
-  it("an InternalBattery line means laptop", () => {
-    expect(detectInstallMode(out("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=4653155)\t80%"))).toEqual({
+  it("an InternalBattery line means laptop", async () => {
+    expect(await detectInstallMode(out("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=4653155)\t80%"))).toEqual({
       mode: "laptop",
       reason: "this Mac has a battery",
     });
   });
-  it("no battery means server", () => {
-    expect(detectInstallMode(out("Now drawing from 'AC Power'")).mode).toBe("server");
+  it("no battery means server", async () => {
+    expect((await detectInstallMode(out("Now drawing from 'AC Power'"))).mode).toBe("server");
   });
-  it("pmset that cannot run means server", () => {
-    expect(detectInstallMode(out("", null))).toEqual({ mode: "server", reason: "could not read the battery state (pmset)" });
+  it("pmset that cannot run means server", async () => {
+    expect(await detectInstallMode(out("", null))).toEqual({ mode: "server", reason: "could not read the battery state (pmset)" });
   });
 });
 
@@ -119,9 +119,9 @@ describe("loadLaunchAgent", () => {
       return { status: 0, stdout: "", stderr: "" };
     };
   }
-  it("not loaded: bootout (its error ignored), then bootstrap", () => {
+  it("not loaded: bootout (its error ignored), then bootstrap", async () => {
     const calls: string[] = [];
-    const r = loadLaunchAgent(unit, exec(false, calls));
+    const r = await loadLaunchAgent(unit, exec(false, calls));
     expect(r).toMatchObject({ ok: true, action: "loaded" });
     expect(calls).toEqual([
       "launchctl print gui/501/com.tidegap.tick",
@@ -129,14 +129,14 @@ describe("loadLaunchAgent", () => {
       "launchctl bootstrap gui/501 /h/a.plist",
     ]);
   });
-  it("loaded and unchanged: nothing", () => {
+  it("loaded and unchanged: nothing", async () => {
     const calls: string[] = [];
-    expect(loadLaunchAgent({ ...unit, changed: false }, exec(true, calls)).action).toBe("unchanged");
+    expect((await loadLaunchAgent({ ...unit, changed: false }, exec(true, calls))).action).toBe("unchanged");
     expect(calls).toHaveLength(1);
   });
-  it("loaded, changed and busy: deferred with the manual command", () => {
+  it("loaded, changed and busy: deferred with the manual command", async () => {
     const calls: string[] = [];
-    const r = loadLaunchAgent({ ...unit, busy: true }, exec(true, calls));
+    const r = await loadLaunchAgent({ ...unit, busy: true }, exec(true, calls));
     expect(r.action).toBe("deferred");
     expect(r.manual).toBe("launchctl bootout gui/501/com.tidegap.tick; launchctl bootstrap gui/501 /h/a.plist");
     expect(calls).toHaveLength(1);
@@ -155,15 +155,15 @@ describe("channelsLaunchdPlist", () => {
 });
 
 describe("unloadLaunchAgent", () => {
-  it("boots out a loaded agent and treats a not-loaded one as done", () => {
+  it("boots out a loaded agent and treats a not-loaded one as done", async () => {
     const calls: string[] = [];
-    const loaded = unloadLaunchAgent("com.tidegap.channels", 501, (cmd, args) => {
+    const loaded = await unloadLaunchAgent("com.tidegap.channels", 501, (cmd, args) => {
       calls.push([cmd, ...args].join(" "));
       return { status: 0, stdout: "", stderr: "" };
     });
     expect(loaded.ok).toBe(true);
     expect(calls).toEqual(["launchctl print gui/501/com.tidegap.channels", "launchctl bootout gui/501/com.tidegap.channels"]);
-    const idle = unloadLaunchAgent("com.tidegap.channels", 501, () => ({ status: 113, stdout: "", stderr: "" }));
+    const idle = await unloadLaunchAgent("com.tidegap.channels", 501, () => ({ status: 113, stdout: "", stderr: "" }));
     expect(idle).toMatchObject({ ok: true, action: "unchanged" });
   });
 });

@@ -228,8 +228,8 @@ WantedBy=default.target
 }
 
 /** Stop and disable a user unit: `systemctl --user disable --now <unit>`. */
-export function unloadSystemdUnit(unit: string, exec: PlatformExec): LoadResult {
-  const out = exec("systemctl", ["--user", "disable", "--now", unit]);
+export async function unloadSystemdUnit(unit: string, exec: PlatformExec): Promise<LoadResult> {
+  const out = await exec("systemctl", ["--user", "disable", "--now", unit]);
   if (out.status !== 0) {
     const why = execFailure(out, "systemctl");
     return { ok: false, action: "failed", message: `systemctl --user disable --now ${unit} failed: ${why}`, manual: `systemctl --user disable --now ${unit}` };
@@ -251,14 +251,14 @@ export interface SystemdUnit {
  * otherwise `daemon-reload` then `enable --now`. Neither stops a running
  * service, so a running task needs no guard here.
  */
-export function loadSystemdUnit(unit: SystemdUnit, exec: PlatformExec): LoadResult {
+export async function loadSystemdUnit(unit: SystemdUnit, exec: PlatformExec): Promise<LoadResult> {
   const manual = `systemctl --user daemon-reload && systemctl --user enable --now ${unit.unit}`;
-  const active = exec("systemctl", ["--user", "is-active", unit.unit]).status === 0;
+  const active = (await exec("systemctl", ["--user", "is-active", unit.unit])).status === 0;
   if (active && !unit.changed) {
     return { ok: true, action: "unchanged", message: `${unit.unit} is already active with these unit files.` };
   }
   for (const args of [["--user", "daemon-reload"], ["--user", "enable", "--now", unit.unit]]) {
-    const out = exec("systemctl", args);
+    const out = await exec("systemctl", args);
     if (out.status !== 0) {
       const why = execFailure(out, "systemctl");
       return {

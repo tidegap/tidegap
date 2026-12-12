@@ -14,7 +14,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -27,6 +27,7 @@ import {
   setEnvFileKey,
   TELEGRAM_TOKEN_KEYS,
 } from "../commands/env-file.js";
+import { writeFileAtomic } from "../atomic-file.js";
 import { readOr, resolveLauncher } from "../commands/install.js";
 import { defaultDbPath } from "../commands/tick.js";
 import { readTelegramEnv } from "../env.js";
@@ -101,7 +102,7 @@ export function createInstallListener(opts: ListenerUnitOptions = {}): InstallLi
   const home = opts.home ?? homedir();
   const exec = opts.exec ?? defaultPlatformExec;
   const out = opts.out ?? ((line: string) => process.stdout.write(`${line}\n`));
-  return (action) => {
+  return async (action) => {
     const path = channelsUnitPath(platform, home);
     if (!path) {
       if (action === "load") out("This platform has no listener unit: keep `tidegap channels serve` running to answer the bot.");
@@ -111,7 +112,7 @@ export function createInstallListener(opts: ListenerUnitOptions = {}): InstallLi
     const launchd = platform === "darwin";
     let res: LoadResult;
     if (action === "unload") {
-      res = unloadAgent(launchd ? { kind: "launchd", label: CHANNELS_LAUNCHD_LABEL, uid } : { kind: "systemd", unit: `${CHANNELS_SYSTEMD_UNIT}.service` }, exec);
+      res = await unloadAgent(launchd ? { kind: "launchd", label: CHANNELS_LAUNCHD_LABEL, uid } : { kind: "systemd", unit: `${CHANNELS_SYSTEMD_UNIT}.service` }, exec);
       if (res.ok) rmSync(path, { force: true });
     } else {
       const launcher = opts.launcher ?? installedTickLauncher(platform, home) ?? resolveLauncher(undefined, []);
@@ -124,8 +125,8 @@ export function createInstallListener(opts: ListenerUnitOptions = {}): InstallLi
       const changed = readOr(path) !== content;
       mkdirSync(dirname(path), { recursive: true });
       mkdirSync(dirname(logPath), { recursive: true });
-      if (changed) writeFileSync(path, content, "utf8");
-      res = loadAgent(
+      if (changed) writeFileAtomic(path, content, 0o644);
+      res = await loadAgent(
         launchd
           ? { kind: "launchd", label: CHANNELS_LAUNCHD_LABEL, plistPath: path, uid, changed, busy: false }
           : { kind: "systemd", unit: `${CHANNELS_SYSTEMD_UNIT}.service`, changed },

@@ -79,6 +79,7 @@ import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary, type JobsContext } from "./jobs-api.js";
 import { ASKED, askedTaskStates, commandOf, taskActionStates } from "./views/actions.js";
 import { askedJobRouteStates, jobRouteStates } from "./views/jobs.js";
+import { checkingLine } from "../readiness.js";
 import { badgeOf, holdingTask, menuBarOf, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, summaryLines, tooltipLines } from "./views/needs-you.js";
 import { cleanNotice, taskNotices } from "./views/notices.js";
 import { handleView } from "./views/router.js";
@@ -95,6 +96,8 @@ export interface ReadinessRead {
   fresh?: boolean;
   /** The ledger could not be read: the answer is not kept. */
   onLedgerError?: () => void;
+  /** A background check this read started has ended: the kept answer is read again. */
+  onCheckDone?: () => void;
 }
 
 export interface ApiContext {
@@ -176,6 +179,8 @@ export interface ApiContext {
   guard?: GuardOptions;
   /** "Start it with the Mac" (`POST /api/service/install`); absent = no such route and no such fix. */
   serviceInstall?: ServiceInstaller;
+  /** Set only by the QA flows' fake service manager: the line `test_mode` says on every status answer. */
+  testMode?: string;
   /** The stored theme (`/api/settings/appearance`); absent = no such route. */
   appearance?: Appearance;
 }
@@ -1042,6 +1047,7 @@ function needsYouFields(
   const input = {
     needs,
     readinessLine: notReadyLine(readiness, holdingTask(ctx.store, readiness), fmt, now),
+    checking: checkingLine(readiness) !== undefined,
     window,
     forecastOk: body.forecast_ok === true,
     region: read.region,
@@ -1120,6 +1126,7 @@ async function status(ctx: ApiContext): Promise<ApiResponse> {
       dispatcher: ctx.dispatcher?.state(readiness?.ticker) ?? null,
       ...(readiness ? { readiness } : {}),
       ...(envGuarded ? { env_guarded: envGuarded } : {}),
+      ...(ctx.testMode ? { test_mode: ctx.testMode } : {}),
       quota: Object.entries(quota).map(([label, s]) => ({
         label,
         next_reset: nextQuotaReset(s, now).toISOString(),

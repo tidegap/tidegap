@@ -221,12 +221,12 @@ ${argBlock}
 }
 
 /** Unload an agent: `launchctl bootout gui/<uid>/<label>`; "not loaded" counts as done. */
-export function unloadLaunchAgent(label: string, uid: number, exec: PlatformExec): LoadResult {
+export async function unloadLaunchAgent(label: string, uid: number, exec: PlatformExec): Promise<LoadResult> {
   const target = `gui/${uid}/${label}`;
-  if (exec("launchctl", ["print", target]).status !== 0) {
+  if ((await exec("launchctl", ["print", target])).status !== 0) {
     return { ok: true, action: "unchanged", message: `${label} is not loaded.` };
   }
-  const out = exec("launchctl", ["bootout", target]);
+  const out = await exec("launchctl", ["bootout", target]);
   if (out.status !== 0) {
     const why = execFailure(out, "launchctl");
     return { ok: false, action: "failed", message: `launchctl bootout failed: ${why}`, manual: `launchctl bootout ${target}` };
@@ -235,8 +235,8 @@ export function unloadLaunchAgent(label: string, uid: number, exec: PlatformExec
 }
 
 /** `pmset -g batt` lists `InternalBattery` on a MacBook: pick laptop mode there. */
-export function detectInstallMode(exec: PlatformExec): InstallModeChoice {
-  const out = exec("pmset", ["-g", "batt"]);
+export async function detectInstallMode(exec: PlatformExec): Promise<InstallModeChoice> {
+  const out = await exec("pmset", ["-g", "batt"]);
   if (out.status === null) return { mode: "server", reason: "could not read the battery state (pmset)" };
   return /InternalBattery/.test(out.stdout)
     ? { mode: "laptop", reason: "this Mac has a battery" }
@@ -261,11 +261,11 @@ export interface LaunchAgentUnit {
  * `bootout` (a "not loaded" error is expected and ignored) then
  * `bootstrap gui/<uid> <plist>`.
  */
-export function loadLaunchAgent(unit: LaunchAgentUnit, exec: PlatformExec): LoadResult {
+export async function loadLaunchAgent(unit: LaunchAgentUnit, exec: PlatformExec): Promise<LoadResult> {
   const domain = `gui/${unit.uid}`;
   const target = `${domain}/${unit.label}`;
   const manual = `launchctl bootout ${target}; launchctl bootstrap ${domain} ${unit.plistPath}`;
-  const loaded = exec("launchctl", ["print", target]).status === 0;
+  const loaded = (await exec("launchctl", ["print", target])).status === 0;
   if (loaded && !unit.changed) {
     return { ok: true, action: "unchanged", message: `${unit.label} is already loaded with this plist.` };
   }
@@ -277,8 +277,8 @@ export function loadLaunchAgent(unit: LaunchAgentUnit, exec: PlatformExec): Load
       manual,
     };
   }
-  exec("launchctl", ["bootout", target]);
-  const boot = exec("launchctl", ["bootstrap", domain, unit.plistPath]);
+  await exec("launchctl", ["bootout", target]);
+  const boot = await exec("launchctl", ["bootstrap", domain, unit.plistPath]);
   if (boot.status !== 0) {
     const why = execFailure(boot, "launchctl");
     return {

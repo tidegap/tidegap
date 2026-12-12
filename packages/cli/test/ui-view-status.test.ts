@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { handleApi, type ApiContext, type ReadinessRead } from "../src/ui/api.js";
 import { DispatcherControl } from "../src/ui/dispatcher.js";
+import { QA_TEST_MODE_LINE } from "../src/ui/qa-service-manager.js";
 import { cachedReadiness, READINESS_CACHE_MS, startUiServer, type CachedReadiness, type UiServer } from "../src/ui/server.js";
 import { ServiceInstaller } from "../src/ui/service-install.js";
 
@@ -89,6 +90,15 @@ describe("the status view", () => {
     expect(v.dialog.details[2].value).toBe("no");
   });
 
+  it("the QA fake service manager is loud: every status answer says test mode; a normal server's answers have no such field", async () => {
+    expect("test_mode" in (await view())).toBe(false);
+    const api = async () => (await handleApi(ctx, "GET", "/api/status", new URLSearchParams())).body as Record<string, unknown>;
+    expect("test_mode" in (await api())).toBe(false);
+    ctx.testMode = QA_TEST_MODE_LINE;
+    expect((await view()).test_mode).toBe(QA_TEST_MODE_LINE);
+    expect((await api()).test_mode).toBe(QA_TEST_MODE_LINE);
+  });
+
   it("the page and the Mac window may open Settings; the answer ends with its time in the caller's zone", async () => {
     for (const caller of ["page", "macos"] as const) {
       ctx.caller = caller;
@@ -97,6 +107,23 @@ describe("the status view", () => {
     const tokyo = (await handleApi(ctx, "GET", "/api/view/status", new URLSearchParams("tz=Asia/Tokyo"))).body as Record<string, unknown>;
     expect(Object.keys(tokyo).at(-1)).toBe("as_of");
     expect(tokyo.as_of).toBe("22:08");
+  });
+
+  it("the background service's line waits for a check: no OK and no failure, no banner; the dialog says checking", async () => {
+    const base = assess({ daemon: "installed", lastTickAt: null });
+    readiness = { ...base, notes: [], checking: "Checking whether the background service is running…" } as Readiness;
+    const v = await view();
+    expect(v).toMatchObject({ state: "checking", tone: "checking", title: "Will tasks run?", line: "Checking the background service…", banner: null });
+    expect(v.dialog).toMatchObject({ title: "Will tasks run?", line: "Checking whether the background service is running… This updates by itself when it answers.", problems: [], notes: [] });
+  });
+
+  it("a check in flight beside another problem: that problem is shown, and the checking line is a note", async () => {
+    const base = assess({ runners: { providers: [], unknown: [], source: "snapshot" }, pendingByProvider: { gemini: 2 } });
+    readiness = { ...base, checking: "Checking whether the background service is running…" } as Readiness;
+    const v = await view();
+    expect(v.state).toBe("may_not_run");
+    expect(v.dialog.problems.map((p: { code: string }) => p.code)).toEqual(["no_runner"]);
+    expect(v.dialog.notes).toContain("Checking whether the background service is running…");
   });
 
   it("a runner fact adds that every runner is ready", async () => {
@@ -371,7 +398,20 @@ describe("the readiness read shared by the summary and the status view", () => {
     get.forget();
     await get();
     await get();
-    expect(reads).toEqual([{ onLedgerError: expect.any(Function) }, { fresh: true, onLedgerError: expect.any(Function) }]);
+    const any = expect.any(Function);
+    expect(reads).toEqual([
+      { onLedgerError: any, onCheckDone: any },
+      { fresh: true, onLedgerError: any, onCheckDone: any },
+    ]);
+  });
+
+  it("a background service check that ends drops the kept answer: the next read reads again", async () => {
+    await get();
+    await get();
+    expect(reads).toHaveLength(1);
+    reads[0]!.onCheckDone!();
+    await get();
+    expect(reads).toHaveLength(2);
   });
 
   it("a failed read is not kept", async () => {

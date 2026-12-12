@@ -64,6 +64,7 @@ export const REASONS = {
   resumeFirst: "Resume it first",
   secretMissing: "A secret is missing",
   savesInBrowser: "Saving works in the browser",
+  opensInBrowser: "Open works in a browser. Here, use Save.",
   commandReply: "A command has no conversation to answer.",
 } as const;
 
@@ -316,6 +317,15 @@ export function attachmentSaveState(caller: "page" | "macos" | "extension" | und
   const ua = userAgent ?? "";
   const macWindow = caller === "macos" || /\bTidegapMac\//.test(ua);
   return macWindow && !MAC_DOWNLOADS_MARK.test(ua) ? blocked(REASONS.savesInBrowser) : ALLOWED;
+}
+
+/**
+ * Open of an attachment, by host: the Mac window that saves downloads opens
+ * no new tab, so there Open is grey with its reason and Save does the work;
+ * a browser and an older Mac app (no mark) keep Open.
+ */
+export function attachmentOpenState(userAgent: string | undefined): ActionState {
+  return MAC_DOWNLOADS_MARK.test(userAgent ?? "") ? blocked(REASONS.opensInBrowser) : ALLOWED;
 }
 
 /** What a job's caller and the server's state add to the job's own rules. */

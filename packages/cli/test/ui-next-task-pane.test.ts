@@ -422,6 +422,7 @@ describe("acts by the server's states", () => {
 
   it("Cancel is held in the page's one store: the pane shows it held, the row's store holds it, Undo sends nothing", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const { root, posts, ctx } = setup();
     await vi.advanceTimersByTimeAsync(10);
     buttonNamed(root, "Cancel task").click();
@@ -439,6 +440,7 @@ describe("acts by the server's states", () => {
 
   it("Cancel left to run out is sent as the server wrote it, and the task is read again", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const { root, posts, gets } = setup();
     await vi.advanceTimersByTimeAsync(10);
     buttonNamed(root, "Cancel task").click();
@@ -636,6 +638,25 @@ describe("attachments", () => {
     };
     const el = attachments.attachmentsSection(section, { refused: () => {}, offline: () => false });
     expect(texts(el)).toEqual(["Attachments · 1", "a.png", "PNG · 1 KB", "Open", "Save", "Saving works in the browser"]);
+  });
+
+  it("Open grey in the Mac window that saves, with the server's reason; a press opens nothing; Save stays", () => {
+    const opened = vi.fn();
+    vi.stubGlobal("open", opened);
+    const reason = "Open works in a browser. Here, use Save.";
+    const section = {
+      id: "attachments",
+      title: "Attachments · 1",
+      items: [{ name: "a.png", save_name: "a.png", size: "PNG · 1 KB", image: true, path: "/api/tasks/t/attachments/1", line: null, acts: [{ key: "open_file", label: "Open", state: { allowed: false, reason } }, { key: "save_file", label: "Save", state: ALLOWED }] }],
+    };
+    const el = attachments.attachmentsSection(section, { refused: () => {}, offline: () => false });
+    expect(texts(el)).toEqual(["Attachments · 1", "a.png", "PNG · 1 KB", "Open", reason, "Save"]);
+    const open = buttonNamed(el, "Open");
+    expect(open.getAttribute("aria-disabled") === "true" || open.hasAttribute("disabled")).toBe(true);
+    open.click();
+    expect(opened).not.toHaveBeenCalled();
+    expect(buttonNamed(el, "Save").getAttribute("aria-disabled")).not.toBe("true");
+    vi.unstubAllGlobals();
   });
 
   it("a download is saved under the server's save name, never the shown name with folder parts", async () => {
