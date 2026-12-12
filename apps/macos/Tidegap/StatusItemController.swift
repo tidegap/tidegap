@@ -342,7 +342,7 @@ enum MenuRenderer {
 
     private static func draw(_ entry: NSMenuItem, _ line: MenuLine, target: AnyObject, action: Selector) {
         entry.title = line.title
-        entry.attributedTitle = line.line == nil ? nil : twoLines(line)
+        entry.attributedTitle = line.line == nil && line.titleRows.count == 1 ? nil : rows(line)
         entry.isEnabled = line.enabled
         entry.target = line.command == nil ? nil : target
         entry.action = line.command == nil ? nil : action
@@ -354,16 +354,19 @@ enum MenuRenderer {
         entry.setAccessibilityLabel(line.accessibilityName)
     }
 
-    /// The title in the menu font, the grey line under it, smaller.
-    private static func twoLines(_ line: MenuLine) -> NSAttributedString {
-        let text = NSMutableAttributedString(string: line.title, attributes: [
+    /// The title rows in the menu font, the grey line's rows under them, smaller. A disabled item draws both in
+    /// the system's disabled text color, as the system draws a disabled plain title, in both themes.
+    private static func rows(_ line: MenuLine) -> NSAttributedString {
+        let text = NSMutableAttributedString(string: line.titleRows.joined(separator: "\n"), attributes: [
             .font: NSFont.menuFont(ofSize: 0),
             .foregroundColor: line.enabled ? NSColor.labelColor : NSColor.disabledControlTextColor,
         ])
-        text.append(NSAttributedString(string: "\n" + (line.line ?? ""), attributes: [
-            .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ]))
+        if !line.lineRows.isEmpty {
+            text.append(NSAttributedString(string: "\n" + line.lineRows.joined(separator: "\n"), attributes: [
+                .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                .foregroundColor: line.enabled ? NSColor.secondaryLabelColor : NSColor.disabledControlTextColor,
+            ]))
+        }
         return text
     }
 

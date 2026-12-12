@@ -70,4 +70,22 @@ struct MenuSourceTests {
         #expect(MenuModel.reuse(current: [("a", .item), ("a", .item)], wanted: [a, a]) == [0, 1])
         #expect(MenuModel.reuse(current: [], wanted: [a]) == [nil])
     }
+
+    // MARK: Rows at the mockup's width
+
+    @Test func aLongTitleTakesTwoRowsBrokenAtAWordAndALongLineIsCutInItsSecondRow() {
+        let readiness = MenuLine(id: "readiness", title: "Tasks will not run: start the background service", danger: true)
+        #expect(readiness.titleRows == ["Tasks will not run: start the", "background service"])
+        #expect(readiness.tooltip == nil, "nothing was dropped")
+        let next = MenuLine(id: "next-run", title: "Next run 15:00", line: "Translate the onboarding guide into Polish and keep the product names in English", enabled: false)
+        #expect(next.titleRows == ["Next run 15:00"])
+        #expect(next.lineRows == ["Translate the onboarding guide into Polish", "and keep the product…"])
+        #expect(next.tooltip == "Next run 15:00\nTranslate the onboarding guide into Polish and keep the product names in English")
+        let word = MenuLine(id: "w", title: String(repeating: "x", count: 50))
+        #expect(word.titleRows == [String(repeating: "x", count: 36), String(repeating: "x", count: 14)])
+        #expect(word.tooltip != nil)
+        #expect(MenuLine(id: "#h", kind: .header, title: "A heading longer than one row of the menu").titleRows.count == 1)
+        #expect(MenuLine(id: "s", title: "Summarize the unread review comments").titleRows.count == 1)
+    }
 }
+

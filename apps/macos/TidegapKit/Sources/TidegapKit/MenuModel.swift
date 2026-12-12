@@ -21,6 +21,10 @@ public struct MenuLine: Equatable, Sendable {
     public var title: String
     /// The grey second line (a disabled act's reason), cut the same way.
     public var line: String?
+    /// The title as drawn: one row, or two broken at a word when it is wider than the mockup's menu (`titleWrap`).
+    public var titleRows: [String]
+    /// The grey line as drawn: at most two rows of `lineWrap` characters.
+    public var lineRows: [String]
     public var enabled: Bool
     public var danger: Bool
     public var command: MenuCommand?
@@ -43,13 +47,17 @@ public struct MenuLine: Equatable, Sendable {
         self.kind = kind
         self.title = MenuModel.cut(fullTitle, limit: MenuModel.titleLimit)
         self.line = fullLine.map { MenuModel.cut($0, limit: MenuModel.lineLimit) }
+        let titleWrap = kind == .item ? MenuModel.wrap(self.title, width: MenuModel.titleWrap) : (rows: [self.title], cut: false)
+        let lineWrap = self.line.map { MenuModel.wrap($0, width: MenuModel.lineWrap) } ?? (rows: [], cut: false)
+        titleRows = titleWrap.rows
+        lineRows = lineWrap.rows
         self.enabled = enabled
         self.danger = danger
         self.command = command
         self.children = children
         self.key = key
         self.checked = checked
-        let wasCut = self.title != fullTitle || self.line != fullLine
+        let wasCut = self.title != fullTitle || self.line != fullLine || titleWrap.cut || lineWrap.cut
         tooltip = wasCut ? [fullTitle, fullLine].compactMap { $0 }.joined(separator: "\n") : nil
         accessibilityName = [fullTitle, fullLine].compactMap { $0 }.joined(separator: ". ")
     }
@@ -62,6 +70,9 @@ public struct MenuLine: Equatable, Sendable {
 public enum MenuModel {
     public static let titleLimit = 60
     public static let lineLimit = 64
+    /// About the characters of one row in the mockup's 272 px menu: a title in the 13 pt menu font, a grey line in 11 pt.
+    public static let titleWrap = 36
+    public static let lineWrap = 44
 
     public struct Input: Sendable {
         public var state: ConnectionState
@@ -241,6 +252,18 @@ public enum MenuModel {
     /// Server text on one line: line breaks and tabs become spaces.
     static func oneLine(_ text: String) -> String {
         text.split(whereSeparator: { $0.isNewline || $0 == "\t" }).joined(separator: " ")
+    }
+
+    /// `text` in at most two rows of `width` characters, broken at the last space that fits (else inside the word);
+    /// the second row is cut with an ellipsis. `cut` is true when that dropped text.
+    static func wrap(_ text: String, width: Int) -> (rows: [String], cut: Bool) {
+        guard text.count > width, width > 1 else { return ([text], false) }
+        let hard = text.index(text.startIndex, offsetBy: width)
+        let space = text[...hard].lastIndex(of: " ").flatMap { $0 > text.startIndex ? $0 : nil }
+        let first = String(text[..<(space ?? hard)]).trimmingCharacters(in: .whitespaces)
+        let rest = String(text[(space ?? hard)...]).trimmingCharacters(in: .whitespaces)
+        let second = cut(rest, limit: width)
+        return ([first, second], second != rest || space == nil)
     }
 
     /// `text` cut at the end to at most `limit` characters ("Translate the onboarding…").

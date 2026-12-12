@@ -221,22 +221,22 @@ let localStates: [(name: String, state: ConnectionState)] = [
 /// A test-only offscreen picture of the right-click menu: the main menu on the
 /// right and each open submenu to its left, as the `mac-menubar` mockup draws them.
 enum MenuRender {
-    static let rowHeight: CGFloat = 22, twoLineHeight: CGFloat = 36, headerHeight: CGFloat = 22, separatorHeight: CGFloat = 11
+    static let rowHeight: CGFloat = 22, headerHeight: CGFloat = 22, separatorHeight: CGFloat = 11
 
     static func height(_ line: MenuLine) -> CGFloat {
         switch line.kind {
         case .separator: return separatorHeight
         case .header: return headerHeight
-        case .item: return line.line == nil ? rowHeight : twoLineHeight
+        case .item: return rowHeight + CGFloat(line.titleRows.count - 1) * 16 + CGFloat(line.lineRows.count) * 14
         }
     }
 
     static func width(_ lines: [MenuLine]) -> CGFloat {
         let font = NSFont.menuFont(ofSize: 0), small = NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)
         let widest = lines.map { line -> CGFloat in
-            let title = (line.title as NSString).size(withAttributes: [.font: font]).width + (line.key.isEmpty ? 0 : 40)
-            let detail = ((line.line ?? "") as NSString).size(withAttributes: [.font: small]).width
-            return max(title, detail)
+            let title = line.titleRows.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+            let detail = line.lineRows.map { ($0 as NSString).size(withAttributes: [.font: small]).width }.max() ?? 0
+            return max(title + (line.key.isEmpty ? 0 : 40), detail)
         }.max() ?? 0
         return max(200, ceil(widest) + 28 + 30)
     }
@@ -303,8 +303,9 @@ enum MenuRender {
                     NSColor.controlAccentColor.setFill()
                     NSBezierPath(roundedRect: row, xRadius: 4, yRadius: 4).fill()
                 }
-                let main: NSColor = highlighted ? .white : (line.enabled ? .labelColor : .tertiaryLabelColor)
-                let grey: NSColor = highlighted ? NSColor.white.withAlphaComponent(0.8) : .secondaryLabelColor
+                // As the app's MenuRenderer: a disabled item's title and line in the system's disabled text color.
+                let main: NSColor = highlighted ? .white : (line.enabled ? .labelColor : .disabledControlTextColor)
+                let grey: NSColor = highlighted ? NSColor.white.withAlphaComponent(0.8) : (line.enabled ? .secondaryLabelColor : .disabledControlTextColor)
                 if line.checked {
                     NSAttributedString(string: "✓", attributes: [.font: font, .foregroundColor: main]).draw(at: NSPoint(x: row.minX + 6, y: row.maxY - 19))
                 }
@@ -312,11 +313,14 @@ enum MenuRender {
                     NSColor.systemRed.setFill()
                     NSBezierPath(ovalIn: NSRect(x: row.minX + 9, y: row.maxY - 14, width: 7, height: 7)).fill()
                 }
-                NSAttributedString(string: line.title, attributes: [.font: font, .foregroundColor: main])
-                    .draw(at: NSPoint(x: row.minX + 22, y: row.maxY - 19))
-                if let detail = line.line {
-                    NSAttributedString(string: detail, attributes: [.font: small, .foregroundColor: grey])
-                        .draw(at: NSPoint(x: row.minX + 22, y: row.minY + 3))
+                for (index, text) in line.titleRows.enumerated() {
+                    NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: main])
+                        .draw(at: NSPoint(x: row.minX + 22, y: row.maxY - 19 - CGFloat(index) * 16))
+                }
+                let below = row.maxY - 19 - CGFloat(line.titleRows.count - 1) * 16
+                for (index, text) in line.lineRows.enumerated() {
+                    NSAttributedString(string: text, attributes: [.font: small, .foregroundColor: grey])
+                        .draw(at: NSPoint(x: row.minX + 22, y: below - CGFloat(index + 1) * 14))
                 }
                 let trailing = line.children != nil ? "›" : (line.key.isEmpty ? "" : "⌘" + line.key.uppercased())
                 if !trailing.isEmpty {
