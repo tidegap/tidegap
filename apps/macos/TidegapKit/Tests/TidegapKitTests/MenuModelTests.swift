@@ -180,8 +180,8 @@ func find(_ lines: [MenuLine], _ id: String) -> MenuLine? {
         }
         #expect(outline(jobs) == """
             # Need you
-            Job 11 / 1 run failed · next Sun 01:32 (dot)
-            Job 12 / 1 run failed · next Sun 02:32 (dot)
+            Job 11 / 1 run failed · next 01:32 (dot)
+            Job 12 / 1 run failed · next 02:32 (dot)
             --
             # Next
             Job 1 / next 15:32 · last ok 13:32
