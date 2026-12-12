@@ -408,7 +408,7 @@ enum MenuBarRender {
 extension MenuSnapshotTests {
     static let renderDir = ProcessInfo.processInfo.environment["TIDEGAP_MENU_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
 
-    /// Every window state, at the mockup's 360 × 250 window.
+    /// Every window state, at the mockup's 360 × 212 window content.
     @MainActor @Test func rendersEveryWindowStateInBothThemes() throws {
         var shown = PageWindow()
         shown.handle(.finished(errorStatus: nil))
@@ -435,7 +435,7 @@ extension MenuSnapshotTests {
                 continue
             }
             kinds.append(message.kind)
-            try renderPair("mac-window-\(message.kind.rawValue)", size: NSSize(width: 360, height: 250)) {
+            try renderPair("mac-window-\(message.kind.rawValue)", size: NSSize(width: 360, height: 212)) {
                 WindowStateView(message: message) { _ in }
             }
         }
@@ -450,7 +450,7 @@ extension MenuSnapshotTests {
         }
         let icon = Self.appIcon()
         #expect(icon != nil)
-        try renderPair("mac-first-run-connecting", size: NSSize(width: 440, height: 300)) {
+        try renderPair("mac-first-run-connecting", size: NSSize(width: 440, height: 248)) {
             WindowStateView(message: pairing, icon: icon) { _ in }
         }
         for sheet in [FirstRunSheet.offer, .approval] {
@@ -474,7 +474,7 @@ extension MenuSnapshotTests {
             found: ("/usr/local/bin/tidegap", "0.31.0"), loginStatus: .enabled, loginMessage: nil
         )
         let actions = AppSettingsActions(applyAndRetry: {}, reconnect: {}, forgetToken: {}, openLoginItems: {})
-        try renderPair("mac-app-settings", size: NSSize(width: 520, height: 640)) {
+        try renderPair("mac-app-settings", size: NSSize(width: 520, height: 700)) {
             AppSettingsForm(
                 command: .constant(""), port: .constant(""), launchAtLogin: .constant(true),
                 notifyFinished: .constant(true), notifyCleanWindow: .constant(false), input: input, actions: actions

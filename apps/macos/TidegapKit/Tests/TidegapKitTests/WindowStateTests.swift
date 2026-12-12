@@ -265,4 +265,15 @@ import Testing
         #expect(try decode(#", "page": "classic""#).servedPage == .classic)
         #expect(try decode(#", "page": 7"#).servedPage == .classic, "an unreadable field reads as the old page")
     }
+
+    @Test func theWindowKnowsALoadIsAFreshLink() {
+        var routing = PageRouting()
+        let link = URL(string: "http://127.0.0.1:47821/#token=t")!
+        _ = routing.serverChanged(link: link, start: link, request: nil)
+        #expect(!routing.isFreshLoad, "the first load is no fresh link")
+        _ = routing.freshLink(restoring: "journal")
+        #expect(routing.isFreshLoad, "a replaced reload or Reload: the window reads Reconnecting")
+        _ = routing.finished(isErrorPage: false)
+        #expect(!routing.isFreshLoad)
+    }
 }
