@@ -27,7 +27,7 @@ const agenda = (await import("../ui/agenda.js")) as Any;
 const flush = async (n = 8) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
-const next = resolve(dirname(fileURLToPath(import.meta.url)), "..", "ui", "next");
+const next = resolve(dirname(fileURLToPath(import.meta.url)), "..", "ui");
 
 function draw(item: Any, opts: Any = {}) {
   const calls: Any[] = [];

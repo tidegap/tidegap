@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-const nextDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "ui", "next");
+const nextDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "ui");
 const modules = readdirSync(nextDir).filter((f) => f.endsWith(".js"));
 /**
  * Exempt, with the reason: qr.js is the QR encoder copied unchanged from the
@@ -55,6 +55,7 @@ export function allowed(text: string): boolean {
   if (/^Bearer $/.test(text)) return true;
   if (text === "http://www.w3.org/2000/svg") return true; // the SVG namespace name (timeline.js)
   if (/^\p{L}$/u.test(text)) return true; // one letter: a key
+  if (/\$\d/.test(text) && /^[\w$/=&?]+$/.test(text)) return true; // a route template of the old-route table (shell.js)
   if (text === "_blank") return true; // the link target that opens a new tab (Settings' Docs link)
   return KEYS.has(text) || HTTP.has(text);
 }
@@ -147,8 +148,8 @@ describe("the literal rule at the sinks", () => {
 
 describe("the literal rule", () => {
   it("knows words from tokens", () => {
-    for (const ok of ["row", "cadence.days", "aria-current", "new_results", "skipToTasks", "/api/view/", "#/agenda", ".sbf .stat", "j", "R", "Escape", "Mod+z", "POST", "{n}", "·", "–"]) expect([ok, allowed(ok)]).toEqual([ok, true]);
-    for (const word of ["Close", "Retry now", "not built", "Tasks run", "Loading…", "Copied.", "failed: {reason}"]) expect([word, allowed(word)]).toEqual([word, false]);
+    for (const ok of ["row", "cadence.days", "aria-current", "new_results", "skipToTasks", "/api/view/", "#/agenda", ".sbf .stat", "j", "R", "Escape", "Mod+z", "POST", "{n}", "·", "–", "agenda/task/$1", "$1runner="]) expect([ok, allowed(ok)]).toEqual([ok, true]);
+    for (const word of ["Close", "Retry now", "not built", "Tasks run", "Loading…", "Copied.", "failed: {reason}", "Retry $1"]) expect([word, allowed(word)]).toEqual([word, false]);
   });
 
   it("no module but boot-words.js holds a word (qr.js exempt, see above)", () => {

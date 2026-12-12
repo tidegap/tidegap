@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-const next = join(dirname(fileURLToPath(import.meta.url)), "..", "ui", "next");
+const next = join(dirname(fileURLToPath(import.meta.url)), "..", "ui");
 const tokensCss = readFileSync(join(next, "tokens.css"), "utf8");
 const componentsCss = readFileSync(join(next, "components.css"), "utf8");
 
