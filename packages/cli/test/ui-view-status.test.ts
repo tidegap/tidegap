@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { handleApi, type ApiContext, type ReadinessRead } from "../src/ui/api.js";
 import { DispatcherControl } from "../src/ui/dispatcher.js";
+import { QA_TEST_MODE_LINE } from "../src/ui/qa-service-manager.js";
 import { cachedReadiness, READINESS_CACHE_MS, startUiServer, type CachedReadiness, type UiServer } from "../src/ui/server.js";
 import { ServiceInstaller } from "../src/ui/service-install.js";
 
@@ -87,6 +88,15 @@ describe("the status view", () => {
     expect(v.dialog.details[0].value).toBe("2 min ago (14:06)");
     expect(v.dialog.details[1].value).toBe("every 5 minutes");
     expect(v.dialog.details[2].value).toBe("no");
+  });
+
+  it("the QA fake service manager is loud: every status answer says test mode; a normal server's answers have no such field", async () => {
+    expect("test_mode" in (await view())).toBe(false);
+    const api = async () => (await handleApi(ctx, "GET", "/api/status", new URLSearchParams())).body as Record<string, unknown>;
+    expect("test_mode" in (await api())).toBe(false);
+    ctx.testMode = QA_TEST_MODE_LINE;
+    expect((await view()).test_mode).toBe(QA_TEST_MODE_LINE);
+    expect((await api()).test_mode).toBe(QA_TEST_MODE_LINE);
   });
 
   it("the page and the Mac window may open Settings; the answer ends with its time in the caller's zone", async () => {

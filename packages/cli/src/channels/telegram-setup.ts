@@ -14,7 +14,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -27,6 +27,7 @@ import {
   setEnvFileKey,
   TELEGRAM_TOKEN_KEYS,
 } from "../commands/env-file.js";
+import { writeFileAtomic } from "../atomic-file.js";
 import { readOr, resolveLauncher } from "../commands/install.js";
 import { defaultDbPath } from "../commands/tick.js";
 import { readTelegramEnv } from "../env.js";
@@ -124,7 +125,7 @@ export function createInstallListener(opts: ListenerUnitOptions = {}): InstallLi
       const changed = readOr(path) !== content;
       mkdirSync(dirname(path), { recursive: true });
       mkdirSync(dirname(logPath), { recursive: true });
-      if (changed) writeFileSync(path, content, "utf8");
+      if (changed) writeFileAtomic(path, content, 0o644);
       res = await loadAgent(
         launchd
           ? { kind: "launchd", label: CHANNELS_LAUNCHD_LABEL, plistPath: path, uid, changed, busy: false }

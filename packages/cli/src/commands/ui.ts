@@ -27,7 +27,7 @@ import { usageProvider } from "../usage/host.js";
 import { usageLimitResetSource } from "../usage/reset-source.js";
 import { DEFAULT_UI_PORT, removeDiscovery, writeDiscovery } from "../ui/discovery.js";
 import { startUiServer, type UiServer, type UiServerOptions } from "../ui/server.js";
-import { qaServiceManager } from "../ui/qa-service-manager.js";
+import { QA_TEST_MODE_LINE, qaServiceManager } from "../ui/qa-service-manager.js";
 import { ServiceInstaller } from "../ui/service-install.js";
 import { serviceChecks } from "../ui/service-check.js";
 import { createInstallListener } from "../channels/telegram-setup.js";
@@ -185,8 +185,11 @@ async function listenWithFallback(
 
 export async function startUi(
   opts: UiCommandOptions = {},
-): Promise<{ server: UiServer; link: string; warning?: string }> {
+): Promise<{ server: UiServer; link: string; warning?: string; testMode?: string }> {
   setLockWaitMs(PAGE_LOCK_WAIT_MS);
+  // QA flows only: a fake service manager in an isolated HOME (it refuses the
+  // real one). Read before the settings file is loaded, which cannot switch it on.
+  const qa = qaServiceManager();
   // Grid-feed credentials live in the same secrets file the tick reads.
   loadEnvUnlessGuarded();
   const env = readEnvCredentials(undefined, PAGE_GUARD);
@@ -209,8 +212,6 @@ export async function startUi(
   const usageEnv = readUsageEnv();
   const limitReset = usageLimitResetSource({ env: usageEnv, ttlS: SERVER_TTL_S, timeoutMs: SUMMARY_TIMEOUT_MS, guard: PAGE_GUARD });
   const scheduler = actionScheduler({ dbPath, feed, region: regionGetter(region), limitReset, guard: PAGE_GUARD });
-  // QA flows only: a fake service manager in an isolated HOME (it refuses the real one).
-  const qa = qaServiceManager();
   // The loaded check and the sleep counter run in the background: a status read never waits on them.
   const live = serviceChecks(qa ? { exec: qa.check } : {});
   live.start(process.platform, homedir(), { nowMs: Date.now() });
@@ -236,7 +237,7 @@ export async function startUi(
       guard: PAGE_GUARD,
       // Start dispatcher spawns this same binary: `<launcher> tick --daemon`.
       launcher,
-      ...(qa ? { serviceInstall: new ServiceInstaller({ launcher, dbPath, guard: PAGE_GUARD, install: { exec: qa.exec, mode: "laptop" } }) } : {}),
+      ...(qa ? { serviceInstall: new ServiceInstaller({ launcher, dbPath, guard: PAGE_GUARD, install: { exec: qa.exec, mode: "laptop" } }), testMode: QA_TEST_MODE_LINE } : {}),
     },
     opts.port ?? opts.defaultPort ?? DEFAULT_UI_PORT,
     opts.port === undefined,
@@ -257,13 +258,15 @@ export async function startUi(
     await close();
     scheduler.shutdown();
   };
-  return { server, link: `${server.url}#token=${token}`, ...(warning ? { warning } : {}) };
+  return { server, link: `${server.url}#token=${token}`, ...(warning ? { warning } : {}), ...(qa ? { testMode: QA_TEST_MODE_LINE } : {}) };
 }
 
 export async function runUi(opts: UiCommandOptions = {}): Promise<number> {
-  const { server, link, warning } = await startUi(opts);
+  const { server, link, warning, testMode } = await startUi(opts);
   // eslint-disable-next-line no-console
   if (warning) console.warn(warning);
+  // eslint-disable-next-line no-console
+  if (testMode) console.warn(testMode);
   // eslint-disable-next-line no-console
   console.log(
     `tidegap ui: ${link}\n` +

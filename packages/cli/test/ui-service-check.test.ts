@@ -152,6 +152,23 @@ describe("a readiness check in flight claims no state it has not checked", () =>
     expect(second.ticker.slept_s).toBeGreaterThan(20 * 60);
   });
 
+  it("no unit on disk is a checked fact: a pending sleep reading does not hide that tasks will not run", async () => {
+    let releaseSleep!: () => void;
+    const sleepGate = new Promise<void>((r) => (releaseSleep = r));
+    const exec: CheckExec = async () => {
+      await sleepGate;
+      return { status: null };
+    };
+    const bare = join(dir, "bare-home");
+    mkdirSync(bare, { recursive: true });
+    const db = ledger("bare", 30 * MIN, { boot_at: T - 600 * MIN, slept_ms: 0 });
+    const r = (await gatherReadiness({ dbPath: db, platform: "darwin", home: bare, uid: 501, live: serviceChecks({ exec }), now: new Date(T), creds: NO_KEYS })) as ServerReadiness;
+    expect(r.ticker.daemon).toBe("not_installed");
+    expect(r.checking).toBeUndefined();
+    expect(r.ready).toBe(false);
+    releaseSleep();
+  });
+
   it("start() runs both checks before any read", async () => {
     const calls: string[] = [];
     const exec: CheckExec = async (cmd) => {

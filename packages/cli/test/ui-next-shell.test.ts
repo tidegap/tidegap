@@ -694,6 +694,12 @@ describe("status and the Claude limit", () => {
     expect(offline.querySelector("button")!.getAttribute("aria-disabled")).toBe("true");
   });
 
+  it("test mode: the server's line as a plain notice; none on a real server", () => {
+    expect(status.testModeBanner(STATUS_RUN)).toBeNull();
+    const line = "Test mode: the background service is simulated.";
+    expect(texts(status.testModeBanner({ ...STATUS_RUN, test_mode: line }))).toEqual([line]);
+  });
+
   it("the readiness dialog: each problem with its buttons and copy chips, Details folded, Close", () => {
     const onClose = vi.fn();
     const box = new FakeEl("div");

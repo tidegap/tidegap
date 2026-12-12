@@ -305,7 +305,9 @@ export async function gatherReadiness(opts: GatherReadinessOptions = {}): Promis
   });
   const answer: ServerReadiness = probed.check ? { ...readiness, service_check: probed.check } : readiness;
   // A recent tick decides on its own; else the service line waits for a check that has not answered.
-  const waiting = readiness.ticker.recent ? undefined : [probed.check, sleepCheck].find((c) => c?.state === "checking");
+  // No unit on disk, or a unit known not loaded, decides too: a sleep reading cannot change it.
+  const decided = readiness.ticker.recent || daemon === "not_installed" || daemon === "installed_not_loaded";
+  const waiting = decided ? undefined : [probed.check, sleepCheck].find((c) => c?.state === "checking");
   return waiting?.line ? withheld(answer, waiting.line) : answer;
 }
 

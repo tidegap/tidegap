@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { loadEnvFileIntoProcess } from "../src/commands/env-file.js";
 import { QA_SERVICE_MANAGER_ENV, qaServiceManager } from "../src/ui/qa-service-manager.js";
 
 const REAL = userInfo().homedir;
@@ -31,6 +32,26 @@ describe("qaServiceManager: the QA seam's guard", () => {
     expect(() => qaServiceManager(env, join(REAL, "a", ".."), REAL)).toThrow(/isolated HOME/);
     expect(() => qaServiceManager(env, join(REAL, ".."), REAL)).toThrow(/isolated HOME/);
     expect(() => qaServiceManager(env, "/", REAL)).toThrow(/isolated HOME/);
+  });
+
+  it("the settings file cannot switch it on: a value loaded from ~/.config/tidegap/env is ignored, real HOME or not", () => {
+    const home = isolated();
+    const envFile = join(home, "env");
+    writeFileSync(envFile, `${QA_SERVICE_MANAGER_ENV}=0\n`);
+    const env: NodeJS.ProcessEnv = {};
+    const saved = { ...process.env };
+    try {
+      delete process.env[QA_SERVICE_MANAGER_ENV];
+      loadEnvFileIntoProcess(envFile);
+      expect(process.env[QA_SERVICE_MANAGER_ENV]).toBe("0");
+      Object.assign(env, process.env);
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+    expect(qaServiceManager(env, home, REAL)).toBeNull();
+    // Before the fix this threw, and `tidegap ui` would not start.
+    expect(qaServiceManager(env, REAL, REAL)).toBeNull();
   });
 
   it("a QA home under the real home (the perf harness's run folder) is isolated", () => {

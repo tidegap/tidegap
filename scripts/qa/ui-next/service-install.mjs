@@ -38,7 +38,11 @@ export default async function serviceInstall({ step, newPage, expect, waitFor, s
 
     const before = await status();
     expect(before.banner?.title?.startsWith("Tasks will not run"), `banner ${before.banner?.title}`);
+    // The fake manager is loud: the CLI's start says test mode, and so do the status answer and the page.
+    expect(typeof before.test_mode === "string" && before.test_mode.startsWith("Test mode:"), `test_mode ${before.test_mode}`);
+    expect(child.output.includes(before.test_mode), "the CLI's start did not say test mode");
     const p = await newPage(link);
+    await p.getByText(before.test_mode, { exact: true }).first().waitFor({ timeout: 10_000 });
     // The banner's own Why? opens the readiness dialog, where the install button is.
     await p.getByRole("button", { name: before.banner.why, exact: true }).first().click({ timeout: 10_000 });
     const install = p.locator(".dlg").getByRole("button", { name: /^Start it with the / });

@@ -89,6 +89,11 @@ export function offlineBanner(words, { asOf, onRetry }) {
   return banner({ tone: "plain", lead: spinner(), title: BOOT_WORDS.disconnected, detail, actions: [button({ label: words.status.retryNow, onClick: onRetry })] });
 }
 
+/** The QA flows' fake service manager: the server's test-mode line, a callout (not a banner, so no banner wait matches it); null on a real server. */
+export function testModeBanner(status) {
+  return status?.test_mode ? callout({ tone: "accent", body: status.test_mode }) : null;
+}
+
 /** A refresh failed: the last answers stay, with Retry. */
 export function refreshBanner({ onRetry }) {
   return banner({ tone: "plain", icon: "info", title: BOOT_WORDS.refresh_failed, actions: [button({ label: BOOT_WORDS.retry, size: "sm", onClick: onRetry })] });

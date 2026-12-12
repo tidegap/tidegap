@@ -279,6 +279,14 @@ describe("setEnvFileKey", () => {
     setEnvFileKey(path, "A", undefined);
     expect(readFileSync(path, "utf8")).toBe(`B=9\nC=3\r\n${KEY}=${TOKEN}\n`);
   });
+
+  it("a byte-order mark stays at the file's start when the first line changes or goes", () => {
+    writeFileSync(path, "\uFEFFA=1\r\nB=2\r\n");
+    setEnvFileKey(path, "A", "5");
+    expect(readFileSync(path, "utf8")).toBe("\uFEFFA=5\r\nB=2\r\n");
+    setEnvFileKey(path, "A", undefined);
+    expect(readFileSync(path, "utf8")).toBe("\uFEFFB=2\r\n");
+  });
 });
 
 describe("isTelegramBotToken", () => {

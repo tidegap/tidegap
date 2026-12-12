@@ -336,6 +336,7 @@ export async function statusView(ctx: ApiContext, params: URLSearchParams): Prom
       can_open_settings: ctx.caller !== "extension",
       // The Timeline's word in the sidebar (`clean now`, `cleanest 03:00`), refreshed with the status; null without a live forecast.
       timeline_hint: timelineHint(forecast, fmt, now),
+      ...(ctx.testMode ? { test_mode: ctx.testMode } : {}),
       install: installer?.last ? { state: installer.last.state, line: installer.last.line, ...(installer.last.state === "failed" ? { command: INSTALL_COMMAND } : {}) } : null,
     },
   };

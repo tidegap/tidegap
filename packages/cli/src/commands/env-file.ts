@@ -130,8 +130,9 @@ export function parseEnvFile(contents: string): Record<string, string> {
  */
 export const ENV_FILE_KEYS_VAR = "TIDEGAP_ENV_FILE_KEYS";
 
-function fileSourcedKeys(): Set<string> {
-  return new Set((process.env[ENV_FILE_KEYS_VAR] ?? "").split(",").filter((k) => ENV_KEY_RE.test(k)));
+/** The keys of `env` that the env file set, not the real environment. */
+export function fileSourcedKeys(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  return new Set((env[ENV_FILE_KEYS_VAR] ?? "").split(",").filter((k) => ENV_KEY_RE.test(k)));
 }
 
 /**
@@ -246,13 +247,16 @@ export function setEnvFileKeys(path: string, changes: readonly (readonly [key: s
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
-    const lines = splitLines(before);
+    // A byte-order mark an editor wrote stays at the file's start, outside the first line.
+    const bom = before.startsWith("\uFEFF") ? "\uFEFF" : "";
+    const body = before.slice(bom.length);
+    const lines = splitLines(body);
     // A new line takes CRLF only in a file whose every line ends so.
-    const eol = before.includes("\r\n") && lines.every((l) => l.eol !== "\n") ? "\r\n" : "\n";
-    const finalNewline = before === "" || before.endsWith("\n");
+    const eol = body.includes("\r\n") && lines.every((l) => l.eol !== "\n") ? "\r\n" : "\n";
+    const finalNewline = body === "" || body.endsWith("\n");
     let next = lines;
     for (const [key, value] of changes) next = withKey(next, key, value);
-    writeFileAtomic(target, joinLines(next, eol, finalNewline));
+    writeFileAtomic(target, bom + joinLines(next, eol, finalNewline));
   });
 }
 

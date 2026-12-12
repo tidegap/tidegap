@@ -5,17 +5,24 @@
  * {@link QA_SERVICE_MANAGER_ENV} (its value is each command's delay in ms)
  * in an isolated HOME. {@link qaServiceManager} is the guard: a start whose
  * HOME is the account's real home (or a folder that holds it) refuses to run
- * with it, so a production start cannot switch it on.
+ * with it, so a production start cannot switch it on, and a value that came
+ * from the settings file (`~/.config/tidegap/env`) is ignored: only the
+ * process's real environment switches it on. While it is on, the CLI says so
+ * and every status answer carries {@link QA_TEST_MODE_LINE}.
  */
 
 import { homedir, userInfo } from "node:os";
 import { relative, resolve, isAbsolute } from "node:path";
 
+import { fileSourcedKeys } from "../commands/env-file.js";
 import type { ExecResult } from "../platform/index.js";
 import type { CheckExec } from "./service-check.js";
 
 /** The test-only seam's variable; its value is the delay of each command in ms. */
 export const QA_SERVICE_MANAGER_ENV = "TIDEGAP_QA_SERVICE_MANAGER";
+
+/** What the CLI prints and `test_mode` says while the seam is on. */
+export const QA_TEST_MODE_LINE = "Test mode: the background service is simulated. Nothing is installed or started on this machine.";
 
 /** The most a fake command waits, so a typo cannot hang a flow. */
 const MAX_DELAY_MS = 30_000;
@@ -46,7 +53,7 @@ export function qaServiceManager(
   realHome: string = userInfo().homedir,
 ): QaServiceManager | null {
   const raw = env[QA_SERVICE_MANAGER_ENV];
-  if (raw === undefined) return null;
+  if (raw === undefined || fileSourcedKeys(env).has(QA_SERVICE_MANAGER_ENV)) return null;
   if (holds(home, realHome)) {
     throw new Error(`${QA_SERVICE_MANAGER_ENV} is a QA seam and works only with an isolated HOME; unset it to start Tidegap.`);
   }

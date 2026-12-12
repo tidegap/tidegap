@@ -179,6 +179,8 @@ export interface ApiContext {
   guard?: GuardOptions;
   /** "Start it with the Mac" (`POST /api/service/install`); absent = no such route and no such fix. */
   serviceInstall?: ServiceInstaller;
+  /** Set only by the QA flows' fake service manager: the line `test_mode` says on every status answer. */
+  testMode?: string;
   /** The stored theme (`/api/settings/appearance`); absent = no such route. */
   appearance?: Appearance;
 }
@@ -1124,6 +1126,7 @@ async function status(ctx: ApiContext): Promise<ApiResponse> {
       dispatcher: ctx.dispatcher?.state(readiness?.ticker) ?? null,
       ...(readiness ? { readiness } : {}),
       ...(envGuarded ? { env_guarded: envGuarded } : {}),
+      ...(ctx.testMode ? { test_mode: ctx.testMode } : {}),
       quota: Object.entries(quota).map(([label, s]) => ({
         label,
         next_reset: nextQuotaReset(s, now).toISOString(),
