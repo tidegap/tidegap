@@ -153,6 +153,26 @@ private func shown(_ center: FakeNotificationCenter) -> [Shown] {
         #expect(again.isEmpty)
     }
 
+    @Test func theFirstRunAfterAnUpdateFrom032WithOnlyTheOldCursorPostsNoOldOutcome() throws {
+        let summary = try noticeAnswer("day")
+        // 0.32 stored only `cursor:<home>`, the last cursor it saw; `notified:<home>` is missing.
+        var stored = NotificationMark(cursor: summary.cursor)
+        let updated = EventDeriver(mark: stored) { stored = $0 }
+        let events = updated.derive(summary).filter { if case .taskFinished = $0 { true } else { false } }
+        #expect(events.isEmpty)
+        #expect(stored.outcomes.isEmpty && stored.cursor == summary.cursor)
+        // A task that finishes after that cursor is new and is posted.
+        let later = FinishedTask(taskId: "new", title: "x", status: .completed, completedAt: date("2026-12-06T09:00:00Z"))
+        var next = summary
+        next.finished = [later] + (summary.finished ?? [])
+        next.cursor = "2026-12-06T09:00:00.000Z"
+        let fresh = updated.derive(next).compactMap { event -> String? in
+            if case .taskFinished(let task, _) = event { return task.taskId }
+            return nil
+        }
+        #expect(fresh == ["new"])
+    }
+
     @Test func theSameOutcomeInTwoAnswersIsPostedOnce() throws {
         let summary = try noticeAnswer("day")
         // A reconnect that loses the cursor still has the outcomes.
