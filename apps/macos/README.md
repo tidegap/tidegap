@@ -34,6 +34,8 @@ The page in the window gets the same client token, so the "Connected apps" panel
 
 A link the app opens (a menu item, a notification) goes to the route of the page the server serves (`page` in `GET /api/summary`): `agenda/task/<id>` and `jobs/edit/<id>` become `task/<id>` and `jobs/<id>` on the old page, or on a server without the field.
 
+A download from the page (Save on an attachment, Download avatar) opens the Mac's save panel in the Downloads folder. The window takes only a download from its own page (`127.0.0.1` on the server's port, or a `blob:` of it) and follows no redirect elsewhere. The file name is the server's, cleaned: no folder parts, no leading dot or `~`, no control or bidirectional characters, at most 200 bytes. A name that exists gets a number (`report 2.csv`); no file is replaced. The bytes go to a hidden part file in that folder and move to the name only when complete, so a stopped download leaves nothing. The app adds `TidegapMac/<version> (downloads)` to the window's user agent, so the server enables Save there.
+
 The page keeps its token in memory only. So every reload of the window (the context menu's Reload, Cmd-R, or the page's own Reload) loads a fresh link with the token and opens the view you had. When the page reports a lost token again within 30 s of a fresh link, the app checks its connection instead of reloading; a revoked token then shows **Reconnect**. See "Embedding the page" in the client API.
 
 ## Use a repo build of the CLI
