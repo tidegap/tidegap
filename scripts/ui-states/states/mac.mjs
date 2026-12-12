@@ -7,7 +7,7 @@ export default [
     surface: "mac-native",
     scenario: "none",
     viewport: "mac",
-    note: "menu bar title, tooltip and menu: model snapshot",
+    note: "menu bar title, tooltip and menu: model snapshot (title and tooltip: TidegapKit MenuSnapshotTests)",
     ready: false,
   },
   {

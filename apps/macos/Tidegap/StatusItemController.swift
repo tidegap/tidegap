@@ -5,8 +5,8 @@ import TidegapKit
 
 /// The menu bar item. A left click (or keyboard activation) toggles the page
 /// window; a right click or ⌃-click opens the context menu. The title shows
-/// only the queue (`Format.statusTitle`); the clean window and region live in
-/// the tooltip and the window subtitle.
+/// what needs the person (`Format.statusTitle`, worded by the server); the
+/// clean window and region live in the tooltip and the window subtitle.
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
     private let model: AppModel
@@ -55,6 +55,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func render() {
         item.button?.title = Format.statusTitle(state: model.state, summary: model.summary)
         item.button?.toolTip = Format.tooltip(state: model.state, summary: model.summary)
+        item.button?.appearsDisabled = Format.itemDimmed(state: model.state, summary: model.summary)
+        item.button?.setAccessibilityLabel(Format.accessibilityLabel(state: model.state, summary: model.summary))
         mainWindow?.subtitle = subtitle
     }
 

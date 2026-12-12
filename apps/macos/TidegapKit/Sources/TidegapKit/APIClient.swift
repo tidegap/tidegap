@@ -41,9 +41,12 @@ public struct APIClient: Sendable {
         self.transport = transport ?? { request in try await URLSession.shared.data(for: request) }
     }
 
-    public func summary(since: String?) async -> APIResult<Summary> {
+    /// `tz` asks a newer server to write the tooltip's times in this Mac's
+    /// zone; an older one ignores it.
+    public func summary(since: String?, timeZone: TimeZone = .current) async -> APIResult<Summary> {
         var components = URLComponents(url: baseURL.appendingPathComponent("api/summary"), resolvingAgainstBaseURL: false)!
-        if let since { components.queryItems = [URLQueryItem(name: "since", value: since)] }
+        components.queryItems = (since.map { [URLQueryItem(name: "since", value: $0)] } ?? [])
+            + [URLQueryItem(name: "tz", value: timeZone.identifier)]
         return await send(request(components.url!), as: Summary.self)
     }
 
