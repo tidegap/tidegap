@@ -80,6 +80,29 @@ export interface GatherReadinessOptions {
   fresh?: boolean;
   /** Called when the ledger exists but cannot be read: the answer then has no ledger facts and should not be kept. */
   onLedgerError?: () => void;
+  /** The page server's background checks: the loaded probe and the sleep counter never block the read (`ui/service-check.ts`). */
+  live?: LiveChecks;
+  /** With `live`: called when a check this read started ends, so a kept answer can be read again. */
+  onCheckDone?: () => void;
+}
+
+/** What a status read says about the loaded check while it runs in the background (the page server only). */
+export interface ServiceCheck {
+  /** `checking`: no answer yet; `answered`: the last answer; `no_answer`: the last check did not answer in time. */
+  state: "checking" | "answered" | "no_answer";
+  /** Seconds since the answer in use came; null when there is none. */
+  age_s: number | null;
+  /** The server's sentence, or null when the answer needs none. */
+  line: string | null;
+}
+
+/** The readiness answer of the page server: {@link Readiness} plus its loaded check (an addition). */
+export type ServerReadiness = Readiness & { service_check?: ServiceCheck };
+
+/** Background checks that answer at once from what they last heard (the page server). */
+export interface LiveChecks {
+  daemon(platform: NodeJS.Platform, home: string, at: { nowMs: number; uid?: number; fresh?: boolean; onDone?: () => void }): DaemonProbe & { check?: ServiceCheck };
+  sleep(platform: NodeJS.Platform, at: { nowMs: number; onDone?: () => void }): SleepReading | null;
 }
 
 const PROBE_TTL_MS = 30_000;
@@ -226,20 +249,31 @@ async function cachedProbeRunners(
 }
 
 /** Gather this machine's facts and assess readiness. Never throws for a missing ledger. */
-export async function gatherReadiness(opts: GatherReadinessOptions = {}): Promise<Readiness> {
+export async function gatherReadiness(opts: GatherReadinessOptions = {}): Promise<ServerReadiness> {
   const now = opts.now ?? new Date();
   const platform = opts.platform ?? process.platform;
   const home = opts.home ?? homedir();
-  const { fact: daemon, lastExit } = probeDaemon(opts, platform, home, now.getTime());
+  const nowMs = now.getTime();
+  const onDone = opts.onCheckDone;
+  const probed: DaemonProbe & { check?: ServiceCheck } = opts.live
+    ? opts.live.daemon(platform, home, { nowMs, ...(opts.uid !== undefined ? { uid: opts.uid } : {}), ...(opts.fresh ? { fresh: true } : {}), ...(onDone ? { onDone } : {}) })
+    : probeDaemon(opts, platform, home, nowMs);
+  const { fact: daemon, lastExit } = probed;
   const intervalS = tickIntervalFor(daemon);
   const ledger = ledgerFacts(opts.dbPath ?? defaultDbPath(), opts.onLedgerError);
   // `sysctl` runs only for a gap that could raise a problem.
-  const sleepNow = !sleepReadNeeded(ledger.lastTickSleep, ledger.lastTickAt, now, intervalS) ? null : opts.sleepNow !== undefined ? opts.sleepNow : readSleep(platform, opts.exec);
+  const sleepNow = !sleepReadNeeded(ledger.lastTickSleep, ledger.lastTickAt, now, intervalS)
+    ? null
+    : opts.sleepNow !== undefined
+      ? opts.sleepNow
+      : opts.live
+        ? opts.live.sleep(platform, { nowMs, ...(onDone ? { onDone } : {}) })
+        : readSleep(platform, opts.exec);
   const runners =
     ledger.snapshot && snapshotIsFresh(ledger.snapshot, now, intervalS)
       ? runnersFromSnapshot(ledger.snapshot)
       : await cachedProbeRunners(opts, platform, home, ledger.pending, now.getTime());
-  return assessReadiness({
+  const readiness = assessReadiness({
     daemon,
     lastTickAt: ledger.lastTickAt,
     lastTickSleep: ledger.lastTickSleep,
@@ -252,4 +286,5 @@ export async function gatherReadiness(opts: GatherReadinessOptions = {}): Promis
     oldestRun: ledger.oldestRun,
     now,
   });
+  return probed.check ? { ...readiness, service_check: probed.check } : readiness;
 }

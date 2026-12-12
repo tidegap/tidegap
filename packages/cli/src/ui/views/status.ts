@@ -14,6 +14,7 @@ import { resolveTidegapHome, TICKER_CODES, type Readiness, type ReadinessProblem
 
 import { envFilePath } from "../../commands/env-file.js";
 import type { ApiContext, ApiResponse } from "../api.js";
+import type { ServerReadiness } from "../../readiness.js";
 import type { DispatcherState } from "../dispatcher.js";
 import { INSTALL_COMMAND } from "../service-install.js";
 import { agendaForecast, timelineHint } from "./agenda.js";
@@ -237,8 +238,10 @@ function readyLine(readiness: Readiness, fmt: Formatter, nowMs: number): string 
 }
 
 /** The lines under the problems that are not problems. */
-function notesOf(readiness: Readiness): string[] {
+function notesOf(readiness: ServerReadiness): string[] {
   const out: string[] = [];
+  // The page server's loaded check: running with no answer yet, or not answered.
+  if (readiness.service_check?.line) out.push(readiness.service_check.line);
   if (readiness.ticker.recent && readiness.ticker.slept_s >= 60) out.push(`Checks paused while the ${machine()} slept.`);
   const namesASetting = (note: string) => note.startsWith("TIDEGAP_");
   out.push(...readiness.notes.filter(namesASetting));

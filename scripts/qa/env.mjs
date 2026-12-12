@@ -272,15 +272,19 @@ export function afternoonZone(now = Date.now()) {
  * SMTP server `portBase + 70`. Pushover goes to the sink
  * (TIDEGAP_PUSHOVER_API_BASE), Shortcuts to the fake bin.
  */
+/** Each fake service manager command's delay: long enough for a flow to see an install run. */
+export const QA_SERVICE_MANAGER_DELAY_MS = "700";
+
 /** The real `tidegap ui` default port: no harness port may be it. */
 export const REAL_UI_PORT = 47821;
 
 /**
  * Every port a stream derives from its base: the page and the doubles above
  * (fake Telegram +50, sink +60, SMTP +70), the flows' own (settings +9,
- * notifications' second sink +10) and the MCP flow's fake API (+100).
+ * notifications' second sink +10, the service install's page +11) and the
+ * MCP flow's fake API (+100).
  */
-export const PORT_OFFSETS = Object.freeze({ ui: 0, settingsFlow: 9, notificationsSink: 10, tg: 50, sink: 60, smtp: 70, mcpApi: 100 });
+export const PORT_OFFSETS = Object.freeze({ ui: 0, settingsFlow: 9, notificationsSink: 10, serviceFlow: 11, tg: 50, sink: 60, smtp: 70, mcpApi: 100 });
 
 /** Refuses, before anything starts, a base whose derived ports include the real default port. */
 export function assertPortBase(portBase) {
@@ -320,6 +324,9 @@ export function createQaEnv({ stream, portBase, baseDir = join(tmpdir(), "tidega
     TIDEGAP_PUSHOVER_API_BASE: `http://127.0.0.1:${ports.sink}`,
     TIDEGAP_SHORTCUTS_BIN: FAKE_SHORTCUTS,
     TIDEGAP_CLAUDE_BIN: FAKE_CLAUDE,
+    // The page server's fake service manager (packages/cli/src/ui/qa-service-manager.ts): Install and
+    // the loaded check never reach launchctl or systemctl; each command answers after this many ms.
+    TIDEGAP_QA_SERVICE_MANAGER: QA_SERVICE_MANAGER_DELAY_MS,
   });
   return {
     home,

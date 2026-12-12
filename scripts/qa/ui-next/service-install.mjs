@@ -1,0 +1,66 @@
+// "Start it with the Mac" in a real browser, against the fake service manager
+// (TIDEGAP_QA_SERVICE_MANAGER, set by env.mjs; packages/cli/src/ui/qa-service-manager.ts):
+// the readiness banner, Install, the run in progress, done. A second click
+// while it runs is refused as busy. The step starts its own page server in
+// its own HOME (no service on disk), so the other flows' page is untouched.
+
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { CLI, PORT_OFFSETS } from "../env.mjs";
+
+export default async function serviceInstall({ step, newPage, expect, waitFor, spawnChild, seedLedger, home, env, args }) {
+  expect(Boolean(env.TIDEGAP_QA_SERVICE_MANAGER), "the QA env has no fake service manager; the install step does not run");
+
+  await step("N11.1", "readiness banner → Start it with the Mac → in progress (a second click is refused) → done", async () => {
+    // A HOME of its own: no unit on disk, so the page says the background service is off.
+    const own = join(home, "service-install-home");
+    mkdirSync(own, { recursive: true });
+    const db = join(own, "seed.db");
+    seedLedger(db);
+    const port = args.portBase + PORT_OFFSETS.serviceFlow;
+    const ownEnv = {
+      TIDEGAP_UI_NEXT: "1",
+      HOME: own,
+      USERPROFILE: own,
+      XDG_CONFIG_HOME: join(own, ".config"),
+      XDG_DATA_HOME: join(own, ".local", "share"),
+      XDG_STATE_HOME: join(own, ".local", "state"),
+      XDG_CACHE_HOME: join(own, ".cache"),
+    };
+    const child = spawnChild(process.execPath, [CLI, "ui", "--no-open", "--db", db, "--port", String(port)], { env: ownEnv });
+    const link = await waitFor(() => /(http:\/\/127\.0\.0\.1:\d+\/\S*#token=\S+)/.exec(child.output)?.[1], 20_000);
+    expect(Boolean(link), `the install step's page server did not start: ${child.output.trim().split("\n")[0] ?? ""}`);
+    const token = /#token=([\w-]+)/.exec(link)[1];
+    const base = `http://127.0.0.1:${port}`;
+    const api = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
+    const status = async () => (await api("/api/view/status")).json();
+
+    const before = await status();
+    expect(before.banner?.title?.startsWith("Tasks will not run"), `banner ${before.banner?.title}`);
+    const p = await newPage(link);
+    // The banner's own Why? opens the readiness dialog, where the install button is.
+    await p.getByRole("button", { name: before.banner.why, exact: true }).first().click({ timeout: 10_000 });
+    const install = p.locator(".dlg").getByRole("button", { name: /^Start it with the / });
+    await install.waitFor({ timeout: 10_000 });
+    await install.click();
+
+    const running = await waitFor(async () => ((await status()).install?.state === "running" ? true : undefined), 5_000, 50);
+    expect(running, "the install never showed as in progress");
+    const second = await api("/api/service/install", { method: "POST" });
+    expect(second.status === 409 && (await second.json()).code === "busy", `a second click while it runs answered ${second.status}`);
+    const drawn = await status();
+    const fix = drawn.dialog.problems.flatMap((x) => x.fixes).find((f) => f.kind === "install");
+    expect(fix?.state?.allowed === false, "the install button stays offered while the install runs");
+
+    const done = await waitFor(async () => ((await status()).install?.state === "done" ? true : undefined), 30_000, 100);
+    expect(done, `the install did not finish: ${JSON.stringify((await status()).install)}`);
+    // Once the fake manager's loaded check answers, the service-off problem is gone.
+    const cleared = await waitFor(async () => {
+      const s = await status();
+      return s.dialog.problems.every((x) => x.code !== "no_daemon" && x.code !== "daemon_not_loaded") ? s : undefined;
+    }, 40_000, 250);
+    expect(Boolean(cleared), "the service-off problem stays after the install");
+    await p.close();
+  });
+}

@@ -371,7 +371,20 @@ describe("the readiness read shared by the summary and the status view", () => {
     get.forget();
     await get();
     await get();
-    expect(reads).toEqual([{ onLedgerError: expect.any(Function) }, { fresh: true, onLedgerError: expect.any(Function) }]);
+    const any = expect.any(Function);
+    expect(reads).toEqual([
+      { onLedgerError: any, onCheckDone: any },
+      { fresh: true, onLedgerError: any, onCheckDone: any },
+    ]);
+  });
+
+  it("a background service check that ends drops the kept answer: the next read reads again", async () => {
+    await get();
+    await get();
+    expect(reads).toHaveLength(1);
+    reads[0]!.onCheckDone!();
+    await get();
+    expect(reads).toHaveLength(2);
   });
 
   it("a failed read is not kept", async () => {

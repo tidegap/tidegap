@@ -95,6 +95,8 @@ export interface ReadinessRead {
   fresh?: boolean;
   /** The ledger could not be read: the answer is not kept. */
   onLedgerError?: () => void;
+  /** A background check this read started has ended: the kept answer is read again. */
+  onCheckDone?: () => void;
 }
 
 export interface ApiContext {

@@ -26,6 +26,10 @@ import { usageProvider } from "../usage/host.js";
 import { usageLimitResetSource } from "../usage/reset-source.js";
 import { DEFAULT_UI_PORT, removeDiscovery, writeDiscovery } from "../ui/discovery.js";
 import { startUiServer, type UiServer, type UiServerOptions } from "../ui/server.js";
+import { qaServiceManager } from "../ui/qa-service-manager.js";
+import { ServiceInstaller } from "../ui/service-install.js";
+import { serviceChecks } from "../ui/service-check.js";
+import { createInstallListener } from "../channels/telegram-setup.js";
 import { openable, type GuardOptions } from "../providers/macos-privacy.js";
 import { dropEnvFileKeys, envFilePath, loadEnvFileIntoProcess } from "./env-file.js";
 import { resolveLauncher } from "./install.js";
@@ -204,6 +208,11 @@ export async function startUi(
   const usageEnv = readUsageEnv();
   const limitReset = usageLimitResetSource({ env: usageEnv, ttlS: SERVER_TTL_S, timeoutMs: SUMMARY_TIMEOUT_MS, guard: PAGE_GUARD });
   const scheduler = actionScheduler({ dbPath, feed, region: regionGetter(region), limitReset, guard: PAGE_GUARD });
+  // QA flows only: a fake service manager in an isolated HOME (it refuses the real one).
+  const qa = qaServiceManager();
+  // The loaded check and the sleep counter run in the background: a status read never waits on them.
+  const live = serviceChecks(qa ? { exec: qa.check } : {});
+  const launcher = resolveLauncher(undefined, [], undefined, undefined, PAGE_GUARD);
   const { server, warning } = await listenWithFallback(
     {
       token,
@@ -215,16 +224,17 @@ export async function startUi(
       ...(env.defaultModel ? { defaultModel: env.defaultModel } : {}),
       quota: () => quotaConfigUnlessGuarded(PAGE_GUARD),
       daemonStatus: () => daemonStatus(),
-      readiness: (read) => gatherReadiness({ dbPath, guard: PAGE_GUARD, ...read }),
+      readiness: (read) => gatherReadiness({ dbPath, guard: PAGE_GUARD, live, ...read }),
       limitReset,
       usage: usageProvider({ env: usageEnv, ttlS: SERVER_TTL_S, guard: PAGE_GUARD }, SUMMARY_TIMEOUT_MS),
       // Writes only: this scheduler has no adapters and never dispatches.
       scheduler,
       // Settings → Integrations: the token lives in ~/.config/tidegap/env.
-      integrations: { guard: PAGE_GUARD },
+      integrations: { guard: PAGE_GUARD, ...(qa ? { installListener: createInstallListener({ exec: qa.exec, out: () => {} }) } : {}) },
       guard: PAGE_GUARD,
       // Start dispatcher spawns this same binary: `<launcher> tick --daemon`.
-      launcher: resolveLauncher(undefined, [], undefined, undefined, PAGE_GUARD),
+      launcher,
+      ...(qa ? { serviceInstall: new ServiceInstaller({ launcher, dbPath, guard: PAGE_GUARD, install: { exec: qa.exec, mode: "laptop" } }) } : {}),
     },
     opts.port ?? opts.defaultPort ?? DEFAULT_UI_PORT,
     opts.port === undefined,

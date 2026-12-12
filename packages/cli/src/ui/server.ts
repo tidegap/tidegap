@@ -252,7 +252,8 @@ export interface CachedReadiness {
  * keep their own answers: a time threshold (a check turning late, a run
  * turning long), the service unloaded or a key added outside Tidegap.
  * Concurrent misses share one read; a failed read, or one that could not
- * read the ledger, is not kept.
+ * read the ledger, is not kept, and an answer is dropped when a background
+ * service check it started ends (`service-check.ts`).
  */
 export function cachedReadiness(read: (opts: ReadinessRead) => Promise<Readiness>, store: TaskStore, now: () => number = Date.now): CachedReadiness {
   let hit: { key: string; at: number; value: Promise<Readiness> } | undefined;
@@ -276,7 +277,7 @@ export function cachedReadiness(read: (opts: ReadinessRead) => Promise<Readiness
       kept = false;
       if (entry && hit === entry) hit = undefined;
     };
-    const value = read({ ...(fresh ? { fresh: true } : {}), onLedgerError: drop });
+    const value = read({ ...(fresh ? { fresh: true } : {}), onLedgerError: drop, onCheckDone: drop });
     fresh = false;
     entry = { key, at, value };
     if (kept) hit = entry;
