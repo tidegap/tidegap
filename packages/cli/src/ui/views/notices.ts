@@ -9,12 +9,12 @@
  * was already opened on the page or in the extension, so it stays silent.
  */
 
-import { getMany, type TaskRecord, type TaskStore } from "@tidegap/core";
+import { getMany, type JobRecord, type TaskRecord, type TaskStore } from "@tidegap/core";
 
 import { retryWithoutConfirm, type CleanWindow } from "../summary.js";
 import type { MenuSend } from "./menu.js";
 import { presentFinished, shortWhen } from "./rows.js";
-import { WORDS, type Formatter } from "./words.js";
+import { fill, WORDS, type Formatter } from "./words.js";
 
 /** A button of a notification: open a page view, or send one request. */
 export interface NoticeAction {
@@ -47,14 +47,8 @@ export interface Notices {
   clean_window: CleanNotice | null;
 }
 
-/** `{n}`-style words filled in. */
-function fill(text: string, values: Record<string, string>): string {
-  return text.replace(/\{(\w+)\}/g, (_, k: string) => values[k] ?? "");
-}
-
 /** "The job tries again at 05:42." when the job of a failed run has a planned run, else null. */
-function triesAgain(store: TaskStore, r: TaskRecord<unknown>, plannedRuns: ReadonlyMap<string, TaskRecord<unknown>>, fmt: Formatter): string | null {
-  const job = r.jobId ? store.getJob(r.jobId) : undefined;
+function triesAgain(job: JobRecord | undefined, plannedRuns: ReadonlyMap<string, TaskRecord<unknown>>, fmt: Formatter): string | null {
   if (!job || job.status !== "active" || !job.pendingTaskId) return null;
   const next = plannedRuns.get(job.pendingTaskId);
   const at = Date.parse(next && (next.status === "queued" || next.status === "scheduled") ? (next.scheduledFor ?? "") : "");
@@ -64,7 +58,8 @@ function triesAgain(store: TaskStore, r: TaskRecord<unknown>, plannedRuns: Reado
 /** The notice of each completed or failed task in `finished`, in its order. */
 export function taskNotices(store: TaskStore, finished: readonly TaskRecord<unknown>[], fmt: Formatter): TaskNotice[] {
   const jobIds = [...new Set(finished.filter((r) => r.status === "failed" && r.jobId).map((r) => r.jobId!))];
-  const pendingIds = jobIds.map((id) => store.getJob(id)?.pendingTaskId).filter((id): id is string => typeof id === "string");
+  const jobs = new Map(jobIds.map((id) => [id, store.getJob(id)]));
+  const pendingIds = [...jobs.values()].map((job) => job?.pendingTaskId).filter((id): id is string => typeof id === "string");
   const plannedRuns = new Map(getMany(store, pendingIds).map((r) => [r.taskId, r]));
   return finished.map((r) => {
     const row = presentFinished(r, fmt);
@@ -76,7 +71,7 @@ export function taskNotices(store: TaskStore, finished: readonly TaskRecord<unkn
     if (r.status === "failed") {
       actions.push({ id: "open", title: WORDS.notice.open, open });
       kind = r.jobId ? "job_run_failed" : "task_failed";
-      const again = r.jobId ? triesAgain(store, r, plannedRuns, fmt) : null;
+      const again = r.jobId ? triesAgain(jobs.get(r.jobId), plannedRuns, fmt) : null;
       if (again) body = body ? `${body} ${again}` : again;
     }
     const title = kind === "task_completed" ? WORDS.notice.completed : kind === "task_failed" ? WORDS.notice.failed : WORDS.notice.jobRunFailed;

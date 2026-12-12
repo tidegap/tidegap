@@ -484,6 +484,11 @@ export function zoneOf(raw: string | null | undefined): string {
   }
 }
 
+/** `{n}`-style words filled in. */
+export function fill(text: string, values: Record<string, string>): string {
+  return text.replace(/\{(\w+)\}/g, (_, k: string) => values[k] ?? "");
+}
+
 /** A count with thousands separators: `20,412`. */
 export function countText(n: number): string {
   return NUMBER.format(n);

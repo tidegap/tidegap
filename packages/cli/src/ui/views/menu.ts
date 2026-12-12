@@ -22,7 +22,7 @@ import { menuJobs, type MenuJob } from "./jobs.js";
 import { dueAt, notReadyLine, plural, readNeedsYou, serviceOff, type NeedsYouRead } from "./needs-you.js";
 import { clipEnd, clipWords, LINE_MAX, presentRow, shortWhen, type RowContext } from "./rows.js";
 import { failureSentence } from "./failures.js";
-import { countText, formatterFor, WORDS, type Formatter } from "./words.js";
+import { countText, fill, formatterFor, WORDS, type Formatter } from "./words.js";
 
 export const MENU = {
   /** Most task rows under "2 need you ▸"; a line counts the rest. */
@@ -59,11 +59,6 @@ function item(id: string, title: string, rest: Partial<Omit<Extract<MenuEntry, {
 }
 
 const header = (title: string): MenuEntry => ({ kind: "header", title });
-
-/** `{n}`-style words filled in. */
-function fill(text: string, values: Record<string, string>): string {
-  return text.replace(/\{(\w+)\}/g, (_, k: string) => values[k] ?? "");
-}
 
 /** An act's item: allowed with its click, or grey with the reason as its second line. */
 function actItem(id: string, title: string, state: ActionState | undefined, act: MenuAct): MenuEntry | null {
