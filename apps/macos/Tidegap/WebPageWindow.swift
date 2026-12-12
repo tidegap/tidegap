@@ -67,6 +67,9 @@ struct WebPage: NSViewRepresentable {
         let coordinator = context.coordinator
         config.userContentController.add(WeakMessageHandler(coordinator), name: Coordinator.messageHandler)
         let view = WKWebView(frame: .zero, configuration: config)
+        // Under the page, before it loads and past its ends: the page's own `--bg` (U46).
+        view.underPageBackgroundColor = PageBackground.color(served)
+        coordinator.served = served
         view.navigationDelegate = coordinator
         view.uiDelegate = coordinator
         coordinator.onApplied = onApplied
@@ -87,6 +90,10 @@ struct WebPage: NSViewRepresentable {
         coordinator.onApplied = onApplied
         coordinator.onRefused = onRefused
         coordinator.onPage = onPage
+        if coordinator.served != served {
+            coordinator.served = served
+            view.underPageBackgroundColor = PageBackground.color(served)
+        }
         if coordinator.reloadRequest != reloadRequest {
             coordinator.reloadRequest = reloadRequest
             coordinator.run(coordinator.routing.freshLink(restoring: PageReload.restoredView(view.url)), on: view)
@@ -113,6 +120,8 @@ struct WebPage: NSViewRepresentable {
         var onRefused: @MainActor () -> Void = {}
         var onPage: @MainActor (PageWindow.Event) -> Void = { _ in }
         var reloadRequest = 0
+        /// The page whose background is under the web view.
+        var served: ServedPage = .classic
         private var reloads = PageReload.Guard()
         /// The main-frame response of the current load was a server error (400 or more).
         private var isErrorPage = false

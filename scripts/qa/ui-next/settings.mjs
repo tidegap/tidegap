@@ -7,6 +7,9 @@
 // value, No limit and Use default). Each step sets the theme, region or
 // limits it needs.
 
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { CLI } from "../env.mjs";
 
 export default async function settings({ step, newPage, base, token, pageErrors, expect, waitFor, spawnChild, seedLedger, home, args }) {
@@ -91,12 +94,19 @@ export default async function settings({ step, newPage, base, token, pageErrors,
     await q.close();
   });
 
-  await step("N9.4", "a theme changed elsewhere: the open page follows the server's answer", async () => {
+  await step("N9.4", "a theme changed elsewhere (another page, the config file): the open page follows the server's answer", async () => {
     expect((await setTheme("system")).ok, "theme reset failed");
     const p = await newPage(at("settings/general"));
     await p.waitForSelector("#content .seg");
     expect((await setTheme("light")).ok, "theme write failed");
     await waitFor(async () => (await checked(p)) === "light", 10_000, 50);
+    // The CLI or a hand edit writes the config file: the open page follows too, without a reload.
+    await p.evaluate(() => (window.__noReload = true));
+    const config = join(home, ".tidegap", "config");
+    const lines = existsSync(config) ? readFileSync(config, "utf8").split("\n").filter((l) => l && !l.startsWith("TIDEGAP_UI_THEME=")) : [];
+    writeFileSync(config, [...lines, "TIDEGAP_UI_THEME=dark", ""].join("\n"));
+    await waitFor(async () => (await checked(p)) === "dark" && (await p.evaluate(() => document.documentElement.dataset.theme)) === "dark", 10_000, 50);
+    expect(await p.evaluate(() => window.__noReload === true), "the page reloaded");
     expect((await setTheme("system")).ok, "theme reset failed");
     await waitFor(async () => (await checked(p)) === "system", 10_000, 50);
     await p.close();

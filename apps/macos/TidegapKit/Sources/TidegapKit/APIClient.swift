@@ -88,6 +88,18 @@ public struct APIClient: Sendable {
         return await send(request(components.url!), as: MenuAnswer.self, allowNotFound: true)
     }
 
+    /// `GET /api/settings/appearance`: the stored theme, read before the
+    /// window loads the page. `.ok(nil)` from a server without the route
+    /// (404, 0.32.0). A short wait: the page does not load until it answers.
+    public func appearance() async -> APIResult<AppearanceAnswer?> {
+        var req = request(baseURL.appendingPathComponent("api/settings/appearance"))
+        req.timeoutInterval = Self.appearanceWait
+        return await send(req, as: AppearanceAnswer.self, allowNotFound: true)
+    }
+
+    /// Seconds the page load waits for the theme at most.
+    public static let appearanceWait: TimeInterval = 3
+
     /// The one request of a menu act, as the server wrote it. A refusal is
     /// `.error` with the server's sentence.
     public func send(_ act: MenuSend) async -> APIResult<Void> {

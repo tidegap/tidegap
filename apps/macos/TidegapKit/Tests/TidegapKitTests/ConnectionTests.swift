@@ -76,7 +76,8 @@ import Testing
         var polls: Int { server.paths.filter { $0 == "/api/summary" }.count }
         let before = polls
         await c.handle(.hello(reconnected: false))
-        #expect(polls == before)
+        await c.handle(.appearance(.dark))
+        #expect(polls == before, "the first hello and a theme change fetch nothing")
         await c.handle(.dropped)
         #expect(polls == before + 1)
         await c.handle(.hello(reconnected: true))

@@ -15,6 +15,12 @@ public struct SSEEvent: Equatable, Sendable {
         struct Body: Decodable { let ids: [String] }
         return (try? JSONDecoder().decode(Body.self, from: Data(data.utf8)))?.ids
     }
+
+    /// The theme of an `appearance` event; nil for another event or a value this app does not know.
+    public var theme: ThemeChoice? {
+        guard event == "appearance" else { return nil }
+        return (try? JSONDecoder().decode(AppearanceAnswer.self, from: Data(data.utf8)))?.theme
+    }
 }
 
 /// Incremental server-sent-events parser. Chunks may split lines anywhere;
@@ -57,6 +63,8 @@ public enum StreamSignal: Equatable, Sendable {
     /// Connected; `reconnected` is true after a drop (refetch then).
     case hello(reconnected: Bool)
     case tasks([String])
+    /// The stored theme changed (`appearance`); the window repaints, nothing is fetched.
+    case appearance(ThemeChoice)
     case unauthorized
     /// A stream that had said hello ended. Sent once per drop, before the
     /// back-off; the stream then connects again by itself.
@@ -108,6 +116,8 @@ public final class EventStream: @unchecked Sendable {
                                     connectedBefore = true
                                 } else if let ids = event.taskIds {
                                     await onSignal(.tasks(ids))
+                                } else if let theme = event.theme {
+                                    await onSignal(.appearance(theme))
                                 }
                             }
                             line.removeAll(keepingCapacity: true)

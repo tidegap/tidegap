@@ -58,6 +58,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         item.button?.appearsDisabled = Format.itemDimmed(state: model.state, summary: model.summary)
         item.button?.setAccessibilityLabel(Format.accessibilityLabel(state: model.state, summary: model.summary))
         mainWindow?.subtitle = subtitle
+        paintTheme(mainWindow)
         if menuOpen {
             renderMenu()
         } else {
@@ -239,7 +240,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         window.center()
         window.setFrameAutosaveName("TidegapMain")
         window.subtitle = subtitle
+        // Before the window is first drawn: its first frame has the theme (U46).
+        paintTheme(window)
         return window
+    }
+
+    /// The page window, its state views and the page paint the theme chosen
+    /// in Tidegap; System (nil) follows the Mac.
+    private func paintTheme(_ window: NSWindow?) {
+        let appearance = model.theme.nsAppearance
+        guard let window, window.appearance?.name != appearance?.name else { return }
+        window.appearance = appearance
     }
 
     private func makeWindow(_ content: some View, title: String, resizable: Bool) -> NSWindow {

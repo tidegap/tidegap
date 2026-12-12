@@ -41,6 +41,10 @@ final class AppModel {
     @ObservationIgnored var onShowSettings: () -> Void = {}
     /// Where the first run is marked finished: `UserDefaults`, per Tidegap home.
     @ObservationIgnored let firstRunMark: FirstRunMark
+    /// The theme the window paints (U46): the kept value first, then the server's.
+    private(set) var theme: WindowTheme
+    /// Reads the server's theme and keeps it for the next start.
+    @ObservationIgnored private var themeReader: ThemeReader!
 
     @ObservationIgnored let paths: AppPaths
     @ObservationIgnored let controller: ConnectionController
@@ -56,6 +60,8 @@ final class AppModel {
     init(paths: AppPaths = .current) {
         self.paths = paths
         firstRunMark = FirstRunMark(defaults: .standard, tidegapHome: paths.tidegapHome)
+        let themeMark = ThemeMark(defaults: .standard, tidegapHome: paths.tidegapHome)
+        theme = WindowTheme(kept: themeMark.kept)
         let discovery = Discovery(tidegapHome: paths.tidegapHome)
         let launcher = ServerLauncher(
             runner: SystemProcessRunner(logURL: paths.serverLog),
@@ -84,6 +90,7 @@ final class AppModel {
             self?.recoverPage()
         }
         controller.onChange = { [weak self] in self?.sync() }
+        themeReader = ThemeReader(mark: themeMark) { [weak self] theme in self?.themeChanged(theme) }
     }
 
     /// Summary changes become notifications (U16). Asks for permission on
@@ -334,7 +341,8 @@ final class AppModel {
 
     /// The page URL that opens `view` first.
     func pageURL(view: PageView?) -> URL? {
-        guard case .connected(let port, _) = state, let token = controller.token else { return nil }
+        guard case .connected(let port, _) = state, let token = controller.token,
+              theme.mayLoad else { return nil }
         return Format.pageURL(port: port, token: token, view: view.map { servedPage.route($0.value) })
     }
 
@@ -350,11 +358,12 @@ final class AppModel {
         firstRunMark.note(state)
         let showsFirstRun = firstRunMark.showsFirstRun(hasToken: controller.token != nil)
         if firstRun != showsFirstRun { firstRun = showsFirstRun }
+        askTheme()
         let link = pageURL
         if link != pageLink {
             // A new web view, or a new link in it: it loads from the start.
             pageLink = link
-            if link != nil { page.newPage() }
+            page.newPage()
         }
         if wasConnected && !state.isConnected && viewRequest != nil {
             // The page goes away: the next connection opens the Agenda.
@@ -368,6 +377,37 @@ final class AppModel {
             if menuSource != MenuSource() { menuSource = MenuSource() }
         }
         updateStream()
+    }
+
+    private static func serverKey(_ port: Int, _ token: String) -> String { "\(port)|\(token)" }
+
+    /// Reads the stored theme once per server; the window paints the kept value meanwhile.
+    private func askTheme(again: Bool = false) {
+        guard case .connected(let port, _) = state, let token = controller.token, let client = controller.client() else { return }
+        themeReader.ask(server: Self.serverKey(port, token), again: again) { [weak self] in
+            let result = await client.appearance()
+            if case .unpaired = result { self?.refresh() }
+            return result
+        }
+    }
+
+    private func themeChanged(_ theme: WindowTheme) {
+        if theme != self.theme { self.theme = theme }
+        sync()
+    }
+
+    /// A stream signal: a theme change repaints the window; the rest go to the connection.
+    private func handle(_ signal: StreamSignal) async {
+        switch signal {
+        case .appearance(let choice):
+            themeReader.event(choice)
+        case .hello(reconnected: true):
+            await controller.handle(signal)
+            // The theme may have changed while the stream was away.
+            askTheme(again: true)
+        default:
+            await controller.handle(signal)
+        }
     }
 
     /// One stream per (port, token) while a server is attached, offline
@@ -385,7 +425,7 @@ final class AppModel {
         stream?.stop()
         streamKey = key
         let stream = EventStream(port: port, token: token) { [weak self] signal in
-            await self?.controller.handle(signal)
+            await self?.handle(signal)
         }
         self.stream = stream
         stream.start()

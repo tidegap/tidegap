@@ -200,12 +200,14 @@ public final class ConnectionController {
     }
 
     /// What an `EventStream` signal asks for: a poll, except for the first
-    /// hello. A drop polls at once, so a server that went away shows as
-    /// offline, and counts toward attaching again, without waiting for the
-    /// 60 s poll.
+    /// hello and a theme change (the window's `WindowTheme` takes that). A
+    /// drop polls at once, so a server that went away shows as offline, and
+    /// counts toward attaching again, without waiting for the 60 s poll.
     public func handle(_ signal: StreamSignal) async {
-        if case .hello(reconnected: false) = signal { return }
-        await refresh()
+        switch signal {
+        case .hello(reconnected: false), .appearance: return
+        default: await refresh()
+        }
     }
 
     /// Stops the child this app started, and nothing else (AE5).

@@ -11,7 +11,7 @@
  * with `data-theme` already set (see the server).
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, unwatchFile, watchFile } from "node:fs";
 
 import { carbonBudgetConfigPath, parseKeyValues } from "@tidegap/core";
 
@@ -28,6 +28,8 @@ export type Theme = (typeof THEMES)[number];
 export const THEME_SETTING_KEY = "TIDEGAP_UI_THEME";
 /** Most theme writes per minute, per server. */
 export const THEME_WRITES_PER_MINUTE = 30;
+/** How often an open event stream checks the config file for a theme the CLI or an edit wrote. */
+export const THEME_FILE_CHECK_MS = 1000;
 
 const LABELS: Readonly<Record<Theme, string>> = { system: "System", light: "Light", dark: "Dark" };
 
@@ -65,11 +67,23 @@ export interface AppearanceOptions {
   guard?: GuardOptions;
   /** Called after a stored change, with the new theme (the server sends the `appearance` event). */
   onChange?: (theme: Theme) => void;
+  /** How often {@link Appearance.watch} checks the file; {@link THEME_FILE_CHECK_MS} by default. */
+  checkMs?: number;
 }
 
 /** One server's `/api/settings/appearance`. */
 export class Appearance {
   private readonly writes = new SlidingWindowLimiter(THEME_WRITES_PER_MINUTE, 60_000);
+  /** Open event streams; the file is checked only while one is open. */
+  private readonly streams = new Set<object>();
+  /** The theme last announced, so a write and the file check send one event for one change. */
+  private last: Theme | undefined;
+  private readonly fileChanged = () => {
+    const theme = readTheme(this.configPath);
+    if (theme === this.last) return;
+    this.last = theme;
+    this.opts.onChange?.(theme);
+  };
 
   constructor(private readonly opts: AppearanceOptions = {}) {}
 
@@ -100,7 +114,33 @@ export class Appearance {
       // A file error can name a path; the page needs only the fact.
       return { status: 500, body: { error: "Tidegap could not save the change. Try again.", code: "internal" } };
     }
+    this.last = theme;
     if (theme !== before) this.opts.onChange?.(theme);
     return { status: 200, body: body(theme) };
+  }
+
+  /**
+   * While an event stream is open, a theme written outside this server (the
+   * CLI, an edit of the config file, another server on the same file) is
+   * announced too. The file is stat-checked; a file in a folder macOS guards
+   * is never watched. Returns the call that ends this stream's share.
+   */
+  watch(): () => void {
+    if (this.opts.guard && guardedLinkError([this.configPath], this.opts.guard)) return () => {};
+    const stream = {};
+    this.streams.add(stream);
+    if (this.streams.size === 1) {
+      this.last = readTheme(this.configPath);
+      watchFile(this.configPath, { interval: this.opts.checkMs ?? THEME_FILE_CHECK_MS, persistent: false }, this.fileChanged);
+    }
+    return () => {
+      if (this.streams.delete(stream) && this.streams.size === 0) this.stop();
+    };
+  }
+
+  /** Stops the file check (the server closes). */
+  stop(): void {
+    this.streams.clear();
+    unwatchFile(this.configPath, this.fileChanged);
   }
 }

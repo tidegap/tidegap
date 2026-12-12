@@ -108,6 +108,57 @@ describe("Appearance", () => {
     expect(readTheme(linked, { home, platform: "darwin" })).toBe("system");
   });
 
+  it("while a stream watches, a theme the CLI or an edit writes is announced once; a write and its file change are one event", async () => {
+    mkdirSync(join(dir, ".tidegap"));
+    writeFileSync(config, "TIDEGAP_DEFAULT_REGION=PL\n");
+    const watched = new Appearance({ configPath: config, onChange: (t) => changes.push(t), checkMs: 10 });
+    const first = watched.watch();
+    const second = watched.watch();
+    writeFileSync(config, `TIDEGAP_DEFAULT_REGION=PL\n${THEME_SETTING_KEY}=dark\n`);
+    await vi.waitFor(() => expect(changes).toEqual(["dark"]));
+    expect(watched.handle("POST", { theme: "light" }).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(changes).toEqual(["dark", "light"]);
+    // A line that is not the theme changes nothing.
+    writeFileSync(config, `TIDEGAP_DEFAULT_REGION=FR\n${THEME_SETTING_KEY}=light\n`);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(changes).toEqual(["dark", "light"]);
+    first();
+    first();
+    writeFileSync(config, "TIDEGAP_DEFAULT_REGION=FR\n");
+    await vi.waitFor(() => expect(changes).toEqual(["dark", "light", "system"]));
+    second();
+    writeFileSync(config, `${THEME_SETTING_KEY}=dark\n`);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(changes).toEqual(["dark", "light", "system"]);
+  });
+
+  it("a stream that ends after the server stopped the check never stops the next stream's check", async () => {
+    mkdirSync(join(dir, ".tidegap"));
+    writeFileSync(config, "TIDEGAP_DEFAULT_REGION=PL\n");
+    const watched = new Appearance({ configPath: config, onChange: (t) => changes.push(t), checkMs: 10 });
+    const old = watched.watch();
+    watched.stop();
+    old();
+    const end = watched.watch();
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(config, `${THEME_SETTING_KEY}=dark\n`);
+    await vi.waitFor(() => expect(changes).toEqual(["dark"]), { timeout: 5000 });
+    end();
+  });
+
+  it("a config file in a folder macOS guards is never watched", async () => {
+    const home = join(dir, "home");
+    mkdirSync(join(home, "Documents"), { recursive: true });
+    const inside = join(home, "Documents", "config");
+    const guarded = new Appearance({ configPath: inside, guard: { home, platform: "darwin" }, onChange: (t) => changes.push(t), checkMs: 10 });
+    const end = guarded.watch();
+    writeFileSync(inside, `${THEME_SETTING_KEY}=dark\n`);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(changes).toEqual([]);
+    end();
+  });
+
   it("the route reads a JSON body", () => {
     expect(postBodyKind("/api/settings/appearance")).toBe("json");
   });
@@ -221,6 +272,22 @@ describe("the theme through the server", () => {
     await fetch(`${ui.url}api/tasks`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ title: "t", prompt: "p", deadline: new Date(Date.now() + 86_400_000).toISOString() }) });
     await until(/event: tasks/);
     expect(text.match(/event: appearance/g)).toHaveLength(1);
+    ac.abort();
+  });
+
+  it("a theme written into the config file by hand or by the CLI reaches an open stream", async () => {
+    await start(true);
+    const ac = new AbortController();
+    const res = await fetch(`${ui.url}api/events`, { headers: { authorization: `Bearer ${mac}` }, signal: ac.signal });
+    const reader = res.body!.getReader();
+    let text = "";
+    const until = async (re: RegExp) => {
+      while (!re.test(text)) text += new TextDecoder().decode((await reader.read()).value);
+    };
+    await until(/event: hello/);
+    writeFileSync(join(dir, "config"), `${THEME_SETTING_KEY}=light\n`);
+    await until(/event: appearance/);
+    expect(text).toContain('event: appearance\ndata: {"theme":"light"}\n\n');
     ac.abort();
   });
 });

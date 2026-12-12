@@ -647,6 +647,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       clearInterval(keepAlive);
       unsubscribe();
       unsubscribeTheme();
+      unwatchTheme();
       unsubscribeSettings();
       res.end();
     };
@@ -659,6 +660,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       if (!valid()) return end();
       res.write(`event: appearance\ndata: ${JSON.stringify({ theme })}\n\n`);
     });
+    // A theme the CLI or an edit of the config file stores reaches the stream too.
+    const unwatchTheme = appearance.watch();
     // A stored setting changed: open Settings pages read the section again; nothing in it is secret.
     const unsubscribeSettings = settingsEvents
       ? events.subscribeSettings((section) => {
@@ -804,6 +807,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
     events,
     close: async () => {
       await integrations?.close();
+      appearance.stop();
       events.stop();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
