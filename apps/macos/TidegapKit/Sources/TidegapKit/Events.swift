@@ -2,9 +2,10 @@ import Foundation
 
 /// What a summary change means for the user (KTD8).
 public enum ClientEvent: Equatable, Sendable {
-    case taskFinished(FinishedTask)
+    /// A final outcome, with the server's words for it (nil from a 0.32.0 server).
+    case taskFinished(FinishedTask, notice: TaskNotice? = nil)
     /// A clean window to announce at its start. It replaces any earlier one.
-    case cleanWindow(CleanWindow)
+    case cleanWindow(CleanWindow, notice: CleanNotice? = nil)
     /// The announced window is gone (forecast changed, or only a fallback).
     case cleanWindowCleared
 }
@@ -25,42 +26,76 @@ public struct NotificationToggles: Equatable, Sendable {
     }
 }
 
-/// Turns summaries into events. The cursor is the server's (AE3); `saveCursor`
-/// persists it so a relaunch does not repeat finished tasks.
+/// What the app stores so an outcome is announced once (U38): the server's
+/// cursor and the outcomes already announced, newest last. It outlives a
+/// restart, a reconnect and a re-read of the same answer.
+public struct NotificationMark: Equatable, Sendable {
+    public var cursor: String?
+    /// `<task id>@<completed_at in ms>`: a retried task that finishes again is a new outcome.
+    public var outcomes: [String]
+
+    public static let maxOutcomes = 200
+
+    public init(cursor: String? = nil, outcomes: [String] = []) {
+        self.cursor = cursor
+        self.outcomes = outcomes
+    }
+
+    public static func outcome(_ task: FinishedTask) -> String {
+        "\(task.taskId)@\(Int64((task.completedAt.timeIntervalSince1970 * 1000).rounded()))"
+    }
+}
+
+/// Turns summaries into events. The cursor is the server's (AE3); the mark
+/// is saved so a relaunch, a reconnect or an older answer never repeats an
+/// outcome. Only final outcomes come in `finished` (never a retry, a start
+/// or a move).
 public final class EventDeriver {
-    public private(set) var cursor: String?
-    private let saveCursor: (String) -> Void
-    private var seen: [String] = []
+    public private(set) var mark: NotificationMark
+    public var cursor: String? { mark.cursor }
+    private let save: (NotificationMark) -> Void
     private var announcedStart: Date?
 
-    public init(cursor: String?, saveCursor: @escaping (String) -> Void = { _ in }) {
-        self.cursor = cursor
-        self.saveCursor = saveCursor
+    public init(mark: NotificationMark, save: @escaping (NotificationMark) -> Void = { _ in }) {
+        self.mark = mark
+        self.save = save
+    }
+
+    public convenience init(cursor: String?, saveCursor: @escaping (String) -> Void = { _ in }) {
+        self.init(mark: NotificationMark(cursor: cursor)) { saveCursor($0.cursor ?? "") }
     }
 
     /// The events for one summary. The first summary (no cursor yet) is silent
-    /// for finished tasks.
+    /// for finished tasks; so is an outcome the server says was already read.
     public func derive(_ summary: Summary, toggles: NotificationToggles = .init()) -> [ClientEvent] {
         var events: [ClientEvent] = []
-        if cursor != nil, toggles.taskFinished {
-            for task in (summary.finished ?? []).reversed() where !seen.contains(task.taskId) {
-                events.append(.taskFinished(task))
+        let before = mark
+        let notices = summary.notices?.value
+        let markDate = mark.cursor.flatMap(Wire.parseDate)
+        for task in (summary.finished ?? []).reversed() {
+            let outcome = NotificationMark.outcome(task)
+            guard !mark.outcomes.contains(outcome) else { continue }
+            // An answer that goes back in time lists nothing new.
+            if let markDate, task.completedAt <= markDate { continue }
+            mark.outcomes.append(outcome)
+            let notice = notices?.notice(for: task.taskId)
+            if before.cursor != nil, toggles.taskFinished, notice?.read != true {
+                events.append(.taskFinished(task, notice: notice))
             }
         }
-        for task in summary.finished ?? [] where !seen.contains(task.taskId) {
-            seen.append(task.taskId)
+        if mark.outcomes.count > NotificationMark.maxOutcomes {
+            mark.outcomes.removeFirst(mark.outcomes.count - NotificationMark.maxOutcomes)
         }
-        if seen.count > 200 { seen.removeFirst(seen.count - 200) }
-        if cursor != summary.cursor {
-            cursor = summary.cursor
-            saveCursor(summary.cursor)
-        }
+        // The cursor never moves back: an older answer keeps the newer mark.
+        let wentBack = markDate.flatMap { m in Wire.parseDate(summary.cursor).map { $0 < m } } ?? false
+        if !wentBack { mark.cursor = summary.cursor }
+        if mark != before { save(mark) }
 
         let window = summary.cleanWindow.flatMap { toggles.cleanWindow && !$0.fallback ? $0 : nil }
         if let window, window.start > summary.generatedAt {
             if window.start != announcedStart {
                 announcedStart = window.start
-                events.append(.cleanWindow(window))
+                events.append(.cleanWindow(window, notice: notices?.cleanWindow))
             }
         } else if announcedStart != nil, window?.start != announcedStart {
             // Gone, fallback-only or switched off. A window that has begun
@@ -81,7 +116,7 @@ public enum NotificationText {
 
     /// The notification category for `event`: Retry only for a failed task the server says can be retried.
     public static func category(for event: ClientEvent) -> String? {
-        if case .taskFinished(let task) = event, task.canRetry { return retryCategory }
+        if case .taskFinished(let task, _) = event, task.canRetry { return retryCategory }
         return nil
     }
 
@@ -97,12 +132,12 @@ public enum NotificationText {
 
     public static func content(for event: ClientEvent, timeZone: TimeZone = .current) -> (title: String, body: String)? {
         switch event {
-        case .taskFinished(let task):
+        case .taskFinished(let task, _):
             let title = truncate(task.title ?? task.taskId)
             guard task.status == .failed else { return ("Task completed", title) }
             guard let error = task.error, !error.isEmpty else { return ("Task failed", title) }
             return ("Task failed", "\(title)\n\(truncate(error, to: maxErrorLine))")
-        case .cleanWindow(let window):
+        case .cleanWindow(let window, _):
             let start = Format.clock(window.start, timeZone: timeZone)
             let end = Format.clock(window.end, timeZone: timeZone)
             return ("Clean window now", "Clean grid \(start)-\(end). Queued tasks can run.")

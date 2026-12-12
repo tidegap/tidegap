@@ -62,18 +62,46 @@ public enum Format {
         return "paused after \(failures) failure\(failures == 1 ? "" : "s")"
     }
 
-    /// The text next to the menu bar icon. Empty when nothing is queued and
-    /// nothing runs: the clean window lives in the tooltip and the window
-    /// header, never here, so the item never reads like a clock.
-    /// "3" queued, "●" running, "● 2" running plus two more, "?" no token,
-    /// "off" no server. When readiness says tasks will not run, a "!" goes
-    /// in front ("!3", "!" alone when empty).
+    /// The text next to the menu bar icon: the server's `menu_bar.text`
+    /// (`! 2`, `!`, `2`, `•` or empty). Only the app sees "?" (no access) and
+    /// "off" (no server). Against a server older than `menu_bar` the title
+    /// shows the queue: "3" queued, "●" running, "● 2" running plus two
+    /// more, with a "!" in front when tasks will not run.
     public static func statusTitle(state: ConnectionState, summary: Summary?) -> String {
         if state.lacksToken { return "?" }
         if case .connecting = state { return "" }
         guard case .connected = state, let summary else { return "off" }
+        if let bar = summary.menuBar?.value { return bar.text }
         let base = queueTitle(summary)
         return summary.notReadyLine == nil ? base : "!" + base
+    }
+
+    /// True when the item draws dimmed: "off", no server answers.
+    public static func itemDimmed(state: ConnectionState, summary: Summary?) -> Bool {
+        statusTitle(state: state, summary: summary) == "off"
+    }
+
+    /// The status item's accessible name: what the title shows, in words.
+    public static func accessibilityLabel(state: ConnectionState, summary: Summary?) -> String {
+        if let problem = accessProblem(state) { return "Tidegap: \(problem.title)" }
+        if case .connecting = state { return "Tidegap: connecting" }
+        guard case .connected = state, let summary else { return "Tidegap: off, the page is not reachable" }
+        if let bar = summary.menuBar?.value { return bar.label }
+        let queue = detail(state: state, summary: summary) ?? ""
+        return summary.notReadyLine == nil ? "Tidegap: \(queue)" : "Tidegap: tasks will not run, \(queue)"
+    }
+
+    /// The cause behind "?" and what to do about it, or nil when the app has
+    /// access. The menu names the same cause.
+    public static func accessProblem(_ state: ConnectionState) -> (title: String, hint: String)? {
+        switch state {
+        case .revoked: return ("No access token", "Reconnect in App Settings to make a new one.")
+        case .tidegapNotFound: return ("tidegap not found", "Set where it is in App Settings.")
+        case .needsUpdate(let version):
+            let short = version.split(separator: ".").prefix(2).joined(separator: ".")
+            return ("tidegap \(short) is too old", "Update it to 0.19 or later, then Retry.")
+        default: return nil
+        }
     }
 
     private static func queueTitle(_ summary: Summary) -> String {
@@ -116,12 +144,21 @@ public enum Format {
         }
     }
 
-    /// The status item tooltip: headline, detail, the Claude limit line and
-    /// the not-ready line, one per line.
+    /// The status item tooltip, one line each: the server's `tooltip` lines
+    /// when connected; the app's own lines when no answer can come; against
+    /// an older server the headline, detail, Claude limit and not-ready lines.
     public static func tooltip(state: ConnectionState, summary: Summary?, timeZone: TimeZone = .current) -> String {
+        if state.isConnected, let lines = summary?.tooltipLines { return lines.joined(separator: "\n") }
+        if let problem = accessProblem(state) { return ["Tidegap", problem.title, problem.hint].joined(separator: "\n") }
+        switch state {
+        case .connecting: return "Tidegap\nConnecting to Tidegap…"
+        case .offline: return "Tidegap\nTidegap's page is not reachable\nIt stopped, or it is starting. Tasks still run."
+        case .failed(let message): return "Tidegap\nTidegap's page did not start\n\(message)"
+        default: break
+        }
         var lines = ["Tidegap", headline(state: state, summary: summary, timeZone: timeZone)]
         if let detail = detail(state: state, summary: summary) { lines.append(detail) }
-        if state.isConnected, let summary {
+        if let summary {
             if let limits = summary.limitsLine { lines.append(limits) }
             if let notReady = summary.notReadyLine { lines.append(notReady) }
         }

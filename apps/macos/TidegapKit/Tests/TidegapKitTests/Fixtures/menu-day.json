@@ -1,0 +1,644 @@
+{
+  "version": 35,
+  "tz": "Europe/Paris",
+  "items": [
+    {
+      "kind": "item",
+      "id": "readiness",
+      "title": "Tasks will not run: start the background service",
+      "line": null,
+      "enabled": true,
+      "dot": "danger",
+      "act": {
+        "open": "agenda"
+      },
+      "items": null
+    },
+    {
+      "kind": "item",
+      "id": "needs-you",
+      "title": "2 need you",
+      "line": null,
+      "enabled": true,
+      "dot": "danger",
+      "act": null,
+      "items": [
+        {
+          "kind": "header",
+          "title": "Failed"
+        },
+        {
+          "kind": "item",
+          "id": "task:tag-1",
+          "title": "Tag new issues",
+          "line": "failed 11:12 · OpenAI: 429 rate limit",
+          "enabled": true,
+          "dot": "danger",
+          "act": null,
+          "items": [
+            {
+              "kind": "item",
+              "id": "tag-1:retry",
+              "title": "Retry",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "send": {
+                  "method": "POST",
+                  "path": "/api/tasks/tag-1/retry"
+                }
+              },
+              "items": null
+            },
+            {
+              "kind": "item",
+              "id": "tag-1:dismiss",
+              "title": "Dismiss",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "send": {
+                  "method": "POST",
+                  "path": "/api/tasks/tag-1/read"
+                }
+              },
+              "items": null
+            },
+            {
+              "kind": "separator"
+            },
+            {
+              "kind": "item",
+              "id": "tag-1:open",
+              "title": "Open on Page…",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "open": "agenda/task/tag-1"
+              },
+              "items": null
+            }
+          ]
+        },
+        {
+          "kind": "header",
+          "title": "Late"
+        },
+        {
+          "kind": "item",
+          "id": "task:standup",
+          "title": "Summarize the standup notes",
+          "line": "due 13:50 · Tasks cannot run now: the background service is off.",
+          "enabled": true,
+          "dot": null,
+          "act": null,
+          "items": [
+            {
+              "kind": "item",
+              "id": "standup:run-now",
+              "title": "Run Now",
+              "line": "Tasks cannot run now: the background service is off.",
+              "enabled": false,
+              "dot": null,
+              "act": null,
+              "items": null
+            },
+            {
+              "kind": "item",
+              "id": "standup:move",
+              "title": "Move",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": null,
+              "items": [
+                {
+                  "kind": "item",
+                  "id": "standup:move:1h",
+                  "title": "One hour later",
+                  "line": null,
+                  "enabled": true,
+                  "dot": null,
+                  "act": {
+                    "send": {
+                      "method": "POST",
+                      "path": "/api/tasks/standup/postpone",
+                      "body": {
+                        "preset": "1h"
+                      }
+                    }
+                  },
+                  "items": null
+                },
+                {
+                  "kind": "item",
+                  "id": "standup:move:tonight",
+                  "title": "Tonight",
+                  "line": null,
+                  "enabled": true,
+                  "dot": null,
+                  "act": {
+                    "send": {
+                      "method": "POST",
+                      "path": "/api/tasks/standup/postpone",
+                      "body": {
+                        "preset": "tonight"
+                      }
+                    }
+                  },
+                  "items": null
+                },
+                {
+                  "kind": "item",
+                  "id": "standup:move:tomorrow_morning",
+                  "title": "Tomorrow morning",
+                  "line": null,
+                  "enabled": true,
+                  "dot": null,
+                  "act": {
+                    "send": {
+                      "method": "POST",
+                      "path": "/api/tasks/standup/postpone",
+                      "body": {
+                        "preset": "tomorrow_morning"
+                      }
+                    }
+                  },
+                  "items": null
+                },
+                {
+                  "kind": "item",
+                  "id": "standup:move:after_limit_reset",
+                  "title": "After limit reset",
+                  "line": "needs the reset time",
+                  "enabled": false,
+                  "dot": null,
+                  "act": null,
+                  "items": null
+                },
+                {
+                  "kind": "separator"
+                },
+                {
+                  "kind": "item",
+                  "id": "standup:move:pick",
+                  "title": "Pick a Time on Page…",
+                  "line": null,
+                  "enabled": true,
+                  "dot": null,
+                  "act": {
+                    "open": "agenda/task/standup"
+                  },
+                  "items": null
+                }
+              ]
+            },
+            {
+              "kind": "item",
+              "id": "standup:cancel",
+              "title": "Cancel Task…",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "send": {
+                  "method": "POST",
+                  "path": "/api/tasks/standup/cancel",
+                  "body": {
+                    "waiting": true
+                  }
+                },
+                "confirm": {
+                  "title": "Cancel this task?",
+                  "body": "“Summarize the standup notes” does not run.",
+                  "keep": "Keep",
+                  "go": "Yes, cancel"
+                }
+              },
+              "items": null
+            },
+            {
+              "kind": "separator"
+            },
+            {
+              "kind": "item",
+              "id": "standup:open",
+              "title": "Open on Page…",
+              "line": null,
+              "enabled": true,
+              "dot": null,
+              "act": {
+                "open": "agenda/task/standup"
+              },
+              "items": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "new-results",
+      "title": "12 new results…",
+      "line": null,
+      "enabled": true,
+      "dot": null,
+      "act": {
+        "open": "journal"
+      },
+      "items": null
+    },
+    {
+      "kind": "item",
+      "id": "next-run",
+      "title": "Next run 15:00",
+      "line": "Translate the onboarding guide into Polish and keep the product names in English",
+      "enabled": false,
+      "dot": null,
+      "act": null,
+      "items": null
+    }
+  ],
+  "jobs": [
+    {
+      "kind": "header",
+      "title": "Need you"
+    },
+    {
+      "kind": "item",
+      "id": "job:cal",
+      "title": "Sync calendar",
+      "line": "2 runs failed · next Mon 05:00",
+      "enabled": true,
+      "dot": "danger",
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:cal:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/cal/run-now"
+            },
+            "confirm": {
+              "title": "Run “Sync calendar” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:cal:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/cal/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:cal:last",
+          "title": "Last run: failed today 05:12",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:cal:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/cal"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:ip",
+      "title": "Inbox summary – personal",
+      "line": "paused after 3 failures",
+      "enabled": true,
+      "dot": "danger",
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:ip:run-now",
+          "title": "Run Now",
+          "line": "Resume it first",
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:ip:resume",
+          "title": "Resume",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/ip/resume"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:ip:last",
+          "title": "Last run: failed today 03:12",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:ip:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/ip"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "separator"
+    },
+    {
+      "kind": "header",
+      "title": "Next"
+    },
+    {
+      "kind": "item",
+      "id": "job:disk",
+      "title": "Disk check",
+      "line": "running since 14:02",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:disk:run-now",
+          "title": "Run Now",
+          "line": "A run is running now",
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:disk:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/disk/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:disk:last",
+          "title": "Last run: ok today 08:02",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:disk:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/disk"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:night",
+      "title": "Nightly report",
+      "line": "next 02:00 · last ok 03:00",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:night:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/night/run-now"
+            },
+            "confirm": {
+              "title": "Run “Nightly report” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:night:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/night/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:night:last",
+          "title": "Last run: ok today 03:00",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:night:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/night"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "item",
+      "id": "job:wd",
+      "title": "Weekly digest",
+      "line": "next Mon 03:00 · last ok Thu",
+      "enabled": true,
+      "dot": null,
+      "act": null,
+      "items": [
+        {
+          "kind": "item",
+          "id": "job:wd:run-now",
+          "title": "Run Now",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/wd/run-now"
+            },
+            "confirm": {
+              "title": "Run “Weekly digest” once more now?",
+              "body": "",
+              "keep": "Not now",
+              "go": "Yes, run now"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:wd:pause",
+          "title": "Pause",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "send": {
+              "method": "POST",
+              "path": "/api/jobs/wd/pause"
+            }
+          },
+          "items": null
+        },
+        {
+          "kind": "item",
+          "id": "job:wd:last",
+          "title": "Last run: ok Thu 04:00",
+          "line": null,
+          "enabled": false,
+          "dot": null,
+          "act": null,
+          "items": null
+        },
+        {
+          "kind": "separator"
+        },
+        {
+          "kind": "item",
+          "id": "job:wd:edit",
+          "title": "Edit on Page…",
+          "line": null,
+          "enabled": true,
+          "dot": null,
+          "act": {
+            "open": "jobs/edit/wd"
+          },
+          "items": null
+        }
+      ]
+    },
+    {
+      "kind": "separator"
+    },
+    {
+      "kind": "item",
+      "id": "jobs:all",
+      "title": "All 5 Jobs…",
+      "line": null,
+      "enabled": true,
+      "dot": null,
+      "act": {
+        "open": "jobs"
+      },
+      "items": null
+    },
+    {
+      "kind": "item",
+      "id": "jobs:new",
+      "title": "New Job on Page…",
+      "line": null,
+      "enabled": true,
+      "dot": null,
+      "act": {
+        "open": "jobs/new"
+      },
+      "items": null
+    }
+  ],
+  "as_of": "14:32"
+}

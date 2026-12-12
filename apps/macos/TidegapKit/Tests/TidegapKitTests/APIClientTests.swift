@@ -11,10 +11,10 @@ import Testing
 
     @Test func okDecodesAndSendsBearer() async {
         let (api, server) = client(status: 200)
-        let result = await api.summary(since: "2026-10-17T09:00:00.000Z")
+        let result = await api.summary(since: "2026-10-17T09:00:00.000Z", timeZone: TimeZone(identifier: "Europe/Paris")!)
         #expect(result.value?.region == "FR")
         #expect(server.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer tgc_x")
-        #expect(server.requests.first?.url?.query == "since=2026-10-17T09:00:00.000Z")
+        #expect(server.requests.first?.url?.query == "since=2026-10-17T09:00:00.000Z&tz=Europe/Paris")
     }
 
     @Test func statusesMapToOutcomes() async {

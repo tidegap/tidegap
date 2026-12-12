@@ -33,7 +33,7 @@ import Testing
         #expect(Format.statusTitle(state: .offline("x"), summary: summary(active: 3)) == "off")
     }
 
-    @Test func tooltipCarriesTheCleanWindowAndRegion() {
+    @Test func tooltipFromAnOlderServerCarriesTheCleanWindowAndRegion() {
         let later = window("2026-10-17T04:00:00Z", "2026-10-17T09:00:00Z")
         let s = summary(window: later, region: "US-MIDA-PJM", readiness: Readiness(ready: false, line: "Tasks will not run: no tick daemon."),
                         limits: Limits(line: "Claude 5h: 72%, resets 16:30", status: "ok"), unread: 1)
@@ -51,8 +51,8 @@ import Testing
             """)
         #expect(Format.tooltip(state: .revoked, summary: nil) == """
             Tidegap
-            Access revoked
-            The token was revoked or removed. Reconnect creates a new one.
+            No access token
+            Reconnect in App Settings to make a new one.
             """)
     }
 

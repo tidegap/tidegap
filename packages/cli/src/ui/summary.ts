@@ -125,7 +125,7 @@ function finishedBound(since: number): { completedSince?: string } {
  * The summary body (KTD5), and the queued and scheduled rows with a planned time it
  * read for `next_run`, which the late rule reads again (redesign KTD4).
  */
-export function summaryParts(input: SummaryInput): { body: Record<string, unknown>; pending: TaskRecord<unknown>[] } {
+export function summaryParts(input: SummaryInput): { body: Record<string, unknown>; pending: TaskRecord<unknown>[]; finished: TaskRecord<unknown>[] } {
   const { store, now } = input;
   const generatedAt = now.toISOString();
   const byStatus = store.countByStatus({ status: [...ACTIVE_STATUSES] });
@@ -148,7 +148,7 @@ export function summaryParts(input: SummaryInput): { body: Record<string, unknow
     clean_window: input.points ? nextCleanWindow(input.points, now) : null,
     forecast_ok: input.points !== null,
   };
-  if (input.since === undefined) return { body: { ...body, cursor: generatedAt }, pending: upcoming };
+  if (input.since === undefined) return { body: { ...body, cursor: generatedAt }, pending: upcoming, finished: [] };
   const since = input.since.getTime();
   // Over the cap, take the oldest after `since`: the cursor stops at the
   // newest of those, so the next poll lists the rest and none is skipped.
@@ -162,9 +162,7 @@ export function summaryParts(input: SummaryInput): { body: Record<string, unknow
     ...body,
     finished: finished.map((r) => {
       const error = r.status === "failed" ? firstErrorLine(r.error) : undefined;
-      // The Mac app's failed-task notification offers Retry only for a task that can take one
-      // without a confirm: a command task runs its command again, so the page shows it and asks first.
-      const retry = r.status === "failed" && taskActions(r).retry && taskProvider(r) !== "command";
+      const retry = retryWithoutConfirm(r);
       return { ...brief(r), status: r.status, completed_at: r.completedAt, ...(error ? { error } : {}), ...(retry ? { retry: true } : {}) };
     }),
     // The server's own clock: clients never compare their clock with ours.
@@ -172,5 +170,13 @@ export function summaryParts(input: SummaryInput): { body: Record<string, unknow
     // before `generated_at` but written after it is still reported.
     cursor: finished[0]?.completedAt ?? input.since.toISOString(),
   };
-  return { body: full, pending: upcoming };
+  return { body: full, pending: upcoming, finished };
+}
+
+/**
+ * The Mac app's failed-task notification offers Retry only for a task that can take one
+ * without a confirm: a command task runs its command again, so the page shows it and asks first.
+ */
+export function retryWithoutConfirm(r: TaskRecord<unknown>): boolean {
+  return r.status === "failed" && taskActions(r).retry && taskProvider(r) !== "command";
 }

@@ -79,7 +79,8 @@ import { envGuardedReason, handleSettings } from "./settings.js";
 import { handleJobs, jobsPostBodyKind, jobsSummary, type JobsContext } from "./jobs-api.js";
 import { ASKED, askedTaskStates, commandOf, taskActionStates } from "./views/actions.js";
 import { askedJobRouteStates, jobRouteStates } from "./views/jobs.js";
-import { badgeOf, holdingTask, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, summaryLines, tooltipLines } from "./views/needs-you.js";
+import { badgeOf, holdingTask, menuBarOf, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, summaryLines, tooltipLines } from "./views/needs-you.js";
+import { cleanNotice, taskNotices } from "./views/notices.js";
 import { handleView } from "./views/router.js";
 import { popupRowWords } from "./views/rows.js";
 import { createdTitle, NAME_REFUSED } from "./views/tokens.js";
@@ -989,7 +990,7 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
       limits = null;
     }
   }
-  const { body, pending } = summaryParts({ store: ctx.store, region: region.region, now, points, ...(since ? { since } : {}) });
+  const { body, pending, finished } = summaryParts({ store: ctx.store, region: region.region, now, points, ...(since ? { since } : {}) });
   const readiness = ctx.readiness ? await ctx.readiness() : undefined;
   return {
     status: 200,
@@ -1001,6 +1002,11 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
       ...(limits !== undefined ? { limits } : {}),
       // Redesign KTD4, after every older field: what needs the person, the badge and the tooltip.
       ...appendedFields(() => needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region })),
+      // Redesign U38, last: the Mac app's notifications, worded (not for the extension, which words its own).
+      ...(ctx.caller === "extension" ? {} : appendedFields(() => {
+        const fmt = formatterFor(params, now);
+        return { notices: { tasks: taskNotices(ctx.store, finished, fmt), clean_window: cleanNotice(body.clean_window as CleanWindow | null, region.region, fmt) } };
+      })),
     },
   };
 }
@@ -1018,7 +1024,7 @@ function appendedFields(read: () => Record<string, unknown>): Record<string, unk
   }
 }
 
-/** `needs_you`, `badge` and `tooltip` of the summary, from what it already read plus one count of unread failures. */
+/** `needs_you`, `badge`, `tooltip`, `lines` and `menu_bar` of the summary, from what it already read plus one count of unread failures. */
 function needsYouFields(
   ctx: ApiContext,
   params: URLSearchParams,
@@ -1045,6 +1051,7 @@ function needsYouFields(
     badge: badgeOf(needs.count, readiness?.ready, window, now),
     tooltip: tooltipLines(input),
     lines: summaryLines(input),
+    menu_bar: menuBarOf(needs.count, readiness?.ready, input.running),
   };
 }
 

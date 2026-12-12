@@ -356,6 +356,54 @@ export const WORDS = {
     help: "Help",
     docs: "Docs",
   },
+  /** The Mac menu (`GET /api/view/menu`), in macOS title case (design "Mac app"). */
+  mac: {
+    startService: "Tasks will not run: start the background service",
+    failed: "Failed",
+    late: "Late",
+    needYou: "Need you",
+    next: "Next",
+    paused: "Paused",
+    runNow: "Run Now",
+    move: "Move",
+    pickTime: "Pick a Time on Page…",
+    retry: "Retry",
+    runAgain: "Run Again",
+    runJobNow: "Run the Job Now",
+    dismiss: "Dismiss",
+    reply: "Reply on Page…",
+    cancel: "Cancel Task…",
+    cancelRun: "Cancel Run…",
+    openOnPage: "Open on Page…",
+    openJob: "Open Job on Page…",
+    pause: "Pause",
+    resume: "Resume",
+    editOnPage: "Edit on Page…",
+    newJob: "New Job on Page…",
+    noJobs: "No jobs",
+    /** "Last run: ok today 08:02". */
+    lastRun: "Last run: {last}",
+    /** "Next run 15:00". */
+    nextRun: "Next run {when}",
+    /** "All 12 Jobs…". */
+    allJobs: "All {n} Jobs…",
+    oneJob: "All Jobs…",
+    /** "3 more on Page…". */
+    more: "{n} more on Page…",
+  },
+  /** The Mac app's notifications (`notices` of `GET /api/summary`, design "Mac app"). */
+  notice: {
+    completed: "Task completed",
+    failed: "Task failed",
+    jobRunFailed: "Job run failed",
+    cleanWindow: "Clean window now",
+    /** "Clean grid 14:00–17:00 · FR. Waiting tasks can run." */
+    cleanBody: "Clean grid {start}–{end} · {region}. Waiting tasks can run.",
+    /** After a failed job run's cause: "The job tries again at 05:42." */
+    triesAgain: "The job tries again at {when}.",
+    retry: "Retry",
+    open: "Open",
+  },
   /** The browser extension's popup (design.md "Extension"); a row's time word is `when_short` of `/api/tasks?states=1`. */
   extension: {
     preview: "Preview",
@@ -434,6 +482,11 @@ export function zoneOf(raw: string | null | undefined): string {
   } catch {
     return serverZone();
   }
+}
+
+/** `{n}`-style words filled in. */
+export function fill(text: string, values: Record<string, string>): string {
+  return text.replace(/\{(\w+)\}/g, (_, k: string) => values[k] ?? "");
 }
 
 /** A count with thousands separators: `20,412`. */

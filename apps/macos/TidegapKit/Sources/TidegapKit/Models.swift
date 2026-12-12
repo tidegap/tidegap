@@ -120,6 +120,18 @@ public struct Summary: Codable, Equatable, Sendable {
     public var jobs: JobCounts? = nil
     /// The active job whose pending run starts first, or nil.
     public var nextJobRun: NextJobRun? = nil
+    /// The menu bar tooltip, one string per line. Nil from a 0.32.0 server.
+    public var tooltip: Lenient<[String]>? = nil
+    /// The menu bar title and its accessible name. Nil from a 0.32.0 server.
+    public var menuBar: Lenient<MenuBar>? = nil
+    /// The notifications, worded by the server. Nil from a 0.32.0 server: the app words them.
+    public var notices: Lenient<Notices>? = nil
+
+    /// The server's tooltip lines, or nil when it sent none or none readable.
+    public var tooltipLines: [String]? {
+        guard let lines = tooltip?.value, !lines.isEmpty else { return nil }
+        return lines
+    }
 
     /// The readiness sentence when tasks will not run, else nil.
     public var notReadyLine: String? { readiness?.notReadyLine }
@@ -129,6 +141,118 @@ public struct Summary: Codable, Equatable, Sendable {
     public var limitsLine: String? {
         guard let line = limits?.line, !line.isEmpty else { return nil }
         return line
+    }
+}
+
+/// The `menu_bar` object of `/api/summary`: the title the server words, drawn as is.
+public struct MenuBar: Codable, Equatable, Sendable {
+    /// `! 2`, `!`, `2`, `•` or empty.
+    public var text: String
+    /// `cannot_run`, `needs_you`, `runs` or `quiet`.
+    public var state: String
+    /// The accessible name: the title in words.
+    public var label: String
+
+    public init(text: String, state: String, label: String) {
+        self.text = text
+        self.state = state
+        self.label = label
+    }
+}
+
+/// `notices` of `/api/summary`: each finished task and the next clean window as a notification.
+public struct Notices: Codable, Equatable, Sendable {
+    /// One per `finished` item; an item this app cannot read is skipped (it gets the old words).
+    public var tasks: [TaskNotice]
+    public var cleanWindow: CleanNotice?
+
+    private enum Key: String, CodingKey { case tasks, cleanWindow }
+
+    public init(tasks: [TaskNotice], cleanWindow: CleanNotice?) {
+        self.tasks = tasks
+        self.cleanWindow = cleanWindow
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        var list = try c.nestedUnkeyedContainer(forKey: .tasks)
+        var out: [TaskNotice] = []
+        while !list.isAtEnd {
+            if let notice = try? list.decode(TaskNotice.self) { out.append(notice) }
+            else if (try? list.decode(JSONValue.self)) == nil { break }
+        }
+        tasks = out
+        cleanWindow = try? c.decodeIfPresent(CleanNotice.self, forKey: .cleanWindow)
+    }
+
+    public func notice(for taskId: String) -> TaskNotice? { tasks.first { $0.taskId == taskId } }
+}
+
+/// One finished task's notification: the words, the buttons and the page view a click shows.
+public struct TaskNotice: Codable, Equatable, Sendable {
+    public var taskId: String
+    /// `task_completed`, `task_failed` or `job_run_failed`.
+    public var kind: String
+    public var title: String
+    public var subtitle: String
+    public var body: String?
+    public var open: String?
+    public var actions: [NoticeAction]
+    /// Already opened on the page or in the extension: post nothing.
+    public var read: Bool
+
+    public init(taskId: String, kind: String, title: String, subtitle: String, body: String?, open: String?, actions: [NoticeAction], read: Bool) {
+        self.taskId = taskId
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.body = body
+        self.open = open
+        self.actions = actions
+        self.read = read
+    }
+}
+
+/// A notification button: open a page view, or send one request.
+public struct NoticeAction: Codable, Equatable, Sendable {
+    /// `retry` or `open`.
+    public var id: String
+    public var title: String
+    public var open: String?
+    public var send: MenuSend?
+
+    public init(id: String, title: String, open: String? = nil, send: MenuSend? = nil) {
+        self.id = id
+        self.title = title
+        self.open = open
+        self.send = send
+    }
+}
+
+/// The clean-window notification's words.
+public struct CleanNotice: Codable, Equatable, Sendable {
+    public var title: String
+    public var body: String
+
+    public init(title: String, body: String) {
+        self.title = title
+        self.body = body
+    }
+}
+
+/// A field added after 0.32.0 that decodes to a nil value when it is
+/// unreadable, so a bad value never costs the whole summary.
+public struct Lenient<Value: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
+    public var value: Value?
+
+    public init(_ value: Value?) { self.value = value }
+
+    public init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try value.encode(to: encoder)
     }
 }
 

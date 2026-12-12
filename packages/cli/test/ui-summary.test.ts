@@ -299,11 +299,13 @@ describe("GET /api/summary", () => {
     store.upsert(row("c", { status: "completed", completedAt: at(9).toISOString(), scheduledFor: undefined }));
     const body = (await get("tz=Asia/Tokyo")).body;
     const keys = Object.keys(body);
-    expect(keys.slice(0, -4)).toEqual(Object.keys((await get()).body).slice(0, -4));
-    expect(keys.slice(-4)).toEqual(["needs_you", "badge", "tooltip", "lines"]);
+    expect(keys.slice(0, -6)).toEqual(Object.keys((await get()).body).slice(0, -6));
+    expect(keys.slice(-6)).toEqual(["needs_you", "badge", "tooltip", "lines", "menu_bar", "notices"]);
     expect(body.needs_you).toEqual({ count: 0, failed: 0, late: 0, new_results: 1 });
     // Clean hours 14:00-17:00 UTC are 23:00-02:00 in Tokyo.
     expect(body.tooltip).toEqual(["Tidegap", "Clean 23:00–02:00 · FR", "1 new result"]);
     expect(body.badge).toEqual({ text: "4h", tone: "none" });
+    // The menu bar title never shows a clean-window time.
+    expect(body.menu_bar).toEqual({ text: "", state: "quiet", label: "Tidegap: nothing needs you" });
   });
 });

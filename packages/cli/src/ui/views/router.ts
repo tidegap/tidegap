@@ -24,6 +24,7 @@ import { jobPaneView } from "./job.js";
 import { jobFormCheck, jobFormView } from "./job-form.js";
 import { jobsView } from "./jobs.js";
 import { journalView } from "./journal.js";
+import { menuView } from "./menu.js";
 import { moveView } from "./move.js";
 import { needsYouView } from "./needs-you.js";
 import { saveLimit, SETTINGS_FORBIDDEN, settingsView } from "./settings.js";
@@ -49,6 +50,7 @@ interface View {
 const VIEWS: Readonly<Record<string, View>> = {
   words: { extension: true, answer: () => ({ status: 200, body: { version: WORDS_VERSION, words: WORDS } }) },
   "needs-you": { answer: needsYouView },
+  menu: { answer: menuView },
   status: { answer: statusView },
   usage: { answer: usageView },
   agenda: { answer: agendaView },

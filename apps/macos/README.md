@@ -1,11 +1,11 @@
 # Tidegap for Mac
 
-A menu bar app for the local `tidegap ui` server. It opens the full `tidegap ui` page in a window, shows the queue next to the menu bar icon, and sends a notification when a task finishes or a clean window starts. It is a client of the API in [`docs/spec/ui-client-api.md`](../../docs/spec/ui-client-api.md) and never reads `queue.db`. It never creates tasks: your agent does. Later, Cancel, Run now and Retry live on the page.
+A menu bar app for the local `tidegap ui` server. It opens the full `tidegap ui` page in a window, shows the queue next to the menu bar icon, and sends a notification when a task finishes or a clean window starts. It is a client of the API in [`docs/spec/ui-client-api.md`](../../docs/spec/ui-client-api.md) and never reads `queue.db`. It never creates tasks: your agent does.
 
 ## Menu bar item
 
 - **Left click** (or the keyboard activation) opens the Tidegap window. A second click hides it when it is in front; when it is behind another app, the click brings it to front.
-- **Right click** or **⌃-click** opens a menu: Open Tidegap, Integrations…, Settings…, Launch at login, Quit Tidegap. A Jobs submenu lists recurring jobs with Run now, Pause, Resume and **Edit on page…**, and ends with **New job on page…**. Both open the job form on the Jobs page in the app's window.
+- **Right click** or **⌃-click** opens a menu. On top, what the server says needs you: **Tasks will not run: start the background service** when the background service is off, **2 need you** with a submenu per failed or late task (Run Now, Move, Retry, Reply on Page…, Dismiss, Cancel Task…, Open on Page…), **12 new results…** (opens the Journal), and the next run. Then Open Tidegap, a **Jobs** submenu (jobs that need you first, each with Run Now, Pause or Resume, its last run and **Edit on Page…**; then **All N Jobs…** and **New Job on Page…**), **Notifications and Grid…**, **App Settings…** (⌘,), **Launch at Login** and **Quit Tidegap** (⌘Q). The server writes every line of the top part and the Jobs submenu (`GET /api/view/menu`); an act it does not allow shows grey with its reason under it. Cancel, Run Now and Run Again ask the server's question first; a refused act shows the server's sentence. The app asks for the menu only while it opens: it shows the last answer at once and updates it in place. A 0.32 server keeps the older menu with its Jobs submenu. With "?" the menu names the cause and its fix (**App Settings…** or **Retry**).
 - **Title.** Nothing next to the icon when nothing is queued and nothing runs. `3`: three tasks queued. `●`: a task runs; `● 2`: a task runs and two more wait. `!` in front (`!3`, `!` alone): tasks will not run (no tick daemon, no runner). `?`: no token (Reconnect in the window or Settings). `off`: no server.
 - **Tooltip** (hover the icon): the clean window and region (`Clean 04:00-09:00 · US-MIDA-PJM`), the counts (`0 active · 1 unread`), the Claude limit line, and the reason tasks will not run. The window subtitle shows the clean window and the counts too. When the app is not connected, the window shows the state with Retry or Reconnect.
 
@@ -72,18 +72,18 @@ apps/macos/scripts/install.sh -- -home /tmp/tidegap-test -port 47931 \
 Off until you turn it on. The launchd tick and channels daemons start at login on their own; this option is only for the app.
 
 - **The offer.** On a launch where the option is off, the app opens its window and asks "Open Tidegap at login?" in a sheet: **Launch at Login** or **Not Now**. The app keeps the answer and asks only once. If the app quits before you answer, the next launch asks again. A launch that finds the option on, or turned off in System Settings, keeps that and does not ask. A `-home` run never asks.
-- **Right-click menu.** **Launch at login** has a checkmark when System Settings reports it on. When Tidegap is turned off under System Settings > General > Login Items, the item reads **Launch at login (needs approval)** and a click opens that page. A call that fails shows its reason.
+- **Right-click menu.** **Launch at Login** has a checkmark when System Settings reports it on. When Tidegap is turned off under System Settings > General > Login Items, the item reads **Launch at Login (needs approval)** and a click opens that page. A call that fails shows its reason.
 - **Settings > App.** The same option as a toggle. It reads the state when Settings opens and when the app becomes active again, so an approval in System Settings shows at once. A hint and **Open Login Items** show when an approval is needed.
 
 `scripts/install.sh` never registers the app as a login item; only your click does. A login launch gets no launch arguments, so a `-tidegapCommand` that `install.sh` chose for one run is absent then. Store the command in **Settings > tidegap > Command** when the app does not find `tidegap` on its own. Turn the option off before you uninstall.
 
 ## Notifications
 
-The app asks for permission on its first connect. If you said no, turn it on in System Settings > Notifications > Tidegap. The menu bar item works without it. Two toggles in Settings choose the events. A "Task failed" notification shows the task title and the first line of the failure reason, the same line the channel notices show (from a server that sends it). When the server says the task can be retried (a failed one-off task, never a run of a job), the notification has a **Retry** action: the task is due on the next tick, and no window opens. A command task gets no Retry on the notification, because its retry runs the command again: use Retry in the window, which shows the command and asks first. A refused retry opens the window. The page in the window has Retry in the task detail too. A clean window is scheduled as one pending notification at its start; a "cleanest hour" fallback window never notifies.
+The app asks for permission on its first connect. If you said no, turn it on in System Settings > Notifications > Tidegap. The menu bar item works without it. Two toggles in Settings choose the events. The app notifies on a final outcome only (a task completed, a task failed, a job's run failed), never on a retry, a start or a move, and once per outcome: what it announced is stored per Tidegap home, so a relaunch, a reconnect or an older answer repeats nothing. An outcome already read on the page or in the extension gets no notification. The server writes each notification (`notices` in `GET /api/summary`): "Task completed" with the task title and the start of its result; "Task failed" with the title and its cause; "Job run failed" with the job's name, the cause and when the job tries again. A click opens the window on that task. A failed task the server allows to retry has **Retry** and **Open**; a command task or a job's run has **Open** only, because their retry runs the command again (the window shows it and asks first). **Retry** sends one request and opens no window; a refused one shows the server's sentence in a second notification. A 0.32 server gets the older notifications: the title and the first line of the failure reason, with a Retry action that opens the window when it is refused. A clean window is scheduled as one pending notification at its start; a "cleanest hour" fallback window never notifies.
 
 ## Telegram
 
-**Integrations…** in the right-click menu opens the page window on Settings → Integrations. Connect Telegram there: paste a bot token from @BotFather, press Connect, then open the link or scan the QR code on the phone. The card shows the paired chat and whether the listener runs, and offers Send test message and Disconnect. The window uses this app's client token (kind `macos`), which may use the integrations routes; the browser and Safari extensions may not. See [Telegram](../../apps/web/content/docs/07-telegram.md).
+**Notifications and Grid…** in the right-click menu opens the page window on Settings → Integrations. Connect Telegram there: paste a bot token from @BotFather, press Connect, then open the link or scan the QR code on the phone. The card shows the paired chat and whether the listener runs, and offers Send test message and Disconnect. The window uses this app's client token (kind `macos`), which may use the integrations routes; the browser and Safari extensions may not. See [Telegram](../../apps/web/content/docs/07-telegram.md).
 
 ## Safari extension
 
@@ -114,7 +114,7 @@ All logic lives in `TidegapKit` (discovery, launcher, token, API client, event s
 
 ## Uninstall
 
-First turn off **Launch at login** in the right-click menu, so no login item points at a deleted app. Then:
+First turn off **Launch at Login** in the right-click menu, so no login item points at a deleted app. Then:
 
 ```sh
 osascript -e 'tell application id "com.tidegap.mac" to quit'

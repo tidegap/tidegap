@@ -393,6 +393,27 @@ function oneLineWhen(fmt: Formatter, ms: number, dayOnly = false): string {
   return `${weekday} ${day}`;
 }
 
+/**
+ * A job's planned next run in its one line (design "Jobs ▸": "next 02:00",
+ * "next Mon 05:00"): the time alone within the next 24 hours, else as
+ * `shortWhen` ("Mon 05:00", "Mon 14 Dec 05:00").
+ */
+export function nextWhen(fmt: Formatter, ms: number, nowMs: number): string {
+  return ms >= nowMs && ms - nowMs < 24 * 3_600_000 ? fmt.time(ms) : shortWhen(fmt, ms);
+}
+
+/**
+ * A job's last run in its one line (design "Jobs ▸": "next 02:00 · last ok
+ * 03:00", "next Mon 03:00 · last ok Thu"): the time today, the weekday within
+ * the past six days, else the short date (`3 Dec`).
+ */
+export function lastWhen(fmt: Formatter, ms: number): string {
+  const offset = fmt.dayOffset(ms);
+  if (offset === 0) return fmt.time(ms);
+  if (offset < 0 && offset > -7) return fmt.date(ms).split(" ")[0]!;
+  return fmt.shortDate(ms);
+}
+
 /** The Last run cell: "ok today 05:02 · 2.1 g", "failed today 05:12", or "no runs yet". */
 function lastCell(last: TaskRecord<unknown> | undefined, fmt: Formatter): { text: string; tone: "danger" | "muted" | null } {
   const outcome = last ? runOutcome(last) : undefined;
@@ -408,7 +429,7 @@ export function statusLine(f: JobFacts, state: JobState, w: WordsInput & { start
   const { fmt } = w;
   // A run not planned yet names its window's start, never its deadline as its hour.
   const up = next && (next.status === "queued" || next.status === "scheduled") ? upcoming(f, fmt, w.nowMs) : null;
-  const nextPart = up ? (up.inside ? up.line : `next ${up.line}`) : null;
+  const nextPart = up ? (up.inside ? up.line : `next ${up.planned !== null ? nextWhen(fmt, up.planned, w.nowMs) : up.line}`) : null;
   switch (state) {
     case "corrupt":
       return "cannot run: remove it and make it again";
@@ -438,7 +459,7 @@ export function statusLine(f: JobFacts, state: JobState, w: WordsInput & { start
     case "late":
       return "waits for the next chance";
     default: {
-      const last = w.last && runOutcome(w.last) && w.last.completedAt ? `last ${runOutcome(w.last)} ${shortWhen(fmt, Date.parse(w.last.completedAt))}` : null;
+      const last = w.last && runOutcome(w.last) && w.last.completedAt ? `last ${runOutcome(w.last)} ${lastWhen(fmt, Date.parse(w.last.completedAt))}` : null;
       return [nextPart ?? "not planned yet", last].filter(Boolean).join(" · ");
     }
   }
@@ -833,3 +854,43 @@ export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: 
 
 /** {@link jobRouteStates} for the extension's popup: it asks before a job's Run now (design.md "Extension"). */
 export const askedJobRouteStates = (ctx: JobsContext, params: URLSearchParams, jobs: readonly JobRecord[]) => jobRouteStates(ctx, params, jobs, true);
+
+// The Mac menu's Jobs submenu ──────────────────────────────────────────────
+
+/** The groups the Mac menu lists, in its order; an ended job is only on the page. */
+const MENU_GROUPS: readonly JobGroup[] = ["needs_you", "running", "planned", "paused"];
+
+/** One job of the Mac menu's Jobs submenu: the Jobs list's line, its states for a caller that asks first, and its last run. */
+export interface MenuJob {
+  job_id: string;
+  title: string;
+  group: JobGroup;
+  line: string;
+  states: ActionStates;
+  last: string;
+}
+
+/**
+ * The jobs of the Mac menu (`GET /api/view/menu`): Needs you first, then the
+ * running and planned jobs, then the paused ones, each in the Jobs list's
+ * order, at most `max`; `total` counts every job, as the list's head does.
+ */
+export async function menuJobs(ctx: ApiContext, params: URLSearchParams, max: number): Promise<{ total: number; canAuthor: boolean; jobs: MenuJob[] }> {
+  const b = await build(ctx, params);
+  const items = MENU_GROUPS.flatMap((g) => b.all.filter((c) => c.group === g)).slice(0, max);
+  const store = b.ctx.store;
+  const lasts = new Map(getMany(store, items.flatMap((c) => (c.f.job.lastTaskId ? [c.f.job.lastTaskId] : []))).map((r) => [r.taskId, r]));
+  const running = items.flatMap((c) => (c.f.next?.status === "running" ? [c.f.next.taskId] : []));
+  const dispatched = listTaskEventsOf(store, running, ["dispatched"]);
+  const nowMs = b.now.getTime();
+  const jobs = items.map(({ f, state, group }) => {
+    const job = f.job;
+    const lastRun = job.lastTaskId ? lasts.get(job.lastTaskId) : undefined;
+    const last = lastRun && runOutcome(lastRun) ? lastRun : undefined;
+    const started = f.next ? (dispatched.get(f.next.taskId)?.at(-1)?.at ?? null) : null;
+    const w: WordsInput = { fmt: b.fmt, nowMs, serviceOff: b.serviceOff, last, secretsGuarded: b.secrets.guarded, startFix: b.startFix };
+    const states = askedJobStates(job.title, actionStatesOf(f, store, b.canAuthor, w, false));
+    return { job_id: job.jobId, title: plainText(job.title), group, line: statusLine(f, state, { ...w, started }), states, last: lastCell(last, b.fmt).text };
+  });
+  return { total: jobsTotal(b.all.map((c) => c.f.job)), canAuthor: b.canAuthor, jobs };
+}

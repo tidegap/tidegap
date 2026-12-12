@@ -1,0 +1,168 @@
+{
+  "generated_at": "2026-12-05T10:00:00.000Z",
+  "region": "FR",
+  "counts": {
+    "queued": 0,
+    "scheduled": 1,
+    "running": 0,
+    "submitted": 0
+  },
+  "active": 1,
+  "unread": 3,
+  "next_run": {
+    "task_id": "nr~2",
+    "title": "Nightly report",
+    "scheduled_for": "2026-12-06T05:42:00.000Z"
+  },
+  "clean_window": {
+    "start": "2026-12-05T14:00:00.000Z",
+    "end": "2026-12-05T17:00:00.000Z",
+    "band": "clean",
+    "g": 90,
+    "now": false,
+    "fallback": false
+  },
+  "forecast_ok": true,
+  "finished": [
+    {
+      "task_id": "done",
+      "title": "Release notes draft for River Studio 2.4",
+      "status": "completed",
+      "completed_at": "2026-12-05T09:50:00.000Z"
+    },
+    {
+      "task_id": "fail",
+      "title": "Summarize the unread review comments",
+      "status": "failed",
+      "completed_at": "2026-12-05T09:40:00.000Z",
+      "error": "429 Rate limit reached for requests per min",
+      "retry": true
+    },
+    {
+      "task_id": "cmd",
+      "title": "Rotate the logs",
+      "status": "failed",
+      "completed_at": "2026-12-05T09:30:00.000Z",
+      "error": "command exited with code 1"
+    },
+    {
+      "task_id": "nr~1",
+      "title": "Nightly report",
+      "status": "failed",
+      "completed_at": "2026-12-05T09:20:00.000Z",
+      "error": "command exited with code 2"
+    }
+  ],
+  "cursor": "2026-12-05T09:50:00.000Z",
+  "jobs": {
+    "active": 1,
+    "paused": 0
+  },
+  "next_job_run": {
+    "job_id": "nr",
+    "title": "Nightly report",
+    "at": "2026-12-06T05:42:00.000Z"
+  },
+  "region_source": "flag",
+  "needs_you": {
+    "count": 2,
+    "failed": 2,
+    "late": 0,
+    "new_results": 1
+  },
+  "badge": {
+    "text": "2",
+    "tone": "attention"
+  },
+  "tooltip": [
+    "Tidegap",
+    "Clean 14:00–17:00 · FR",
+    "2 need you · 1 new result · 1 waiting"
+  ],
+  "lines": {
+    "readiness": null,
+    "window": "Clean 14:00–17:00 · FR",
+    "counts": "2 need you · 1 new result · 1 waiting",
+    "limits": null,
+    "queue": "1 waiting task, 2 need you."
+  },
+  "menu_bar": {
+    "text": "2",
+    "state": "needs_you",
+    "label": "Tidegap: 2 need you"
+  },
+  "notices": {
+    "tasks": [
+      {
+        "task_id": "done",
+        "kind": "task_completed",
+        "title": "Task completed",
+        "subtitle": "Release notes draft for River Studio 2.4",
+        "body": "Draft ready: 2.4 adds offline sync.",
+        "open": "agenda/task/done",
+        "actions": [],
+        "read": false
+      },
+      {
+        "task_id": "fail",
+        "kind": "task_failed",
+        "title": "Task failed",
+        "subtitle": "Summarize the unread review comments",
+        "body": "OpenAI refused the request: too many requests this minute.",
+        "open": "agenda/task/fail",
+        "actions": [
+          {
+            "id": "retry",
+            "title": "Retry",
+            "send": {
+              "method": "POST",
+              "path": "/api/tasks/fail/retry"
+            }
+          },
+          {
+            "id": "open",
+            "title": "Open",
+            "open": "agenda/task/fail"
+          }
+        ],
+        "read": true
+      },
+      {
+        "task_id": "cmd",
+        "kind": "task_failed",
+        "title": "Task failed",
+        "subtitle": "Rotate the logs",
+        "body": "The command stopped with exit code 1.",
+        "open": "agenda/task/cmd",
+        "actions": [
+          {
+            "id": "open",
+            "title": "Open",
+            "open": "agenda/task/cmd"
+          }
+        ],
+        "read": false
+      },
+      {
+        "task_id": "nr~1",
+        "kind": "job_run_failed",
+        "title": "Job run failed",
+        "subtitle": "Nightly report",
+        "body": "The command stopped with exit code 2. The job tries again at Sun 05:42.",
+        "open": "agenda/task/nr~1",
+        "actions": [
+          {
+            "id": "open",
+            "title": "Open",
+            "open": "agenda/task/nr~1"
+          }
+        ],
+        "read": false
+      }
+    ],
+    "clean_window": {
+      "title": "Clean window now",
+      "body": "Clean grid 14:00–17:00 · FR. Waiting tasks can run."
+    }
+  }
+}

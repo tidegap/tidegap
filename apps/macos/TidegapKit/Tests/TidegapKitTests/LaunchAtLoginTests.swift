@@ -166,9 +166,9 @@ final class FakeLoginItem: LoginItemService {
 
     @Test func menuTitlePerStatus() {
         for status: LoginItemStatus in [.enabled, .notRegistered, .notFound] {
-            #expect(LaunchAtLogin(service: FakeLoginItem(status: status)).menuTitle == "Launch at login")
+            #expect(LaunchAtLogin(service: FakeLoginItem(status: status)).menuTitle == "Launch at Login")
         }
-        #expect(LaunchAtLogin(service: FakeLoginItem(status: .requiresApproval)).menuTitle == "Launch at login (needs approval)")
+        #expect(LaunchAtLogin(service: FakeLoginItem(status: .requiresApproval)).menuTitle == "Launch at Login (needs approval)")
     }
 
     @Test func menuClickInApprovalOpensSystemSettingsOnly() {
@@ -215,7 +215,7 @@ final class FakeLoginItem: LoginItemService {
         let toggle = LaunchAtLogin(service: service)
         #expect(toggle.menuClick() == LaunchAtLogin.approvalHint)
         #expect(service.calls == ["register"])
-        #expect(toggle.menuTitle == "Launch at login (needs approval)")
+        #expect(toggle.menuTitle == "Launch at Login (needs approval)")
     }
 
     @Test func registerThatLeavesTheItemOffSaysSo() {
