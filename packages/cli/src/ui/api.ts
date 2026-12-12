@@ -155,6 +155,8 @@ export interface ApiContext {
    * the page. The view routes answer by it (redesign KTD2).
    */
   caller?: "page" | "macos" | "extension";
+  /** The page this server serves, set once at start: `next` (the redesign) or `classic`. Absent = no `page` field in the summary. */
+  page?: "classic" | "next";
   /** The request's user agent, set per request: the task view reads the Mac window's downloads mark from it. */
   userAgent?: string;
   /** Settings → Integrations (page and Mac app only); absent = no `/api/integrations` routes. */
@@ -1007,6 +1009,8 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
         const fmt = formatterFor(params, now);
         return { notices: { tasks: taskNotices(ctx.store, finished, fmt), clean_window: cleanNotice(body.clean_window as CleanWindow | null, region.region, fmt) } };
       })),
+      // Redesign U44, last: which page the server serves, so the Mac app maps its links to that page's routes.
+      ...(ctx.page ? { page: ctx.page } : {}),
     },
   };
 }

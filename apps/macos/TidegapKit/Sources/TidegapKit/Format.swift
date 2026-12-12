@@ -85,7 +85,10 @@ public enum Format {
     public static func accessibilityLabel(state: ConnectionState, summary: Summary?) -> String {
         if let problem = accessProblem(state) { return "Tidegap: \(problem.title)" }
         if case .connecting = state { return "Tidegap: connecting" }
-        guard case .connected = state, let summary else { return "Tidegap: off, the page is not reachable" }
+        guard case .connected = state, let summary else {
+            return headline(state: state, summary: nil) == WindowState.didNotStartHeading
+                ? "Tidegap: off, the page did not start" : "Tidegap: off, the page is not reachable"
+        }
         if let bar = summary.menuBar?.value { return bar.label }
         let queue = detail(state: state, summary: summary) ?? ""
         return summary.notReadyLine == nil ? "Tidegap: \(queue)" : "Tidegap: tasks will not run, \(queue)"
@@ -116,13 +119,14 @@ public enum Format {
     /// when connected, else the connection state.
     public static func headline(state: ConnectionState, summary: Summary?, timeZone: TimeZone = .current) -> String {
         switch state {
-        case .connecting: return "Connecting to tidegap ui…"
+        case .connecting: return WindowState.connecting.heading
         case .connected: return summary.map { header($0, timeZone: timeZone) } ?? "Connected"
-        case .offline: return "tidegap ui is not reachable"
+        case .offline(let message):
+            return message == ConnectionState.unreachable ? WindowState.notReachable.heading : WindowState.didNotStartHeading
         case .revoked: return "Access revoked"
         case .needsUpdate: return "Update tidegap to 0.19 or later"
         case .tidegapNotFound: return "tidegap not found"
-        case .failed(let message): return message
+        case .failed: return WindowState.didNotStartHeading
         }
     }
 
@@ -151,9 +155,10 @@ public enum Format {
         if state.isConnected, let lines = summary?.tooltipLines { return lines.joined(separator: "\n") }
         if let problem = accessProblem(state) { return ["Tidegap", problem.title, problem.hint].joined(separator: "\n") }
         switch state {
-        case .connecting: return "Tidegap\nConnecting to Tidegap…"
-        case .offline: return "Tidegap\nTidegap's page is not reachable\nIt stopped, or it is starting. Tasks still run."
-        case .failed(let message): return "Tidegap\nTidegap's page did not start\n\(message)"
+        case .connecting: return "Tidegap\n\(WindowState.connecting.heading)"
+        case .offline(let message) where message == ConnectionState.unreachable:
+            return "Tidegap\n\(WindowState.notReachable.heading)\n\(WindowState.notReachable.line)"
+        case .offline(let message), .failed(let message): return "Tidegap\n\(WindowState.didNotStartHeading)\n\(message)"
         default: break
         }
         var lines = ["Tidegap", headline(state: state, summary: summary, timeZone: timeZone)]

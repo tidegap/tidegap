@@ -47,6 +47,8 @@ public struct PageRouting {
     /// can run a `setHash` before the link reaches the page, and the
     /// page's reload for the link would then drop that view.
     private var freshLoad = false
+    /// The load now starting is a fresh link (a replaced reload, an `expired` answer, Reload).
+    public var isFreshLoad: Bool { freshLoad }
     /// The last finish was a server error page, which has no script to
     /// reload itself for a new link.
     private var errorPage = false
@@ -118,5 +120,27 @@ public struct PageRouting {
         guard result != .reload || errorPage, let id, pending?.id == id else { return [] }
         pending = nil
         return [.report(id)]
+    }
+}
+
+/// The page a server serves, from `page` of `/api/summary`. A server without the field serves the old page.
+public enum ServedPage: Equatable, Sendable {
+    case classic
+    case next
+
+    public init(summaryField value: String?) {
+        self = value == "next" ? .next : .classic
+    }
+
+    /// A view link from the menu or a notification (the new page's routes, such as
+    /// `agenda/task/<id>` and `jobs/edit/<id>`) as this page's route. The old page
+    /// knows `task/<id>`, `jobs/<id>` for the job form and `settings` without a section.
+    public func route(_ view: String) -> String {
+        guard self == .classic else { return view }
+        let parts = view.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        if parts.count == 3, parts[1] == "task" { return "task/" + parts[2] }
+        if parts.count == 3, parts[0] == "jobs", parts[1] == "edit" { return "jobs/" + parts[2] }
+        if parts.count == 2, parts[0] == "settings" { return "settings" }
+        return view
     }
 }

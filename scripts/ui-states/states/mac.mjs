@@ -7,15 +7,15 @@ import { fileURLToPath } from "node:url";
 
 const KIT = fileURLToPath(new URL("../../../apps/macos/TidegapKit", import.meta.url));
 
-/** Draws the menu bar item and its menu offscreen (TidegapKit's test target) into `out`; answers the list of pictures. */
-function menuSnapshot({ out }) {
+/** Draws the native views offscreen (TidegapKit's test target) into `out`; answers the list of pictures matching `pattern`. */
+function nativeSnapshot(pattern, { out }) {
   const run = spawnSync("swift", ["test", "--filter", "MenuSnapshotTests"], {
     cwd: KIT,
     env: { ...process.env, TIDEGAP_MENU_RENDER_DIR: out },
     encoding: "utf8",
   });
   if (run.status !== 0) throw new Error(`ui:shot: MenuSnapshotTests failed (exit ${run.status})`);
-  const pictures = readdirSync(out).filter((f) => /^mac-(title|menu)-.*\.png$/.test(f)).sort();
+  const pictures = readdirSync(out).filter((f) => pattern.test(f)).sort();
   return pictures.join("\n") + "\n";
 }
 
@@ -27,7 +27,7 @@ export default [
     viewport: "mac",
     note: "menu bar title, tooltip and menu: offscreen renders of the model (TidegapKit MenuSnapshotTests, MenuModelTests)",
     ready: true,
-    snapshot: menuSnapshot,
+    snapshot: (ctx) => nativeSnapshot(/^mac-(title|menu)-.*\.png$/, ctx),
   },
   {
     id: "mac-window-states",
@@ -35,8 +35,9 @@ export default [
     scenario: "none",
     viewport: "mac",
     chrome: "title bar",
-    note: "window states: model snapshot",
-    ready: false,
+    note: "window states: offscreen renders of WindowStateView (TidegapKit MenuSnapshotTests, WindowStateTests)",
+    ready: true,
+    snapshot: (ctx) => nativeSnapshot(/^mac-window-.*\.png$/, ctx),
   },
   {
     id: "mac-first-run",
@@ -44,8 +45,9 @@ export default [
     scenario: "none",
     viewport: "mac",
     chrome: "title bar",
-    note: "first launch sheets: model snapshot",
-    ready: false,
+    note: "first run: the pairing view and the launch-at-login sheets (TidegapKit MenuSnapshotTests)",
+    ready: true,
+    snapshot: (ctx) => nativeSnapshot(/^mac-first-run-.*\.png$/, ctx),
   },
   {
     id: "mac-settings",
@@ -53,8 +55,9 @@ export default [
     scenario: "none",
     viewport: "mac",
     chrome: "title bar",
-    note: "App Settings window: model snapshot",
-    ready: false,
+    note: "App Settings: offscreen renders of AppSettingsForm (TidegapKit MenuSnapshotTests)",
+    ready: true,
+    snapshot: (ctx) => nativeSnapshot(/^mac-app-settings.*\.png$/, ctx),
   },
   {
     id: "mac-notifications",

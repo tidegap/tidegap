@@ -32,6 +32,9 @@ public enum ConnectionState: Equatable, Sendable {
     /// user fixes "tidegap not found" and "needs update" outside the app, so
     /// the poll tries again; a revoke waits for Reconnect.
     public var pollMayConnect: Bool { self != .revoked }
+
+    /// The `.offline` message of a server that does not answer (as against a failed start).
+    public static let unreachable = "tidegap ui is not reachable"
 }
 
 /// Runs the connect sequence: token, discovery, spawn, summary; drops the
@@ -43,6 +46,8 @@ public final class ConnectionController {
     public private(set) var state: ConnectionState = .connecting
     public private(set) var summary: Summary?
     public private(set) var token: String?
+    /// Why the last start of `tidegap ui` failed, while `state` is the `.offline` it led to; else nil.
+    public private(set) var startFailure: LaunchError?
 
     /// Called after every state or summary change.
     public var onChange: (() -> Void)?
@@ -195,12 +200,14 @@ public final class ConnectionController {
     }
 
     /// What an `EventStream` signal asks for: a poll, except for the first
-    /// hello. A drop polls at once, so a server that went away shows as
-    /// offline, and counts toward attaching again, without waiting for the
-    /// 60 s poll.
+    /// hello and a theme change (the window's `WindowTheme` takes that). A
+    /// drop polls at once, so a server that went away shows as offline, and
+    /// counts toward attaching again, without waiting for the 60 s poll.
     public func handle(_ signal: StreamSignal) async {
-        if case .hello(reconnected: false) = signal { return }
-        await refresh()
+        switch signal {
+        case .hello(reconnected: false), .appearance: return
+        default: await refresh()
+        }
     }
 
     /// Stops the child this app started, and nothing else (AE5).
@@ -248,11 +255,14 @@ public final class ConnectionController {
         } catch LaunchError.tidegapNotFound {
             set(.tidegapNotFound)
         } catch LaunchError.spawnFailed(let message) {
-            set(.offline("Could not run tidegap ui: \(message)"))
+            set(.offline("Could not run tidegap ui: \(message)"), startFailure: .spawnFailed(message))
         } catch LaunchError.startTimedOut(let seconds) {
-            set(.offline("tidegap ui did not start within \(String(format: "%g", seconds)) s."))
+            set(.offline("tidegap ui did not start within \(String(format: "%g", seconds)) s."), startFailure: .startTimedOut(seconds: seconds))
         } catch LaunchError.exitedDuringStart(let line) {
-            set(.offline(line.map { "tidegap ui exited during start: \($0)" } ?? "tidegap ui exited during start without output."))
+            set(
+                .offline(line.map { "tidegap ui exited during start: \($0)" } ?? "tidegap ui exited during start without output."),
+                startFailure: .exitedDuringStart(lastLine: line)
+            )
         } catch {
             set(.offline(error.localizedDescription))
         }
@@ -268,12 +278,13 @@ public final class ConnectionController {
         case .ok(let summary):
             failedPolls = 0
             self.summary = summary
+            startFailure = nil
             state = .connected(port: port, ownsServer: attached?.owns ?? false)
             onSummary?(summary)
             onChange?()
             return true
         case .offline:
-            set(.offline("tidegap ui is not reachable"))
+            set(.offline(ConnectionState.unreachable))
         case .unpaired:
             dropToken()
         case .error(let message):
@@ -290,8 +301,9 @@ public final class ConnectionController {
         set(.revoked)
     }
 
-    private func set(_ state: ConnectionState) {
+    private func set(_ state: ConnectionState, startFailure: LaunchError? = nil) {
         self.state = state
+        self.startFailure = startFailure
         onChange?()
     }
 }

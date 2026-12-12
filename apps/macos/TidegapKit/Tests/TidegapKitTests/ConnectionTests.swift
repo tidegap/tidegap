@@ -76,7 +76,8 @@ import Testing
         var polls: Int { server.paths.filter { $0 == "/api/summary" }.count }
         let before = polls
         await c.handle(.hello(reconnected: false))
-        #expect(polls == before)
+        await c.handle(.appearance(.dark))
+        #expect(polls == before, "the first hello and a theme change fetch nothing")
         await c.handle(.dropped)
         #expect(polls == before + 1)
         await c.handle(.hello(reconnected: true))
@@ -435,6 +436,7 @@ import Testing
         let c = controller()
         await c.connect()
         #expect(c.state == .offline("Could not run tidegap ui: permission denied"))
+        #expect(c.startFailure == .spawnFailed("permission denied"))
     }
 
     @Test func childWithoutUIJSONNamesTheTimeLimit() async {
@@ -442,6 +444,7 @@ import Testing
         let c = controller()
         await c.connect()
         #expect(c.state == .offline("tidegap ui did not start within 1 s."))
+        #expect(c.startFailure == .startTimedOut(seconds: 1))
     }
 
     @Test func childThatExitsDuringStartQuotesItsLastLine() async {
@@ -449,6 +452,7 @@ import Testing
         let c = controller()
         await c.connect()
         #expect(c.state == .offline("tidegap ui exited during start: Error: listen EADDRINUSE"))
+        #expect(c.startFailure == .exitedDuringStart(lastLine: "Error: listen EADDRINUSE"))
     }
 
     @Test func childThatExitsWithoutOutputSaysSo() async {
@@ -456,6 +460,20 @@ import Testing
         let c = controller()
         await c.connect()
         #expect(c.state == .offline("tidegap ui exited during start without output."))
+        #expect(c.startFailure == .exitedDuringStart(lastLine: nil))
+    }
+
+    @Test func aFailedStartIsForgottenOnceTheServerAnswers() async {
+        runner.childStart = .exits(lastLine: "Error: listen EADDRINUSE")
+        let c = controller()
+        await c.connect()
+        #expect(c.startFailure != nil)
+        runner.live.add(4242)
+        writeDiscovery(home: home, pid: 4242, port: 47999)
+        server.set(port: 47999, status: 200)
+        await c.connect()
+        #expect(c.state == .connected(port: 47999, ownsServer: false))
+        #expect(c.startFailure == nil)
     }
 
     @Test func missingCommandAtAttachIsNotFound() async throws {

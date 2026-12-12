@@ -28,6 +28,23 @@ final class AppModel {
     /// connection drops, so a recreated window opens the Agenda, not an old view.
     private(set) var viewRequest: PageViewRequest?
     @ObservationIgnored private var viewRequestCount = 0
+    /// The page's own load in the window, fed by the web view (U44).
+    private(set) var page = PageWindow()
+    /// A new value loads the page link again (Reload, Retry, a recovery after a failed load).
+    private(set) var reloadRequest = 0
+    /// Why the last start failed, while the state is the `.offline` it left.
+    private(set) var startFailure: LaunchError?
+    /// This Mac has no token and never finished the first run.
+    private(set) var firstRun = false
+    @ObservationIgnored private var pageLink: URL?
+    /// Opens App Settings; set by the app delegate to the status item's window.
+    @ObservationIgnored var onShowSettings: () -> Void = {}
+    /// Where the first run is marked finished: `UserDefaults`, per Tidegap home.
+    @ObservationIgnored let firstRunMark: FirstRunMark
+    /// The theme the window paints (U46): the kept value first, then the server's.
+    private(set) var theme: WindowTheme
+    /// Reads the server's theme and keeps it for the next start.
+    @ObservationIgnored private var themeReader: ThemeReader!
 
     @ObservationIgnored let paths: AppPaths
     @ObservationIgnored let controller: ConnectionController
@@ -42,6 +59,9 @@ final class AppModel {
 
     init(paths: AppPaths = .current) {
         self.paths = paths
+        firstRunMark = FirstRunMark(defaults: .standard, tidegapHome: paths.tidegapHome)
+        let themeMark = ThemeMark(defaults: .standard, tidegapHome: paths.tidegapHome)
+        theme = WindowTheme(kept: themeMark.kept)
         let discovery = Discovery(tidegapHome: paths.tidegapHome)
         let launcher = ServerLauncher(
             runner: SystemProcessRunner(logURL: paths.serverLog),
@@ -67,8 +87,10 @@ final class AppModel {
         controller.onSummary = { [weak self] summary in
             self?.notify(summary)
             self?.loadJobs(summary)
+            self?.recoverPage()
         }
         controller.onChange = { [weak self] in self?.sync() }
+        themeReader = ThemeReader(mark: themeMark) { [weak self] theme in self?.themeChanged(theme) }
     }
 
     /// Summary changes become notifications (U16). Asks for permission on
@@ -266,6 +288,47 @@ final class AppModel {
         controller.forgetToken()
     }
 
+    /// App Settings' "Found automatically" line: the command and its version, without an override.
+    func foundCommand() async -> (path: String, version: String?)? {
+        let launcher = controller.launcher
+        guard launcher.commandOverride == nil, let path = await launcher.resolveCommand()?.first else { return nil }
+        return (path, await launcher.currentVersion())
+    }
+
+    /// What the page window shows: the page, or the state's message (U44).
+    var windowContent: WindowContent {
+        WindowState.content(connection: state, startFailure: startFailure, firstRun: firstRun, page: page)
+    }
+
+    /// The page window's state view: a fix control was clicked.
+    func fix(_ fix: WindowFix) {
+        switch fix {
+        case .appSettings: onShowSettings()
+        case .reconnect: reconnect()
+        case .reload: reloadPage()
+        case .retry:
+            if state.isConnected { reloadPage() } else { retry() }
+        }
+    }
+
+    /// One web view callback, after the view update that caused it.
+    func pageEvent(_ event: PageWindow.Event) {
+        var page = self.page
+        page.handle(event)
+        if page != self.page { self.page = page }
+    }
+
+    private func reloadPage() {
+        page.userReloaded(now: Date())
+        reloadRequest += 1
+    }
+
+    /// The server answered while the page has failed: one new load, at most once per interval.
+    private func recoverPage() {
+        guard state.isConnected, page.shouldRecover(now: Date()) else { return }
+        reloadRequest += 1
+    }
+
     /// Stops polling, the stream, and the child this app started (AE5).
     func shutdown() {
         pollTask?.cancel()
@@ -278,15 +341,30 @@ final class AppModel {
 
     /// The page URL that opens `view` first.
     func pageURL(view: PageView?) -> URL? {
-        guard case .connected(let port, _) = state, let token = controller.token else { return nil }
-        return Format.pageURL(port: port, token: token, view: view?.value)
+        guard case .connected(let port, _) = state, let token = controller.token,
+              theme.mayLoad else { return nil }
+        return Format.pageURL(port: port, token: token, view: view.map { servedPage.route($0.value) })
     }
+
+    /// The page the server serves; a server without the summary field serves the old one.
+    var servedPage: ServedPage { summary?.servedPage ?? .classic }
 
     private func sync() {
         // Assign only changes: @Observable re-renders the status item on every set.
         let wasConnected = state.isConnected
         if state != controller.state { state = controller.state }
         if summary != controller.summary { summary = controller.summary }
+        if startFailure != controller.startFailure { startFailure = controller.startFailure }
+        firstRunMark.note(state)
+        let showsFirstRun = firstRunMark.showsFirstRun(hasToken: controller.token != nil)
+        if firstRun != showsFirstRun { firstRun = showsFirstRun }
+        askTheme()
+        let link = pageURL
+        if link != pageLink {
+            // A new web view, or a new link in it: it loads from the start.
+            pageLink = link
+            page.newPage()
+        }
         if wasConnected && !state.isConnected && viewRequest != nil {
             // The page goes away: the next connection opens the Agenda.
             viewRequest = nil
@@ -299,6 +377,37 @@ final class AppModel {
             if menuSource != MenuSource() { menuSource = MenuSource() }
         }
         updateStream()
+    }
+
+    private static func serverKey(_ port: Int, _ token: String) -> String { "\(port)|\(token)" }
+
+    /// Reads the stored theme once per server; the window paints the kept value meanwhile.
+    private func askTheme(again: Bool = false) {
+        guard case .connected(let port, _) = state, let token = controller.token, let client = controller.client() else { return }
+        themeReader.ask(server: Self.serverKey(port, token), again: again) { [weak self] in
+            let result = await client.appearance()
+            if case .unpaired = result { self?.refresh() }
+            return result
+        }
+    }
+
+    private func themeChanged(_ theme: WindowTheme) {
+        if theme != self.theme { self.theme = theme }
+        sync()
+    }
+
+    /// A stream signal: a theme change repaints the window; the rest go to the connection.
+    private func handle(_ signal: StreamSignal) async {
+        switch signal {
+        case .appearance(let choice):
+            themeReader.event(choice)
+        case .hello(reconnected: true):
+            await controller.handle(signal)
+            // The theme may have changed while the stream was away.
+            askTheme(again: true)
+        default:
+            await controller.handle(signal)
+        }
     }
 
     /// One stream per (port, token) while a server is attached, offline
@@ -316,7 +425,7 @@ final class AppModel {
         stream?.stop()
         streamKey = key
         let stream = EventStream(port: port, token: token) { [weak self] signal in
-            await self?.controller.handle(signal)
+            await self?.handle(signal)
         }
         self.stream = stream
         stream.start()

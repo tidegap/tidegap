@@ -58,6 +58,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         item.button?.appearsDisabled = Format.itemDimmed(state: model.state, summary: model.summary)
         item.button?.setAccessibilityLabel(Format.accessibilityLabel(state: model.state, summary: model.summary))
         mainWindow?.subtitle = subtitle
+        paintTheme(mainWindow)
         if menuOpen {
             renderMenu()
         } else {
@@ -198,12 +199,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     func offerLaunchAtLogin(_ offer: LaunchAtLoginOffer) {
         model.showWindow()
         guard let window = mainWindow else { return }
-        let alert = NSAlert()
-        alert.messageText = "Open Tidegap at login?"
-        alert.informativeText = "The menu bar item and its notifications then come back on their own after a restart. "
-            + "You can change this later in the right-click menu or in Settings."
-        alert.addButton(withTitle: "Launch at Login")
-        alert.addButton(withTitle: "Not Now").keyEquivalent = "\u{1b}"
+        let alert = FirstRunSheet.offer.alert()
         alert.beginSheetModal(for: window) { [weak self] response in
             let choice: OfferChoice
             switch response {
@@ -222,18 +218,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     /// The follow-up sheet: the approval hint with "Open Login Items", or why
     /// launch at login did not turn on. macOS announces a success itself.
     private func showOfferOutcome(_ outcome: OfferOutcome, on window: NSWindow) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        switch outcome {
-        case .enabled, .declined:
-            return
-        case .needsApproval:
-            alert.messageText = LaunchAtLogin.approvalHint
-            alert.addButton(withTitle: "Open Login Items")
-            alert.addButton(withTitle: "Later").keyEquivalent = "\u{1b}"
-        case .failed(let line):
-            alert.messageText = line
-        }
+        guard let alert = FirstRunSheet.after(outcome)?.alert() else { return }
         let launchAtLogin = model.launchAtLogin
         alert.beginSheetModal(for: window) { response in
             guard outcome == .needsApproval, response == .alertFirstButtonReturn else { return }
@@ -244,7 +229,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc func showSettings() {
         // A reused window does not fire `onAppear`; the toggle must match System Settings.
         model.launchAtLogin.refresh()
-        let window = settingsWindow ?? makeWindow(SettingsView(), title: "Tidegap Settings", resizable: false)
+        let window = settingsWindow ?? makeWindow(SettingsView(), title: AppSettingsWords.title, resizable: false)
         settingsWindow = window
         bringToFront(window)
     }
@@ -255,7 +240,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         window.center()
         window.setFrameAutosaveName("TidegapMain")
         window.subtitle = subtitle
+        // Before the window is first drawn: its first frame has the theme (U46).
+        paintTheme(window)
         return window
+    }
+
+    /// The page window, its state views and the page paint the theme chosen
+    /// in Tidegap; System (nil) follows the Mac.
+    private func paintTheme(_ window: NSWindow?) {
+        let appearance = model.theme.nsAppearance
+        guard let window, window.appearance?.name != appearance?.name else { return }
+        window.appearance = appearance
     }
 
     private func makeWindow(_ content: some View, title: String, resizable: Bool) -> NSWindow {
