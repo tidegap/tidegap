@@ -114,8 +114,10 @@ describe("Appearance", () => {
     const watched = new Appearance({ configPath: config, onChange: (t) => changes.push(t), checkMs: 10 });
     const first = watched.watch();
     const second = watched.watch();
+    // fs.watchFile takes its first look at the file asynchronously; a write before it is the baseline.
+    await new Promise((r) => setTimeout(r, 100));
     writeFileSync(config, `TIDEGAP_DEFAULT_REGION=PL\n${THEME_SETTING_KEY}=dark\n`);
-    await vi.waitFor(() => expect(changes).toEqual(["dark"]));
+    await vi.waitFor(() => expect(changes).toEqual(["dark"]), { timeout: 5000 });
     expect(watched.handle("POST", { theme: "light" }).status).toBe(200);
     await new Promise((r) => setTimeout(r, 60));
     expect(changes).toEqual(["dark", "light"]);
@@ -126,7 +128,7 @@ describe("Appearance", () => {
     first();
     first();
     writeFileSync(config, "TIDEGAP_DEFAULT_REGION=FR\n");
-    await vi.waitFor(() => expect(changes).toEqual(["dark", "light", "system"]));
+    await vi.waitFor(() => expect(changes).toEqual(["dark", "light", "system"]), { timeout: 5000 });
     second();
     writeFileSync(config, `${THEME_SETTING_KEY}=dark\n`);
     await new Promise((r) => setTimeout(r, 60));
@@ -285,6 +287,7 @@ describe("the theme through the server", () => {
       while (!re.test(text)) text += new TextDecoder().decode((await reader.read()).value);
     };
     await until(/event: hello/);
+    await new Promise((r) => setTimeout(r, 100));
     writeFileSync(join(dir, "config"), `${THEME_SETTING_KEY}=light\n`);
     await until(/event: appearance/);
     expect(text).toContain('event: appearance\ndata: {"theme":"light"}\n\n');
