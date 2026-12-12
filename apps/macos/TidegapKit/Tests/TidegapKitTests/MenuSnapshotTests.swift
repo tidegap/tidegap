@@ -183,6 +183,149 @@ let localStates: [(name: String, state: ConnectionState)] = [
             }
         }
     }
+
+    /// Pictures of the right-click menu in every state, light and dark, drawn
+    /// offscreen from the menu model. Written to `TIDEGAP_MENU_RENDER_DIR` when set.
+    @Test func rendersTheMenuInEveryStateInBothThemes() throws {
+        let job = try Wire.decoder().decode(Job.self, from: Data(jobFixture.utf8))
+        func connectedMenu(_ name: String) throws -> [MenuLine] {
+            MenuModel.build(.init(state: connected, answer: try menuFixture(name), launchAtLoginOn: true))
+        }
+        let day = try connectedMenu("day")
+        let cases: [(name: String, lines: [MenuLine], open: [String])] = [
+            ("needs-you", day, ["needs-you", "needs-you/task:tag-1"]),
+            ("cannot-run", day, []),
+            ("waiting", try connectedMenu("quiet"), ["jobs"]),
+            ("running", day, ["jobs", "jobs/job:disk"]),
+            ("jobs", try connectedMenu("jobs12"), ["jobs"]),
+            ("empty", try connectedMenu("empty"), ["jobs"]),
+            ("no-token", MenuModel.build(.init(state: .revoked)), []),
+            ("cli-too-old", MenuModel.build(.init(state: .needsUpdate(version: "0.18.0"))), []),
+            ("off", MenuModel.build(.init(state: .offline("connection refused"))), []),
+            ("0.32.0", MenuModel.build(.init(state: connected, jobs: [job], jobsSupported: true, launchAtLoginOn: true)), ["jobs"]),
+            ("side", day, ["jobs", "jobs/job:disk"]),
+        ]
+        let dir = ProcessInfo.processInfo.environment["TIDEGAP_MENU_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
+        for (name, lines, open) in cases {
+            let light = try #require(MenuRender.png(lines, open: open, dark: false))
+            let dark = try #require(MenuRender.png(lines, open: open, dark: true))
+            #expect(light != dark)
+            guard let dir else { continue }
+            let stem = name == "side" ? "mac-menu-%@-side" : "mac-menu-\(name)-%@"
+            try light.write(to: dir.appendingPathComponent(String(format: stem, "light") + ".png"))
+            try dark.write(to: dir.appendingPathComponent(String(format: stem, "dark") + ".png"))
+        }
+    }
+}
+
+/// A test-only offscreen picture of the right-click menu: the main menu on the
+/// right and each open submenu to its left, as the `mac-menubar` mockup draws them.
+enum MenuRender {
+    static let rowHeight: CGFloat = 22, twoLineHeight: CGFloat = 36, headerHeight: CGFloat = 22, separatorHeight: CGFloat = 11
+
+    static func height(_ line: MenuLine) -> CGFloat {
+        switch line.kind {
+        case .separator: return separatorHeight
+        case .header: return headerHeight
+        case .item: return line.line == nil ? rowHeight : twoLineHeight
+        }
+    }
+
+    static func width(_ lines: [MenuLine]) -> CGFloat {
+        let font = NSFont.menuFont(ofSize: 0), small = NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)
+        let widest = lines.map { line -> CGFloat in
+            let title = (line.title as NSString).size(withAttributes: [.font: font]).width + (line.key.isEmpty ? 0 : 40)
+            let detail = ((line.line ?? "") as NSString).size(withAttributes: [.font: small]).width
+            return max(title, detail)
+        }.max() ?? 0
+        return max(200, ceil(widest) + 28 + 30)
+    }
+
+    static func png(_ lines: [MenuLine], open: [String], dark: Bool) -> Data? {
+        // The menus: the main one, then each open submenu, with the row it hangs from.
+        var menus: [(lines: [MenuLine], top: CGFloat, open: String?)] = [(lines, 0, open.first)]
+        for (index, id) in open.enumerated() {
+            let parent = menus[menus.count - 1]
+            guard let row = parent.lines.firstIndex(where: { $0.id == id }), let children = parent.lines[row].children else { break }
+            let top = parent.top + 5 + parent.lines[..<row].map(height).reduce(0, +) - 5
+            menus.append((children, top, index + 1 < open.count ? open[index + 1] : nil))
+        }
+        let widths = menus.map { width($0.lines) }
+        let heights = menus.map { $0.top + 10 + $0.lines.map(height).reduce(0, +) }
+        let canvas = NSSize(width: widths.reduce(0, +) + CGFloat(menus.count - 1) * -6 + 32, height: (heights.max() ?? 0) + 32)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(canvas.width * 2), pixelsHigh: Int(canvas.height * 2), bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        else { return nil }
+        rep.size = canvas
+        guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+            (dark ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.93, alpha: 1)).setFill()
+            NSRect(origin: .zero, size: canvas).fill()
+            var right = canvas.width - 16
+            for (index, menu) in menus.enumerated() {
+                let frame = NSRect(x: right - widths[index], y: canvas.height - 16 - heights[index], width: widths[index], height: heights[index] - menu.top)
+                draw(menu.lines, in: frame, open: menu.open, dark: dark)
+                right = frame.minX + 6
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    static func draw(_ lines: [MenuLine], in frame: NSRect, open: String?, dark: Bool) {
+        let panel = NSBezierPath(roundedRect: frame, xRadius: 8, yRadius: 8)
+        NSShadow().set()
+        (dark ? NSColor(white: 0.19, alpha: 1) : NSColor(white: 0.985, alpha: 1)).setFill()
+        panel.fill()
+        NSColor.separatorColor.setStroke()
+        panel.stroke()
+        let font = NSFont.menuFont(ofSize: 0), small = NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)
+        var y = frame.maxY - 5
+        for line in lines {
+            let h = height(line)
+            y -= h
+            let row = NSRect(x: frame.minX + 5, y: y, width: frame.width - 10, height: h)
+            switch line.kind {
+            case .separator:
+                NSColor.separatorColor.setFill()
+                NSRect(x: row.minX + 9, y: row.midY, width: row.width - 18, height: 1).fill()
+            case .header:
+                let text = NSAttributedString(string: line.title, attributes: [
+                    .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor,
+                ])
+                text.draw(at: NSPoint(x: row.minX + 9, y: row.minY + 4))
+            case .item:
+                let highlighted = line.id == open
+                if highlighted {
+                    NSColor.controlAccentColor.setFill()
+                    NSBezierPath(roundedRect: row, xRadius: 4, yRadius: 4).fill()
+                }
+                let main: NSColor = highlighted ? .white : (line.enabled ? .labelColor : .tertiaryLabelColor)
+                let grey: NSColor = highlighted ? NSColor.white.withAlphaComponent(0.8) : .secondaryLabelColor
+                if line.checked {
+                    NSAttributedString(string: "✓", attributes: [.font: font, .foregroundColor: main]).draw(at: NSPoint(x: row.minX + 6, y: row.maxY - 19))
+                }
+                if line.danger {
+                    NSColor.systemRed.setFill()
+                    NSBezierPath(ovalIn: NSRect(x: row.minX + 9, y: row.maxY - 14, width: 7, height: 7)).fill()
+                }
+                NSAttributedString(string: line.title, attributes: [.font: font, .foregroundColor: main])
+                    .draw(at: NSPoint(x: row.minX + 22, y: row.maxY - 19))
+                if let detail = line.line {
+                    NSAttributedString(string: detail, attributes: [.font: small, .foregroundColor: grey])
+                        .draw(at: NSPoint(x: row.minX + 22, y: row.minY + 3))
+                }
+                let trailing = line.children != nil ? "›" : (line.key.isEmpty ? "" : "⌘" + line.key.uppercased())
+                if !trailing.isEmpty {
+                    let text = NSAttributedString(string: trailing, attributes: [.font: font, .foregroundColor: line.children != nil ? main : grey])
+                    text.draw(at: NSPoint(x: row.maxX - 10 - text.size().width, y: row.maxY - 19))
+                }
+            }
+        }
+    }
 }
 
 /// A test-only offscreen picture of the status item: the menu bar strip with
