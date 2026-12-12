@@ -394,6 +394,15 @@ function oneLineWhen(fmt: Formatter, ms: number, dayOnly = false): string {
 }
 
 /**
+ * A job's planned next run in its one line (design "Jobs ▸": "next 02:00",
+ * "next Mon 05:00"): the time alone within the next 24 hours, else as
+ * `shortWhen` ("Mon 05:00", "Mon 14 Dec 05:00").
+ */
+export function nextWhen(fmt: Formatter, ms: number, nowMs: number): string {
+  return ms >= nowMs && ms - nowMs < 24 * 3_600_000 ? fmt.time(ms) : shortWhen(fmt, ms);
+}
+
+/**
  * A job's last run in its one line (design "Jobs ▸": "next 02:00 · last ok
  * 03:00", "next Mon 03:00 · last ok Thu"): the time today, the weekday within
  * the past six days, else the short date (`3 Dec`).
@@ -420,7 +429,7 @@ export function statusLine(f: JobFacts, state: JobState, w: WordsInput & { start
   const { fmt } = w;
   // A run not planned yet names its window's start, never its deadline as its hour.
   const up = next && (next.status === "queued" || next.status === "scheduled") ? upcoming(f, fmt, w.nowMs) : null;
-  const nextPart = up ? (up.inside ? up.line : `next ${up.line}`) : null;
+  const nextPart = up ? (up.inside ? up.line : `next ${up.planned !== null ? nextWhen(fmt, up.planned, w.nowMs) : up.line}`) : null;
   switch (state) {
     case "corrupt":
       return "cannot run: remove it and make it again";

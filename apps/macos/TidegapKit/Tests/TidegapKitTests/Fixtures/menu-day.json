@@ -472,7 +472,7 @@
       "kind": "item",
       "id": "job:night",
       "title": "Nightly report",
-      "line": "next Sun 02:00 · last ok 03:00",
+      "line": "next 02:00 · last ok 03:00",
       "enabled": true,
       "dot": null,
       "act": null,

@@ -241,7 +241,7 @@ describe("GET /api/view/jobs", () => {
     // Not planned yet: the line names the window's start (design "Jobs ▸"), never the deadline as an hour.
     expect([of("cal").group, of("cal").status_line]).toEqual(["needs_you", "2 runs failed · next Mon 05:00"]);
     expect([of("ip").group, of("ip").status_line]).toEqual(["needs_you", "paused after 3 failures"]);
-    expect([of("night").group, of("night").status_line]).toEqual(["planned", "next Sun 02:00 · last ok 03:00"]);
+    expect([of("night").group, of("night").status_line]).toEqual(["planned", "next 02:00 · last ok 03:00"]);
     expect([of("disk").group, of("disk").status_line]).toEqual(["running", "running now"]);
     expect([of("bk").group, of("bk").status_line]).toEqual(["paused", "paused"]);
   });
