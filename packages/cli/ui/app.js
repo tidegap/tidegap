@@ -1,817 +1,552 @@
-// tidegap ui front end: bootstrap, router, actions, dispatcher banner.
-// Dependency-free ES modules, no build step. Every task string is rendered
-// through text nodes (dom.js); nothing here writes HTML from data.
+// The new page's app: loads the word list and the shell's views, draws the
+// window, follows the route, keeps the live feed, and hands each view and
+// pane module a context. A view module exports `render(root, words, ctx)`
+// and may return a handle: { reload() (refetch its answer), pill(n) ({ text,
+// show }: the words of its "N new events" pill), offline() (the link was
+// lost or is back), actions: { <key action>: fn }, leave() }; a list view
+// may add paneShown(pane) (the pane moved to another of its rows),
+// focusSelected() (the pane closed), wrote() (the pane changed a task) and
+// opened() (opening a task marked it read: one change of its own, no reread)
+// and changed(event) (it reads a feed event itself: no pill). A view that
+// can lose typed work (the job form) adds mayLeave(to) (true, or a promise
+// of the person's answer) and unsaved(): the router asks mayLeave before
+// any other view opens (a link, a key, the way back, browser Back/Forward),
+// and the tab's own close or reload prompt is kept while unsaved() is true.
+// A pane module's handle may add changed(ids, event) (a task change from the
+// feed). The stubs draw "not built yet" and return nothing.
 
-import { api, ApiError, appChannel, hasToken, parseFragment, SessionExpired, setToken } from "./api.js";
-import { renderAgenda, ranNow, cleanest } from "./agenda.js";
-import {
-  actionMenu,
-  closeDialog,
-  confirmDialog,
-  dayName,
-  helpDialog,
-  initDialog,
-  laterDialog,
-  movedText,
-  rescheduleDialog,
-} from "./dialog.js";
-import { initDnd, isDragging } from "./dnd.js";
-import {
-  closeDetail,
-  copyResume,
-  detailId,
-  detailTask,
-  focusReply,
-  onDetailEvent,
-  openDetail,
-  renderDetail,
-  retryDetail,
-  sendReply,
-  trapFocus,
-} from "./detail.js";
-import { initClients } from "./clients.js";
-import { initSettings, mountSettings, settingsMounted, unmountSettings } from "./integrations.js";
-import { initUsage } from "./usage.js";
-import { dispatcherPill } from "./dispatcher.js";
-import { ago, agoAwake, h, isUnread, parse, pollWhileShown, relDay, swapChildren, taskHref, title, when } from "./dom.js";
-import { invalidateJournal, renderJournal, toggleExpand } from "./journal.js";
-import { closeHistory, findJob, historyOpen, jobAction, jobHref, jobRoute, jobsState, loadJobs, onHistoryEvent, openHistory, removeJob, renderJobs } from "./jobs.js";
-import { closeJobForm, jobFormHash, jobFormOpen, leaveJobForm, onJobFormEvent, openJobForm } from "./job-form.js";
-import { initKeys } from "./keys.js";
-import {
-  cancelPending,
-  cancelWithUndo,
-  findTask,
-  finishedTasks,
-  flushDelayed,
-  notify,
-  onTaskEvent,
-  perform,
-  postponeWithUndo,
-  refresh,
-  refreshStatus,
-  state,
-  stream,
-  subscribe,
-} from "./state.js";
-import { renderTimeline, selectMarker } from "./timeline.js";
-import { errorToast, toast } from "./toast.js";
+import * as agenda from "./agenda.js";
+import { ApiError, appChannel, get, post, request, SessionExpired, setToken, view as fetchView } from "./api.js";
+import { BOOT_WORDS, fill } from "./boot-words.js";
+import * as jobForm from "./job-form.js";
+import * as jobPane from "./job-pane.js";
+import * as jobs from "./jobs.js";
+import * as journal from "./journal.js";
+import { bindKeys, shortcutsContent } from "./keys.js";
+import { applyTheme, button, confirmDialog, focusables, h, openDialog, openPopover, toastHost, uid } from "./kit.js";
+import * as settings from "./settings.js";
+import { bootFrame, buildShell, expiredPage, mainKey, parseRoute, routeHash, VIEWS } from "./shell.js";
+import { createState } from "./state.js";
+import { FIX_POSTS, offlineBanner, readinessContent, refreshBanner, statusBanner, statusPill, statusRailDot, statusSidebar, testModeBanner, usagePanel, usagePill, usageSidebar } from "./status.js";
+import * as taskPane from "./task-pane.js";
+import * as timeline from "./timeline.js";
 
-const VIEWS = { agenda: renderAgenda, timeline: renderTimeline, journal: renderJournal, jobs: renderJobs };
-const HOUR = 3_600_000;
-/**
- * A job occurrence's task id: `<job>~<seq>`, `x` for an extra run (run now),
- * then `r`, `r2`, ... for a retry (a repeat series uses `<series>~<n>` too).
- */
-const OCCURRENCE = /^(.+)~\d+x?(?:r\d*)?$/;
+const MODULES = { agenda, journal, jobs, timeline, settings };
+const PANES = { task: taskPane, job: jobPane };
 
-let currentView = "agenda";
-let viewHash = "#/agenda";
-let deferred = false;
-let bannerNote = null;
-let renderedOp = null;
+/** Starts the page in `root` with `token`. */
+export async function start(root, token, { win = globalThis, doc = globalThis.document } = {}) {
+  setToken(token);
+  const channel = appChannel(win);
+  const store = createState({ api: { view: fetchView, request }, doc, onTheme: (theme) => applyTheme(theme) });
+  const s = store.state;
+  let shell = null;
+  let toasts = null;
+  let words = null;
+  let route = parseRoute(win.location.hash);
+  let mounted = { key: null, handle: null };
+  let paneMounted = { key: null, handle: null };
+  let dialog = null;
+  let usageUi = { spending: false, connect: null };
+  let usageAnswer = null;
+  let usagePop = null;
+  let countdown = null;
+  /** The link state the open view last heard of. */
+  let wasOffline = false;
+  /** What each part of the frame was last drawn from: a part redraws only when it changed. */
+  const drawn = new Map();
+  /** The control that opened the pane: focus goes back to it when the pane closes. */
+  let paneOpener = null;
 
-// ── routing ─────────────────────────────────────────────────────────────
+  const offline = () => s.connection === "down";
+  /** A dialog, a popover or a confirmation is open: the page's keys wait. */
+  const modal = () => Boolean(dialog || usagePop || doc.querySelector?.(".scrim, .pop"));
 
-function parseRoute() {
-  const task = /^#\/task\/([^?]+)$/.exec(location.hash);
-  if (task) {
+  /**
+   * Replaces `slot`'s children with `nodes` when `key` (what they are drawn
+   * from) changed since the last time; the focus stays on the same control
+   * (by its text, else its place) and open folds stay open.
+   */
+  function swap(slot, nodes, key) {
+    if (key !== undefined) {
+      if (drawn.get(slot) === key) return;
+      drawn.set(slot, key);
+    }
+    const active = doc.activeElement;
+    const inside = Boolean(active) && active !== slot && slot.contains(active);
+    const at = inside ? focusables(slot).indexOf(active) : -1;
+    const text = inside ? active.textContent : null;
+    const folds = [...slot.querySelectorAll("details")].map((d) => d.open);
+    slot.replaceChildren(...nodes.flat().filter(Boolean));
+    [...slot.querySelectorAll("details")].forEach((d, i) => {
+      if (folds[i]) d.open = true;
+    });
+    if (!inside) return;
+    const list = focusables(slot);
+    (list.find((el) => el.textContent === text) ?? list[at] ?? list[0])?.focus({ preventScroll: true });
+  }
+
+  /** After a dialog or panel closed: when its opener was redrawn meanwhile (focus fell to the page), focus `el`, or the first button in it. */
+  function refocus(el) {
+    if (!el || (doc.activeElement && doc.activeElement !== doc.body)) return;
+    (el.tagName?.toLowerCase() === "button" ? el : el.querySelector("button"))?.focus({ preventScroll: true });
+  }
+  /** The router's one guard: another view opens only when the open one says it may leave. */
+  let asking = false;
+  /** The hash the router let through without asking (it asked already). */
+  let passing = null;
+  /** Leaving the open view for `hash` needs its word: it has a guard and `hash` opens another view. */
+  const guarded = (hash) => Boolean(mounted.handle?.mayLeave) && mainKey(parseRoute(hash)) !== mounted.key;
+  /** Asks the open view, then goes to `hash` when it may leave; a second way out while it asks is ignored. */
+  async function leaveFor(hash) {
+    if (asking) return;
+    asking = true;
+    let ok = false;
     try {
-      return { taskId: decodeURIComponent(task[1]) };
-    } catch {
-      return { taskId: task[1] };
+      ok = await mounted.handle.mayLeave(hash);
+    } finally {
+      asking = false;
     }
+    if (ok) setHash(hash);
   }
-  if (location.hash === "#/settings") return { view: "settings" };
-  const job = jobRoute(location.hash);
-  // An id that is not one (dots only) opens the list and never reaches /api/.
-  if (job) return job.unknown ? { view: "jobs" } : { view: "jobs", job };
-  const view = /^#\/(agenda|timeline|journal|jobs)(\?.*)?$/.exec(location.hash);
-  return { view: view ? view[1] : "agenda" };
-}
+  function setHash(hash) {
+    if (win.location.hash === hash) return;
+    passing = hash;
+    win.location.hash = hash;
+  }
+  const go = (hash) => {
+    if (win.location.hash === hash) return;
+    if (guarded(hash)) return void leaveFor(hash);
+    setHash(hash);
+  };
 
-let routing = Promise.resolve();
+  /** A refused or failed write as one toast: the server's sentence, or the network's. */
+  function refused(label, err) {
+    if (err instanceof SessionExpired) return store.expire();
+    const text = err instanceof ApiError && err.message ? fill(BOOT_WORDS.refused, { action: label, reason: err.message }) : BOOT_WORDS.network_error;
+    toasts?.show({ text, tone: "error" });
+  }
 
-function onRoute() {
-  // One route change at a time: a dirty job form may ask before it closes.
-  routing = routing.then(route, route);
-}
+  const ctx = {
+    get words() {
+      return words;
+    },
+    get route() {
+      return route;
+    },
+    api: { view: fetchView, get, post },
+    go,
+    refused,
+    offline,
+    get toasts() {
+      return toasts;
+    },
+    setHeader: (parts) => shell?.setHeader(parts),
+    refetch: (names) => store.refetch(names),
+    runFix: (fix) => runFix(fix),
+    /** Opens the shortcuts dialog (Settings' Help link). */
+    shortcuts: () => openShortcuts(),
+    /**
+     * The open view's query changed in place (a filter, a search): the
+     * address follows without drawing the view again. `push`: a new history
+     * entry, so Back restores the query before it; else it replaces the entry.
+     */
+    setQuery(query, { push = false } = {}) {
+      const hash = routeHash({ ...route, query });
+      if (win.location.hash === hash) return;
+      const hist = win.history;
+      if (!hist?.replaceState) return go(hash);
+      if (push) hist.pushState(null, "", hash);
+      else hist.replaceState(null, "", hash);
+      route = parseRoute(hash);
+      mounted.key = mainKey(route);
+      // The pane's place is read with the list's query: it reads again with the new one.
+      if (route.pane?.group === "journal") paneMounted.handle?.changed?.(null);
+    },
+  };
 
-async function route() {
-  if (isNewLink()) return;
-  const r = parseRoute();
-  const onForm = r.job && !r.job.history;
-  if (jobFormOpen() && !(onForm && location.hash === jobFormHash())) {
-    if (!(await leaveJobForm(location.hash))) {
-      // Discard after Back closed the form at another address: show that address.
-      if (!jobFormOpen()) onRoute();
-      return;
+  // ── fixes from the status ──────────────────────────────────────────────
+  async function runFix(fix) {
+    if (fix.kind === "open_task") {
+      dialog?.close();
+      return go(routeHash({ view: "agenda", pane: { kind: "task", id: fix.task_id } }));
     }
-  }
-  if (!r.job?.history) closeHistory();
-  if (r.taskId) {
-    void openDetail(r.taskId);
-  } else {
-    currentView = r.view;
-    viewHash = r.job ? "#/jobs" : location.hash.startsWith(`#/${r.view}`) ? location.hash : `#/${r.view}`;
-    closeDetail();
-    if (r.view === "jobs" && !jobsState.loaded) void loadJobs();
-    if (r.job?.history) void openHistory(r.job.id);
-    else if (r.job) {
-      const hash = location.hash;
-      void openJobForm(r.job.id, hash).then((ok) => {
-        // A read-only caller (an extension token) gets the job's history instead of its form.
-        // Replace, not push: Back must leave the job, not land on the refused form again.
-        if (!ok && location.hash === hash) location.replace(r.job.id ? jobHref(r.job.id, true) : "#/jobs");
-      });
+    if (fix.kind === "cancel_task") return cancelTask(fix);
+    const path = FIX_POSTS[fix.kind];
+    if (!path) return;
+    try {
+      await post(path);
+    } catch (err) {
+      refused(fix.label, err);
     }
+    await store.refetch(["status"]);
   }
-  render();
-}
 
-function jobDrawerOpen() {
-  return jobFormOpen() || historyOpen();
-}
-
-function go(view) {
-  location.hash = view === "journal" && viewHash.startsWith("#/journal") ? viewHash : `#/${view}`;
-}
-
-function closeDrawer() {
-  if (jobDrawerOpen()) location.hash = "#/jobs";
-  else if (location.hash.startsWith("#/task/")) location.hash = viewHash;
-  else closeDetail();
-}
-
-// ── render ──────────────────────────────────────────────────────────────
-
-function render() {
-  if (state.expired) return showExpired();
-  if (isDragging()) {
-    deferred = true;
-    return;
+  /**
+   * "Cancel it…": the held task's Cancel as the fix carries it: not allowed,
+   * its reason; with the server's question, the kit's confirmation in its
+   * words first; then the cancel. No question is asked that the server did
+   * not send.
+   */
+  async function cancelTask(fix) {
+    dialog?.close();
+    const state = fix.state ?? { allowed: true };
+    if (!state.allowed) return toasts?.show({ text: fill(BOOT_WORDS.refused, { action: fix.label, reason: state.reason }), tone: "error" });
+    if (fix.confirm && !(await confirmDialog(fix.confirm)).go) return;
+    try {
+      await post(`/api/tasks/${encodeURIComponent(fix.task_id)}/cancel`, {});
+    } catch (err) {
+      refused(fix.label, err);
+    }
+    await store.refetch(["status", "needs-you"]);
   }
-  const view = document.getElementById("view");
-  // Settings is a view without a tab; it keeps its own DOM and polling, so
-  // a task event does not redraw it (and lose a half-typed token).
-  if (currentView === "settings") {
-    if (!settingsMounted()) {
-      mountSettings(view, {
-        onExpired: () => {
-          state.expired = true;
-          render();
+
+  function openReadiness() {
+    if (!s.answers.status) return;
+    const titleId = uid("dlg");
+    const draw = () =>
+      readinessContent(s.answers.status, { words, offline: offline(), onFix: runFix, onClose: () => dialog?.close(), titleId });
+    dialog?.close();
+    const key = () => JSON.stringify([s.answers.status?.dialog, s.answers.status?.install, offline()]);
+    dialog = openDialog(draw(), {
+      labelledBy: titleId,
+      onClose: () => {
+        dialog = null;
+        refocus(shell?.statusSlot);
+      },
+    });
+    dialog.element.classList.add("rd");
+    drawn.set(dialog.element, key());
+    const box = dialog.element;
+    dialog.redraw = () => swap(box, draw(), key());
+  }
+
+  function openShortcuts() {
+    if (dialog?.shortcuts) return dialog.close();
+    dialog?.close();
+    const titleId = uid("dlg");
+    dialog = openDialog(shortcutsContent(words, { titleId, onClose: () => dialog?.close() }), {
+      labelledBy: titleId,
+      wide: true,
+      onClose: () => {
+        dialog = null;
+        refocus(shell?.shortcutsButton);
+      },
+    });
+    dialog.shortcuts = true;
+  }
+
+  // ── the usage panel ────────────────────────────────────────────────────
+  function drawUsagePanel() {
+    if (!usagePop) return;
+    swap(
+      usagePop.element,
+      usagePanel(usageAnswer, {
+        words,
+        ui: usageUi,
+        onSpend: async () => {
+          if (usageUi.spending) return;
+          usageUi.spending = true;
+          drawUsagePanel();
+          try {
+            usageAnswer = await fetchView("usage", { spend: "1" });
+          } catch (err) {
+            refused(usageAnswer?.panel?.show_spend?.label ?? "", err);
+          }
+          usageUi.spending = false;
+          drawUsagePanel();
         },
-      });
+        onConnect: async () => {
+          if (usageUi.connect === "working") return;
+          usageUi.connect = "working";
+          drawUsagePanel();
+          try {
+            await post("/api/usage/statusline");
+            usageUi.connect = "done";
+          } catch (err) {
+            if (err instanceof SessionExpired) return store.expire();
+            usageUi.connect = "failed";
+          }
+          drawUsagePanel();
+          void store.refetch(["usage"]);
+        },
+      }),
+    );
+  }
+
+  async function openUsage(anchor) {
+    const held = s.answers.usage;
+    if (!held?.control) return;
+    usageAnswer = held;
+    usageUi = { spending: false, connect: null };
+    usagePop = openPopover(anchor, h("div"), {
+      label: held.control.title,
+      onClose: () => {
+        usagePop = null;
+        refocus(shell?.usageSlot);
+      },
+    });
+    drawUsagePanel();
+    // Claude Code's settings are read only when the reading is missing or old.
+    if (held.control.state === "setup" || held.control.state === "old") {
+      try {
+        usageAnswer = await fetchView("usage", { setup: "1" });
+        drawUsagePanel();
+      } catch (err) {
+        if (err instanceof SessionExpired) store.expire();
+      }
     }
-    finishRender();
-    return;
   }
-  if (settingsMounted()) unmountSettings();
-  if (currentView !== "jobs" && jobFormOpen()) closeJobForm();
-  const focused = document.activeElement?.closest?.("#view .row[data-task-id]")?.dataset.taskId;
-  const focusedSelect = document.activeElement?.closest?.("#view select")?.name;
-  const focusedJob = jobFocus();
-  const wrap = h("div", { class: `view-inner view-${currentView}` });
-  // currentView comes from the hash; parseRoute already limits it to the
-  // three names, and this lookup refuses anything else on its own.
-  const renderView = Object.hasOwn(VIEWS, currentView) ? VIEWS[currentView] : renderAgenda;
-  renderView(wrap, { selectedId: detailId(), width: view.clientWidth - 2 * gutter() });
-  // Keep the live DOM when nothing changed, so a click or hover in flight
-  // is not lost to an identical redraw (the stream fires on every tick).
-  if (view.firstElementChild?.isEqualNode(wrap)) {
-    finishRender();
-    return;
+
+  // ── views and the pane ─────────────────────────────────────────────────
+  const viewWords = () => ({ ...words, not_built: BOOT_WORDS.not_built });
+
+  /**
+   * A mounted module's context: reads carry an abort signal that fires when
+   * the module leaves, so an answer for a view no longer shown is never drawn.
+   */
+  function mountCtx(extra = {}) {
+    const ctrl = new AbortController();
+    const signal = ctrl.signal;
+    // The route, the words and the toasts stay read when asked (a spread would keep their values at mount): a list asks whether the pane is open now.
+    const live = Object.create(ctx, Object.getOwnPropertyDescriptors({ ...extra, signal, api: { view: (name, params, init) => fetchView(name, params, { ...init, signal: init?.signal && AbortSignal.any ? AbortSignal.any([init.signal, signal]) : signal }), get: (path, init) => get(path, { ...init, signal }), post } }));
+    return { abort: () => ctrl.abort(), ctx: live };
   }
-  view.replaceChildren(wrap);
-  if (focused) view.querySelector(`.row[data-task-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-  if (focusedSelect) view.querySelector(`select[name="${focusedSelect}"]`)?.focus({ preventScroll: true });
-  if (focusedJob) restoreJobFocus(view, focusedJob);
-  finishRender();
-}
 
-/** The focused control in a Jobs row: its row id and its action or link. */
-function jobFocus() {
-  const el = document.activeElement;
-  const row = el?.closest?.("#view .job[data-job-id]");
-  if (!row) return null;
-  return { id: row.dataset.jobId, action: el.dataset?.action || null, href: el.getAttribute?.("href") || null };
-}
-
-/** Focus the same control in the rebuilt row; a control that is gone or disabled hands focus to the row's title link. */
-function restoreJobFocus(view, f) {
-  const row = view.querySelector(`.job[data-job-id="${CSS.escape(f.id)}"]`);
-  if (!row) return;
-  const same = f.action
-    ? row.querySelector(`[data-action="${CSS.escape(f.action)}"]:not(:disabled)`)
-    : f.href && row.querySelector(`a[href="${CSS.escape(f.href)}"]`);
-  (same || row.querySelector(".job-title"))?.focus({ preventScroll: true });
-}
-
-function finishRender() {
-
-  for (const v of [...Object.keys(VIEWS), "settings"]) {
-    const a = document.getElementById(`nav-${v}`);
-    if (v === currentView) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
+  function leave(m) {
+    m.abort?.();
+    m.handle?.leave?.();
   }
-  const unread = finishedTasks().filter(isUnread).length;
-  const count = document.getElementById("unread-count");
-  count.textContent = String(unread);
-  count.hidden = unread === 0;
-  count.setAttribute("aria-label", `${unread} unread`);
-  document.getElementById("conn").hidden = state.connected;
-  renderDispatcher();
-  syncDetail();
-}
 
-/** Re-draw the drawer when the optimistic state of its task changed. */
-function syncDetail() {
-  const id = detailId();
-  if (!id) return;
-  const op = findTask(id)?._op || null;
-  if (op !== renderedOp) {
-    renderedOp = op;
-    renderDetail();
+  function mountMain() {
+    const key = mainKey(route);
+    if (mounted.key === key) return;
+    leave(mounted);
+    const mod = route.form ? jobForm : MODULES[route.view];
+    shell.content.replaceChildren();
+    shell.setRoute(route);
+    shell.setHeader();
+    root.dataset.state = "view";
+    root.dataset.view = route.view;
+    const { abort, ctx: viewCtx } = mountCtx();
+    mounted = { key, handle: null, abort };
+    store.setView(null);
+    const handle = mod.render(shell.content, viewWords(), viewCtx) ?? null;
+    mounted.handle = handle;
+    store.setView(handle);
   }
-}
 
-function gutter() {
-  return window.innerWidth < 720 ? 16 : 32;
-}
-
-const app = appChannel(window);
-
-function showExpired() {
-  app.expired();
-  unmountSettings();
-  closeDialog();
-  document.getElementById("drawer").hidden = true;
-  document.getElementById("scrim").hidden = true;
-  document.getElementById("conn").hidden = true;
-  document.getElementById("banner").hidden = true;
-  document.getElementById("view").replaceChildren(
-    h("div", { class: "empty empty-full" },
-      h("div", { class: "empty-glyph", "aria-hidden": "true" }, "⏻"),
-      ...(app.inApp
-        ? [
-            h("p", { class: "empty-title" }, "Reconnecting to Tidegap…"),
-            h("p", { class: "empty-body" }, "If this page stays, press Reload."),
-            h("p", { class: "empty-actions" }, h("button", { type: "button", class: "btn btn-primary", onclick: () => location.reload() }, "Reload")),
-          ]
-        : [
-            h("p", { class: "empty-title" }, "This link expired."),
-            h("p", { class: "empty-body" }, "Run ", h("code", {}, "tidegap ui"), " again to get a new link. Links work for one run of the server."),
-          ])),
-  );
-}
-
-// ── dispatcher pill and banner ──────────────────────────────────────────
-
-function dispatcherInfo() {
-  const st = state.status;
-  if (!st) return null;
-  const d = st.dispatcher || {
-    state: st.last_tick_at ? "stale" : "never",
-    last_tick_at: st.last_tick_at,
-    interval_s: 300,
-    ui_child: null,
-  };
-  return d;
-}
-
-/** The server's readiness (coherence R7), or null on a server without it. */
-function readinessInfo() {
-  const r = state.status?.readiness;
-  return r && typeof r.ready === "boolean" ? r : null;
-}
-
-/** Problems a dispatcher started here can fix (the ticker ones). */
-const TICKER_CODES = new Set(["no_daemon", "daemon_not_loaded", "daemon_stale"]);
-
-function renderDispatcher() {
-  const d = dispatcherInfo();
-  const readiness = readinessInfo();
-  const view = dispatcherPill(d, readiness);
-  const pill = document.getElementById("dispatcher-pill");
-  pill.dataset.state = view.state;
-  document.getElementById("dispatcher-text").textContent = view.text;
-  document.getElementById("dispatcher-short").textContent = view.short;
-  // A narrow window shows the short text, and the button's name is the text it shows; the title keeps the long one.
-  pill.title = view.title;
-  const banner = document.getElementById("banner");
-  if (!d) {
-    banner.hidden = true;
-    return;
+  /** The pane of the route: a new task or job is a new pane; the earlier one's request is aborted, so its answer is never drawn. */
+  function mountPane() {
+    const key = route.pane ? `${route.pane.kind}/${route.pane.id}` : null;
+    if (paneMounted.key === key) return;
+    leave(paneMounted);
+    store.setPane(null);
+    shell.setRoute(route);
+    shell.pane.replaceChildren();
+    paneMounted = { key, handle: null };
+    if (!route.pane) return;
+    const { abort, ctx: paneCtx } = mountCtx({ id: route.pane.id, group: route.pane.group ?? null, wrote: () => mounted.handle?.wrote?.(), opened: () => mounted.handle?.opened?.() });
+    paneMounted.abort = abort;
+    paneMounted.handle = PANES[route.pane.kind].render(shell.pane, viewWords(), paneCtx) ?? null;
+    store.setPane(paneMounted.handle);
   }
-  const last = parse(d.last_tick_at);
 
-  if (bannerNote) {
-    banner.dataset.tone = "info";
-    swapChildren(banner, [
-      h("span", { class: "banner-icon", "aria-hidden": "true" }, "●"),
-      h("span", { class: "banner-text" }, bannerNote),
-      h("button", { type: "button", class: "icon-btn banner-close", "aria-label": "Dismiss", "data-action": "banner-dismiss" }, "×"),
-    ]);
-    banner.hidden = false;
-    return;
-  }
-  if (readiness) {
-    if (readiness.ready) {
-      banner.hidden = true;
+  function follow() {
+    if (/^#token=/.test(win.location.hash)) return win.location.reload();
+    const hash = win.location.hash;
+    const through = passing === hash;
+    passing = null;
+    // Browser Back/Forward or a typed address left a guarded view: its route comes back as a new entry (the one left keeps its
+    // address, so a second Back reaches it), then the view is asked.
+    if (shell && !through && guarded(hash)) {
+      const kept = routeHash(route);
+      if (win.history?.pushState) win.history.pushState(null, "", kept);
+      else {
+        passing = kept;
+        win.location.hash = kept;
+      }
+      void leaveFor(hash);
       return;
     }
-    // "Tasks will not run": the server's sentence and its fix (R3, R7).
-    const canStart = d.state !== "running" && readiness.problems.some((p) => TICKER_CODES.has(p.code));
-    banner.dataset.tone = "warn";
-    swapChildren(banner, [
-      h("span", { class: "banner-icon", "aria-hidden": "true" }, "!"),
-      h("span", { class: "banner-text", "data-readiness": readiness.problems[0]?.code || "" }, readiness.line || "Tasks will not run."),
-      canStart ? h("button", { type: "button", class: "btn btn-sm btn-primary", "data-action": "start-dispatcher" }, "Start dispatcher") : null,
-    ]);
-    banner.hidden = false;
-    return;
-  }
-  if (d.state === "running") {
-    banner.hidden = true;
-    return;
-  }
-  const waiting = state.pending.length;
-  banner.dataset.tone = waiting ? "warn" : "quiet";
-  const msg =
-    d.state === "never"
-      ? "No dispatcher has run on this ledger yet."
-      : `No dispatcher has run for ${agoAwake(last, readiness?.ticker).replace(" ago", "")}.`;
-  swapChildren(banner, [
-    h("span", { class: "banner-icon", "aria-hidden": "true" }, waiting ? "!" : "i"),
-    h("span", { class: "banner-text" }, msg, " ", waiting ? `${waiting} pending task${waiting === 1 ? "" : "s"} will not run.` : "Nothing is pending."),
-    h("button", { type: "button", class: "btn btn-sm btn-primary", "data-action": "start-dispatcher" }, "Start dispatcher"),
-  ]);
-  banner.hidden = false;
-}
-
-async function startDispatcher(button) {
-  if (button) button.disabled = true;
-  try {
-    const meta = await api.startDispatcher();
-    bannerNote = `Dispatcher started · PID ${meta.pid} · log ${meta.log}`;
-    toast(`Dispatcher started · PID ${meta.pid}`);
-  } catch (err) {
-    if (err instanceof SessionExpired) {
-      state.expired = true;
-    } else if (err instanceof ApiError && err.status === 409) {
-      // Two refusals share 409: a child of this page runs, or another
-      // dispatcher ticked the ledger recently. The server's line says which.
-      toast(`Not started: ${err.message}.`);
-    } else {
-      errorToast(`Could not start the dispatcher${err instanceof ApiError ? `: ${err.message}.` : "."}`);
+    const before = route;
+    const active = doc.activeElement;
+    route = parseRoute(win.location.hash);
+    if (!shell) return;
+    mountMain();
+    mountPane();
+    if (before.view !== route.view) return void shell.app.querySelector("#view-title")?.focus({ preventScroll: true });
+    if (route.pane) mounted.handle?.paneShown?.(route.pane);
+    // The pane opened: focus moves into it (the pane gives it to its heading). It closed: back to the list's selected row, else what opened it, else the list.
+    if (route.pane && !before.pane) {
+      paneOpener = active && active !== doc.body ? active : null;
+      shell.pane.focus({ preventScroll: true });
+    } else if (!route.pane && before.pane) {
+      const back = paneOpener?.isConnected ? paneOpener : shell.content;
+      paneOpener = null;
+      if (!mounted.handle?.focusSelected?.()) back.focus({ preventScroll: true });
     }
-  } finally {
-    if (button) button.disabled = false;
   }
-  await refreshStatus();
-}
 
-function dispatcherDialog() {
-  const d = dispatcherInfo();
-  if (!d) return;
-  const st = state.status;
-  const last = parse(d.last_tick_at);
-  const rows = [
-    ["state", d.state === "running" ? "running" : d.state === "stale" ? "idle (stale)" : "never ran"],
-    ["last tick", Number.isFinite(last) ? agoAwake(last, readinessInfo()?.ticker) : "never"],
-    ["interval", `${d.interval_s} s`],
-    ["daemon", st.daemon === "installed" ? "installed" : st.daemon === "not_installed" ? "not installed" : String(st.daemon)],
-    ["started here", d.ui_child ? `PID ${d.ui_child.pid}${d.ui_child.alive ? "" : " (exited)"}` : null],
-    ["log", d.ui_child?.log],
-    ["ledger", st.db_path],
-  ];
-  const dl = h("dl", { class: "kv" });
-  for (const [k, v] of rows) if (v) dl.append(h("dt", {}, k), h("dd", {}, v));
-  const dlg = document.getElementById("dialog");
-  if (dlg.open) dlg.close();
-  dlg.className = "dialog";
-  dlg.replaceChildren(
-    h("header", { class: "dialog-head" }, h("h2", { class: "dialog-title", id: "dialog-title" }, "Dispatcher"),
-      h("p", { class: "dialog-sub" }, "tidegap ui never runs tasks itself. A dispatcher (", h("code", {}, "tidegap tick"), " or the OpenClaw loop) does.")),
-    dl,
-    h("footer", { class: "dialog-foot" },
-      h("button", { type: "button", class: "btn btn-ghost", onclick: () => dlg.close() }, "Close"),
-      d.state !== "running" ? h("button", { type: "button", class: "btn btn-primary", onclick: () => { dlg.close(); void startDispatcher(); } }, "Start dispatcher") : null),
-  );
-  dlg.showModal();
-}
-
-// ── actions ─────────────────────────────────────────────────────────────
-
-function taskFor(id) {
-  const fromList = findTask(id);
-  if (fromList) return fromList;
-  const d = detailTask();
-  return d && d.task_id === id ? d : null;
-}
-
-function nextTickHint() {
-  const d = dispatcherInfo();
-  if (!d || d.state === "running") return { text: "Runs on the next tick" };
-  return {
-    text: "Runs on the next tick. No dispatcher is running.",
-    action: { label: "Start dispatcher", run: () => void startDispatcher() },
-  };
-}
-
-async function runNow(task) {
-  ranNow.add(task.task_id);
-  const out = await perform({
-    id: task.task_id,
-    action: "run now",
-    label: "Queuing to run now…",
-    patch: { scheduled_for: new Date().toISOString(), not_before: null },
-    send: () => api.runNow(task.task_id),
-    confirm: (_fresh, answer) => {
-      // A run of a job waits while another run of the job is active.
-      if (answer?.waits_for) return { text: `“${title(task)}” waits for another run of its job (${answer.waits_for}) and runs at a tick after that run ends.` };
-      const hint = nextTickHint();
-      return { text: `“${title(task)}” ${hint.text.charAt(0).toLowerCase()}${hint.text.slice(1)}`, action: hint.action };
-    },
-  });
-  // A refused or failed run-now leaves the task where it was.
-  if (out === undefined) {
-    ranNow.delete(task.task_id);
-    notify();
-  }
-  return out;
-}
-
-/**
- * Retry a failed task by hand (limits plan U12): due on the next tick. A
- * command task runs its command again, so the page shows the command and
- * sends only after the confirm; a provider task needs no confirm.
- */
-async function retryTask(task) {
-  if (task.provider === "command") {
-    let command = typeof task.command === "string" ? task.command : null;
-    if (command === null) {
-      try {
-        command = (await api.task(task.task_id)).command ?? null;
-      } catch (err) {
-        if (err instanceof SessionExpired) return showExpired();
-        return errorToast("Retry failed: could not load the task; nothing changed.");
-      }
+  // ── keys ───────────────────────────────────────────────────────────────
+  function shellKey(action) {
+    if (action.startsWith("view-")) {
+      go(`#/${VIEWS[Number(action.slice(5)) - 1]}`);
+      return true;
     }
-    const ok = await confirmDialog({
-      heading: "Run the command again?",
-      body: command ? `The next tick runs: ${command}` : "The next tick runs the task's command again.",
-      confirm: "Retry",
-    });
-    if (!ok) return;
-  }
-  return perform({
-    id: task.task_id,
-    action: "retry",
-    label: "Queuing the retry…",
-    patch: { status: "scheduled", scheduled_for: new Date().toISOString(), completed_at: null, error: null },
-    send: () => api.retry(task.task_id),
-    confirm: () => {
-      const hint = nextTickHint();
-      return { text: `“${title(task)}” ${hint.text.charAt(0).toLowerCase()}${hint.text.slice(1)}`, action: hint.action };
-    },
-  });
-}
-
-/** Rough run time inside a day, for the optimistic row: the cleanest hour. */
-function guessInDay(task, start, bounds) {
-  const from = Date.parse(bounds.day_start);
-  const to = Date.parse(bounds.day_end);
-  const best = cleanest(task.region, from, to);
-  if (best) return Math.max(best.ms, from);
-  const at = parse(task.scheduled_for);
-  const offset = Number.isFinite(at) ? at - new Date(at).setHours(0, 0, 0, 0) : 12 * HOUR;
-  return Math.min(Math.max(start + offset, from), to - HOUR);
-}
-
-function moveToDay(task, start, bounds) {
-  if (!bounds) {
-    errorToast("That day is over. Pick a later day.");
-    return;
-  }
-  const guess = guessInDay(task, start, bounds);
-  const label = dayName(start);
-  return perform({
-    id: task.task_id,
-    action: "move",
-    label: `Moving to ${relDay(start)}…`,
-    patch: { scheduled_for: new Date(guess).toISOString(), deadline: bounds.day_end, deadline_kind: "absolute" },
-    send: () => api.reschedule(task.task_id, bounds),
-    confirm: (fresh) => movedText(fresh, `Moved to ${label}`, true),
-  });
-}
-
-/** "Tonight · 22:00": what a Later toast says. */
-function laterText(option, at) {
-  return Number.isFinite(at) ? `${option.label} · from ${when(at)}` : option.label;
-}
-
-function later(task) {
-  laterDialog(task, {
-    postpone: (option) =>
-      postponeWithUndo(
-        task,
-        option,
-        `Moved “${title(task)}”: ${laterText(option, parse(option.not_before))}`,
-        (fresh) => movedText(fresh, option.label),
-      ),
-    pick: () => pickLater(task),
-  });
-}
-
-/**
- * Later → Pick a time: postpone `until` the exact time. The server refuses
- * a time at or before the planned start (409 "already planned for HH:MM"),
- * so Later never moves a task earlier; Reschedule is the way to do that.
- */
-function pickLater(task) {
-  rescheduleDialog(
-    task,
-    (target, _summary, ms) =>
-      perform({
-        id: task.task_id,
-        action: "later",
-        label: "Moving…",
-        patch: { not_before: target.at, scheduled_for: target.at },
-        send: () => api.postpone(task.task_id, { until: target.at }),
-        confirm: (fresh) => movedText(fresh, `Moved to ${when(ms)}`),
-      }),
-    { later: true },
-  );
-}
-
-function reschedule(task) {
-  rescheduleDialog(task, (target, summary, ms) => {
-    if (target.day_start) return moveToDay(task, ms, target);
-    const patch = target.at
-      ? { scheduled_for: target.at, deadline: parse(task.deadline) >= ms ? task.deadline : target.at, deadline_kind: "absolute" }
-      : { deadline: target.deadline, deadline_kind: "absolute", scheduled_for: new Date(Math.min(parse(task.scheduled_for) || ms, ms)).toISOString() };
-    return perform({
-      id: task.task_id,
-      action: "reschedule",
-      label: "Rescheduling…",
-      patch,
-      send: () => api.reschedule(task.task_id, target),
-      confirm: (fresh) => movedText(fresh, summary),
-    });
-  });
-}
-
-function setRead(task, read) {
-  return perform({
-    id: task.task_id,
-    action: read ? "mark read" : "mark unread",
-    label: "Saving…",
-    patch: { read_at: read ? new Date().toISOString() : null },
-    send: () => (read ? api.read(task.task_id) : api.unread(task.task_id)),
-    confirm: () => (read ? "Marked read" : "Marked unread"),
-  });
-}
-
-async function stopSeries(task) {
-  const ok = await confirmDialog({
-    heading: "Stop this series?",
-    body: `“${title(task)}” is cancelled and no further occurrences are created. Earlier runs stay in the Journal.`,
-    confirm: "Stop series",
-    danger: true,
-  });
-  if (ok) cancelWithUndo(task, { series: true });
-}
-
-function act(name, id, source) {
-  if (name === "retry") {
-    if (currentView === "jobs") void loadJobs();
-    return void refresh();
-  }
-  if (name.startsWith("job-")) {
-    const jobId = source?.closest?.("[data-job-id]")?.dataset.jobId;
-    if (!jobId) return;
-    if (name === "job-remove") return void removeJob(jobId);
-    return void jobAction(name.slice(4), jobId);
-  }
-  if (name === "start-dispatcher") return void startDispatcher(source);
-  if (name === "banner-dismiss") {
-    bannerNote = null;
-    return render();
-  }
-  if (name === "close") return closeDrawer();
-  if (name === "detail-retry") return retryDetail();
-  if (name === "reply-send") return void sendReply();
-  if (name === "copy-resume") return void copyResume(source);
-  if (!id) return;
-  if (name === "expand") return toggleExpand(id);
-  if (name === "open") return void (location.hash = taskHref(id));
-
-  const task = taskFor(id);
-  if (!task) return;
-  if (task._op || cancelPending(id)) {
-    toast("Still saving the last change to this task…");
-    return;
-  }
-  const a = task.actions || {};
-  const refuse = (what) => toast(`${what} is not available for a ${task.status} task.`);
-  switch (name) {
-    case "run-now":
-      return a.runNow ? void runNow(task) : refuse("Run now");
-    case "retry-task":
-      return a.retry ? void retryTask(task) : refuse("Retry");
-    case "cancel":
-      if (!a.cancel) return refuse("Cancel");
-      keepFocusNear(id);
-      return cancelWithUndo(task);
-    case "stop-series":
-      return a.stopSeries ? void stopSeries(task) : refuse("Stop series");
-    case "reschedule":
-      return a.reschedule ? reschedule(task) : refuse("Reschedule");
-    case "later":
-      return a.reschedule ? later(task) : refuse("Later");
-    case "read":
-      return a.markRead ? void setRead(task, true) : undefined;
-    case "unread":
-      return a.markRead ? void setRead(task, false) : undefined;
-    case "toggle-read":
-      return a.markRead ? void setRead(task, !task.read_at) : refuse("Read marker");
-    case "reply-focus":
-      if (!a.reply) return refuse("Reply");
-      if (detailId() !== id) location.hash = taskHref(id);
-      return void waitFor(() => focusReply());
-    case "menu":
-      return actionMenu(task, {
-        open: () => (location.hash = taskHref(id)),
-        runNow: () => act("run-now", id),
-        retry: () => act("retry-task", id),
-        later: () => act("later", id),
-        reschedule: () => act("reschedule", id),
-        cancel: () => act("cancel", id),
-        stopSeries: () => act("stop-series", id),
-        toggleRead: () => act("toggle-read", id),
-      });
-  }
-}
-
-/** When the focused row is about to leave the list, move focus to its neighbour. */
-function keepFocusNear(id) {
-  const rows = [...document.querySelectorAll("#view .row[data-task-id]")];
-  const i = rows.findIndex((r) => r.dataset.taskId === id);
-  if (i < 0 || document.activeElement !== rows[i]) return;
-  const next = (rows[i + 1] || rows[i - 1])?.dataset.taskId;
-  if (!next) return;
-  setTimeout(() => document.querySelector(`#view .row[data-task-id="${CSS.escape(next)}"]`)?.focus({ preventScroll: true }), 0);
-}
-
-/** Retry `fn` for a short while until it returns true (drawer still loading). */
-async function waitFor(fn, tries = 20) {
-  for (let i = 0; i < tries; i++) {
-    if (fn()) return;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-
-function onClick(e) {
-  const target = e.target instanceof Element ? e.target : null;
-  if (!target) return;
-  const marker = target.closest("[data-select]");
-  if (marker) return selectMarker(marker.dataset.select);
-  const button = target.closest("[data-action]");
-  if (button && !button.disabled) {
-    if (button.tagName === "BUTTON" && button.type === "submit") return; // the form's submit handler runs
-    e.preventDefault();
-    const holder = button.closest("[data-task-id]");
-    return act(button.dataset.action, holder?.dataset.taskId, button);
-  }
-  const row = target.closest("#view .row[data-task-id]");
-  if (row && !target.closest("a, button, select, input")) location.hash = taskHref(row.dataset.taskId);
-}
-
-// ── boot ────────────────────────────────────────────────────────────────
-
-/** A new `#token=` link in the address: the page reloads so boot reads it, an expired page included. */
-function isNewLink() {
-  return /^#token=/.test(location.hash);
-}
-
-function reloadOnLink() {
-  if (isNewLink()) location.reload();
-}
-
-function boot() {
-  const link = parseFragment(location.hash);
-  if (link) {
-    setToken(link.token);
-    // The token stays in memory only: drop it from the address bar and history.
-    history.replaceState(null, "", `${location.pathname}#/${link.view}`);
-  }
-  window.addEventListener("hashchange", reloadOnLink);
-  if (!hasToken()) {
-    state.expired = true;
-    showExpired();
-    return;
-  }
-
-  initDialog();
-  subscribe(render);
-  onTaskEvent((ids, jobs) => {
-    invalidateJournal(ids);
-    onDetailEvent(ids);
-    // `jobs: true` names a job change; an empty list follows a reconnect.
-    if (jobs || ids.length === 0) {
-      if (jobsState.loaded || currentView === "jobs") void loadJobs();
-      onHistoryEvent();
-      void onJobFormEvent();
-    } else if (ids.some((id) => findJob(OCCURRENCE.exec(id)?.[1] ?? ""))) {
-      // An occurrence started, got its hour or ended: the job row does not
-      // change, but its status line, Run now and its history do.
-      if (jobsState.loaded) void loadJobs();
-      onHistoryEvent();
+    if (action === "search") {
+      // The search shown at this width; none (the rail beside a pane) leaves the key alone.
+      const input = shell.searchInputs.find((i) => i.offsetParent !== null);
+      if (!input) return false;
+      input.focus();
+      return true;
     }
-  });
-  initDnd({
-    findTask: taskFor,
-    onMove: (task, start, bounds) => void moveToDay(task, start, bounds),
-    onRunNow: (task) => void runNow(task),
-    onEnd: () => {
-      if (deferred) {
-        deferred = false;
-        render();
-      }
-    },
-  });
-  initKeys({
-    current: () => detailId(),
-    open: (id, opts) => {
-      if (opts?.keepFocus) {
-        history.replaceState(null, "", taskHref(id));
-        void openDetail(id);
-        render();
-      } else location.hash = taskHref(id);
-    },
-    close: closeDrawer,
-    drawerOpen: () => !!detailId() || jobDrawerOpen(),
-    act: (name, id) => act(name, id),
-    view: go,
-    filters: () => {
-      if (currentView !== "journal") go("journal");
-      void waitFor(() => {
-        const sel = document.getElementById("filter-status");
-        sel?.focus();
-        return !!sel;
-      });
-    },
-    help: helpDialog,
-  });
+    if (action === "shortcuts") {
+      openShortcuts();
+      return true;
+    }
+    if (action === "close" && !dialog && route.pane && !paneMounted.handle?.actions?.close) {
+      go(routeHash({ ...route, pane: null }));
+      return true;
+    }
+    return false;
+  }
 
-  document.getElementById("view").addEventListener("click", onClick);
-  document.getElementById("drawer").addEventListener("click", onClick);
-  document.getElementById("banner").addEventListener("click", onClick);
-  document.getElementById("drawer").addEventListener("keydown", (e) => {
-    trapFocus(e);
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.target.classList?.contains("reply-input")) {
+  function viewKey(action) {
+    const fn = paneMounted.handle?.actions?.[action] ?? mounted.handle?.actions?.[action];
+    if (!fn) return false;
+    fn();
+    return true;
+  }
+
+  // ── drawing ────────────────────────────────────────────────────────────
+  // The page's one clock: the seconds to the next reconnect try, for "Retrying in {n} s".
+  function retryIn() {
+    return s.retryAt ? Math.max(0, Math.ceil((s.retryAt - Date.now()) / 1000)) : 0;
+  }
+
+  function drawStatus() {
+    if (!shell || doc.hidden) return;
+    const status = s.answers.status;
+    const n = s.connection === "down" ? retryIn() : null;
+    const key = JSON.stringify([s.connection, n, status?.title, status?.line, status?.tone, status?.banner?.fixes]);
+    swap(shell.statusSlot, [statusSidebar(status, { connection: s.connection, retryIn: n, words, onOpen: openReadiness, onFix: runFix })], key);
+  }
+
+  function drawShell() {
+    const status = s.answers.status;
+    const usage = s.answers.usage;
+    shell.setCounts(s.answers["needs-you"]);
+    shell.setSettings(status?.can_open_settings === true);
+    shell.setTimelineHint(status?.timeline_hint ?? null);
+    shell.setAsOf(offline() && s.asOf ? fill(BOOT_WORDS.as_of, { time: s.asOf }) : null);
+    drawStatus();
+    const usageKey = JSON.stringify(usage?.control ?? null);
+    swap(shell.usageSlot, [usageSidebar(usage, { onOpen: openUsage })], usageKey);
+    swap(shell.topStatus, [statusPill(status, { onOpen: openReadiness })], JSON.stringify([status?.title, status?.tone]));
+    swap(shell.railStatus, [statusRailDot(status, { onOpen: openReadiness })], JSON.stringify([status?.title, status?.tone]));
+    swap(shell.topUsage, [usagePill(usage, { onOpen: openUsage })], JSON.stringify([usageKey, usage?.control?.short]));
+    swap(
+      shell.notices,
+      [
+        testModeBanner(status),
+        offline() ? offlineBanner(words, { asOf: s.asOf, onRetry: () => store.retryNow() }) : s.refreshFailed ? refreshBanner({ onRetry: () => store.reloadAll() }) : null,
+        statusBanner(status, { offline: offline(), onFix: runFix, onWhy: openReadiness }),
+      ],
+      JSON.stringify([status?.test_mode, offline(), s.asOf, s.refreshFailed, status?.tone, status?.banner, status?.dialog?.problems?.[0]?.tone]),
+    );
+    const pill = s.pending > 0 ? mounted.handle?.pill?.(s.pending) : null;
+    swap(shell.pill, pill ? [h("div", { class: "livep" }, pill.text, button({ label: pill.show, kind: "quiet", size: "sm", onClick: () => store.showPending() }))] : [], JSON.stringify(pill ? [pill.text, pill.show] : null));
+    if (dialog?.redraw) dialog.redraw();
+    // The link was lost or is back: the view draws its acts grey with the reason, or as sent.
+    if (offline() !== wasOffline) {
+      wasOffline = offline();
+      mounted.handle?.offline?.();
+      paneMounted.handle?.offline?.();
+    }
+    if (offline() && !countdown) countdown = setInterval(drawStatus, 1000);
+    if (!offline() && countdown) {
+      clearInterval(countdown);
+      countdown = null;
+    }
+  }
+
+  function draw() {
+    if (s.phase === "expired") {
+      store.stop();
+      if (countdown) clearInterval(countdown);
+      countdown = null;
+      dialog?.close();
+      usagePop?.close(false);
+      leave(mounted);
+      leave(paneMounted);
+      store.setPane(null);
+      mounted = { key: null, handle: null };
+      paneMounted = { key: null, handle: null };
+      shell?.toasts.remove();
+      channel.expired();
+      shell = null;
+      return expiredPage(root, { inApp: channel.inApp });
+    }
+    if (!shell) {
+      if (s.phase !== "ready") return bootFrame(root, { phase: s.phase, failure: s.failure, view: route.view, onRetry: () => void boot() });
+      words = s.words;
+      shell = buildShell(root, words, { onSearch: (text) => go(`#/journal?q=${encodeURIComponent(text)}`), onShortcuts: openShortcuts });
+      toasts = toastHost(shell.toasts);
+      mounted = { key: null, handle: null };
+      paneMounted = { key: null, handle: null };
+      mountMain();
+      mountPane();
+    }
+    drawShell();
+  }
+
+  async function boot() {
+    await store.load();
+    if (s.phase === "ready") store.start();
+  }
+
+  store.subscribe(draw);
+  win.addEventListener("hashchange", follow);
+  // A link to another view while the open one guards: the router asks first.
+  doc.addEventListener?.(
+    "click",
+    (e) => {
+      if (e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      let a = e.target;
+      while (a && a.tagName?.toLowerCase() !== "a") a = a.parentNode;
+      const href = a?.getAttribute?.("href");
+      if (!href?.startsWith("#/") || !guarded(href)) return;
       e.preventDefault();
-      if (!e.repeat) void sendReply();
-    }
-  });
-  document.getElementById("drawer").addEventListener("submit", (e) => {
-    // The job form handles its own submit.
-    if (e.target instanceof Element && e.target.classList.contains("job-form")) return;
+      go(href);
+    },
+    true,
+  );
+  // Closing or reloading the tab: the browser's own prompt, only while the open view holds unsaved work.
+  win.addEventListener("beforeunload", (e) => {
+    if (!mounted.handle?.unsaved?.()) return;
     e.preventDefault();
-    void sendReply();
+    e.returnValue = "";
   });
-  document.getElementById("scrim").addEventListener("click", closeDrawer);
-  document.getElementById("help-btn").addEventListener("click", helpDialog);
-  void initClients();
-  void initSettings();
-  initUsage();
-  document.getElementById("dispatcher-pill").addEventListener("click", dispatcherDialog);
-  document.getElementById("view").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      const marker = e.target instanceof Element ? e.target.closest("[data-select]") : null;
-      if (marker) {
-        e.preventDefault();
-        selectMarker(marker.dataset.select);
-      }
-    }
+  bindKeys(doc, {
+    // While a dialog or a panel is open only "?" (to close the shortcuts dialog) reaches the page.
+    shell: (a) => Boolean(shell) && (!modal() || (a === "shortcuts" && dialog?.shortcuts)) && shellKey(a),
+    view: (a) => Boolean(shell) && !modal() && viewKey(a),
   });
+  doc.addEventListener?.("visibilitychange", () => drawStatus());
+  draw();
+  await boot();
 
-  window.addEventListener("hashchange", onRoute);
-  window.addEventListener("pagehide", flushDelayed);
-  let resizeTimer = null;
-  window.addEventListener("resize", () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => currentView === "timeline" && render(), 150);
-  });
-  // Relative times ("ran 2 min ago", overdue) and the dispatcher state age;
-  // a hidden page skips them and catches up when shown.
-  pollWhileShown(() => void refreshStatus(), 30_000);
-  pollWhileShown(() => notify(), 60_000);
+  /** Stops the page: the stream and its timers, and the open view and pane, so no timer of theirs fires later. */
+  function stop() {
+    store.stop();
+    if (countdown) clearInterval(countdown);
+    countdown = null;
+    leave(mounted);
+    leave(paneMounted);
+    mounted = { key: null, handle: null };
+    paneMounted = { key: null, handle: null };
+  }
 
-  onRoute();
-  void refresh();
-  void stream();
+  return { store, ctx, stop };
 }
-
-boot();

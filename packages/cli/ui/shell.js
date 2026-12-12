@@ -25,13 +25,36 @@ function decode(part) {
 }
 
 /**
+ * The old page's route forms (released Mac apps, the extension, bookmarks)
+ * as this page's: `[pattern, replacement]` over the fragment without `#/`.
+ * `#/jobs/<id>` (the old job form) needs no row: it opens the job's pane,
+ * one click from Edit.
+ */
+export const OLD_ROUTES = [
+  // The old task drawer opened over any view; its nearest is the Agenda's pane.
+  [/^task\/([^/?]+)$/, "agenda/task/$1"],
+  [/^jobs\/([^/?]+)\/history$/, "jobs/job/$1"],
+  // The old Journal filters: Provider is Runner here, Unread is New only, Kind has no counterpart.
+  [/^(journal\?(?:.*&)?)provider=none(&|$)/, "$1$2"],
+  [/^(journal\?(?:.*&)?)provider=/, "$1runner="],
+  [/^(journal\?(?:.*&)?)status=unread(&|$)/, "$1new=1$2"],
+  [/^(journal\?(?:.*&)?)kind=[^&]*(&|$)/, "$1$2"],
+];
+
+/** `raw` (a fragment without `#/`) with every old route form rewritten. */
+function fromOldRoute(raw) {
+  return OLD_ROUTES.reduce((text, [pattern, to]) => text.replace(pattern, to), raw);
+}
+
+/**
  * The route of an address fragment: `#/<view>[/task|job/<id>][?query]`, plus
  * `#/jobs/new`, `#/jobs/edit/<id>` (the job form), a pane's `?group=<id>` (the
  * list it was opened from, kept on the pane), `#/jobs/<id>` (the Mac
- * app's link to a job) and `#/settings/<section>`. Anything else is the Agenda.
+ * app's link to a job) and `#/settings/<section>`, after the old page's forms
+ * ({@link OLD_ROUTES}). Anything else is the Agenda.
  */
 export function parseRoute(hash) {
-  const raw = String(hash ?? "").replace(/^#\/?/, "");
+  const raw = fromOldRoute(String(hash ?? "").replace(/^#\/?/, ""));
   const at = raw.indexOf("?");
   const path = at < 0 ? raw : raw.slice(0, at);
   const parts = path.split("/").filter(Boolean).map(decode);

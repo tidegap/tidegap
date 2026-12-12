@@ -1,5 +1,5 @@
 /**
- * The new page's Journal (ui/next/journal.js): it draws the server's answer
+ * The new page's Journal (ui/journal.js): it draws the server's answer
  * as it comes (day heads, rows, marks, filters, the end line, the empty and
  * no-match states), keeps the search and the filters in the route, never
  * draws an older answer over a newer one, pages with the server's cursor,
@@ -16,8 +16,8 @@ installNextDom();
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
-const journal = (await import("../ui/next/journal.js")) as Any;
-const { routeHash } = (await import("../ui/next/shell.js")) as Any;
+const journal = (await import("../ui/journal.js")) as Any;
+const { routeHash } = (await import("../ui/shell.js")) as Any;
 
 const flush = async (n = 10) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));

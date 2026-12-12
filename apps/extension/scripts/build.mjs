@@ -20,8 +20,8 @@ const REPO_ROOT = resolve(EXT_ROOT, "../..");
 
 export const TARGETS = ["chrome", "firefox", "safari"];
 
-/** The page's tokens (packages/cli/ui/next), copied into each build. */
-export const TOKENS_CSS = join(REPO_ROOT, "packages/cli/ui/next/tokens.css");
+/** The page's tokens (packages/cli/ui), copied into each build. */
+export const TOKENS_CSS = join(REPO_ROOT, "packages/cli/ui/tokens.css");
 
 /** The lockstep version, e.g. "0.19.0". */
 export function coreVersion() {

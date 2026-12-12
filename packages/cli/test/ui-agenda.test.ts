@@ -1,5 +1,5 @@
 /**
- * The new page's Agenda (ui/next/agenda.js): it draws the server's answer as
+ * The new page's Agenda (ui/agenda.js): it draws the server's answer as
  * it comes, keeps the reader's place while answers change, appends pages
  * without drawing again what is there, and carries out acts and group acts
  * by their server states (docs/spec/ui-client-api.md "Views for the page").
@@ -15,8 +15,8 @@ installNextDom();
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
-const agenda = (await import("../ui/next/agenda.js")) as Any;
-const { BOOT_WORDS } = (await import("../ui/next/boot-words.js")) as Any;
+const agenda = (await import("../ui/agenda.js")) as Any;
+const { BOOT_WORDS } = (await import("../ui/boot-words.js")) as Any;
 
 const flush = async (n = 8) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));

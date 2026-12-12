@@ -1,5 +1,5 @@
 /**
- * The new page's tokens (ui/next/tokens.css) against the design
+ * The new page's tokens (ui/tokens.css) against the design
  * (docs/design/2026-12-05-redesign/design.md, "Design system"): the values
  * are the design's, both themes are complete, `system` follows the Mac, and
  * every text and background pair a component draws meets WCAG AA in both

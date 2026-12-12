@@ -19,7 +19,7 @@
 // Dec 2026 11:40 in Europe/Paris, in this process while it seeds and in every
 // child), so a picture taken today equals one taken next month. For each
 // picture the home is put back as the scenario left it and the built CLI's
-// page server starts on it with TIDEGAP_UI_NEXT=1 on its own port (--port,
+// page server starts on it on its own port (--port,
 // else 47690; never 47821); the id's route opens at its window size with
 // the page's clock fixed too, and the theme as the system's. Stubs answer API
 // calls the id names with a hold or a 500. A state the run cannot build fails
@@ -227,7 +227,7 @@ function stop(child, ms = 5000) {
 /** Starts the page server on the home; resolves with its link once it prints one. */
 function startServer(ctx, port, env, region = "FR") {
   const server = spawn(process.execPath, [CLI, "ui", "--no-open", "--db", ctx.db, "--port", String(port), ...(region ? ["--region", region] : [])], {
-    env: { ...env, TIDEGAP_UI_NEXT: "1" },
+    env,
     cwd: ctx.home,
     stdio: ["ignore", "pipe", "pipe"],
   });

@@ -18,7 +18,7 @@ function appWindow() {
 describe("appChannel", () => {
   it("posts expired once, however often the page shows the expired state", () => {
     const { win, posted } = appWindow();
-    const app = appChannel(win);
+    const app = appChannel(win as never);
     expect(app.inApp).toBe(true);
     app.expired();
     app.expired();
@@ -27,14 +27,14 @@ describe("appChannel", () => {
 
   it("posts exactly the string expired, with no data", () => {
     const { win, posted } = appWindow();
-    appChannel(win).expired();
+    appChannel(win as never).expired();
     expect(posted).toHaveLength(1);
     expect(posted[0]).toBe("expired");
   });
 
   it("is a browser when the window has no tidegap handler", () => {
     for (const win of [{}, { webkit: {} }, { webkit: { messageHandlers: {} } }, { webkit: { messageHandlers: { other: { postMessage: () => {} } } } }]) {
-      const app = appChannel(win);
+      const app = appChannel(win as never);
       expect(app.inApp).toBe(false);
       expect(() => app.expired()).not.toThrow();
     }

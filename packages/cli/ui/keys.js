@@ -1,94 +1,105 @@
-// Keyboard map. Single keys are ignored while focus is in a text field or a
-// dialog is open, and when a modifier is held (browser shortcuts win).
-//
-//   j / k, ↓ / ↑   next / previous row (opens it when the drawer is open)
-//   Enter          open detail          Esc   close drawer
-//   c cancel · C stop series · r reschedule · m later · n run now
-//   u read/unread · R reply · 1 2 3 4 views · / Journal filters · ? help
+// The page's keys (design.md "Shortcuts dialog"). Every key names an action;
+// the shell carries out its own (views, search, the shortcuts dialog, close),
+// the open view the rest, by the same name its buttons use, so a key and its
+// button take one path. Keys never act inside a field, except ⌘↵ and Escape.
+// `r` stays an alias of Move for one version.
 
-import { typing } from "./dom.js";
-import { dialogOpen } from "./dialog.js";
+import { button, h, kbd } from "./kit.js";
 
-function rows() {
-  return [...document.querySelectorAll("#view .row[data-task-id]")];
+/** A key (with ⌘ or Ctrl as `Mod+`) and the action it names. */
+export const KEYMAP = {
+  j: "next",
+  k: "previous",
+  Enter: "open",
+  Escape: "close",
+  1: "view-1",
+  2: "view-2",
+  3: "view-3",
+  4: "view-4",
+  "/": "search",
+  f: "filter",
+  ".": "menu",
+  "?": "shortcuts",
+  n: "runNow",
+  m: "move",
+  r: "move",
+  c: "cancel",
+  C: "stopSeries",
+  u: "read",
+  Backspace: "dismiss",
+  R: "reply",
+  "Mod+Enter": "send",
+  "Mod+z": "undo",
+};
+
+/** The only keys that act while a field has focus. */
+const IN_FIELD = new Set(["send", "close"]);
+/** Elements whose own keys win: Enter presses a button or follows a link. */
+const OWN_ENTER = new Set(["a", "button", "summary", "select"]);
+
+/** True when `el` takes typing: an input, a text area, a select or an editable element. */
+export function isField(el) {
+  const tag = el?.tagName?.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || el?.isContentEditable === true;
 }
 
-function focusedRow() {
-  const a = document.activeElement;
-  return a instanceof Element ? a.closest("#view .row[data-task-id]") : null;
+/** Actions a held key may repeat: moving the selection. Any other act runs once per press. */
+const REPEATS = new Set(["next", "previous"]);
+
+/**
+ * The action a keydown names, or null. A letter is read by its Shift, so
+ * Caps Lock does not turn `c` into ⇧C; ⇧⌘Z (redo) is not ⌘Z; a key that
+ * composes text (an input method) is not a key of the page.
+ */
+export function actionOf(e) {
+  if (e.altKey || e.isComposing) return null;
+  const mod = e.metaKey || e.ctrlKey;
+  const letter = e.key.length === 1 && e.key.toLowerCase() !== e.key.toUpperCase();
+  const typed = letter ? (e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase()) : e.key;
+  if (mod && e.shiftKey && letter) return null;
+  const key = mod ? `Mod+${letter ? typed.toLowerCase() : typed}` : typed;
+  const action = Object.hasOwn(KEYMAP, key) ? KEYMAP[key] : null;
+  if (!action) return null;
+  if (e.repeat && !REPEATS.has(action)) return null;
+  const tag = e.target?.tagName?.toLowerCase();
+  if (isField(e.target) && !IN_FIELD.has(action)) return null;
+  if (action === "open" && OWN_ENTER.has(tag)) return null;
+  return action;
 }
 
 /**
- * handlers: {current() -> task id or null, open(id), close(), drawerOpen(),
- *   act(name, id), view(name), filters(), help()}
+ * Listens for keys on `doc`. `shell(action)` carries out the shell's own and
+ * returns true; otherwise `view(action)` tries the open view's. A key that
+ * was carried out does not reach the browser.
  */
-export function initKeys(handlers) {
-  document.addEventListener("keydown", (e) => {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (dialogOpen()) return;
-    if (e.key === "Escape") {
-      if (handlers.drawerOpen()) {
-        e.preventDefault();
-        handlers.close();
-      }
-      return;
-    }
-    if (typing(e.target)) return;
+export function bindKeys(doc, { shell, view }) {
+  const onKey = (e) => {
+    if (e.defaultPrevented) return;
+    const action = actionOf(e);
+    if (!action) return;
+    if (shell(action, e) || view(action, e)) e.preventDefault();
+  };
+  doc.addEventListener("keydown", onKey);
+  return () => doc.removeEventListener("keydown", onKey);
+}
 
-    const list = rows();
-    const row = focusedRow();
-    const move = (dir) => {
-      // Arrows inside the drawer scroll it; only j/k reach the rows from there.
-      if (e.key.startsWith("Arrow") && !row && document.getElementById("drawer").contains(document.activeElement)) return;
-      e.preventDefault();
-      if (list.length === 0) return;
-      const currentId = row?.dataset.taskId || handlers.current();
-      let i = list.findIndex((r) => r.dataset.taskId === currentId);
-      i = i < 0 ? (dir > 0 ? 0 : list.length - 1) : Math.min(list.length - 1, Math.max(0, i + dir));
-      const next = list[i];
-      next.focus();
-      next.scrollIntoView({ block: "nearest" });
-      if (handlers.drawerOpen()) handlers.open(next.dataset.taskId, { keepFocus: true });
-    };
+/** One line of the shortcuts dialog from the server's parts: a key cap, or the words between keys. */
+function keyLine(parts) {
+  return h(
+    "li",
+    {},
+    parts.map((p) => (p.key !== undefined ? kbd(p.key) : p.text)),
+  );
+}
 
-    switch (e.key) {
-      case "j":
-      case "ArrowDown":
-        return move(1);
-      case "k":
-      case "ArrowUp":
-        return move(-1);
-      case "Enter":
-        if (row && e.target === row) {
-          e.preventDefault();
-          handlers.open(row.dataset.taskId);
-        }
-        return;
-      case "1":
-        return handlers.view("agenda");
-      case "2":
-        return handlers.view("timeline");
-      case "3":
-        return handlers.view("journal");
-      case "4":
-        return handlers.view("jobs");
-      case "/":
-        e.preventDefault();
-        return handlers.filters();
-      case "?":
-        e.preventDefault();
-        return handlers.help();
-    }
-
-    const actions = { c: "cancel", C: "stop-series", r: "reschedule", m: "later", n: "run-now", u: "toggle-read", R: "reply-focus" };
-    const name = actions[e.key];
-    if (!name) return;
-    const id = row?.dataset.taskId || handlers.current();
-    if (!id) return;
-    e.preventDefault();
-    // A held key repeats; an action runs once per press (holding c must not
-    // cancel row after row as focus moves).
-    if (e.repeat) return;
-    handlers.act(name, id);
-  });
+/** The shortcuts dialog's content, from the word list: its two columns of lines, each in the server's parts. */
+export function shortcutsContent(words, { onClose, titleId }) {
+  const w = words.shortcuts;
+  const column = (title, lines) => h("div", {}, h("h4", {}, title), h("ul", { class: "keys" }, lines.map(keyLine)));
+  return [
+    h("h3", { id: titleId }, w.title),
+    h("div", { class: "kcols" }, column(w.moveAround, w.lines.moveAround), column(w.selectedTask, w.lines.selectedTask)),
+    h("p", { class: "hint" }, w.footer),
+    h("div", { class: "dft" }, button({ label: words.acts.close, size: "lg", onClick: onClose })),
+  ];
 }

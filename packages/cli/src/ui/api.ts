@@ -158,8 +158,8 @@ export interface ApiContext {
    * the page. The view routes answer by it (redesign KTD2).
    */
   caller?: "page" | "macos" | "extension";
-  /** The page this server serves, set once at start: `next` (the redesign) or `classic`. Absent = no `page` field in the summary. */
-  page?: "classic" | "next";
+  /** The page this server serves: always `next` (the redesign; a 0.32.0 server sends no field and serves the old page). Absent = no `page` field in the summary. */
+  page?: "next";
   /** The request's user agent, set per request: the task view reads the Mac window's downloads mark from it. */
   userAgent?: string;
   /** Settings → Integrations (page and Mac app only); absent = no `/api/integrations` routes. */

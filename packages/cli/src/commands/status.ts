@@ -48,9 +48,8 @@ function pendingByProvider(dbPath: string): Record<string, number> {
 }
 
 /**
- * The age of the last tick as the page says it (`agoAwake` in `ui/dom.js`):
- * awake time only, so the time the machine slept since that tick does not
- * count; "just now", "N min ago", "N h ago" under 48 hours, then "N days ago".
+ * The age of the last tick in awake time: the time the machine slept since
+ * that tick does not count; "just now", "N min ago", "N h ago" under 48 hours, then "N days ago".
  */
 function tickAge(lastTickAt: string, sleptS: number, now: Date): string {
   const min = Math.round(Math.max(0, now.getTime() - Date.parse(lastTickAt) - sleptS * 1000) / 60_000);

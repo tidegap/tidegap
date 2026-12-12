@@ -1,5 +1,5 @@
 /**
- * KTD2's literal rule over every module of the new page (ui/next/*.js): the
+ * KTD2's literal rule over every module of the new page (ui/*.js): the
  * page holds no words of its own. A string literal with a letter in it is
  * allowed only as a token: a path or a selector, a lower-case or camelCase
  * identifier (class, tag, attribute, event, field, role, word-list key), a

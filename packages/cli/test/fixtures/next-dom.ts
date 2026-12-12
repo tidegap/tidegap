@@ -1,5 +1,5 @@
 /**
- * A small DOM for the new page's module tests (ui/next): elements with
+ * A small DOM for the new page's module tests (ui): elements with
  * attributes, classes, dataset, bubbling events and focus, simple selectors
  * (tag, .class, #id, [attr], [attr=value], descendant), a document with
  * `hidden` and listeners, and a window with a location fragment. Nothing is

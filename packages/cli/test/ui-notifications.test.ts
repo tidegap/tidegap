@@ -1,5 +1,5 @@
 /**
- * Settings › Notifications on the new page (ui/next/notifications.js), drawn
+ * Settings › Notifications on the new page (ui/notifications.js), drawn
  * from the server's own channels answer (`GET /api/view/channels` through
  * handleApi over a test store): the daily summary, every kind in the
  * server's order with its state word, a set-up channel's events, quiet hours
@@ -30,11 +30,11 @@ installNextDom();
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
-const settings = (await import("../ui/next/settings.js")) as Any;
-const { BOOT_WORDS } = (await import("../ui/next/boot-words.js")) as Any;
-const { ApiError } = (await import("../ui/next/api.js")) as Any;
-const { qrSvg } = (await import("../ui/next/telegram.js")) as Any;
-const { QrCode } = (await import("../ui/next/qr.js")) as Any;
+const settings = (await import("../ui/settings.js")) as Any;
+const { BOOT_WORDS } = (await import("../ui/boot-words.js")) as Any;
+const { ApiError } = (await import("../ui/api.js")) as Any;
+const { qrSvg } = (await import("../ui/telegram.js")) as Any;
+const { QrCode } = (await import("../ui/qr.js")) as Any;
 
 const VIEW_WORDS = { ...WORDS, not_built: BOOT_WORDS.not_built };
 const BOT_TOKEN = "123456:AAbbCCddEEffGGhhIIjjKKllMMnnOOwXyZ";
@@ -955,7 +955,7 @@ describe("Settings › Notifications: Telegram", () => {
 });
 
 /**
- * Settings › Browser extension (ui/next/tokens-section.js), drawn from the
+ * Settings › Browser extension (ui/tokens-section.js), drawn from the
  * server's own tokens answer (`GET /api/view/tokens` through handleApi over
  * a client registry in a temp folder); Create and Revoke go through
  * handleApi too. The new token is shown once: after Done, a route that

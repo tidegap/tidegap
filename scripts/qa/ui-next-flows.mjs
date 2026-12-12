@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// QA area "ui", second half: the new page's browser flows. Starts `tidegap ui`
-// with TIDEGAP_UI_NEXT=1 on the seeded ledger and runs every flow file in
+// QA area "ui", second half: the page's browser flows. Starts `tidegap ui`
+// on the seeded ledger and runs every flow file in
 // scripts/qa/ui-next/ in name order; each exports
 // `default async function (qa)` and runs its cases with `qa.step`.
 // A browser suite: never run it in parallel with another stream.
@@ -22,7 +22,7 @@ const port = args.portBase;
 const seed = join(home, "seed.db");
 s.seedLedger(seed);
 
-const child = s.spawnChild(process.execPath, [CLI, "ui", "--no-open", "--db", seed, "--port", String(port), "--region", "FR"], { env: { TIDEGAP_UI_NEXT: "1" } });
+const child = s.spawnChild(process.execPath, [CLI, "ui", "--no-open", "--db", seed, "--port", String(port), "--region", "FR"]);
 const link = await waitFor(() => /(http:\/\/127\.0\.0\.1:\d+\/\S*#token=\S+)/.exec(child.output)?.[1], 20_000);
 if (!link) throw new Error(`tidegap ui did not start: ${child.output.trim().split("\n")[0] ?? ""}`);
 const token = /#token=([\w-]+)/.exec(link)[1];

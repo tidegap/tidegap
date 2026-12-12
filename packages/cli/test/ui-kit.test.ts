@@ -1,9 +1,9 @@
 /**
- * The new page's components (ui/next/kit.js): action buttons from action
+ * The new page's components (ui/kit.js): action buttons from action
  * states, fields, segmented controls, the copy chip, popovers and menus,
  * confirmations and toasts. A DOM with focus and bubbling events stands in
  * for the browser; the CSS side (themes, contrast, reduced motion) is in
- * ui-next-contrast.test.ts.
+ * ui-contrast.test.ts.
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -171,7 +171,7 @@ beforeEach(() => {
 
 /** The kit is plain JS whose options are all optional; the checker would infer them required. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const kit = (await import("../ui/next/kit.js")) as unknown as { [K in keyof typeof import("../ui/next/kit.js")]: (...args: any[]) => any };
+const kit = (await import("../ui/kit.js")) as unknown as { [K in keyof typeof import("../ui/kit.js")]: (...args: any[]) => any };
 
 /** Every element under `root`, depth first. */
 function all(root: FakeEl, out: FakeEl[] = []): FakeEl[] {

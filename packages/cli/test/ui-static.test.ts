@@ -122,7 +122,7 @@ describe("static files", () => {
 
   it("405, 404 and the refused origins are unchanged", async () => {
     const ui = await serve();
-    const post = await raw(ui.port, "POST", "/app.css");
+    const post = await raw(ui.port, "POST", "/shell.css");
     expect([post.status, post.body.toString(), post.headers["content-type"]]).toEqual([405, "method not allowed", "text/plain; charset=utf-8"]);
     const missing = await raw(ui.port, "GET", "/nope.js", { "accept-encoding": "gzip" });
     expect([missing.status, missing.body.toString(), missing.headers["content-encoding"]]).toEqual([404, "not found", undefined]);

@@ -1,12 +1,13 @@
 // `page` of `/api/summary` (redesign U44): which page the server serves, so the Mac app opens a
-// notification's or the menu's link on that page's route.
+// notification's or the menu's link on that page's route. Since the flip it is always `next`; a
+// 0.32.0 server sends no field (the Mac app keeps mapping the old routes for it).
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { mockGridFeed } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ClientRegistry } from "../src/ui/clients.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
@@ -19,8 +20,7 @@ describe("page in /api/summary", () => {
   let mac: string;
   let ext: string;
 
-  async function start(next: boolean): Promise<UiServer> {
-    vi.stubEnv("TIDEGAP_UI_NEXT", next ? "1" : "");
+  async function start(): Promise<UiServer> {
     ui = await startUiServer({
       token: TOKEN,
       port: 0,
@@ -45,9 +45,8 @@ describe("page in /api/summary", () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "tidegap-summary-page-"));
-    mkdirSync(join(dir, "ui", "next"), { recursive: true });
-    writeFileSync(join(dir, "ui", "index.html"), "<!doctype html><title>old</title>");
-    writeFileSync(join(dir, "ui", "next", "index.html"), "<!doctype html><title>next</title>");
+    mkdirSync(join(dir, "ui"), { recursive: true });
+    writeFileSync(join(dir, "ui", "index.html"), "<!doctype html><title>page</title>");
     const registry = new ClientRegistry(dir);
     mac = registry.add({ name: "Mac", kind: "macos" }).token;
     ext = registry.add({ name: "Chrome", kind: "extension" }).token;
@@ -55,20 +54,15 @@ describe("page in /api/summary", () => {
   afterEach(async () => {
     await ui?.close();
     ui = undefined;
-    vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("names the new page last when the server serves it", async () => {
-    const body = await summary(await start(true), mac);
+  it("names the new page last, to every client", async () => {
+    const server = await start();
+    const body = await summary(server, mac);
     expect(body.page).toBe("next");
     expect(Object.keys(body).at(-1)).toBe("page");
-  });
-
-  it("names the old page when the server serves it, to every client", async () => {
-    const server = await start(false);
-    expect((await summary(server, mac)).page).toBe("classic");
-    expect((await summary(server, ext)).page).toBe("classic");
-    expect((await summary(server, TOKEN)).page).toBe("classic");
+    expect((await summary(server, ext)).page).toBe("next");
+    expect((await summary(server, TOKEN)).page).toBe("next");
   });
 });

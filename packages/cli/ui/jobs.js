@@ -1,654 +1,621 @@
-// Jobs view (jobs plan U9): the list of recurring jobs, their row states and
-// the history drawer. `jobsModel` and `jobStatusLine` are pure; the render
-// functions only build nodes through `h()`, so job titles, prompts, commands
-// and run previews reach the page as text. Buttons come from the server's
-// `actions` flags for this caller.
+// The Jobs list (design.md "Jobs"; mockups `jobs`, `jobs-many`,
+// `jobs-empty`, `job-run-now`): every job in one row, grouped by health.
+// Drawn from `GET /api/view/jobs` as it comes: the groups, their order and
+// counts, the rows' schedule, next and last run, the problem line with its
+// fix, the state buttons, the dense mode and every act's state are the
+// server's (docs/spec/ui-client-api.md "Views for the page").
+//
+// - Rows keep their acts in fixed places: the state act (Pause, Resume, or
+//   Remove… on an ended or broken job), then Run now, then ⋯. A place the
+//   row has no act for stays empty, so no button moves when a neighbour has
+//   fewer. A grey act keeps the server's reason under it.
+// - Acts are the Agenda's: a grey act says its reason, Remove… asks in the
+//   server's words (the kit's confirmation), a refusal is the server's
+//   sentence in a refusal toast. Pause and Resume move the row to its group
+//   when the server has answered and the list is read again; Run now shows
+//   the server's toast.
+// - "Show N more" appends the next page with the server's cursor; a closed
+//   group (the dense list) opens on its head with its first page. A refetch
+//   reads every opened page again from its group's start.
+// - The feed: a `tasks` event that names a job change (`jobs: true`) reads
+//   the list again, once; the page's own writes are not news. Scroll,
+//   focus, the filter and an open menu or question survive: a refetch waits
+//   until they close.
+// - Keys (keys.js): j/k move the selection (the pane follows when open),
+//   Enter opens the job's pane, `.` the row's menu, `f` the filter.
+// - Job names, prompts, commands and folders are untrusted: text nodes only.
 
-import { api, ApiError, errorText, SessionExpired } from "./api.js";
-import { copyChip } from "./copy.js";
-import { confirmDialog } from "./dialog.js";
-import { grams, h, parse, shortId, swapChildren } from "./dom.js";
-import { notify, state } from "./state.js";
-import { errorToast, toast } from "./toast.js";
-import { emptyState, errorCard, skeletonRows } from "./views.js";
+import { ApiError, SessionExpired } from "./api.js";
+import { BOOT_WORDS } from "./boot-words.js";
+import { actionButton, button, confirmDialog, copyChip, emptyBlock, errorCard, h, icon, loadingBlock, openMenu, spinner, tag } from "./kit.js";
+import { bandChip, markSelected, moreButton } from "./row.js";
+import { routeHash } from "./shell.js";
 
-const MINUTE = 60_000;
-const DAY = 86_400_000;
-/** A planned run this late, and not running, waits for the machine (it was off or asleep). */
-const OVERDUE_MS = 10 * MINUTE;
-/** Failed runs in a row before a job pauses itself (core outcome policy). */
-const AUTO_PAUSE_AFTER = 3;
+/** Waiting this long after the last key before the filter asks the server. */
+export const FILTER_WAIT_MS = 250;
+/** The page's own write sent one event: an event this soon after it is not news. */
+const OWN_WRITE_MS = 5000;
+/** Closed groups the person opened, by group id: kept while the page is open (the session). */
+const OPENED = new Map();
 
-export const VIEWER_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
-
-/** Readiness codes that mean no tick daemon runs, so no job runs. */
-const TICKER_CODES = new Set(["no_daemon", "daemon_not_loaded", "daemon_stale"]);
-
-export const DAEMON_LINE = "The tick daemon is not running, so jobs will not run. Run: tidegap install";
-
-// ── time in the job's zone ──────────────────────────────────────────────
-
-/** True when `tz` is an IANA zone this browser knows. */
-export function validZone(tz) {
-  if (typeof tz !== "string" || !tz) return false;
-  try {
-    new Intl.DateTimeFormat("en-GB", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function zoned(ms, tz) {
-  const parts = {};
-  for (const p of new Intl.DateTimeFormat("en-GB", {
-    timeZone: tz,
-    weekday: "short",
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    timeZoneName: "short",
-  }).formatToParts(ms)) {
-    parts[p.type] = p.value;
-  }
-  const num = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
-  return { ...parts, ymd: num };
-}
-
-function offsetOf(ms, tz) {
-  return new Intl.DateTimeFormat("en-GB", { timeZone: tz, timeZoneName: "longOffset" }).formatToParts(ms).find((p) => p.type === "timeZoneName")?.value;
-}
-
-/**
- * An instant in the job's zone: "02:00" today, "tomorrow 02:00", "Fri 02:00"
- * within a week, else "29 Oct 02:00". The zone's abbreviation is added when
- * its offset differs from the viewer's.
- */
-export function jobTime(iso, tz, { now = Date.now(), viewerTz = VIEWER_TZ } = {}) {
-  const ms = typeof iso === "number" ? iso : parse(iso);
-  if (!Number.isFinite(ms)) return "";
-  const zone = validZone(tz) ? tz : viewerTz;
-  const p = zoned(ms, zone);
-  const today = zoned(now, zone);
-  const days = Math.round((Date.parse(p.ymd) - Date.parse(today.ymd)) / DAY);
-  const hm = `${p.hour}:${p.minute}`;
-  let text;
-  if (days === 0) text = hm;
-  else if (days === 1) text = `tomorrow ${hm}`;
-  else if (days === -1) text = `yesterday ${hm}`;
-  else if (Math.abs(days) < 7) text = `${p.weekday} ${hm}`;
-  else text = `${p.day} ${p.month} ${hm}`;
-  if (zone !== viewerTz && offsetOf(ms, zone) !== offsetOf(ms, viewerTz)) text += ` ${p.timeZoneName}`;
-  return text;
-}
-
-// ── row model ───────────────────────────────────────────────────────────
-
-/** The reason after "auto: ", or null for a manual pause. */
-export function autoPauseReason(job) {
-  const r = job.pause_reason;
-  return typeof r === "string" && r.startsWith("auto:") ? r.slice(5).trim() : null;
-}
-
-function lastPart(job, t) {
-  const last = job.last_run;
-  if (!last) return null;
-  const at = t(last.completed_at || last.started_at);
-  const late = last.late === true ? ", ran late" : "";
-  if (last.outcome === "ok") return `last: ok, ${at}${late}`;
-  if (last.outcome === "failed") {
-    const n = job.consecutive_failures;
-    return job.status === "active" && n > 0 ? `last: failed ${at} (${n} of ${AUTO_PAUSE_AFTER})${late}` : `last: failed ${at}${late}`;
-  }
-  return `last: ${last.outcome}, ${at}${late}`;
-}
-
-function nextPart(job, t, now) {
-  const next = job.next_run;
-  if (!next) return null;
-  if (next.status === "running") return next.started_at ? `running since ${t(next.started_at)}` : "running now";
-  if (next.status === "submitted") return `in a provider batch, by ${t(next.deadline)}`;
-  const retry = RETRY_ID.test(next.task_id || "");
-  // A usage limit holds the run: its planned hour may be past, the machine is not to blame.
-  if (next.deferred_until) return `${retry ? "retry " : ""}deferred until ${t(next.deferred_until)}`;
-  const planned = parse(next.scheduled_for);
-  const deadline = parse(next.deadline);
-  if ((Number.isFinite(planned) && planned < now - OVERDUE_MS) || (Number.isFinite(deadline) && deadline < now)) {
-    return "waiting to run - the machine was off or asleep";
-  }
-  if (next.via_batch) return `next: by ${t(next.deadline)} via Batch`;
-  if (retry) {
-    const at = t(next.scheduled_for || next.earliest);
-    return job.window ? `retry planned ${at}, before ${t(next.deadline)}` : `retry planned ${at}`;
-  }
-  // A run-anchored job (every N hours) shows its latest time, not a planned hour.
-  if (job.cadence?.kind === "hours") return `next ~${t(next.deadline)}`;
-  if (!Number.isFinite(planned)) {
-    return job.window
-      ? `next: between ${job.window.start} and ${job.window.end}, hour picked when the forecast covers it`
-      : `next: by ${t(next.deadline)}, hour picked when the forecast covers it`;
-  }
-  const g = next.intensity_g_per_kwh;
-  return `next ${t(next.scheduled_for)}${typeof g === "number" && Number.isFinite(g) ? ` (${Math.round(g)} g)` : ""}`;
-}
-
-/** A retry's id: `~<seq>r`, `~<seq>r2`, ..., or an extra run's `~<seq>xr`. */
-const RETRY_ID = /~\d+x?r\d*$/;
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** A job's end date as the row shows it, in the CLI's words: "after 17 Nov" for a day (its last day runs), "before <job time>" for an instant. */
-function untilLabel(until, tz, now, viewerTz) {
-  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(until);
-  if (day) return `after ${Number(day[3])} ${MONTHS[Number(day[2]) - 1]}`;
-  return `before ${jobTime(until, tz, { now, viewerTz }) || until}`;
-}
-
-/** The end condition of a job's row line: "ends after 17 Nov", "3 runs left", both, or null. */
-export function jobEndsPart(job, { now = Date.now(), viewerTz = VIEWER_TZ } = {}) {
-  const e = job.ends;
-  if (!e) return null;
-  const parts = [];
-  if (typeof e.until === "string") parts.push(`ends ${untilLabel(e.until, job.time_zone, now, viewerTz)}`);
-  if (typeof e.runs_left === "number") parts.push(`${e.runs_left} ${e.runs_left === 1 ? "run" : "runs"} left`);
-  return parts.length > 0 ? parts.join(" · ") : null;
-}
-
-/** An ended job's line: "ended 17 Nov: its runs are done". */
-export function jobEndedLine(job) {
-  const ms = parse(job.ended_at);
-  const zone = validZone(job.time_zone) ? job.time_zone : VIEWER_TZ;
-  const z = Number.isFinite(ms) ? zoned(ms, zone) : null;
-  const date = z ? ` ${z.day} ${z.month}` : "";
-  return `ended${date}: ${job.end_reason === "until" ? "its end date passed" : "its runs are done"}`;
-}
-
-/** The wake line of a bound job: "wakes session 5e55a0b1… on a match" or "… on a failure"; null for an unbound job. */
-export function jobWakeLine(job) {
-  const w = job.wake;
-  if (!w || typeof w.session_id !== "string") return null;
-  return `wakes session ${w.session_id.slice(0, 8)}… ${w.on === "match" ? "on a match" : "on a failure"}`;
-}
-
-/** One status line for a job row (the plan's row-state table). */
-export function jobStatusLine(job, { now = Date.now(), viewerTz = VIEWER_TZ } = {}) {
-  if (job.status === "ended") return jobEndedLine(job);
-  if (job.status === "paused") {
-    const reason = autoPauseReason(job);
-    return reason ? `paused after ${job.consecutive_failures || AUTO_PAUSE_AFTER} failures: ${reason}` : "paused";
-  }
-  if (job.status === "removed") return "removed";
-  const t = (iso) => jobTime(iso, job.time_zone, { now, viewerTz });
-  const next = nextPart(job, t, now);
-  // A running job says only that: its last result is not what it is doing now.
-  if (job.next_run?.status === "running") return next;
-  const last = lastPart(job, t);
-  const parts = [last, next].filter(Boolean);
-  if (parts.length === 0) parts.push("waiting for its first run");
-  const ends = jobEndsPart(job, { now, viewerTz });
-  if (ends) parts.push(ends);
-  return parts.join(" · ");
-}
-
-/** The buttons a row shows, from the server's `actions` (and History, always). */
-export function jobButtons(job) {
-  const a = job.actions || {};
-  const out = [];
-  if (a.pause) out.push("pause");
-  if (a.resume) out.push("resume");
-  if (a.run_now) out.push("run-now");
-  if (a.edit) out.push("edit");
-  out.push("history");
-  // An active job is removed from its form's footer; a paused or ended one here too.
-  if (a.remove && (job.status === "paused" || job.status === "ended")) out.push("remove");
-  return out;
-}
-
-function sortKey(job) {
-  const n = job.next_run;
-  const at = parse(n?.scheduled_for) || parse(n?.deadline) || parse(n?.earliest);
-  return Number.isFinite(at) ? at : Infinity;
-}
-
-/**
- * The Jobs view model: `banner` when no tick daemon runs (readiness), the
- * rows (active before paused, then by next run), `empty`, `canCreate`.
- * `ops` maps a job id to its in-flight action label; `secretsGuarded` is
- * the server's reason the job secrets were not checked, or null.
- */
-export function jobsModel(jobs, readiness, { canAuthor = false, ops = new Map(), now = Date.now(), viewerTz = VIEWER_TZ, secretsGuarded = /** @type {string | null} */ (null) } = {}) {
-  const daemonDown = !!readiness && readiness.ready === false && (readiness.problems || []).some((p) => TICKER_CODES.has(p.code));
-  const rows = [...jobs]
-    .filter((j) => j.status !== "removed")
-    .sort((a, b) => (a.status === b.status ? 0 : a.status === "active" ? -1 : 1) || sortKey(a) - sortKey(b) || String(a.title).localeCompare(String(b.title)))
-    .map((job) => ({
-      id: job.job_id,
-      title: job.title,
-      status: job.status,
-      running: job.next_run?.status === "running",
-      guarantee: job.guarantee,
-      line: jobStatusLine(job, { now, viewerTz }),
-      wake: job.status === "ended" ? null : jobWakeLine(job),
-      preview: job.status === "paused" ? null : job.last_run?.preview || null,
-      missingSecrets: job.missing_secrets || [],
-      secretsNote: secretsGuarded && job.secrets?.length ? `${job.secrets.join(", ")} not checked: ${secretsGuarded}` : null,
-      buttons: jobButtons(job),
-      op: ops.get(job.job_id) || null,
-    }));
-  return { banner: daemonDown ? DAEMON_LINE : null, rows, empty: rows.length === 0, canCreate: canAuthor };
-}
-
-// ── state ───────────────────────────────────────────────────────────────
-
-export const jobsState = {
-  loaded: false,
-  error: null,
-  jobs: [],
-  /** null until the secrets probe answers: true for the page and a macos token. */
-  canAuthor: null,
-  secretNames: [],
-  /** runner -> the time limits a job that sets none gets now (`run_limits` of `GET /api/jobs`), for the form's placeholders. */
-  runLimits: {},
-  /** Why the server could not read the job secrets file (`secrets_guarded` of `GET /api/jobs`), else null. */
-  secretsGuarded: null,
-  /** job id -> label of its in-flight action ("Pausing…") */
-  ops: new Map(),
+/** Where each job act posts: `/api/jobs/<id>/<path>`. */
+export const JOB_POSTS = { pause: "pause", resume: "resume", run_now: "run-now", remove: "remove" };
+/** The icon of each job act (the pane's buttons, the row menu). */
+/** A template's icon by what it runs. */
+const KIND_ICONS = { prompt: "spark", command: "term" };
+export const JOB_ICONS = { pause: "pause", resume: "play", run_now: "play", edit: "file", remove: "x" };
+/** The state act of a row, the first of these the row has: its first fixed place. */
+const STATE_ACTS = ["pause", "resume", "remove"];
+/** The mark that leads a row (and the pane's state tag), by the server's job state. */
+export const STATE_MARKS = {
+  corrupt: { icon: "xc", tone: "f" },
+  failing: { icon: "xc", tone: "f" },
+  paused_itself: { icon: "pause", tone: "f" },
+  secret_missing: { icon: "lock", tone: "w" },
+  held_by_limit: { icon: "gauge", tone: "w" },
+  running: { spin: true },
+  retry_planned: { icon: "retry", tone: "w" },
+  late: { icon: "moon", tone: "w" },
+  paused: { icon: "pause", tone: "d" },
 };
 
-let seq = 0;
-
-/** A local write to the list (KTD17): a list answer that started before it is older, so it is dropped. */
-function setJobs(jobs) {
-  seq++;
-  jobsState.jobs = jobs;
+/** The label of a job act's key in the word list. */
+export function jobActLabel(words, key) {
+  return { pause: words.acts.pause, resume: words.acts.resume, run_now: words.acts.runNow, remove: words.acts.remove, edit: words.acts.edit }[key] ?? "";
 }
 
-/** On a 401, flag the session as expired; true when `err` was one. */
-export function expire(err) {
-  if (!(err instanceof SessionExpired)) return false;
-  state.expired = true;
-  notify();
+/** The form route of a new job (from a template, when given) or of job `id`. */
+export function formHash({ id = null, template = null } = {}) {
+  return routeHash({ view: "jobs", form: { id }, query: template ? new URLSearchParams({ template }).toString() : "" });
+}
+
+/** The pane route of job `id`. */
+export function jobHash(id) {
+  return routeHash({ view: "jobs", pane: { kind: "job", id } });
+}
+
+/** The problem or state line of a job, with its fix ({text, tone, hint, copy}): the row's and the pane's. */
+export function problemLine(line, words) {
+  if (!line) return null;
+  return h(
+    "div",
+    { class: "jln", "data-tone": line.tone },
+    line.text,
+    line.hint ? [" ", line.hint] : null,
+    line.copy ? h("div", { class: "jcp" }, copyChip({ value: line.copy, label: words.acts.copy, copied: BOOT_WORDS.copied })) : null,
+  );
+}
+
+/**
+ * One act of `job` (a row or the pane's answer: `job_id`, `run_now_toast`)
+ * by its server state: not allowed, its reason; offline, the offline
+ * reason; Edit, the form route; an act that asks (Remove…), the server's
+ * question first; then the post. Run now shows the server's toast; a
+ * refusal is the server's sentence. `asking(on)` is told while the
+ * question is open. Resolves true when the server took the write.
+ */
+export async function jobAct(ctx, job, key, state, { asking } = {}) {
+  if (!state) return false;
+  if (!state.allowed) {
+    ctx.toasts?.show({ text: state.reason });
+    return false;
+  }
+  if (key === "edit") {
+    ctx.go(formHash({ id: job.job_id }));
+    return false;
+  }
+  const path = JOB_POSTS[key];
+  if (!path) return false;
+  if (ctx.offline()) {
+    ctx.toasts?.show({ text: BOOT_WORDS.offline_reason });
+    return false;
+  }
+  if (state.confirm) {
+    asking?.(true);
+    const answer = await confirmDialog(state.confirm, { danger: true });
+    asking?.(false);
+    if (!answer.go) return false;
+  }
+  try {
+    await ctx.api.post(`/api/jobs/${encodeURIComponent(job.job_id)}/${path}`);
+  } catch (err) {
+    ctx.refused(jobActLabel(ctx.words, key), err);
+    return false;
+  }
+  if (key === "run_now" && job.run_now_toast) ctx.toasts?.show(runNowToast(ctx, job.run_now_toast));
   return true;
 }
 
-/** Re-fetch the job list (and, once, whether this caller may author jobs). */
-export async function loadJobs() {
-  const mine = ++seq;
-  if (jobsState.canAuthor === null) void probeAuthor();
-  try {
-    const out = await api.jobs();
-    if (mine !== seq) return;
-    jobsState.jobs = out.jobs;
-    jobsState.runLimits = out.run_limits || {};
-    jobsState.secretsGuarded = out.secrets_guarded || null;
-    jobsState.loaded = true;
-    jobsState.error = null;
-  } catch (err) {
-    if (mine !== seq || expire(err)) return;
-    jobsState.error = err;
+/** Run now's toast: the server's words, and its fix (the status's Start it) as the toast's button; a fix not allowed says its reason. */
+function runNowToast(ctx, { text, fix }) {
+  if (!fix) return { text };
+  const onClick = () => (fix.state?.allowed === false ? ctx.toasts?.show({ text: fix.state.reason }) : ctx.runFix?.(fix));
+  return { text, action: { label: fix.label, onClick } };
+}
+
+/** The items of a job's menu: Open (when `onOpen`), then each act the server gives a state for, in its order; a grey item keeps its reason. */
+export function jobMenuItems(job, words, { onOpen, onAct }) {
+  const items = onOpen ? [{ icon: "ext", label: words.acts.open, onSelect: onOpen }] : [];
+  for (const [key, state] of Object.entries(job.action_states ?? {})) {
+    if (key === "remove" && items.length) items.push({ separator: true });
+    items.push({ icon: JOB_ICONS[key], label: jobActLabel(words, key), state, danger: key === "remove", onSelect: () => onAct(key, state) });
   }
-  notify();
+  return items;
 }
 
-/** The secrets route answers the page and a macos token; 403 means read-only jobs here. */
-export async function probeAuthor() {
-  try {
-    jobsState.secretNames = (await api.jobSecrets()).names || [];
-    jobsState.canAuthor = true;
-  } catch (err) {
-    if (expire(err)) return jobsState.canAuthor;
-    // 403: this caller only reads jobs. Anything else: ask again on the next load.
-    jobsState.canAuthor = err instanceof ApiError && err.status === 403 ? false : null;
-  }
-  notify();
-  return jobsState.canAuthor;
-}
+/** Draws the Jobs list in `root`; returns the handle the app drives. */
+export function render(root, words, ctx) {
+  const doc = root.ownerDocument ?? globalThis.document;
+  let answer = null;
+  let failure = null;
+  let q = "";
+  /** The state button pressed (`?state=`), or null for all. */
+  let only = null;
+  let filterTimer = null;
+  let seq = 0;
+  let left = false;
+  /** The selected row's job: on a route with the job pane open, that job's. */
+  let selected = ctx.route?.pane?.kind === "job" ? ctx.route.pane.id : null;
+  /** Menus and questions open now: a refetch draws when the last one closes. */
+  let open = 0;
+  let drawWaits = false;
+  /** The page's own writes, each worth one feed event, until when they count. */
+  let own = 0;
+  let ownUntil = 0;
+  /** Pages read past a group's own rows, by group id: { rows, more, fromStart }. */
+  const pages = new Map();
+  /** Each drawn row's job, by row element. */
+  const jobs = new Map();
 
-export function findJob(id) {
-  return jobsState.jobs.find((j) => j.job_id === id);
-}
-
-/** Put a fresh `Job` answer in the list (or drop it when removed). */
-export function upsertJob(job) {
-  const rest = jobsState.jobs.filter((j) => j.job_id !== job.job_id);
-  setJobs(job.status === "removed" ? rest : [...rest, job]);
-  notify();
-}
-
-// ── actions ─────────────────────────────────────────────────────────────
-
-const ACTION = {
-  pause: { label: "Pausing…", verb: "Pause", done: (j) => `Paused “${j.title}”` },
-  resume: { label: "Resuming…", verb: "Resume", done: (j) => `Resumed “${j.title}”` },
-  "run-now": { label: "Queuing…", verb: "Run now", done: (j) => `“${j.title}” runs on the next tick` },
-};
-
-function optimistic(job, action) {
-  const a = { ...job.actions };
-  if (action === "pause") return { ...job, status: "paused", pause_reason: "manual", next_run: null, actions: { ...a, pause: false, resume: true, run_now: false } };
-  if (action === "resume") return { ...job, status: "active", pause_reason: null, actions: { ...a, pause: true, resume: false } };
-  return { ...job, actions: { ...a, run_now: false } };
-}
-
-/** Pause, resume or run now: the row changes at once; a refusal rolls it back with the server's sentence. */
-export async function jobAction(action, id) {
-  const job = findJob(id);
-  const spec = ACTION[action];
-  if (!job || !spec || jobsState.ops.has(id)) return;
-  jobsState.ops.set(id, spec.label);
-  setJobs(jobsState.jobs.map((j) => (j.job_id === id ? optimistic(j, action) : j)));
-  notify();
-  try {
-    const fresh = await api.jobAction(id, action);
-    jobsState.ops.delete(id);
-    upsertJob(fresh);
-    toast(spec.done(fresh));
-  } catch (err) {
-    jobsState.ops.delete(id);
-    setJobs(jobsState.jobs.map((j) => (j.job_id === id ? job : j)));
-    notify();
-    if (expire(err)) return;
-    const why = err instanceof ApiError && (err.status === 400 || err.status === 409 || err.status === 429) ? err.message : "the server could not apply it; nothing changed.";
-    errorToast(`${spec.verb} failed: ${err instanceof ApiError ? why : "Network error; nothing changed."}`);
-    void loadJobs();
-  }
-}
-
-/** The "Remove this job?" confirm, shared by the list and the form. */
-export function confirmRemove(name) {
-  return confirmDialog({
-    heading: "Remove this job?",
-    body: `“${name}” stops for good. Its runs stay in the Journal.`,
-    confirm: "Remove job",
-    danger: true,
+  const filterInput = h("input", { type: "search", class: "inp" });
+  const filterLine = h("span", { class: "jfm" });
+  const filterBox = h("label", { class: "jf" }, icon("filter", "s"), filterInput, filterLine);
+  filterInput.addEventListener("input", () => {
+    q = filterInput.value;
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => void load(), FILTER_WAIT_MS);
   });
-}
-
-/**
- * Remove after a confirm, from the list or the job's form (which passes
- * the title it shows). Resolves true when the job is gone.
- */
-export async function removeJob(id, title) {
-  const job = findJob(id) || (historyState.job?.job_id === id ? historyState.job : null);
-  const name = title || job?.title || id;
-  if (!(await confirmRemove(name))) return false;
-  try {
-    await api.jobAction(id, "remove");
-    setJobs(jobsState.jobs.filter((j) => j.job_id !== id));
-    notify();
-    toast(`Removed “${name}”`);
-    return true;
-  } catch (err) {
-    if (!expire(err)) errorToast(`Remove failed: ${errorText(err)}`);
-    void loadJobs();
-    return false;
-  }
-}
-
-// ── list render ─────────────────────────────────────────────────────────
-
-const enc = encodeURIComponent;
-export const jobHref = (id, history = false) => `#/jobs/${enc(id)}${history ? "/history" : ""}`;
-
-/**
- * A job route in the address: `{id: null}` for the new-job form, `{id,
- * history}` for a job, `{unknown: true}` for an id made of dots and
- * slashes only (`.`, `..`, `../`: as a path step it would leave
- * `/api/jobs/`), null when `hash` is no job route.
- */
-export function jobRoute(hash) {
-  const m = /^#\/jobs\/([^/?]+)(\/history)?$/.exec(hash);
-  if (!m) return null;
-  if (m[1] === "new" && !m[2]) return { id: null, history: false };
-  let id = m[1];
-  try {
-    id = decodeURIComponent(id);
-  } catch {
-    // keep the raw segment; the server answers 404 for an unknown id
-  }
-  return /^[./\\]+$/.test(id) ? { unknown: true } : { id, history: !!m[2] };
-}
-
-const BUTTON = { pause: "Pause", resume: "Resume", "run-now": "Run now", remove: "Remove" };
-
-function rowButton(name, row) {
-  if (name === "edit") return h("a", { class: "btn btn-sm", href: jobHref(row.id) }, "Edit");
-  if (name === "history") return h("a", { class: "btn btn-sm", href: jobHref(row.id, true) }, "History");
-  return h("button", {
-    type: "button",
-    class: ["btn btn-sm", name === "remove" && "btn-danger"],
-    "data-action": `job-${name}`,
-    disabled: !!row.op,
-  }, BUTTON[name]);
-}
-
-function jobItem(row) {
-  return h("li", { class: ["job", `job-${row.status}`, row.op && "job-pending"], "data-job-id": row.id },
-    h("div", { class: "job-head" },
-      h("span", { class: "job-dot", "aria-hidden": "true" }, row.status === "active" ? "●" : "○"),
-      h("a", { class: "job-title", href: jobHref(row.id, true) }, row.title),
-      h("span", { class: `tag job-state tag-${row.status === "active" ? (row.running ? "running" : "accent") : "muted"}` },
-        row.status === "active" && row.running ? "active · running" : row.status)),
-    row.guarantee ? h("p", { class: "job-line job-guarantee" }, row.guarantee) : null,
-    h("p", { class: "job-line job-status" }, row.op ? h("span", { class: "row-op" }, row.op) : row.line),
-    row.wake ? h("p", { class: "job-line job-wake" }, row.wake) : null,
-    row.preview ? h("p", { class: "job-line job-preview" }, `“${row.preview}”`) : null,
-    row.missingSecrets.length
-      ? h("p", { class: "job-line job-warn" }, `${row.missingSecrets.join(", ")} not set; run: tidegap jobs secrets set ${row.missingSecrets[0]}`)
-      : null,
-    row.secretsNote ? h("p", { class: "job-line job-warn" }, row.secretsNote) : null,
-    h("div", { class: "job-actions" }, row.buttons.map((b) => rowButton(b, row))));
-}
-
-function newJobButton() {
-  return h("a", { class: "btn btn-sm btn-primary", href: "#/jobs/new" }, "New job");
-}
-
-/** The Jobs view. */
-export function renderJobs(root) {
-  const readiness = state.status?.readiness;
-  const m = jobsModel(jobsState.jobs, readiness && typeof readiness.ready === "boolean" ? readiness : null, {
-    canAuthor: jobsState.canAuthor === true,
-    ops: jobsState.ops,
-    secretsGuarded: jobsState.secretsGuarded,
+  filterInput.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (filterInput.value) {
+      filterInput.value = "";
+      q = "";
+      void load();
+    } else focusRow(selectedRow() ?? rows()[0]);
   });
-  root.append(h("div", { class: "view-head" },
-    h("h1", { class: "view-title" }, "Jobs"),
-    m.canCreate && !m.empty ? h("span", { class: "view-head-end" }, newJobButton()) : null));
-  if (m.banner) {
-    root.append(h("p", { class: "jobs-banner", role: "note", "data-readiness": "daemon" },
-      h("span", { class: "banner-icon", "aria-hidden": "true" }, "!"), h("span", {}, m.banner)));
+
+  const params = (extra = {}) => ({ ...(q ? { q } : {}), ...(only ? { state: only } : {}), ...extra });
+
+  // ── loading ────────────────────────────────────────────────────────────
+  /** Reads the list (and, from their start, the pages the person opened); draws it unless a newer read started. */
+  async function load() {
+    const mine = ++seq;
+    try {
+      const next = await ctx.api.view("jobs", params());
+      const want = [...new Set([...pages.keys(), ...next.groups.filter((g) => !g.open && OPENED.get(g.id)).map((g) => g.id)])].filter((id) => next.groups.some((g) => g.id === id));
+      const reread = await Promise.all(want.map((id) => rereadPage(id, pages.get(id))));
+      if (mine !== seq || left) return;
+      pages.clear();
+      want.forEach((id, i) => pages.set(id, reread[i]));
+      answer = next;
+      failure = null;
+    } catch (err) {
+      if (mine !== seq || left) return;
+      if (err instanceof SessionExpired) return ctx.refused("", err);
+      // A refetch that failed keeps what is drawn and says so.
+      if (answer) return ctx.toasts?.show({ text: BOOT_WORDS.refresh_failed, tone: "error" });
+      failure = err instanceof ApiError ? "error" : "unreachable";
+    }
+    draw();
   }
-  if (!jobsState.loaded) {
-    root.append(jobsState.error ? errorCard("Could not load jobs.") : skeletonRows(3));
-    return;
+
+  /** A group's page read again from its start, page by page, until it holds as many rows as were drawn. */
+  async function rereadPage(id, was) {
+    const shown = answer?.groups.find((g) => g.id === id);
+    const want = (was?.fromStart || !shown?.open ? 0 : shown.rows.length) + (was?.rows.length ?? 0);
+    const page = await ctx.api.view("jobs", params({ group: id }));
+    const out = { rows: [...page.rows], more: page.more, fromStart: true };
+    while (out.rows.length < want && out.more?.cursor) {
+      const next = await ctx.api.view("jobs", params({ group: id, cursor: out.more.cursor }));
+      out.rows.push(...next.rows);
+      out.more = next.more;
+    }
+    return out;
   }
-  if (jobsState.error) root.append(errorCard("Could not refresh jobs. Showing the last data."));
-  if (m.empty) {
-    const empty = emptyState({
-      title: "No jobs yet.",
-      body: "A job runs a prompt or a command at the cleanest hour, every day or week.",
-      glyph: "↻",
+
+  // ── drawing ────────────────────────────────────────────────────────────
+  function newJobEl(nj) {
+    if (!nj) return null;
+    return actionButton(nj.state ?? { allowed: true }, { label: nj.label, kind: "primary", icon: "plus", reasonAt: "beside", onClick: () => ctx.go(formHash()) });
+  }
+
+  function drawHeader() {
+    const f = answer?.filter;
+    if (f) {
+      filterInput.setAttribute("placeholder", f.placeholder);
+      filterInput.setAttribute("aria-label", f.placeholder);
+      if (doc.activeElement !== filterInput) filterInput.value = q;
+      filterLine.replaceChildren(...(f.line ? [f.line] : []));
+    }
+    const end = answer && !answer.empty ? [h("span", { class: "jhe" }, f && !answer.dense ? filterBox : null, newJobEl(answer.new_job))] : [];
+    ctx.setHeader({ sub: answer?.sub ?? "", end });
+  }
+
+  function draw() {
+    if (left) return;
+    if (open > 0) {
+      drawWaits = true;
+      return;
+    }
+    drawWaits = false;
+    jobs.clear();
+    const top = root.scrollTop ?? 0;
+    // The dense list's filter is drawn again with the list: typing in it goes on where it was.
+    const typing = doc.activeElement === filterInput ? [filterInput.selectionStart, filterInput.selectionEnd] : null;
+    const hadFocus = root.contains(doc.activeElement) && doc.activeElement !== root && !typing;
+    const order = rows().map((r) => r.getAttribute("data-id"));
+    const at = order.indexOf(selected);
+    const near = at < 0 ? [] : order.slice(at + 1).concat(order.slice(0, at).reverse());
+    drawHeader();
+    if (!answer) {
+      root.replaceChildren(
+        failure
+          ? errorCard({ title: words.loading.failed.jobs, body: failure === "error" ? words.loading.answeredError : words.loading.noAnswer, actions: [button({ label: words.loading.retry, icon: "retry", onClick: () => void load() })] })
+          : loadingBlock({ label: words.loading.loading, lines: [70, 45, 60, 52] }),
+      );
+      return;
+    }
+    if (answer.empty) {
+      root.replaceChildren(emptyEl(answer.empty));
+      return;
+    }
+    const list = h(
+      "div",
+      { class: ["jb", answer.dense && "dn"] },
+      answer.dense ? denseBar() : null,
+      colsEl(answer.columns),
+      answer.groups.map(groupEl),
+      answer.none_line ? h("p", { class: ["hint", "jno"] }, answer.none_line) : null,
+    );
+    root.replaceChildren(list);
+    root.scrollTop = top;
+    if (typing && doc.activeElement !== filterInput) {
+      filterInput.focus({ preventScroll: true });
+      filterInput.setSelectionRange?.(typing[0], typing[1]);
+    }
+    const all = rows();
+    for (const r of all) markSelected(r, false);
+    let keep = selectedRow();
+    if (!keep && selected !== null) {
+      const id = near.find((x) => all.some((r) => r.getAttribute("data-id") === x));
+      keep = all.find((r) => r.getAttribute("data-id") === id) ?? null;
+      selected = keep ? keep.getAttribute("data-id") : null;
+    }
+    if (keep) {
+      markSelected(keep, true);
+      if (hadFocus) keep.focus({ preventScroll: true });
+    } else {
+      all[0]?.setAttribute("tabindex", "0");
+      if (hadFocus) all[0]?.focus({ preventScroll: true });
+    }
+  }
+
+  /** The dense list's bar: the filter across, then the state buttons with their counts and the sort line. */
+  function denseBar() {
+    const states = answer.states.map((s) =>
+      h(
+        "button",
+        { type: "button", class: ["jst", s.selected && "on"], "aria-pressed": String(Boolean(s.selected)), onclick: () => pick(s) },
+        s.label,
+        " ",
+        String(s.count),
+      ),
+    );
+    return [answer.filter ? h("div", { class: "jfb" }, filterBox) : null, states.length || answer.sort_line ? h("div", { class: "jsb" }, h("div", { class: "jss", role: "group" }, states), answer.sort_line ? h("span", { class: "jso" }, answer.sort_line) : null) : null];
+  }
+
+  /** A state button: one group (`?state=`), or all. */
+  function pick(s) {
+    only = s.key === "all" || s.selected ? null : s.key;
+    void load();
+  }
+
+  function colsEl(columns) {
+    return h("div", { class: ["row", "jr", "jhd"], "aria-hidden": "true" }, h("span", {}), columns.map((c) => h("span", {}, c)), h("span", {}));
+  }
+
+  function isShown(g) {
+    return g.open || OPENED.get(g.id) === true;
+  }
+
+  function groupEl(g) {
+    const shown = isShown(g);
+    const box = h("div", { class: "jg", role: "group", "data-group": g.id, "aria-label": g.title });
+    const head = [h("span", { class: "gt" }, g.title), h("span", { class: "c" }, g.line ?? String(g.count))];
+    if (g.open) box.append(h("div", { class: "gh" }, h("span", { class: "jgh", role: "heading", "aria-level": "2" }, head)));
+    else {
+      const toggle = h("button", { type: "button", class: "jtg", "aria-expanded": String(shown), onclick: () => void fold(g, !shown) }, icon(shown ? "down" : "right", "s"), head);
+      box.append(h("div", { class: ["gh", "jfh"] }, h("span", { class: "jgh", role: "heading", "aria-level": "2" }, toggle), !shown && g.expand ? button({ label: g.expand.label, kind: "quiet", size: "sm", onClick: () => void fold(g, true) }) : null));
+    }
+    if (!shown) return box;
+    const page = pages.get(g.id);
+    const body = h("div", { class: "rows", role: "list" });
+    const list = page?.fromStart ? page.rows : [...(g.open ? g.rows : []), ...(page?.rows ?? [])];
+    for (const r of list) body.append(rowEl(r));
+    box.append(body, moreSlot(g, body, page ? page.more : g.more));
+    return box;
+  }
+
+  /** Opens or closes a closed group; opened, its rows come from its first page. */
+  async function fold(g, show) {
+    OPENED.set(g.id, show);
+    if (show && !pages.has(g.id)) {
+      try {
+        const page = await ctx.api.view("jobs", params({ group: g.id }));
+        if (left) return;
+        pages.set(g.id, { rows: page.rows, more: page.more, fromStart: true });
+      } catch (err) {
+        OPENED.set(g.id, false);
+        return ctx.refused(g.expand?.label ?? g.title, err);
+      }
+    }
+    draw();
+    [...root.querySelectorAll(".jg")].find((el) => el.getAttribute("data-group") === g.id)?.querySelector(".jtg")?.focus({ preventScroll: true });
+  }
+
+  /** "Show N more" under a group: the next page with the server's cursor, appended under the rows drawn. */
+  function moreSlot(g, body, more) {
+    const slot = h("div", { class: "slot" });
+    const fill = (next) => {
+      if (!next?.cursor) return slot.replaceChildren();
+      const label = next.label ?? words.acts.showMore;
+      let busy = false;
+      const go = button({
+        label,
+        kind: "quiet",
+        size: "sm",
+        onClick: async () => {
+          if (busy) return;
+          busy = true;
+          go.setAttribute("aria-disabled", "true");
+          let page;
+          try {
+            page = await ctx.api.view("jobs", params({ group: g.id, cursor: next.cursor }));
+          } catch (err) {
+            busy = false;
+            go.removeAttribute("aria-disabled");
+            return ctx.refused(label, err);
+          }
+          if (left || !root.contains(body)) return;
+          const held = pages.get(g.id) ?? { rows: [], more: null, fromStart: false };
+          held.rows = [...held.rows, ...page.rows];
+          held.more = page.more;
+          pages.set(g.id, held);
+          let first = null;
+          for (const r of page.rows) {
+            const el = rowEl(r);
+            body.append(el);
+            first ??= el;
+          }
+          fill(page.more);
+          if (first) focusRow(first);
+        },
+      });
+      slot.replaceChildren(h("div", { class: "jmo" }, go));
+    };
+    fill(more);
+    return slot;
+  }
+
+  function rowEl(r) {
+    const dense = answer.dense;
+    const mark = STATE_MARKS[r.state];
+    const lead = h("span", { class: ["si", mark?.tone] }, mark?.spin ? spinner() : mark?.icon ? icon(mark.icon, "s") : null);
+    const title = h("div", { class: "tt" }, h("span", { class: "x" }, r.title), r.badge ? tag(r.badge, "warn") : null, dense && r.runs ? h("span", { class: "jru" }, r.runs) : null);
+    const job = h("div", { class: "mid" }, title, dense ? null : [r.about ? h("div", { class: "t2" }, r.about) : null, problemLine(r.line, words)]);
+    // A one-line row (beside the pane, a narrow column) draws the server's short words in the 66 px time column instead.
+    const short = h("span", { class: "jns" }, r.next.short);
+    const next =
+      dense && r.short
+        ? h("span", { class: "jc", "data-tone": r.line?.tone }, h("span", { class: "jnx" }, h("span", { class: "jnt" }, r.short)), short)
+        : h("span", { class: "jc" }, h("span", { class: "jnx" }, h("span", { class: "jnt" }, r.next.text), bandChip(r.next.band)), short, r.next.sub && !dense ? h("small", {}, r.next.sub) : null);
+    const el = h(
+      "div",
+      { class: ["row", "jr"], role: "listitem", tabindex: "-1", "data-id": r.job_id, "data-state": r.state },
+      lead,
+      job,
+      dense ? h("span", { class: "jc" }, r.schedule_short) : null,
+      next,
+      h("span", { class: "jc", "data-tone": r.last.tone === "muted" ? "muted" : undefined }, r.last.text),
+      actsEl(r),
+    );
+    jobs.set(el, r);
+    el.addEventListener("focus", () => {
+      if (selected !== r.job_id) select(el);
     });
-    empty.append(
-      m.canCreate ? h("p", { class: "empty-actions" }, newJobButton()) : null,
-      h("p", { class: "empty-body" }, "Or ask your agent: “check my mail every morning”."));
-    root.append(empty);
-    return;
+    el.addEventListener("click", (e) => {
+      if (!isControl(e.target, el)) openJob(r, el);
+    });
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openMenuFor(r, el.querySelector(".more") ?? el);
+    });
+    if (selected === r.job_id) markSelected(el, true);
+    return el;
   }
-  root.append(h("ul", { class: "jobs" }, m.rows.map(jobItem)));
-}
 
-// ── history drawer ──────────────────────────────────────────────────────
+  /** The row's acts in their fixed places: the state act, Run now, ⋯; a place without an act stays empty. */
+  function actsEl(r) {
+    const states = r.action_states ?? {};
+    // Without the link every act is grey, and the reason shows once, under them.
+    const off = ctx.offline?.() ? BOOT_WORDS.offline_reason : null;
+    const put = (key) => {
+      if (!key) return h("span", { class: "jpl" });
+      const label = jobActLabel(words, key);
+      if (off) return h("span", { class: "jpl" }, button({ label, size: "sm", attrs: { "aria-disabled": "true" } }));
+      return h("span", { class: "jpl" }, actionButton(states[key], { label, size: "sm", onClick: () => void act(r, key, states[key]) }));
+    };
+    // A dense row draws the one act the server names (mockup `jobs-many`); the rest are in its menu.
+    const places = r.act ? [put(r.act)] : [put(STATE_ACTS.find((k) => states[k]) ?? null), put(states.run_now ? "run_now" : null)];
+    return h("span", { class: "jac" }, places, moreButton(words.shortcuts.menu, (anchor) => openMenuFor(r, anchor)), off ? h("span", { class: ["why", "off"] }, off) : null);
+  }
 
-export const historyState = { id: null, job: null, runs: [], next: null, loading: false, more: false, error: null, seq: 0 };
+  // ── selection and keys ─────────────────────────────────────────────────
+  function rows() {
+    return [...root.querySelectorAll(".jr[data-id]")];
+  }
 
-const RUN_WORD = { completed: "ok", failed: "failed", cancelled: "cancelled", running: "running", queued: "queued", scheduled: "planned", submitted: "in a provider batch" };
+  function selectedRow() {
+    if (selected === null) return null;
+    return rows().find((el) => el.getAttribute("data-id") === selected) ?? null;
+  }
 
-/** One history line's parts: when, outcome word and tone, grams, receipt id, quoted text. */
-export function runLine(run, tz, opts = {}) {
-  const word = Object.hasOwn(RUN_WORD, run.status) ? RUN_WORD[run.status] : "planned";
-  // A submitted run already says it is in a provider batch.
-  const batch = run.via_batch && run.status !== "submitted" ? `${word} (Batch)` : word;
+  /** Makes `el` the one selected row. */
+  function select(el) {
+    for (const r of rows()) if (r !== el) markSelected(r, false);
+    selected = el.getAttribute("data-id");
+    markSelected(el, true);
+  }
+
+  function focusRow(el) {
+    if (!el) return;
+    select(el);
+    el.focus({ preventScroll: true });
+    el.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function step(by) {
+    const all = rows();
+    if (!all.length) return;
+    const at = all.indexOf(selectedRow());
+    const next = all[Math.max(0, Math.min(all.length - 1, at < 0 ? 0 : at + by))];
+    focusRow(next);
+    // The pane follows the selection when a job's pane is open.
+    if (ctx.route.pane?.kind === "job") openJob(jobs.get(next), next);
+  }
+
+  function openJob(r, el) {
+    if (el) focusRow(el);
+    if (r) ctx.go(jobHash(r.job_id));
+  }
+
+  function openMenuFor(r, anchor) {
+    const el = anchor.closest?.(".jr") ?? selectedRow();
+    if (el) focusRow(el);
+    open++;
+    openMenu(anchor, {
+      label: r.title,
+      items: jobMenuItems(r, words, { onOpen: () => openJob(r, el), onAct: (key, state) => void act(r, key, state) }),
+      onClose: closed,
+    });
+  }
+
+  /** A menu or a question closed: a refetch that waited for it is drawn now. */
+  function closed() {
+    open = Math.max(0, open - 1);
+    if (open === 0 && drawWaits) draw();
+  }
+
+  function refocus(id) {
+    const el = rows().find((r) => r.getAttribute("data-id") === id);
+    if (el) focusRow(el);
+  }
+
+  /** One act of a row; the list is read again once the server answered, so a paused row moves to its group then, not before. */
+  async function act(r, key, state) {
+    const done = await jobAct(ctx, r, key, state, { asking: (on) => (on ? open++ : closed()) });
+    if (!done) return;
+    own++;
+    ownUntil = Date.now() + OWN_WRITE_MS;
+    await load();
+    refocus(r.job_id);
+  }
+
+  // ── the empty list ─────────────────────────────────────────────────────
+  function emptyEl(e) {
+    const block = emptyBlock({ title: e.title, body: e.text, actions: [button({ label: e.new_job, kind: "primary", icon: "plus", onClick: () => ctx.go(formHash()) })] });
+    block.classList.add("jem");
+    block.append(
+      h(
+        "div",
+        { class: "jtp" },
+        e.templates.map((t) =>
+          h("button", { type: "button", class: "jtl", onclick: () => ctx.go(formHash({ template: t.id })) }, KIND_ICONS[t.kind] ? icon(KIND_ICONS[t.kind], "s") : null, h("b", {}, t.title), h("span", {}, t.line)),
+        ),
+      ),
+      e.ask ? h("p", { class: "hint" }, e.ask) : null,
+    );
+    return block;
+  }
+
+  void load();
+
   return {
-    when: jobTime(run.completed_at || run.started_at || run.scheduled_for, tz, opts),
-    word: run.late === true ? `${batch}, ran late` : batch,
-    tone: run.status,
-    carbon: typeof run.carbon_g === "number" ? grams(run.carbon_g) : "",
-    receipt: run.receipt_id || null,
-    text: run.error || run.preview || "",
+    reload: () => load(),
+    /** A feed event: a job change reads the list again once; the page's own write is not news. */
+    changed(event) {
+      if (!event?.jobs || left) return;
+      if (own > 0 && Date.now() < ownUntil) {
+        own--;
+        return;
+      }
+      own = 0;
+      void load();
+    },
+    offline() {
+      if (answer) draw();
+    },
+    actions: {
+      next: () => step(1),
+      previous: () => step(-1),
+      open: () => {
+        const el = selectedRow();
+        if (!el) return step(0);
+        openJob(jobs.get(el), el);
+      },
+      menu: () => {
+        const el = selectedRow();
+        if (el) openMenuFor(jobs.get(el), el.querySelector(".more") ?? el);
+      },
+      filter: () => {
+        if (!answer?.filter) return;
+        filterInput.focus();
+      },
+    },
+    /** The pane shows job `pane.id`: its row becomes the selected one; the focus stays where it is. */
+    paneShown(pane) {
+      if (pane?.kind !== "job" || pane.id === selected) return;
+      const el = rows().find((r) => r.getAttribute("data-id") === pane.id);
+      if (!el) return;
+      select(el);
+      el.scrollIntoView?.({ block: "nearest" });
+    },
+    focusSelected() {
+      const el = selectedRow();
+      if (!el) return false;
+      focusRow(el);
+      return true;
+    },
+    /** The pane changed a job: its event is the page's own; the list is read again. */
+    wrote() {
+      own++;
+      ownUntil = Date.now() + OWN_WRITE_MS;
+      void load();
+    },
+    leave() {
+      left = true;
+      clearTimeout(filterTimer);
+    },
   };
 }
 
-function drawerEl() {
-  return document.getElementById("drawer");
-}
-
-/** Show `nodes` in the shared drawer (the task drawer's shell). */
-export function showDrawer(nodes, owner) {
-  const root = drawerEl();
-  root.removeAttribute("data-task-id");
-  root.dataset.owner = owner;
-  swapChildren(root, nodes);
-  root.hidden = false;
-  document.getElementById("scrim").hidden = false;
-  document.body.classList.add("drawer-open");
-}
-
-export function hideDrawer(owner) {
-  const root = drawerEl();
-  if (root.dataset.owner !== owner) return;
-  delete root.dataset.owner;
-  root.hidden = true;
-  root.replaceChildren();
-  document.getElementById("scrim").hidden = true;
-  document.body.classList.remove("drawer-open");
-}
-
-/** After a job drawer closes, focus the link that opened it (`href`), when the view shows one. */
-export function returnFocus(href) {
-  if (!href) return;
-  requestAnimationFrame(() => document.querySelector(`#view a[href="${CSS.escape(href)}"]`)?.focus({ preventScroll: true }));
-}
-
-export function drawerHead(text, sub) {
-  return [
-    h("div", { class: "drawer-head" },
-      h("h2", { id: "drawer-title", class: "drawer-title", tabindex: "-1" }, text),
-      h("button", { type: "button", class: "icon-btn drawer-close", "data-action": "close", "aria-label": "Close (Esc)", title: "Close (Esc)" }, "×")),
-    sub ? h("p", { class: "drawer-meta" }, sub) : null,
-  ];
-}
-
-export function historyOpen() {
-  return historyState.id !== null;
-}
-
-export async function openHistory(id) {
-  if (historyState.id !== id) {
-    Object.assign(historyState, { id, job: findJob(id) || null, runs: [], next: null, error: null });
-    historyState.loading = true;
-    renderHistory();
-    requestAnimationFrame(() => drawerEl().querySelector(".drawer-close")?.focus());
+/** True when the press landed on a button, link or field inside the row, not on the row itself. */
+function isControl(target, rowEl) {
+  for (let n = target; n && n !== rowEl; n = n.parentNode) {
+    const name = n.tagName?.toLowerCase();
+    if (name === "button" || name === "a" || name === "input") return true;
   }
-  await loadHistory();
-}
-
-async function loadHistory() {
-  const id = historyState.id;
-  const mine = ++historyState.seq;
-  try {
-    const [job, page] = await Promise.all([api.job(id), api.jobHistory(id)]);
-    if (mine !== historyState.seq || historyState.id !== id) return;
-    Object.assign(historyState, { job, ...mergeRuns(historyState, page), error: null, loading: false });
-  } catch (err) {
-    if (mine !== historyState.seq || historyState.id !== id || expire(err)) return;
-    Object.assign(historyState, { error: err, loading: false });
-  }
-  renderHistory();
-}
-
-/**
- * A refreshed first page plus the older runs already loaded below it, so a
- * refresh does not drop pages the user opened with Show older. The kept
- * runs start after the fresh page's last run; the cursor stays theirs.
- */
-export function mergeRuns(loaded, page) {
-  const last = page.runs[page.runs.length - 1];
-  const at = last ? loaded.runs.findIndex((r) => r.task_id === last.task_id) : -1;
-  const fresh = new Set(page.runs.map((r) => r.task_id));
-  const kept = at < 0 ? [] : loaded.runs.slice(at + 1).filter((r) => !fresh.has(r.task_id));
-  return kept.length ? { runs: [...page.runs, ...kept], next: loaded.next } : { runs: page.runs, next: page.next_before };
-}
-
-async function olderRuns() {
-  const id = historyState.id;
-  if (!historyState.next || historyState.more) return;
-  const mine = historyState.seq;
-  historyState.more = true;
-  renderHistory();
-  try {
-    const page = await api.jobHistory(id, historyState.next);
-    // A refresh started meanwhile rebuilt the list; this page's cursor is stale.
-    if (historyState.id !== id || historyState.seq !== mine) return;
-    historyState.runs = [...historyState.runs, ...page.runs];
-    historyState.next = page.next_before;
-  } catch (err) {
-    if (!expire(err)) errorToast(`Could not load older runs: ${errorText(err)}`);
-  } finally {
-    historyState.more = false;
-    if (historyState.id === id) renderHistory();
-  }
-}
-
-export function closeHistory() {
-  if (historyState.id === null) return;
-  const opener = jobHref(historyState.id, true);
-  historyState.id = null;
-  historyState.seq++;
-  hideDrawer("history");
-  returnFocus(opener);
-}
-
-/** Re-fetch the open history when a job changed. */
-export function onHistoryEvent() {
-  if (historyState.id !== null) void loadHistory();
-}
-
-function renderHistory() {
-  if (historyState.id === null) return;
-  const job = historyState.job;
-  const name = job?.title || shortId(historyState.id);
-  const body = [...drawerHead(`${name} - history`, job?.guarantee || null)];
-  if (job?.status === "ended") body.push(h("p", { class: "muted job-ended" }, jobEndedLine(job)));
-  if (historyState.error) {
-    const notFound = historyState.error instanceof ApiError && historyState.error.status === 404;
-    body.push(h("div", { class: "error-card", role: "alert" },
-      h("span", {}, notFound ? "This job does not exist on this ledger." : "Could not load the history."),
-      notFound ? null : h("button", { type: "button", class: "btn btn-sm", onclick: () => void loadHistory() }, "Retry")));
-  } else if (historyState.loading && historyState.runs.length === 0) {
-    body.push(skeletonRows(3));
-  } else if (historyState.runs.length === 0) {
-    const first = job?.next_run ? jobTime(job.next_run.scheduled_for || job.next_run.deadline, job.time_zone) : "";
-    body.push(h("p", { class: "muted" }, first ? `No runs yet. The first run is planned ${first}.` : "No runs yet."));
-  } else {
-    body.push(h("ul", { class: "runs" }, historyState.runs.map((run) => {
-      const r = runLine(run, job?.time_zone);
-      return h("li", { class: "run", "data-run-id": run.task_id },
-        h("span", { class: "run-when" }, r.when),
-        h("span", { class: `tag tag-${r.tone}` }, r.word),
-        h("span", { class: "run-g" }, r.carbon),
-        r.receipt ? copyChip(`tidegap verify ${r.receipt}`, "verify command", { shown: `receipt ${shortId(r.receipt)}`, className: "run-receipt" }) : h("span", {}),
-        r.text ? h("span", { class: "run-text" }, `“${r.text}”`) : null);
-    })));
-    if (historyState.next) {
-      body.push(h("p", {}, h("button", { type: "button", class: "btn btn-sm", disabled: historyState.more, onclick: () => void olderRuns() },
-        historyState.more ? "Loading…" : "Show older")));
-    }
-  }
-  if (job?.actions?.edit) body.push(h("p", { class: "drawer-foot" }, h("a", { class: "btn btn-sm", href: jobHref(job.job_id) }, "Edit job")));
-  showDrawer(body, "history");
+  return false;
 }

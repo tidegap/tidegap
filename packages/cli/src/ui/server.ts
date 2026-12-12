@@ -95,49 +95,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 const JS = "text/javascript; charset=utf-8";
 const CSS = "text/css; charset=utf-8";
 
-/** ES modules of the page (ui v2). Each is listed: no path touches the disk. */
+/** ES modules of the page. Each is listed: no path touches the disk. */
 export const UI_MODULES = [
-  "app.js",
-  "api.js",
-  "state.js",
-  "toast.js",
-  "dom.js",
-  "views.js",
-  "row.js",
-  "agenda.js",
-  "detail.js",
-  "journal.js",
-  "timeline.js",
-  "dnd.js",
-  "keys.js",
-  "dialog.js",
-  "clients.js",
-  "usage.js",
-  "dispatcher.js",
-  "integrations.js",
-  "channel-card.js",
-  "region-card.js",
-  "limits-card.js",
-  "copy.js",
-  "qr.js",
-  "jobs.js",
-  "job-form.js",
-] as const;
-
-export const STATIC_FILES: Readonly<Record<string, { file: string; type: string }>> = {
-  "/": { file: "index.html", type: "text/html; charset=utf-8" },
-  "/tokens.css": { file: "tokens.css", type: CSS },
-  "/app.css": { file: "app.css", type: CSS },
-  "/tidegap-avatar.png": { file: "tidegap-avatar.png", type: "image/png" },
-  ...Object.fromEntries(UI_MODULES.map((f) => [`/${f}`, { file: f, type: JS }])),
-};
-
-/**
- * The new page, built beside this one in `ui/next` and served instead of it
- * only when the server starts with `TIDEGAP_UI_NEXT=1`. Not in the npm package
- * until it replaces this page. Each file is listed: no path touches the disk.
- */
-export const UI_NEXT_MODULES = [
   "boot.js",
   "boot-words.js",
   "app.js",
@@ -170,7 +129,7 @@ export const UI_NEXT_MODULES = [
   "qr.js",
 ] as const;
 
-export const UI_NEXT_STYLES = [
+export const UI_STYLES = [
   "tokens.css",
   "components.css",
   "shell.css",
@@ -186,10 +145,12 @@ export const UI_NEXT_STYLES = [
   "notifications.css",
 ] as const;
 
-export const UI_NEXT_STATIC_FILES: Readonly<Record<string, { file: string; type: string }>> = {
-  "/": { file: "next/index.html", type: "text/html; charset=utf-8" },
-  ...Object.fromEntries(UI_NEXT_STYLES.map((f) => [`/${f}`, { file: `next/${f}`, type: CSS }])),
-  ...Object.fromEntries(UI_NEXT_MODULES.map((f) => [`/${f}`, { file: `next/${f}`, type: JS }])),
+export const STATIC_FILES: Readonly<Record<string, { file: string; type: string }>> = {
+  "/": { file: "index.html", type: "text/html; charset=utf-8" },
+  // Settings › Notifications › Telegram links it ("Download avatar").
+  "/tidegap-avatar.png": { file: "tidegap-avatar.png", type: "image/png" },
+  ...Object.fromEntries(UI_STYLES.map((f) => [`/${f}`, { file: f, type: CSS }])),
+  ...Object.fromEntries(UI_MODULES.map((f) => [`/${f}`, { file: f, type: JS }])),
 };
 
 /** `packages/cli/ui`, from both `src/ui` (tests) and `dist/ui` (published). */
@@ -604,11 +565,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
     onChange: (theme) => events.emitAppearance(theme),
   });
   const readiness = opts.readiness ? cachedReadiness(opts.readiness, store, () => (opts.now?.() ?? new Date()).getTime()) : undefined;
-  // The start switch is read once: a running server never changes pages.
-  const next = process.env.TIDEGAP_UI_NEXT === "1";
-  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, appearance, page: next ? "next" : "classic", ...(readiness ? { readiness } : {}) };
-  const staticFiles = next ? UI_NEXT_STATIC_FILES : STATIC_FILES;
-  const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir(), staticFiles);
+  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, appearance, page: "next", ...(readiness ? { readiness } : {}) };
+  const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir(), STATIC_FILES);
   const tokenDigest = digest(opts.token);
   /** Replies per minute, per token (the key is a digest, never the token). */
   const replyLimiter = new SlidingWindowLimiter(REPLIES_PER_MINUTE, 60_000);
@@ -766,11 +724,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
         return send(res, out.status, out.body);
       }
       if (origin === "extension") return send(res, 403, { error: "forbidden origin" });
-      const asset = Object.hasOwn(staticFiles, url.pathname) ? staticFiles[url.pathname] : undefined;
+      const asset = Object.hasOwn(STATIC_FILES, url.pathname) ? STATIC_FILES[url.pathname] : undefined;
       if (!asset) return send(res, 404, "not found", "text/plain; charset=utf-8");
       if (method !== "GET" && method !== "HEAD") return send(res, 405, "method not allowed", "text/plain; charset=utf-8");
-      // The new page paints the stored theme from its first byte.
-      const themed = next && url.pathname === "/" ? assets.themed(asset.file, appearance.theme()) : undefined;
+      // The page paints the stored theme from its first byte.
+      const themed = url.pathname === "/" ? assets.themed(asset.file, appearance.theme()) : undefined;
       const key = themed?.key ?? asset.file;
       const bytes = themed?.bytes ?? assets.get(asset.file);
       if (!bytes) return send(res, 404, "not found", "text/plain; charset=utf-8");

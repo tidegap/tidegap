@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { guardedCommand } from "../src/commands/statusline-setup.js";
 import { runUsage, runUsageInstallHook } from "../src/commands/usage.js";
 import { nodeUsageFs, writeUsageCache } from "../src/usage/index.js";
-import { ago as pageAgo } from "../ui/dom.js";
 import type { FetchLike, UsageFs } from "../src/usage/index.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -107,7 +106,7 @@ describe("tidegap usage", () => {
     expect(await runUsage(opts({ now: at(59.9) }))).toMatch(/, 3 days ago\)$/m);
   });
 
-  it("the reading's age uses the page's words (AE6)", async () => {
+  it("the reading's age is in words (AE6)", async () => {
     const fetchedAt = Date.parse("2026-10-17T11:58:00.000Z");
     const cases: Array<[number, string]> = [
       [20, "just now"],
@@ -119,7 +118,6 @@ describe("tidegap usage", () => {
     ];
     for (const [s, words] of cases) {
       const now = new Date(fetchedAt + s * 1000);
-      expect(pageAgo(fetchedAt, now.getTime())).toBe(words);
       expect(await runUsage(opts({ now }))).toMatch(new RegExp(`, ${words}\\)$`, "m"));
     }
   });

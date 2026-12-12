@@ -1,5 +1,5 @@
 /**
- * The task pane of the new page (ui/next/task-pane.js, reply.js,
+ * The task pane of the new page (ui/task-pane.js, reply.js,
  * attachments.js): it draws the server's answer as it comes, opens a task
  * once with `open=1`, walks the list the server names, keeps task text as
  * text, reads a long section in full only when asked, acts by the server's
@@ -16,12 +16,12 @@ installNextDom();
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
-const pane = (await import("../ui/next/task-pane.js")) as Any;
-const replyMod = (await import("../ui/next/reply.js")) as Any;
-const attachments = (await import("../ui/next/attachments.js")) as Any;
-const undoMod = (await import("../ui/next/undo.js")) as Any;
-const api = (await import("../ui/next/api.js")) as Any;
-const { BOOT_WORDS } = (await import("../ui/next/boot-words.js")) as Any;
+const pane = (await import("../ui/task-pane.js")) as Any;
+const replyMod = (await import("../ui/reply.js")) as Any;
+const attachments = (await import("../ui/attachments.js")) as Any;
+const undoMod = (await import("../ui/undo.js")) as Any;
+const api = (await import("../ui/api.js")) as Any;
+const { BOOT_WORDS } = (await import("../ui/boot-words.js")) as Any;
 
 const flush = async (n = 8) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
@@ -250,7 +250,7 @@ describe("the pane draws the answer", () => {
     const { readFileSync } = await import("node:fs");
     const { join, dirname } = await import("node:path");
     const { fileURLToPath } = await import("node:url");
-    const dir = join(dirname(fileURLToPath(import.meta.url)), "../ui/next");
+    const dir = join(dirname(fileURLToPath(import.meta.url)), "../ui");
     const hits = ["task-pane.js", "reply.js", "attachments.js"].flatMap((f) =>
       readFileSync(join(dir, f), "utf8")
         .split("\n")

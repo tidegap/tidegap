@@ -1,5 +1,5 @@
 /**
- * Move and undo on the new page (ui/next/move.js, undo.js): Move draws the
+ * Move and undo on the new page (ui/move.js, undo.js): Move draws the
  * server's choices and its preview, checks nothing itself and hands the
  * server's undo on; a held act is sent only when its 5 seconds end, never
  * after Undo or ⌘Z, and right away when the page goes away.
@@ -14,9 +14,9 @@ installNextDom();
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
-const moveMod = (await import("../ui/next/move.js")) as Any;
-const undoMod = (await import("../ui/next/undo.js")) as Any;
-const api = (await import("../ui/next/api.js")) as Any;
+const moveMod = (await import("../ui/move.js")) as Any;
+const undoMod = (await import("../ui/undo.js")) as Any;
+const api = (await import("../ui/api.js")) as Any;
 
 const flush = async (n = 8) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
@@ -293,7 +293,7 @@ describe("undo", () => {
   it("Undo pressed in the last frame: nothing is sent, then or ever (fake timers, the kit's real toast)", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
-    const kit = (await import("../ui/next/kit.js")) as Any;
+    const kit = (await import("../ui/kit.js")) as Any;
     const host = new FakeEl("div");
     doc.body.append(host);
     const toasts = kit.toastHost(host);

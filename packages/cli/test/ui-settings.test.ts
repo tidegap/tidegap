@@ -1,14 +1,14 @@
 /**
- * The new page's Settings frame and its General section (ui/next/settings.js):
+ * The new page's Settings frame and its General section (ui/settings.js):
  * the sections, their order and their state come from the settings answer;
  * the section is in the route; a section not built yet shows the frame's
  * "not built" state under the server's label; the theme saves on click with
  * one request at a time, repaints at once and follows the server's answer
- * (docs/spec/ui-client-api.md "Settings"). Grid region (ui/next/region.js):
+ * (docs/spec/ui-client-api.md "Settings"). Grid region (ui/region.js):
  * the answer, its notes and Details as the server words them; the search is
  * the server's (debounced, the older request cancelled, a stale answer
  * dropped); a pick posts once; locked stays visible with its reason. Run
- * limits (ui/next/limits.js): the server's table; a cell opens its editor;
+ * limits (ui/limits.js): the server's table; a cell opens its editor;
  * Save sends what was typed once; a refusal shows the server's sentence at
  * the field; No limit warns first; Use default sends null.
  */
@@ -22,11 +22,11 @@ installNextDom();
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
-const settings = (await import("../ui/next/settings.js")) as Any;
-const { BOOT_WORDS } = (await import("../ui/next/boot-words.js")) as Any;
-const { ApiError } = (await import("../ui/next/api.js")) as Any;
-const { SEARCH_WAIT_MS } = (await import("../ui/next/region.js")) as Any;
-await import("../ui/next/limits.js");
+const settings = (await import("../ui/settings.js")) as Any;
+const { BOOT_WORDS } = (await import("../ui/boot-words.js")) as Any;
+const { ApiError } = (await import("../ui/api.js")) as Any;
+const { SEARCH_WAIT_MS } = (await import("../ui/region.js")) as Any;
+await import("../ui/limits.js");
 
 const flush = async (n = 10) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));

@@ -20,7 +20,6 @@ export default async function serviceInstall({ step, newPage, expect, waitFor, s
     seedLedger(db);
     const port = args.portBase + PORT_OFFSETS.serviceFlow;
     const ownEnv = {
-      TIDEGAP_UI_NEXT: "1",
       HOME: own,
       USERPROFILE: own,
       XDG_CONFIG_HOME: join(own, ".config"),

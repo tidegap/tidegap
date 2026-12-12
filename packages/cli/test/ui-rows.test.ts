@@ -1,5 +1,5 @@
 /**
- * The new page's rows and row menu (ui/next/row.js, row-menu.js): each row
+ * The new page's rows and row menu (ui/row.js, row-menu.js): each row
  * kind draws the server's words and acts; the menu lists every act of a task
  * with its state, key and reason, and the server's note; right-click, the
  * row's ⋯ and `.` open the same menu. The Agenda's style sheets name tokens,
@@ -20,9 +20,9 @@ installNextDom();
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
-const rowMod = (await import("../ui/next/row.js")) as Any;
-const menuMod = (await import("../ui/next/row-menu.js")) as Any;
-const agenda = (await import("../ui/next/agenda.js")) as Any;
+const rowMod = (await import("../ui/row.js")) as Any;
+const menuMod = (await import("../ui/row-menu.js")) as Any;
+const agenda = (await import("../ui/agenda.js")) as Any;
 
 const flush = async (n = 8) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));

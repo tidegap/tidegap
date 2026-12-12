@@ -7,7 +7,7 @@
  * macOS guards answers 409 and is never opened; at most 30 writes a minute
  * per server. An older Tidegap ignores the key.
  *
- * `GET|POST /api/settings/appearance`. The new page's `index.html` is served
+ * `GET|POST /api/settings/appearance`. The page's `index.html` is served
  * with `data-theme` already set (see the server).
  */
 

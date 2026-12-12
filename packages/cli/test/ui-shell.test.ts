@@ -1,5 +1,5 @@
 /**
- * The new page's frame (ui/next): routes, the state and its live feed
+ * The page's frame (ui): routes, the state and its live feed
  * (state.js), the window (shell.js), the status and the Claude limit
  * (status.js), the boot words, the API client and the app that ties them
  * (app.js). The word list is the server's own; the view answers are shaped
@@ -15,13 +15,13 @@ installNextDom();
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
-const state = (await import("../ui/next/state.js")) as Any;
-const shell = (await import("../ui/next/shell.js")) as Any;
-const status = (await import("../ui/next/status.js")) as Any;
-const api = (await import("../ui/next/api.js")) as Any;
-const app = (await import("../ui/next/app.js")) as Any;
-const { CHECK_PAUSE_MS } = (await import("../ui/next/job-form.js")) as Any;
-const { BOOT_WORDS, fill } = (await import("../ui/next/boot-words.js")) as Any;
+const state = (await import("../ui/state.js")) as Any;
+const shell = (await import("../ui/shell.js")) as Any;
+const status = (await import("../ui/status.js")) as Any;
+const api = (await import("../ui/api.js")) as Any;
+const app = (await import("../ui/app.js")) as Any;
+const { CHECK_PAUSE_MS } = (await import("../ui/job-form.js")) as Any;
+const { BOOT_WORDS, fill } = (await import("../ui/boot-words.js")) as Any;
 
 const enc = new TextEncoder();
 const flush = async (n = 6) => {
@@ -123,6 +123,53 @@ describe("routes", () => {
     expect(withGroup.pane).toEqual({ kind: "task", id: "a", group: "day:2026-12-05" });
     expect(shell.mainKey(withGroup)).toBe("#/agenda");
     expect(shell.routeHash(withGroup)).toBe("#/agenda/task/a?group=day%3A2026-12-05");
+  });
+});
+
+/**
+ * The old page's routes (0.32.0) that a released client still opens: the Mac
+ * app 0.32 restores the last hash and opens `settings`, `jobs/new` and
+ * `jobs/<id>`; a notification or a bookmark may hold any of them. Each one
+ * lands on the nearest view of the page (the U55 table).
+ */
+describe("old routes", () => {
+  const lands = (old: string) => shell.routeHash(shell.parseRoute(old));
+
+  it("the table is data: one row per old form that differs", () => {
+    expect(shell.OLD_ROUTES).toHaveLength(6);
+  });
+
+  it("#/task/<id> opens the task in the Agenda's pane", () => {
+    expect(lands("#/task/t-1")).toBe("#/agenda/task/t-1");
+    expect(shell.parseRoute("#/task/a%2Fb").pane).toMatchObject({ kind: "task", id: "a/b" });
+  });
+
+  it("#/jobs/<id>/history opens the job's pane, its history", () => {
+    expect(lands("#/jobs/j1/history")).toBe("#/jobs/job/j1");
+  });
+
+  it("the Journal's old provider filter is the runner filter; provider=none has no counterpart and goes", () => {
+    expect(lands("#/journal?provider=openai")).toBe("#/journal?runner=openai");
+    expect(lands("#/journal?status=failed&provider=none")).toBe("#/journal?status=failed");
+  });
+
+  it("the Journal's old unread filter is New; the old kind filter has no counterpart and goes", () => {
+    expect(lands("#/journal?status=unread")).toBe("#/journal?new=1");
+    expect(lands("#/journal?kind=repeating")).toBe("#/journal");
+    expect(lands("#/journal?status=failed&provider=openai&kind=absolute")).toBe("#/journal?status=failed&runner=openai");
+  });
+
+  it("old forms the page reads as they are: the views, #/settings, #/jobs/new and #/jobs/<id> (the job's pane)", () => {
+    for (const same of ["#/agenda", "#/timeline", "#/journal", "#/jobs", "#/settings", "#/jobs/new", "#/journal?status=cancelled"]) expect(lands(same)).toBe(same);
+    expect(lands("#/jobs/j1")).toBe("#/jobs/job/j1");
+    expect(lands("#/jobs/..")).toBe("#/jobs/job/..");
+    expect(lands("#/nowhere")).toBe("#/agenda");
+  });
+
+  it("a token link's old view names read the same way (the Mac app 0.32 and the extension send them)", () => {
+    for (const [view, to] of [["agenda", "#/agenda"], ["jobs", "#/jobs"], ["settings", "#/settings"], ["jobs/new", "#/jobs/new"], ["jobs/j1", "#/jobs/job/j1"], ["task/t-1", "#/agenda/task/t-1"]]) {
+      expect([view, lands(`#/${view}`)]).toEqual([view, to]);
+    }
   });
 });
 

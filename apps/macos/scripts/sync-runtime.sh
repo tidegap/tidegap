@@ -75,8 +75,7 @@ echo "build: @tidegap/core and @tidegap/cli at $commit"
 (cd "$repo" && pnpm --filter @tidegap/core --filter @tidegap/cli build)
 
 rsync -a --delete "$repo/packages/cli/dist/" "$cli/dist/"
-# Not ui/next: the new page stays out of every install until it replaces the old one, as it stays out of the npm package.
-rsync -a --delete --exclude /next "$repo/packages/cli/ui/" "$cli/ui/"
+rsync -a --delete "$repo/packages/cli/ui/" "$cli/ui/"
 rsync -a --delete "$repo/packages/core-ts/dist/" "$core/dist/"
 rsync -a "$repo/packages/core-ts/package.json" "$core/package.json"
 # Only the version: the runtime's cli/package.json pins @tidegap/core, the repo's says workspace:*.

@@ -192,7 +192,7 @@ export default async function settings({ step, newPage, base, token, pageErrors,
     const port = args.portBase + 9;
     const db = `${home}/seed-region.db`;
     seedLedger(db);
-    const child = spawnChild(process.execPath, [CLI, "ui", "--no-open", "--db", db, "--port", String(port)], { env: { TIDEGAP_UI_NEXT: "1", TZ: "Europe/Paris" } });
+    const child = spawnChild(process.execPath, [CLI, "ui", "--no-open", "--db", db, "--port", String(port)], { env: { TZ: "Europe/Paris" } });
     const link = await waitFor(() => /(http:\/\/127\.0\.0\.1:\d+\/\S*#token=\S+)/.exec(child.output)?.[1], 20_000);
     expect(Boolean(link), "the page server without --region did not start");
     const tok = /#token=([\w-]+)/.exec(link)[1];
