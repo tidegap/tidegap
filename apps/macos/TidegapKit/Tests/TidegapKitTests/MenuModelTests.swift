@@ -221,7 +221,7 @@ func find(_ lines: [MenuLine], _ id: String) -> MenuLine? {
     }
 
     @Test func aServerThatIsNotRunningGetsOnePlainLine() {
-        #expect(outline(MenuModel.build(.init(state: .offline("connection refused")))) == """
+        #expect(outline(MenuModel.build(.init(state: .offline(ConnectionState.unreachable)))) == """
             Tidegap's page is not reachable [grey]
             --
             Open Tidegap

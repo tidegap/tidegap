@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.statusItem = statusItem
         addMissingEditMenus()
         model.onShowWindow = { [weak statusItem] in statusItem?.showWindow() }
+        model.onShowSettings = { [weak statusItem] in statusItem?.showSettings() }
         model.notifications.onOpen = { [model] view in model.openFromNotification(view) }
         model.notifications.onSend = { [model] act, refusal in model.sendFromNotification(act, refusal: refusal) }
         model.notifications.onRetry = { [model] taskId in model.retry(taskId) }

@@ -11,39 +11,25 @@ struct WebPageWindow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Group {
+        ZStack {
             if let url = model.pageURL {
                 let request = model.viewRequest
                 WebPage(
                     url: url, start: model.pageURL(view: request?.view) ?? url, request: request,
+                    served: model.servedPage, reloadRequest: model.reloadRequest,
                     onApplied: { [model] id in model.viewApplied(id) },
-                    onRefused: { [model] in model.refresh() }
+                    onRefused: { [model] in model.refresh() },
+                    onPage: { [model] event in model.pageEvent(event) }
                 )
-            } else {
-                notConnected
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            // The state covers the web view until it drew a page: never a blank window.
+            if case .message(let message) = model.windowContent {
+                WindowStateView(message: message, icon: message.showsIcon ? NSApp.applicationIconImage : nil) { [model] fix in
+                    model.fix(fix)
+                }
             }
         }
         .frame(minWidth: 720, minHeight: 520)
-    }
-
-    /// The connection state and its fix, in place of the page.
-    private var notConnected: some View {
-        VStack(spacing: 8) {
-            Text(Format.headline(state: model.state, summary: model.summary)).font(.headline)
-            if let detail = Format.detail(state: model.state, summary: model.summary) {
-                Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }
-            switch model.state {
-            case .revoked:
-                Button("Reconnect") { model.reconnect() }
-            case .offline, .failed, .tidegapNotFound, .needsUpdate:
-                Button("Retry") { model.retry() }
-            default:
-                EmptyView()
-            }
-        }
-        .padding()
     }
 }
 
@@ -58,8 +44,14 @@ struct WebPage: NSViewRepresentable {
     let url: URL
     let start: URL
     let request: PageViewRequest?
+    /// The page the server serves; a view goes to that page's route.
+    let served: ServedPage
+    /// A new value loads the page link again.
+    let reloadRequest: Int
     let onApplied: @MainActor (Int) -> Void
     let onRefused: @MainActor () -> Void
+    /// The load's start, finish and failure, for the window's state.
+    let onPage: @MainActor (PageWindow.Event) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -73,6 +65,8 @@ struct WebPage: NSViewRepresentable {
         view.uiDelegate = coordinator
         coordinator.onApplied = onApplied
         coordinator.onRefused = onRefused
+        coordinator.onPage = onPage
+        coordinator.reloadRequest = reloadRequest
         coordinator.run(coordinator.routing.serverChanged(link: url, start: start, request: routed), on: view)
         return view
     }
@@ -85,6 +79,11 @@ struct WebPage: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onApplied = onApplied
         coordinator.onRefused = onRefused
+        coordinator.onPage = onPage
+        if coordinator.reloadRequest != reloadRequest {
+            coordinator.reloadRequest = reloadRequest
+            coordinator.run(coordinator.routing.freshLink(restoring: PageReload.restoredView(view.url)), on: view)
+        }
         if coordinator.routing.server != url {
             coordinator.run(coordinator.routing.serverChanged(link: url, start: start, request: routed), on: view)
         } else {
@@ -94,7 +93,7 @@ struct WebPage: NSViewRepresentable {
     }
 
     private var routed: PageRouting.Request? {
-        request.map { PageRouting.Request(id: $0.id, view: $0.view.value) }
+        request.map { PageRouting.Request(id: $0.id, view: served.route($0.view.value)) }
     }
 
     /// Runs the WebKit calls; the decisions are `PageRouting`'s.
@@ -105,9 +104,12 @@ struct WebPage: NSViewRepresentable {
         var routing = PageRouting()
         var onApplied: @MainActor (Int) -> Void = { _ in }
         var onRefused: @MainActor () -> Void = {}
+        var onPage: @MainActor (PageWindow.Event) -> Void = { _ in }
+        var reloadRequest = 0
         private var reloads = PageReload.Guard()
         /// The main-frame response of the current load was a server error (400 or more).
         private var isErrorPage = false
+        private var errorStatus: Int?
 
         func run(_ actions: [PageRouting.Action], on webView: WKWebView) {
             for action in actions {
@@ -149,6 +151,12 @@ struct WebPage: NSViewRepresentable {
         }
 
         /// Tells the model after the current view update, never during it.
+        private func emit(_ event: PageWindow.Event) {
+            let onPage = onPage
+            DispatchQueue.main.async { MainActor.assumeIsolated { onPage(event) } }
+        }
+
+        /// Tells the model after the current view update, never during it.
         private func report(_ id: Int) {
             let onApplied = onApplied
             DispatchQueue.main.async { MainActor.assumeIsolated { onApplied(id) } }
@@ -156,6 +164,8 @@ struct WebPage: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             isErrorPage = false
+            errorStatus = nil
+            emit(.loadStarted(freshLink: routing.isFreshLoad))
         }
 
         func webView(
@@ -163,20 +173,25 @@ struct WebPage: NSViewRepresentable {
             decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
         ) {
             if response.isForMainFrame {
-                isErrorPage = ((response.response as? HTTPURLResponse)?.statusCode ?? 0) >= 400
+                let status = (response.response as? HTTPURLResponse)?.statusCode ?? 0
+                isErrorPage = status >= 400
+                errorStatus = isErrorPage ? status : nil
             }
             decisionHandler(.allow)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            emit(.finished(errorStatus: errorStatus))
             run(routing.finished(isErrorPage: isErrorPage), on: webView)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            emit(.failed(cancelled: PageLoad.isCancelled(error), description: error.localizedDescription))
             run(routing.failed(cancelled: PageLoad.isCancelled(error)), on: webView)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            emit(.failed(cancelled: PageLoad.isCancelled(error), description: error.localizedDescription))
             run(routing.failed(cancelled: PageLoad.isCancelled(error)), on: webView)
         }
 
@@ -199,6 +214,12 @@ struct WebPage: NSViewRepresentable {
                 NSWorkspace.shared.open(url)
             }
             decisionHandler(.cancel)
+        }
+
+        /// The page's web process ended (a crash, memory pressure): the window
+        /// shows "did not load" and Retry, or a recovery, loads it again.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            emit(.processTerminated)
         }
 
         /// The page lost its token (`expired`, no data, no reply): a fresh

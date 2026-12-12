@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import TidegapKit
 
@@ -57,7 +58,7 @@ let localStates: [(name: String, state: ConnectionState)] = [
     ("no-token", .revoked),
     ("cli-missing", .tidegapNotFound),
     ("cli-too-old", .needsUpdate(version: "0.18.0")),
-    ("off", .offline("connection refused")),
+    ("off", .offline(ConnectionState.unreachable)),
 ]
 
 @Suite struct MenuSnapshotTests {
@@ -201,7 +202,7 @@ let localStates: [(name: String, state: ConnectionState)] = [
             ("empty", try connectedMenu("empty"), ["jobs"]),
             ("no-token", MenuModel.build(.init(state: .revoked)), []),
             ("cli-too-old", MenuModel.build(.init(state: .needsUpdate(version: "0.18.0"))), []),
-            ("off", MenuModel.build(.init(state: .offline("connection refused"))), []),
+            ("off", MenuModel.build(.init(state: .offline(ConnectionState.unreachable))), []),
             ("0.32.0", MenuModel.build(.init(state: connected, jobs: [job], jobsSupported: true, launchAtLoginOn: true)), ["jobs"]),
             ("side", day, ["jobs", "jobs/job:disk"]),
         ]
@@ -398,5 +399,136 @@ enum MenuBarRender {
         }
         NSGraphicsContext.restoreGraphicsState()
         return rep.representation(using: .png, properties: [:])
+    }
+}
+
+// MARK: The window states, the first run and App Settings (U44)
+
+/// Pictures of the real native views, drawn offscreen in a window that is never shown.
+extension MenuSnapshotTests {
+    static let renderDir = ProcessInfo.processInfo.environment["TIDEGAP_MENU_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
+
+    /// Every window state, at the mockup's 360 × 250 window.
+    @MainActor @Test func rendersEveryWindowStateInBothThemes() throws {
+        var shown = PageWindow()
+        shown.handle(.finished(errorStatus: nil))
+        var fresh = shown
+        fresh.handle(.loadStarted(freshLink: true))
+        var failed = shown
+        failed.handle(.failed(cancelled: false, description: "Could not connect to the server."))
+        let states: [(ConnectionState, LaunchError?, PageWindow)] = [
+            (.connecting, nil, PageWindow()),
+            (.connected(port: 47821, ownsServer: true), nil, PageWindow()),
+            (.connected(port: 47821, ownsServer: true), nil, fresh),
+            (.offline(ConnectionState.unreachable), nil, PageWindow()),
+            (.offline(ConnectionState.unreachable), nil, shown),
+            (.revoked, nil, PageWindow()),
+            (.tidegapNotFound, nil, PageWindow()),
+            (.needsUpdate(version: "0.18"), nil, PageWindow()),
+            (.offline("x"), .exitedDuringStart(lastLine: "port 47821 is in use"), PageWindow()),
+            (.connected(port: 47821, ownsServer: true), nil, failed),
+        ]
+        var kinds: [WindowMessage.Kind] = []
+        for (state, failure, page) in states {
+            guard case .message(let message) = WindowState.content(connection: state, startFailure: failure, firstRun: false, page: page) else {
+                Issue.record("no message for \(state)")
+                continue
+            }
+            kinds.append(message.kind)
+            try renderPair("mac-window-\(message.kind.rawValue)", size: NSSize(width: 360, height: 250)) {
+                WindowStateView(message: message) { _ in }
+            }
+        }
+        #expect(Set(kinds) == Set(WindowMessage.Kind.allCases).subtracting([.firstRun]), "every state but the first run's own picture")
+    }
+
+    /// The first run: the window while it pairs, then its two sheets.
+    @MainActor @Test func rendersTheFirstRunInBothThemes() throws {
+        guard case .message(let pairing) = WindowState.content(connection: .connecting, startFailure: nil, firstRun: true, page: PageWindow()) else {
+            Issue.record("no first-run message")
+            return
+        }
+        let icon = Self.appIcon()
+        #expect(icon != nil)
+        try renderPair("mac-first-run-connecting", size: NSSize(width: 440, height: 300)) {
+            WindowStateView(message: pairing, icon: icon) { _ in }
+        }
+        for sheet in [FirstRunSheet.offer, .approval] {
+            for dark in [false, true] {
+                let alert = sheet.alert()
+                alert.icon = icon
+                alert.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                alert.layout()
+                let png = try #require(Self.png(alert.window.contentView!))
+                if let dir = Self.renderDir {
+                    try png.write(to: dir.appendingPathComponent("mac-first-run-\(sheet.id)-\(dark ? "dark" : "light").png"))
+                }
+            }
+        }
+    }
+
+    /// App Settings, connected, at the 520 pt width.
+    @MainActor @Test func rendersAppSettingsInBothThemes() throws {
+        let input = AppSettingsInput(
+            connection: .connected(port: 47821, ownsServer: true), hasToken: true,
+            found: ("/usr/local/bin/tidegap", "0.31.0"), loginStatus: .enabled, loginMessage: nil
+        )
+        let actions = AppSettingsActions(applyAndRetry: {}, reconnect: {}, forgetToken: {}, openLoginItems: {})
+        try renderPair("mac-app-settings", size: NSSize(width: 520, height: 640)) {
+            AppSettingsForm(
+                command: .constant(""), port: .constant(""), launchAtLogin: .constant(true),
+                notifyFinished: .constant(true), notifyCleanWindow: .constant(false), input: input, actions: actions
+            )
+        }
+        let noToken = AppSettingsInput(connection: .revoked, hasToken: false, found: nil, loginStatus: .requiresApproval, loginMessage: LaunchAtLogin.approvalHint)
+        try renderPair("mac-app-settings-no-token", size: NSSize(width: 520, height: 700)) {
+            AppSettingsForm(
+                command: .constant(""), port: .constant(""), launchAtLogin: .constant(false),
+                notifyFinished: .constant(true), notifyCleanWindow: .constant(true), input: noToken, actions: actions
+            )
+        }
+    }
+
+    @MainActor
+    func renderPair(_ name: String, size: NSSize, @ViewBuilder _ view: () -> some View) throws {
+        var pictures: [Data] = []
+        for dark in [false, true] {
+            let host = NSHostingView(rootView: view().frame(width: size.width, height: size.height))
+            host.frame = NSRect(origin: .zero, size: size)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            let png = try #require(Self.png(host))
+            pictures.append(png)
+            if let dir = Self.renderDir {
+                try png.write(to: dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+            }
+        }
+        #expect(pictures[0] != pictures[1], "\(name): the themes differ")
+    }
+
+    /// The view at 2x, as the mockup's pictures are.
+    @MainActor
+    static func png(_ view: NSView) -> Data? {
+        let bounds = view.bounds
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2), pixelsHigh: Int(bounds.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = bounds.size
+        view.cacheDisplay(in: bounds, to: rep)
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    static func appIcon() -> NSImage? {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Tidegap/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png")
+        guard let image = NSImage(contentsOf: url) else { return nil }
+        image.size = NSSize(width: 128, height: 128)
+        return image
     }
 }

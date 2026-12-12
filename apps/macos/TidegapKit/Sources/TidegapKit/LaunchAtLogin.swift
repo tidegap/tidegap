@@ -50,7 +50,8 @@ public struct MainAppLoginItem: LoginItemService {
 @MainActor
 @Observable
 public final class LaunchAtLogin {
-    public static let approvalHint = "Turned off in System Settings. Turn Tidegap on under General > Login Items."
+    /// The approval macOS waits for: the line under the toggle and the first run's second sheet.
+    public nonisolated static let approvalHint = "macOS needs your approval: System Settings › General › Login Items › Allow in the Background › Tidegap."
 
     public private(set) var isOn = false
     public private(set) var status: LoginItemStatus = .notRegistered

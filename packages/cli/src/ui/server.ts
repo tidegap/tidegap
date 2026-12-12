@@ -603,9 +603,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
     onChange: (theme) => events.emitAppearance(theme),
   });
   const readiness = opts.readiness ? cachedReadiness(opts.readiness, store, () => (opts.now?.() ?? new Date()).getTime()) : undefined;
-  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, appearance, ...(readiness ? { readiness } : {}) };
   // The start switch is read once: a running server never changes pages.
   const next = process.env.TIDEGAP_UI_NEXT === "1";
+  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, appearance, page: next ? "next" : "classic", ...(readiness ? { readiness } : {}) };
   const staticFiles = next ? UI_NEXT_STATIC_FILES : STATIC_FILES;
   const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir(), staticFiles);
   const tokenDigest = digest(opts.token);

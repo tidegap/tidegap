@@ -126,6 +126,11 @@ public struct Summary: Codable, Equatable, Sendable {
     public var menuBar: Lenient<MenuBar>? = nil
     /// The notifications, worded by the server. Nil from a 0.32.0 server: the app words them.
     public var notices: Lenient<Notices>? = nil
+    /// `classic` or `next`: the page the server serves. Nil from a 0.32.0 server, which serves the old page.
+    public var page: Lenient<String>? = nil
+
+    /// The page this server serves, for the route of a view link.
+    public var servedPage: ServedPage { ServedPage(summaryField: page?.value) }
 
     /// The server's tooltip lines, or nil when it sent none or none readable.
     public var tooltipLines: [String]? {

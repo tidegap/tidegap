@@ -23,7 +23,7 @@ public struct MenuLine: Equatable, Sendable {
     public var line: String?
     /// The title as drawn: one row, or two broken at a word when it is wider than the mockup's menu (`titleWrap`).
     public var titleRows: [String]
-    /// The grey line as drawn: at most two rows of `lineWrap` characters.
+    /// The grey line as drawn: one row of `lineWrap` characters, cut at a word; the tooltip holds the whole line.
     public var lineRows: [String]
     public var enabled: Bool
     public var danger: Bool
@@ -48,7 +48,7 @@ public struct MenuLine: Equatable, Sendable {
         self.title = MenuModel.cut(fullTitle, limit: MenuModel.titleLimit)
         self.line = fullLine.map { MenuModel.cut($0, limit: MenuModel.lineLimit) }
         let titleWrap = kind == .item ? MenuModel.wrap(self.title, width: MenuModel.titleWrap) : (rows: [self.title], cut: false)
-        let lineWrap = self.line.map { MenuModel.wrap($0, width: MenuModel.lineWrap) } ?? (rows: [], cut: false)
+        let lineWrap = self.line.map { MenuModel.oneRow($0, width: MenuModel.lineWrap) } ?? (rows: [], cut: false)
         titleRows = titleWrap.rows
         lineRows = lineWrap.rows
         self.enabled = enabled
@@ -264,6 +264,12 @@ public enum MenuModel {
         let rest = String(text[(space ?? hard)...]).trimmingCharacters(in: .whitespaces)
         let second = cut(rest, limit: width)
         return ([first, second], second != rest || space == nil)
+    }
+
+    /// `text` in one row of at most `width` characters, cut at the last space that fits (else inside the word) with an ellipsis.
+    static func oneRow(_ text: String, width: Int) -> (rows: [String], cut: Bool) {
+        guard text.count > width, width > 1 else { return ([text], false) }
+        return ([wrap(text, width: width - 1).rows[0] + "…"], true)
     }
 
     /// `text` cut at the end to at most `limit` characters ("Translate the onboarding…").
