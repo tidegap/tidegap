@@ -27,9 +27,9 @@ import { join } from "node:path";
 import {
   assessReadiness,
   LAST_TICK_META_KEY,
-  problemLine,
   oldestTickRun,
   pendingProvidersFromStore,
+  problemLine,
   readTickRunners,
   readTickSleep,
   sleepReadNeeded,

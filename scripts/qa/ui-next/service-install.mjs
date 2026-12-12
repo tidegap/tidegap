@@ -49,9 +49,12 @@ export default async function serviceInstall({ step, newPage, expect, waitFor, s
     expect(running, "the install never showed as in progress");
     const second = await api("/api/service/install", { method: "POST" });
     expect(second.status === 409 && (await second.json()).code === "busy", `a second click while it runs answered ${second.status}`);
+    // While it runs the unit is on disk: the service line may say checking, or the loaded check may have answered and
+    // no install is offered; where the install button shows, it is grey. Nothing offers a second install.
     const drawn = await status();
     const fix = drawn.dialog.problems.flatMap((x) => x.fixes).find((f) => f.kind === "install");
-    expect(fix?.state?.allowed === false, "the install button stays offered while the install runs");
+    expect(drawn.install?.state === "running", `the status answer's install is ${JSON.stringify(drawn.install)}`);
+    expect(fix?.state?.allowed !== true, `the install is offered while it runs: ${JSON.stringify({ state: drawn.state, fix })}`);
 
     const done = await waitFor(async () => ((await status()).install?.state === "done" ? true : undefined), 30_000, 100);
     expect(done, `the install did not finish: ${JSON.stringify((await status()).install)}`);
