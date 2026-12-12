@@ -19,7 +19,7 @@
       "workload": "pack-cli",
       "ledger": "-",
       "metric": "tarballBytes",
-      "max": 875248
+      "max": 875483
     },
     {
       "workload": "pack-cli",

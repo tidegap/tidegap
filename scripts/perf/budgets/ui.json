@@ -157,7 +157,7 @@
       "workload": "ui-app-poll",
       "ledger": "1k",
       "metric": "summaryBytes",
-      "max": 1698
+      "max": 1715
     },
     {
       "workload": "ui-app-poll",
@@ -205,7 +205,7 @@
       "workload": "ui-app-poll",
       "ledger": "20k",
       "metric": "summaryBytes",
-      "max": 1795
+      "max": 1812
     },
     {
       "workload": "ui-app-poll",

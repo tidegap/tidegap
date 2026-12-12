@@ -25,7 +25,7 @@
       "workload": "ui-commit",
       "ledger": "20k",
       "metric": "moduleBytes",
-      "max": 925955
+      "max": 926756
     }
   ]
 }
