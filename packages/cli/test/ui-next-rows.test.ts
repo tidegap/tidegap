@@ -158,6 +158,8 @@ const MENUS: Any = {
   ],
   command: [
     { key: "open", label: "Open", state: { allowed: true }, shortcut: "↵" },
+    { key: "runNow", label: "Run now", state: { allowed: true }, shortcut: "n" },
+    { key: "later", label: "Move…", state: { allowed: true }, shortcut: "m" },
     { key: "copyCommand", label: "Copy command", state: { allowed: true }, shortcut: null, copy: "make index" },
     { key: "cancel", label: "Cancel", state: { allowed: true }, shortcut: "c" },
   ],
@@ -217,13 +219,15 @@ describe("the row menu", () => {
       ["Mark read", "u"],
       ["Dismiss", "⌫"],
     ]);
+    // The row's note sits under the menu.
+    expect(pop.element.querySelector(".mnote")!.textContent).toBe(JOB_RUN_FAILED.action_note);
     pop.close(false);
   });
 
-  it("a waiting command task: Copy command, Cancel, and the row's note", async () => {
+  it("a waiting command task: Run now and Move as any task, Copy command, Cancel; no note", async () => {
     const { pop } = await openWith(COMMAND, MENUS.command);
-    expect(menuLines(pop.element).map((l) => l[0])).toEqual(["Open", "Copy command", "Cancel"]);
-    expect(pop.element.querySelector(".mnote")!.textContent).toBe(COMMAND.action_note);
+    expect(menuLines(pop.element).map((l) => l[0])).toEqual(["Open", "Run now", "Move…", "Copy command", "Cancel"]);
+    expect(pop.element.querySelector(".mnote")).toBeNull();
     pop.close(false);
   });
 

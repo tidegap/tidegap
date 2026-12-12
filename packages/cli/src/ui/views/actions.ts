@@ -64,6 +64,7 @@ export const REASONS = {
   resumeFirst: "Resume it first",
   secretMissing: "A secret is missing",
   savesInBrowser: "Saving works in the browser",
+  commandReply: "A command has no conversation to answer.",
 } as const;
 
 /** What an allowed act does while tasks cannot run: it only queues (design toasts "set to run now, but tasks cannot run"). */
@@ -73,7 +74,6 @@ export const QUEUES_ONLY = {
 } as const;
 
 export const NOTES = {
-  command: "A command task runs at the time it was given. It cannot be moved, run early or replied to.",
   cancelled:
     "Run now, Move, Retry and Reply are gone: a cancelled task does not run again. To do this work, ask the agent to queue it again; you can copy the prompt below.",
   cancelledCommand:
@@ -203,26 +203,26 @@ export function taskActionStates(r: TaskRecord<unknown>, input: TaskStateInput):
   const base = taskActions(r);
   const command = taskProvider(r) === "command";
   const states: ActionStates = {};
-  let note: string | null = command ? NOTES.command : null;
+  let note: string | null = null;
   if (base.cancel) states.cancel = cancelState(r);
   if (base.stopSeries) states.stopSeries = { allowed: true, confirm: stopSeriesConfirm(r, input.fmt) };
-  // Run now and Move: a provider call that is not a command, while it waits.
-  if (!command) {
-    const moves = (reason: string | undefined) => {
-      const state = reason ? blocked(reason) : ALLOWED;
-      states.reschedule = state;
-      states.runNow = state;
-      states.later = state;
-    };
-    if (base.runNow) {
-      moves(undefined);
-      // Only Run now: it promises a start now. Retry, Reply and Move only set a time (design toasts:
-      // "set to run now, but tasks cannot run" with Start it), so they stay allowed.
-      if (input.serviceOff) states.runNow = blocked(REASONS.cannotRun);
-    } else if (r.status === "running") moves(REASONS.whileRunning);
-    else if (r.status === "submitted") moves(REASONS.sentToProvider);
-  }
-  if (base.reply && input.canReply && !command) states.reply = input.serviceOff ? { allowed: true, note: QUEUES_ONLY.reply } : ALLOWED;
+  // Run now and Move: a provider call (a command task too), while it waits.
+  const moves = (reason: string | undefined) => {
+    const state = reason ? blocked(reason) : ALLOWED;
+    states.reschedule = state;
+    states.runNow = state;
+    states.later = state;
+  };
+  if (base.runNow) {
+    moves(undefined);
+    // Only Run now: it promises a start now. Retry, Reply and Move only set a time (design toasts:
+    // "set to run now, but tasks cannot run" with Start it), so they stay allowed.
+    if (input.serviceOff) states.runNow = blocked(REASONS.cannotRun);
+  } else if (r.status === "running") moves(REASONS.whileRunning);
+  else if (r.status === "submitted") moves(REASONS.sentToProvider);
+  if (base.reply && input.canReply) states.reply = input.serviceOff ? { allowed: true, note: QUEUES_ONLY.reply } : ALLOWED;
+  // A finished command has no conversation: Reply is grey with the reason (core offers it no reply).
+  else if (command && r.status === "completed" && input.canReply) states.reply = blocked(REASONS.commandReply);
   if (base.markRead) states.markRead = ALLOWED;
   if (base.retry) {
     const queues = input.serviceOff ? { note: QUEUES_ONLY.retry } : {};

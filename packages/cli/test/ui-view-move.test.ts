@@ -240,11 +240,16 @@ describe("GET /api/view/move/<id>", () => {
     expect((await view("o")).presets.map((p: any) => p.preset)).toEqual(["1h", "tonight", "tomorrow_morning"]);
   });
 
-  it("a task that cannot move: never (a command task, 409 with the reason) or not now (running)", async () => {
+  it("a command task moves as any task; a task that cannot move: never (it ended, 409 with the reason) or not now (running)", async () => {
     store.upsert(row("cmd", { bodyJson: JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "", command: { run: "make", cwd: "/w" } }) }));
-    const cmd = await get("cmd");
-    expect(cmd.status).toBe(409);
-    expect((cmd.body as any).reason).toBe("A command task runs at the time it was given. It cannot be moved, run early or replied to.");
+    const cmd = await view("cmd");
+    expect(cmd.state).toEqual({ allowed: true });
+    expect(cmd.presets.length).toBeGreaterThan(0);
+    expect(preset(cmd, "1h").undo.send).toEqual({ method: "POST", path: "/api/tasks/cmd/postpone", body: { preset: "1h" } });
+    store.upsert(row("done", { status: "completed", completedAt: iso(T0 - DAY) }));
+    const done = await get("done");
+    expect(done.status).toBe(409);
+    expect((done.body as any).reason).toBe("This task cannot move now.");
     store.upsert(row("run", { status: "running" }));
     const run = await view("run");
     expect(run.state).toEqual({ allowed: false, reason: "Run now and Move are off while a task runs." });

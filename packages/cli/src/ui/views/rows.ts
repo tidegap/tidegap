@@ -253,13 +253,12 @@ function lineWhen(fmt: Formatter, ms: number): string {
  * 00:00–08:00" (the run's earliest start to its deadline, both in the
  * answer's zone); else "cleanest hour [from Mon 09:00] before today 23:59"
  * or "… before the Claude limit resets". Null for a reply (it waits for no
- * clean hour) and a one-off command (a job's run, of either runner, is
- * planned in its window: `materializeOccurrence`).
+ * clean hour). A command task is planned as any provider call (core
+ * `insertProviderCall`), so it has the same line.
  */
 function cleanestLine(r: TaskRecord<unknown>, ctx: RowContext): string | null {
   if (r.parentTaskId) return null;
   if (r.notBefore && r.notBefore === r.scheduledFor) return "you picked this exact time";
-  if (taskProvider(r) === "command" && !r.jobId) return null;
   const earliest = Date.parse(r.notBefore ?? "");
   const deadline = Date.parse(r.deadline ?? "");
   const quota = r.deadlineKind === "quota_reset";

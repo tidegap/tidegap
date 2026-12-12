@@ -105,12 +105,7 @@ export const SERIES = waiting("t-series", "Check the weekly limit list", {
   item: { tags: [{ kind: "repeats", text: "Repeats daily" }] },
 });
 
-export const COMMAND = {
-  ...waiting("t-command", "Rebuild the search index"),
-  acts: [],
-  action_states: { cancel: OK },
-  action_note: "A command task runs at the time it was given. It cannot be moved, run early or replied to.",
-};
+export const COMMAND = waiting("t-command", "Rebuild the search index", { item: { meta: "by 23:59 · Command" } });
 
 export const BUCKET: Any = {
   kind: "bucket",

@@ -9,9 +9,12 @@
 // answers; beside an open pane the list keeps one readable line per row and the
 // navigation keeps Settings and the status.
 
+import { pathToFileURL } from "node:url";
+
+import { CORE } from "../env.mjs";
 import { ROW_FORMS, rowProblems } from "../ui-next-rows.mjs";
 
-export default async function taskPane({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
+export default async function taskPane({ step, newPage, link, base, token, pageErrors, expect, waitFor, cli, seed, home, shot }) {
   const api = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
   const drawn = (p) => p.waitForSelector("#content .grp", { timeout: 10_000 });
   const paneDrawn = (p) => p.waitForSelector("#pane .pnb h2", { timeout: 10_000 });
@@ -273,5 +276,164 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
       await p.close();
     }
     expect(bad.length === 0, bad.slice(0, 12).join("; "));
+  });
+
+  await step("N4.11", "a command task: Move from the row menu moves it, Run now from it makes it due; a finished one has Reply grey with the reason in its pane and menu", async () => {
+    /** Queues the harmless command `true` on the page's ledger; its id. */
+    const addCommand = (title) => {
+      const add = cli(["queue", "add", "--runner", "command", "--cwd", home, "--by", "6h", "--title", title, "--db", seed, "true"]);
+      const id = add.stdout.trim().split("\n")[0];
+      expect(add.code === 0 && Boolean(id), `queue add exit ${add.code}`);
+      return id;
+    };
+    const id = addCommand("qa command task");
+    const doneId = addCommand("qa finished command task");
+    // Through the core's store, as the seed writes it, on this run's ledger (in the QA home): a tick a moment
+    // ago, so the service counts as on and Run now is not grey for that reason (no tick runs here); the second
+    // task as a tick leaves a finished command, which never runs either. The step puts the seed's tick time back.
+    const withSeed = async (fn) => {
+      const core = await import(pathToFileURL(CORE).href);
+      const store = new core.TaskStore({ dbPath: seed });
+      try {
+        return fn(store, core);
+      } finally {
+        store.close();
+      }
+    };
+    expect(seed.startsWith(home), "the ledger is not in the QA home");
+    const seedTick = await withSeed((store, { LAST_TICK_META_KEY }) => {
+      const was = store.getMeta(LAST_TICK_META_KEY);
+      store.setMeta(LAST_TICK_META_KEY, new Date().toISOString());
+      const done = store.get(doneId);
+      store.upsert({ ...done, status: "completed", completedAt: new Date().toISOString(), result: { text: "done\n" } });
+      return was;
+    });
+    try {
+      const task = async () => (await api(`/api/tasks/${encodeURIComponent(id)}`)).json();
+      const rowOf = (x) => `#content .row[data-id="${x}"]`;
+      let row = rowOf(id);
+      /** Waits for the row, pressing a day's "Show N more" while it is not drawn (earlier flows add tasks). */
+      const reveal = async (p) => {
+        await drawn(p);
+        for (let i = 0; i < 6 && !(await p.$(row)); i++) {
+          const more = await p.$("#content .slot button:not([aria-disabled=true])");
+          if (!more) break;
+          await more.click();
+          await p.waitForTimeout(300);
+        }
+        await p.waitForSelector(row, { timeout: 10_000 });
+      };
+      /** Opens the row's menu and returns its items as [label, grey]. */
+      const openMenu = async (p) => {
+        await p.focus(row);
+        await p.keyboard.press(".");
+        await p.waitForSelector("body > .pop [role=menu] .mi");
+        return p.$$eval("body > .pop .mi", (els) => els.map((e) => [e.textContent, e.getAttribute("aria-disabled") === "true"]));
+      };
+      const clickItem = (p, label) => p.evaluate((l) => [...document.querySelectorAll("body > .pop .mi")].find((b) => b.textContent.startsWith(l)).click(), label);
+      const shoot = async (p, name) => {
+        for (const scheme of ["light", "dark"]) {
+          await p.emulateMedia({ colorScheme: scheme });
+          await p.waitForTimeout(150);
+          await p.screenshot({ path: shot(`${name}-${scheme}`) });
+        }
+        await p.emulateMedia({ colorScheme: null });
+      };
+
+      const p = await newPage(link);
+      await reveal(p);
+      const waitingItems = await openMenu(p);
+      for (const label of ["Run now", "Move…"]) expect(waitingItems.some(([t, grey]) => t.startsWith(label) && !grey), `${label} is not an allowed item: ${JSON.stringify(waitingItems)}`);
+      await shoot(p, "command-task-row");
+      // Move: the first allowed preset, held 5 seconds, then sent.
+      const before = (await task()).scheduled_for;
+      await clickItem(p, "Move…");
+      await p.waitForSelector("body > .pop.mv [role=menu] .mi");
+      await p.evaluate(() => [...document.querySelectorAll("body > .pop.mv .mi")].find((b) => b.getAttribute("aria-disabled") !== "true").click());
+      const moved = await waitFor(async () => ((await task()).scheduled_for !== before ? (await task()).scheduled_for : null), 12_000, 250);
+      expect(Boolean(moved), `Move did not change the planned time ${before}`);
+      // Run now: due at once.
+      await reveal(p);
+      await p.keyboard.press("Escape");
+      await openMenu(p);
+      await clickItem(p, "Run now");
+      const due = await waitFor(async () => Date.parse((await task()).scheduled_for) <= Date.now() + 60_000, 10_000, 250);
+      expect(due, `Run now left it at ${(await task()).scheduled_for}`);
+      await p.close();
+
+      const reason = "A command has no conversation to answer.";
+      row = rowOf(doneId);
+      // Beside an open pane (the waiting command's: opening the finished task's own pane marks it read and the
+      // Agenda's results drop it) the hovered finished row draws its grey Reply's reason on one line, cut with an
+      // ellipsis, over no other control and not under the pane; or, in a one-line list, no acts at all.
+      const r = await newPage(link);
+      await r.evaluate((x) => (location.hash = `#/agenda/task/${x}`), id);
+      await paneDrawn(r);
+      const bad = [];
+      for (const width of [900, 1100, 1280, 1440, 1920]) {
+        await r.setViewportSize({ width, height: 900 });
+        await reveal(r);
+        await r.evaluate((sel) => document.querySelector(sel).scrollIntoView({ block: "center" }), row);
+        await r.hover(`${row} .tt`);
+        await r.waitForTimeout(150);
+        const fit = await r.evaluate(
+          ({ sel, reason }) => {
+            const box = (el) => el.getBoundingClientRect();
+            const row = document.querySelector(sel);
+            const why = row.querySelector(".ac > .dw > .why");
+            if (!why || box(why).width === 0) return { drawn: false };
+            const w = box(why);
+            const cs = getComputedStyle(why);
+            const hits = (el) => {
+              const b = box(el);
+              return b.width > 0 && b.left < w.right - 1 && b.right > w.left + 1 && b.top < w.bottom - 1 && b.bottom > w.top + 1;
+            };
+            const over = [...row.querySelectorAll("button, a, .tt, .tag, .sr")].filter((el) => !el.contains(why) && hits(el)).map((el) => el.textContent.trim().slice(0, 24));
+            return {
+              drawn: true,
+              text: why.textContent,
+              lines: Math.round(w.height / parseFloat(cs.lineHeight)),
+              cut: why.scrollWidth > why.clientWidth + 1,
+              ellipsis: cs.textOverflow === "ellipsis" && cs.whiteSpace === "nowrap",
+              over,
+              underPane: w.right > box(document.querySelector("#pane")).left + 1,
+            };
+          },
+          { sel: row, reason },
+        );
+        const problems = [];
+        if (fit.drawn) {
+          if (fit.text !== reason) problems.push(`it reads ${JSON.stringify(fit.text)}`);
+          if (fit.lines !== 1) problems.push(`${fit.lines} lines`);
+          if (fit.cut && !fit.ellipsis) problems.push("cut without an ellipsis");
+          if (fit.over.length) problems.push(`over ${fit.over.join(", ")}`);
+          if (fit.underPane) problems.push("under the pane");
+        }
+        if (problems.length) bad.push(`${width}: ${problems.join("; ")}`);
+        console.log(`N4.11 at ${width}: ${fit.drawn ? `one line ${fit.lines === 1}, cut ${fit.cut}` : "no acts on a one-line row"}`);
+        if (width === 1280) await shoot(r, "command-task-row-pane-open");
+      }
+      expect(bad.length === 0, `the grey Reply's reason in the row beside the pane: ${bad.join(" | ")}`);
+      await r.close();
+
+      // The finished task: Reply grey with the whole reason in its pane, and in the row menu.
+      const q = await newPage(link);
+      await reveal(q);
+      await q.evaluate((s) => document.querySelector(`${s} .tt`).click(), row);
+      await paneDrawn(q);
+      const paneReply = await q.evaluate(() => {
+        const b = [...document.querySelectorAll("#pane button")].find((x) => x.textContent.trim() === "Reply");
+        const why = b?.closest(".dw")?.querySelector(".why");
+        return b ? [b.getAttribute("aria-disabled"), why?.textContent ?? null, why ? why.scrollWidth <= why.clientWidth + 1 : false] : null;
+      });
+      expect(paneReply?.[0] === "true" && paneReply[1] === reason && paneReply[2], `the pane's Reply: ${JSON.stringify(paneReply)}`);
+      await shoot(q, "command-task-pane");
+      const doneItems = await openMenu(q);
+      const menuReply = doneItems.find(([t]) => t.startsWith("Reply"));
+      expect(menuReply?.[1] === true && menuReply[0].includes(reason), `the menu's Reply: ${JSON.stringify(menuReply)}`);
+      await q.close();
+    } finally {
+      if (seedTick) await withSeed((store, { LAST_TICK_META_KEY }) => store.setMeta(LAST_TICK_META_KEY, seedTick));
+    }
   });
 }
