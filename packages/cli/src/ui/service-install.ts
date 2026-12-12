@@ -17,6 +17,7 @@
 import { homedir } from "node:os";
 
 import type { InstallArtifacts, InstallOptions } from "../commands/install.js";
+import type { GuardOptions } from "../providers/macos-privacy.js";
 import { currentPlatform } from "../platform/index.js";
 import type { ApiResponse } from "./api.js";
 import { rateLimited, SlidingWindowLimiter } from "./rate-limit.js";
@@ -46,6 +47,8 @@ export interface ServiceInstallOptions {
   /** The `tidegap` launcher the background service runs (the one Start it uses). */
   launcher: string[];
   dbPath: string;
+  /** The page server's guard: a key file in or linked into a folder macOS guards is left alone. */
+  guard?: GuardOptions;
   /** Test seams of the install code: the platform, its home, uid and the service manager's exec. */
   install?: Pick<InstallOptions, "platform" | "home" | "uid" | "exec" | "mode">;
   now?: () => Date;
@@ -81,6 +84,12 @@ function outcomeOf(result: InstallArtifacts): Answer {
     default:
       return { ok: true, line: `The background service now starts with the ${where}.` };
   }
+}
+
+/** {@link outcomeOf}; a run that worked also names why the guard kept it from the key file (a failed one ends on its command). */
+function answerOf(result: InstallArtifacts): Answer {
+  const answer = outcomeOf(result);
+  return answer.ok && result.envFileGuarded ? { ...answer, line: `${answer.line} Tidegap did not create its key file: ${result.envFileGuarded}` } : answer;
 }
 
 /** One server's "Start it with the Mac": its runs and its last outcome. */
@@ -154,7 +163,15 @@ export class ServiceInstaller {
       const problem = launcherProblem(this.opts.launcher, this.platform, this.opts.install?.home ?? homedir());
       answer = problem
         ? { ok: false, line: LAUNCHER_LINES[problem] }
-        : outcomeOf(await runInstall({ launcher: this.opts.launcher, dbPath: this.opts.dbPath, load: true, ...this.opts.install }));
+        : answerOf(
+            await runInstall({
+              launcher: this.opts.launcher,
+              dbPath: this.opts.dbPath,
+              load: true,
+              ...(this.opts.guard ? { guard: this.opts.guard } : {}),
+              ...this.opts.install,
+            }),
+          );
     } catch (err) {
       if (err instanceof Error && err.name === "InstallBusyError") return "busy";
       // The error can name paths; the page needs only the fact and the command.

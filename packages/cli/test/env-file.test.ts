@@ -250,6 +250,35 @@ describe("setEnvFileKey", () => {
   it("refuses a value with a line break", () => {
     expect(() => setEnvFileKey(path, KEY, "a\nB=1")).toThrow();
   });
+
+  it("a file with no final newline keeps that form: append, replace and remove", () => {
+    writeFileSync(path, "A=1\nB=2");
+    setEnvFileKey(path, KEY, TOKEN);
+    expect(readFileSync(path, "utf8")).toBe(`A=1\nB=2\n${KEY}=${TOKEN}`);
+    setEnvFileKey(path, KEY, "x");
+    expect(readFileSync(path, "utf8")).toBe(`A=1\nB=2\n${KEY}=x`);
+    setEnvFileKey(path, KEY, undefined);
+    expect(readFileSync(path, "utf8")).toBe("A=1\nB=2");
+  });
+
+  it("a CRLF file stays CRLF, with or without a final newline", () => {
+    writeFileSync(path, "A=1\r\nB=2\r\n");
+    setEnvFileKey(path, KEY, TOKEN);
+    expect(readFileSync(path, "utf8")).toBe(`A=1\r\nB=2\r\n${KEY}=${TOKEN}\r\n`);
+    writeFileSync(path, "A=1\r\nB=2");
+    setEnvFileKey(path, "B", "3");
+    expect(readFileSync(path, "utf8")).toBe("A=1\r\nB=3");
+  });
+
+  it("a file with mixed line endings keeps each line's own ending; a new line takes LF", () => {
+    writeFileSync(path, "A=1\r\nB=2\nC=3\r\n");
+    setEnvFileKey(path, "B", "9");
+    expect(readFileSync(path, "utf8")).toBe("A=1\r\nB=9\nC=3\r\n");
+    setEnvFileKey(path, KEY, TOKEN);
+    expect(readFileSync(path, "utf8")).toBe(`A=1\r\nB=9\nC=3\r\n${KEY}=${TOKEN}\n`);
+    setEnvFileKey(path, "A", undefined);
+    expect(readFileSync(path, "utf8")).toBe(`B=9\nC=3\r\n${KEY}=${TOKEN}\n`);
+  });
 });
 
 describe("isTelegramBotToken", () => {

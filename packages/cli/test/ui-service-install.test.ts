@@ -5,7 +5,7 @@
  * never for an extension.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -221,6 +221,32 @@ describe("ServiceInstaller", () => {
     expect(existsSync(join(home, "Library", "LaunchAgents"))).toBe(false);
     expect(calls).toEqual([]);
     expect(await statusInstall()).toMatchObject({ state: "failed", command: "tidegap install" });
+  });
+
+  it("a key file linked into a folder macOS guards: the install neither opens nor creates it, and the answer says so", async () => {
+    const home = join(dir, "home");
+    const envFile = join(home, ".config", "tidegap", "env");
+    mkdirSync(join(home, ".config", "tidegap"), { recursive: true });
+    mkdirSync(join(home, "Documents"), { recursive: true });
+    symlinkSync(join(home, "Documents", "tidegap-env"), envFile);
+    ctx.serviceInstall = new ServiceInstaller({
+      launcher: LAUNCHER,
+      dbPath: ctx.dbPath,
+      guard: { home, platform: "darwin" },
+      install: { platform: "macos", home, uid: 501, mode: "server", exec: launchctl(state, calls) },
+    });
+    const res = await install();
+    expect(res.status).toBe(200);
+    const line = (res.body as { line: string }).line;
+    expect(line).toMatch(new RegExp(`^The background service now starts with the ${MACHINE}\\. Tidegap did not create its key file: ~/\\.config/tidegap/env links into ~/Documents, a folder macOS guards`));
+    expect(readdirSync(join(home, "Documents"))).toEqual([]);
+    expect(await statusInstall()).toEqual({ state: "done", line });
+  });
+
+  it("without the page's guard (the CLI), the install creates the key file template 0600", async () => {
+    await install();
+    const envFile = join(dir, "home", ".config", "tidegap", "env");
+    expect(statSync(envFile).mode & 0o777).toBe(0o600);
   });
 
   it("where no service manager can start it, the route is not there", async () => {

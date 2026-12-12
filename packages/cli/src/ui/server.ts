@@ -596,7 +596,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
   // Connect Claude Code stores the same launcher, with the node path that survives an upgrade.
   const statusline = opts.statusline ?? { settingsPath: claudeSettingsPath(), launcher: hookLauncher(launcher) };
   // "Start it with the Mac" installs the same launcher Start it runs, for this ledger.
-  const serviceInstall = opts.serviceInstall ?? new ServiceInstaller({ launcher, dbPath: opts.dbPath, ...(opts.now ? { now: opts.now } : {}) });
+  const serviceInstall = opts.serviceInstall ?? new ServiceInstaller({ launcher, dbPath: opts.dbPath, ...(opts.guard ? { guard: opts.guard } : {}), ...(opts.now ? { now: opts.now } : {}) });
   const appearance = new Appearance({
     ...(opts.region?.configPath ? { configPath: opts.region.configPath } : {}),
     ...(opts.guard ? { guard: opts.guard } : {}),

@@ -49,7 +49,7 @@ import {
 import { LAUNCHD_LABEL, LEGACY_LAUNCHD_LABEL, launchdPlist } from "../platform/macos.js";
 import { LEGACY_SYSTEMD_UNIT, SYSTEMD_UNIT, systemdService, systemdTimer } from "../platform/linux.js";
 import { schtasksTemplate } from "../platform/windows.js";
-import { MACOS_GUARDED_DIRS, type GuardOptions } from "../providers/macos-privacy.js";
+import { guardedLinkError, MACOS_GUARDED_DIRS, type GuardOptions } from "../providers/macos-privacy.js";
 import { daemonProbeCommand } from "../readiness.js";
 import { runStatus } from "./status.js";
 import { defaultDbPath, tickRunning } from "./tick.js";
@@ -118,6 +118,11 @@ export interface InstallOptions {
   dryRun?: boolean;
   /** Override the home directory (tests). */
   home?: string;
+  /**
+   * The page server's guard: a key file in or linked into a folder macOS
+   * guards is neither read nor created (the install goes on and says so).
+   */
+  guard?: GuardOptions;
 }
 
 export interface InstallArtifacts {
@@ -137,6 +142,8 @@ export interface InstallArtifacts {
   envFilePath: string;
   /** True when this run created the secrets file. */
   envFileCreated: boolean;
+  /** Why the secrets file was left alone under `guard`: it lies in or links into a folder macOS guards. */
+  envFileGuarded?: string;
   /** Where the daemon writes its log (`~/.tidegap/logs/tick.log`). */
   logPath: string;
   /** Path that would be written, or "" for non-macOS. */
@@ -397,10 +404,13 @@ async function installWith(opts: InstallOptions, home: string): Promise<InstallA
   // Create the standardized secrets file (0600) if absent. Never on dry-run
   // (tests). A 0.17 secrets file left alone is named under the warnings.
   const envPath = envFilePath(home);
-  const oldEnvNotice = oldEnvFileNotice(home);
+  const envFileGuarded = opts.guard ? guardedLinkError([envPath], opts.guard)?.message : undefined;
+  // Under the page's guard the notice is skipped: it reads both secrets files.
+  const oldEnvNotice = opts.guard ? undefined : oldEnvFileNotice(home);
   if (oldEnvNotice) warnings.push(oldEnvNotice);
+  if (envFileGuarded) warnings.push(envFileGuarded);
   let envFileCreated = false;
-  if (!opts.dryRun) envFileCreated = ensureEnvFile(envPath).created;
+  if (!opts.dryRun && !envFileGuarded) envFileCreated = ensureEnvFile(envPath).created;
   const secretsNote =
     `\nProvider keys: ${envFileCreated ? "created" : "expected at"} ${envPath} (0600).\n` +
     `   Add ANTHROPIC_API_KEY / OPENAI_API_KEY there; \`tidegap tick\` loads it on startup.`;
@@ -489,6 +499,7 @@ async function installWith(opts: InstallOptions, home: string): Promise<InstallA
       warnings,
       envFilePath: envPath,
       envFileCreated,
+      ...(envFileGuarded ? { envFileGuarded } : {}),
       logPath,
       plistPath,
       plistContent,
@@ -576,6 +587,7 @@ async function installWith(opts: InstallOptions, home: string): Promise<InstallA
       warnings,
       envFilePath: envPath,
       envFileCreated,
+      ...(envFileGuarded ? { envFileGuarded } : {}),
       logPath,
       plistPath: "",
       plistContent: "",
@@ -605,6 +617,7 @@ async function installWith(opts: InstallOptions, home: string): Promise<InstallA
     warnings,
     envFilePath: envPath,
     envFileCreated,
+    ...(envFileGuarded ? { envFileGuarded } : {}),
     logPath,
     plistPath: "",
     plistContent: "",
