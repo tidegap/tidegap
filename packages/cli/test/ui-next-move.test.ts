@@ -165,6 +165,7 @@ describe("Move", () => {
     expect(chosen).toEqual([]);
     // A new day: the page sends the option's value; the server decides. The controls are the same ones after the preview (the focus stays).
     vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     next = okPreview;
     day!.value = "2026-12-06";
     day!.focus();
@@ -291,6 +292,7 @@ describe("undo", () => {
 
   it("Undo pressed in the last frame: nothing is sent, then or ever (fake timers, the kit's real toast)", async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const kit = (await import("../ui/next/kit.js")) as Any;
     const host = new FakeEl("div");
     doc.body.append(host);

@@ -673,6 +673,7 @@ describe("Settings › Notifications: Telegram", () => {
 
   it("pairing follows the server's rule: a read every read_every_s, no redraw for the same answer, none once the server stops it; the countdown only shows; leaving clears both timers", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     try {
       const expires = new Date(Date.now() + 3_000).toISOString();
       const pairing: Any = { intro: "i", code: { label: "Code", value: "482913", text: "482 913" }, command: { label: "Command", value: "/pair 482913" }, link: { label: "Link", value: "https://t.me/b?start=482913", text: "t.me/b?start=482913" }, open: { label: "Open in Telegram", href: "https://t.me/b?start=482913" }, copy: "Copy", qr: { label: "QR" }, countdown: { expires_at: expires, seconds_left: 3, line: "{t} left" }, read_every_s: 5 };
@@ -739,6 +740,7 @@ describe("Settings › Notifications: Telegram", () => {
 
   it("pairing: a redraw while a pairing read is out leaves one next read, not two", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     try {
       const pairing: Any = { intro: "i", code: { label: "Code", value: "482913", text: "482 913" }, command: { label: "Command", value: "/pair 482913" }, link: { label: "Link", value: "https://t.me/b?start=482913", text: "t.me/b?start=482913" }, open: { label: "Open in Telegram", href: "https://t.me/b?start=482913" }, copy: "Copy", qr: { label: "QR" }, countdown: { expires_at: new Date(Date.now() + 60_000).toISOString(), seconds_left: 60, line: "{t} left" }, read_every_s: 5 };
       let base: Any = null;

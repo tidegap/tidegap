@@ -302,6 +302,7 @@ describe("state: the stream and the timers", () => {
 
   it("reconnects with backoff, says when it retries, and a reconnect's hello reloads everything", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const f = fakeApi(views());
     // The top of each step's jitter range, so the waits read as the steps themselves.
     const st = state.createState({ api: f, doc, random: () => 1 });
@@ -338,6 +339,7 @@ describe("state: the stream and the timers", () => {
 
   it("each wait is drawn from the upper half of its step; a stream that stayed up starts the steps over", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const f = fakeApi(views());
     const st = state.createState({ api: f, doc, random: () => 0 });
     await st.load();
@@ -365,6 +367,7 @@ describe("state: the stream and the timers", () => {
 
   it("a stream silent for longer than three keep-alives is dropped, and stop() closes the open one", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const f = fakeApi(views());
     const aborted: number[] = [];
     // The fake stream errors when its request is aborted, as fetch's body does.
@@ -416,6 +419,8 @@ describe("state: the stream and the timers", () => {
 
   it("the status and usage views are refetched every 60 s while shown, not faster, and not while hidden", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
+    // Midday: a local midnight inside the test adds the day's refetch of every view.
     const f = fakeApi(views());
     const st = state.createState({ api: f, doc });
     await st.load();

@@ -422,6 +422,7 @@ describe("acts by the server's states", () => {
 
   it("Cancel is held in the page's one store: the pane shows it held, the row's store holds it, Undo sends nothing", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const { root, posts, ctx } = setup();
     await vi.advanceTimersByTimeAsync(10);
     buttonNamed(root, "Cancel task").click();
@@ -439,6 +440,7 @@ describe("acts by the server's states", () => {
 
   it("Cancel left to run out is sent as the server wrote it, and the task is read again", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12, 0, 0));
     const { root, posts, gets } = setup();
     await vi.advanceTimersByTimeAsync(10);
     buttonNamed(root, "Cancel task").click();
