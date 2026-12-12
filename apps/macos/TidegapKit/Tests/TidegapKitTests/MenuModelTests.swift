@@ -365,4 +365,64 @@ func find(_ lines: [MenuLine], _ id: String) -> MenuLine? {
         guard case .error = await api.send(MenuSend(path: "/api/settings")) else { Issue.record("unsafe path sent"); return }
         #expect(server.requests.count == 2)
     }
+
+    @Test func onlyTheFixedListOfRoutesAndBodiesIsSafe() throws {
+        let safe = [
+            MenuSend(path: "/api/tasks/t-1_a~b/run-now"),
+            MenuSend(path: "/api/tasks/t1/retry"),
+            MenuSend(path: "/api/tasks/t1/read"),
+            MenuSend(path: "/api/tasks/t1/cancel", body: ["waiting": .bool(true)]),
+            MenuSend(path: "/api/tasks/t1/postpone", body: ["preset": .string("1h")]),
+            MenuSend(path: "/api/tasks/t1/postpone", body: ["preset": .string("tonight")]),
+            MenuSend(path: "/api/tasks/t1/postpone", body: ["preset": .string("tomorrow_morning")]),
+            MenuSend(path: "/api/tasks/t1/postpone", body: ["preset": .string("after_limit_reset")]),
+            MenuSend(path: "/api/jobs/disk/run-now"),
+            MenuSend(path: "/api/jobs/disk/pause"),
+            MenuSend(path: "/api/jobs/disk/resume"),
+        ]
+        for send in safe { #expect(send.isSafe, "\(send.path) \(String(describing: send.body))") }
+        let unsafe = [
+            // Routes a click must never reach.
+            MenuSend(path: "/api/jobs/disk/update", body: ["title": .string("x")]),
+            MenuSend(path: "/api/jobs/disk/remove"),
+            MenuSend(path: "/api/tasks/t1/reply", body: ["text": .string("x")]),
+            MenuSend(path: "/api/tasks/t1/reschedule", body: ["at": .string("2026-12-11T10:00:00Z")]),
+            MenuSend(path: "/api/tasks/t1/undo"),
+            MenuSend(path: "/api/tasks/read-all"),
+            MenuSend(path: "/api/settings"),
+            MenuSend(path: "/api/tasks/t1/run-now/x"),
+            MenuSend(path: "/api/tasks//run-now"),
+            MenuSend(path: "/api/tasks/../run-now"),
+            MenuSend(path: "/api/tasks/t%2F1/run-now"),
+            MenuSend(path: "/api/tasks/t1/run-now?x=1"),
+            MenuSend(path: "api/tasks/t1/run-now"),
+            MenuSend(method: "DELETE", path: "/api/tasks/t1/read"),
+            MenuSend(method: "GET", path: "/api/jobs/disk/pause"),
+            // Bodies the act does not take.
+            MenuSend(path: "/api/tasks/t1/run-now", body: ["force": .bool(true)]),
+            MenuSend(path: "/api/jobs/disk/pause", body: [:]),
+            MenuSend(path: "/api/tasks/t1/cancel"),
+            MenuSend(path: "/api/tasks/t1/cancel", body: ["waiting": .bool(false)]),
+            MenuSend(path: "/api/tasks/t1/cancel", body: ["waiting": .bool(true), "all": .bool(true)]),
+            MenuSend(path: "/api/tasks/t1/postpone", body: ["preset": .string("next_year")]),
+            MenuSend(path: "/api/tasks/t1/postpone", body: ["preset": .string("1h"), "at": .string("2027-01-01")]),
+            MenuSend(path: "/api/tasks/t1/postpone", body: ["at": .string("2027-01-01")]),
+        ]
+        for send in unsafe { #expect(!send.isSafe, "\(send.method) \(send.path) \(String(describing: send.body))") }
+    }
+
+    @Test func everySendOfTheFixturesIsOnTheList() throws {
+        func sends(_ entries: [ServerMenuEntry]) -> [MenuSend] {
+            entries.flatMap { entry -> [MenuSend] in
+                guard case .item(_, _, _, _, _, let act, let items) = entry else { return [] }
+                return (act?.send.map { [$0] } ?? []) + sends(items ?? [])
+            }
+        }
+        for name in ["day", "quiet", "empty", "jobs12"] {
+            let answer = try menuFixture(name)
+            for send in sends(answer.items + answer.jobs) { #expect(send.isSafe, "\(name): \(send.path)") }
+        }
+        let day = try menuFixture("day")
+        #expect(sends(day.items + day.jobs).count >= 8)
+    }
 }
