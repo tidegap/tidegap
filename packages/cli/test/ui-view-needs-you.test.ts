@@ -89,7 +89,7 @@ describe("needs you through the summary and the view", () => {
     expect(body.tooltip[0]).toBe("Tidegap");
     expect(body.tooltip).toContain("3 need you · 12 new results · 1 waiting");
     // The new fields come after every older one, in this order.
-    expect(Object.keys(body).slice(-5)).toEqual(["needs_you", "badge", "tooltip", "lines", "menu_bar"]);
+    expect(Object.keys(body).slice(-6)).toEqual(["needs_you", "badge", "tooltip", "lines", "menu_bar", "notices"]);
     expect(body.menu_bar).toEqual({ text: "3", state: "needs_you", label: "Tidegap: 3 need you" });
     const v = await view();
     expect(v).toMatchObject({ count: 3, failed: 2, late: 1, new_results: 12, tz: "Europe/Paris", readiness_line: null });
@@ -209,7 +209,8 @@ describe("needs you through the summary and the view", () => {
     expect(res.status).toBe(200);
     const body = res.body as Record<string, unknown>;
     for (const key of ["needs_you", "badge", "tooltip", "lines", "menu_bar"]) expect([key, key in body]).toEqual([key, false]);
-    expect(Object.keys(body).slice(-2)).toEqual(["region_source", "readiness"]);
+    // The notices are built on their own, so they stay.
+    expect(Object.keys(body).slice(-3)).toEqual(["region_source", "readiness", "notices"]);
   });
 
   it("a summary without readiness never adds the !", async () => {

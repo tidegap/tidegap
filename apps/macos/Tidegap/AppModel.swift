@@ -52,9 +52,14 @@ final class AppModel {
             store: TokenStore(directory: paths.support),
             launcher: launcher
         )
+        // The once-only mark (U38): the server's cursor and the outcomes already announced, per Tidegap home.
         let cursorKey = "cursor:" + paths.tidegapHome.path
-        deriver = EventDeriver(cursor: UserDefaults.standard.string(forKey: cursorKey)) { cursor in
-            UserDefaults.standard.set(cursor, forKey: cursorKey)
+        let notifiedKey = "notified:" + paths.tidegapHome.path
+        let defaults = UserDefaults.standard
+        let mark = NotificationMark(cursor: defaults.string(forKey: cursorKey), outcomes: defaults.stringArray(forKey: notifiedKey) ?? [])
+        deriver = EventDeriver(mark: mark) { mark in
+            defaults.set(mark.cursor, forKey: cursorKey)
+            defaults.set(mark.outcomes, forKey: notifiedKey)
         }
         UserDefaults.standard.register(defaults: [SettingsKey.notifyFinished: true, SettingsKey.notifyCleanWindow: true])
         applySettings()
@@ -216,6 +221,19 @@ final class AppModel {
     func retry() {
         applySettings()
         Task { await controller.connect() }
+    }
+
+    /// A notification button's one request; a refusal posts a second notification with the server's sentence.
+    func sendFromNotification(_ act: MenuSend, refusal: NotificationRefusal) {
+        Task { [weak self] in
+            guard let self, let sentence = await self.send(act) else { return }
+            self.notifications.refused(refusal, sentence: sentence)
+        }
+    }
+
+    /// A click on a notification: the window, on the task's page view when the server named one.
+    func openFromNotification(_ view: String?) {
+        if let view { showView(view) } else { showWindow() }
     }
 
     func showWindow() {

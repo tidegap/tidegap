@@ -80,6 +80,7 @@ import { handleJobs, jobsPostBodyKind, jobsSummary, type JobsContext } from "./j
 import { ASKED, askedTaskStates, commandOf, taskActionStates } from "./views/actions.js";
 import { askedJobRouteStates, jobRouteStates } from "./views/jobs.js";
 import { badgeOf, holdingTask, menuBarOf, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, summaryLines, tooltipLines } from "./views/needs-you.js";
+import { cleanNotice, taskNotices } from "./views/notices.js";
 import { handleView } from "./views/router.js";
 import { popupRowWords } from "./views/rows.js";
 import { createdTitle, NAME_REFUSED } from "./views/tokens.js";
@@ -989,7 +990,7 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
       limits = null;
     }
   }
-  const { body, pending } = summaryParts({ store: ctx.store, region: region.region, now, points, ...(since ? { since } : {}) });
+  const { body, pending, finished } = summaryParts({ store: ctx.store, region: region.region, now, points, ...(since ? { since } : {}) });
   const readiness = ctx.readiness ? await ctx.readiness() : undefined;
   return {
     status: 200,
@@ -1001,6 +1002,11 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
       ...(limits !== undefined ? { limits } : {}),
       // Redesign KTD4, after every older field: what needs the person, the badge and the tooltip.
       ...appendedFields(() => needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region })),
+      // Redesign U38, last: the Mac app's notifications, worded.
+      ...appendedFields(() => {
+        const fmt = formatterFor(params, now);
+        return { notices: { tasks: taskNotices(ctx.store, finished, fmt), clean_window: cleanNotice(body.clean_window as CleanWindow | null, region.region, fmt) } };
+      }),
     },
   };
 }

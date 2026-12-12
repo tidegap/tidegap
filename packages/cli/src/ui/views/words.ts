@@ -392,6 +392,19 @@ export const WORDS = {
     /** "3 more on Page…". */
     more: "{n} more on Page…",
   },
+  /** The Mac app's notifications (`notices` of `GET /api/summary`, design "Mac app"). */
+  notice: {
+    completed: "Task completed",
+    failed: "Task failed",
+    jobRunFailed: "Job run failed",
+    cleanWindow: "Clean window now",
+    /** "Clean grid 14:00–17:00 · FR. Waiting tasks can run." */
+    cleanBody: "Clean grid {start}–{end} · {region}. Waiting tasks can run.",
+    /** After a failed job run's cause: "The job tries again at 05:42." */
+    triesAgain: "The job tries again at {when}.",
+    retry: "Retry",
+    open: "Open",
+  },
   extension: {
     preview: "Preview",
     openInTidegap: "Open in Tidegap",

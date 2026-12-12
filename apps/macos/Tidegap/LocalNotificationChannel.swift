@@ -3,30 +3,26 @@ import OSLog
 import TidegapKit
 import UserNotifications
 
-/// macOS notifications for Kit events (R11, KTD8). Text goes only into
-/// plain-text fields, truncated by `NotificationText`.
+/// macOS notifications for Kit events (R11, KTD8, U38). `NotificationPresenter`
+/// builds every request; this class owns the system centre and its clicks.
 final class LocalNotificationChannel: NSObject, NotificationChannel, UNUserNotificationCenterDelegate {
-    private static let cleanPrefix = "clean-"
     private let center = UNUserNotificationCenter.current()
     private let log = Logger(subsystem: "com.tidegap.mac", category: "notifications")
-    /// Called when the user clicks a notification.
-    var onOpen: (() -> Void)?
-    /// Called with the task id when the user picks Retry on a failed-task notification.
+    private lazy var presenter = NotificationPresenter(center: SystemNotificationCenter(center: center, log: log))
+    /// Called when the user clicks a notification or its Open: the page view to show, or nil for the window as it is.
+    var onOpen: ((String?) -> Void)?
+    /// Called with the server's request of a button and the words of the notification a refusal posts.
+    var onSend: ((MenuSend, NotificationRefusal) -> Void)?
+    /// Called with the task id when the user picks the 0.32 Retry on a failed-task notification.
     var onRetry: ((String) -> Void)?
-    /// The task id travels in `userInfo`, never in the visible text.
-    private static let taskIdKey = "task_id"
 
     override init() {
         super.init()
         center.delegate = self
-        // Retry runs in the background: the task is due on the next tick, no window opens.
-        let retry = UNNotificationAction(identifier: NotificationText.retryAction, title: "Retry", options: [])
-        center.setNotificationCategories([
-            UNNotificationCategory(identifier: NotificationText.retryCategory, actions: [retry], intentIdentifiers: [], options: []),
-        ])
+        _ = presenter
     }
 
-    /// Asked once, on the first connect.
+    /// Asked once per launch, on the first connect, as 0.32 does.
     func requestAuthorization() {
         center.requestAuthorization(options: [.alert, .sound]) { [log] granted, error in
             if let error {
@@ -38,42 +34,12 @@ final class LocalNotificationChannel: NSObject, NotificationChannel, UNUserNotif
     }
 
     func deliver(_ event: ClientEvent) {
-        switch event {
-        case .taskFinished(let task):
-            add(id: "task-\(task.taskId)", event: event, trigger: nil)
-        case .cleanWindow(let window):
-            // One pending request: a new window replaces the old one. The
-            // removal runs later, so it must spare the request added here.
-            let id = Self.cleanPrefix + Wire.formatDate(window.start)
-            removePendingCleanWindows(except: id)
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: window.start)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-            add(id: id, event: event, trigger: trigger)
-        case .cleanWindowCleared:
-            removePendingCleanWindows()
-        }
+        presenter.deliver(event)
     }
 
-    private func add(id: String, event: ClientEvent, trigger: UNNotificationTrigger?) {
-        guard let text = NotificationText.content(for: event) else { return }
-        let content = UNMutableNotificationContent()
-        content.title = text.title
-        content.body = text.body
-        content.sound = .default
-        if let category = NotificationText.category(for: event), case .taskFinished(let task) = event {
-            content.categoryIdentifier = category
-            content.userInfo = [Self.taskIdKey: task.taskId]
-        }
-        center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) { [log] error in
-            if let error { log.error("notification failed: \(error.localizedDescription, privacy: .public)") }
-        }
-    }
-
-    private func removePendingCleanWindows(except keep: String? = nil) {
-        center.getPendingNotificationRequests { [center] requests in
-            let ids = requests.map(\.identifier).filter { $0.hasPrefix(Self.cleanPrefix) && $0 != keep }
-            center.removePendingNotificationRequests(withIdentifiers: ids)
-        }
+    /// A refused button: a second notification with the server's sentence.
+    func refused(_ refusal: NotificationRefusal, sentence: String) {
+        presenter.postRefusal(refusal, sentence: sentence)
     }
 
     func userNotificationCenter(
@@ -87,12 +53,45 @@ final class LocalNotificationChannel: NSObject, NotificationChannel, UNUserNotif
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let info = response.notification.request.content.userInfo
-        if response.actionIdentifier == NotificationText.retryAction, let taskId = info[Self.taskIdKey] as? String {
-            DispatchQueue.main.async { self.onRetry?(taskId) }
-        } else {
-            DispatchQueue.main.async { self.onOpen?() }
+        let reaction = NotificationPresenter.reaction(
+            actionIdentifier: response.actionIdentifier,
+            userInfo: response.notification.request.content.userInfo
+        )
+        DispatchQueue.main.async {
+            switch reaction {
+            case .open(let view): self.onOpen?(view)
+            case .send(let send, let refusal): self.onSend?(send, refusal)
+            case .retry(let taskId): self.onRetry?(taskId)
+            case nil: break
+            }
         }
         completionHandler()
+    }
+}
+
+/// The system centre behind `NotificationCenterClient`; errors only go to the log.
+private final class SystemNotificationCenter: NotificationCenterClient {
+    private let center: UNUserNotificationCenter
+    private let log: Logger
+
+    init(center: UNUserNotificationCenter, log: Logger) {
+        self.center = center
+        self.log = log
+    }
+
+    func post(_ request: UNNotificationRequest) {
+        center.add(request) { [log] error in
+            if let error { log.error("notification failed: \(error.localizedDescription, privacy: .public)") }
+        }
+    }
+
+    func setCategories(_ categories: Set<UNNotificationCategory>) {
+        center.setNotificationCategories(categories)
+    }
+
+    func removePending(where match: @escaping @Sendable (String) -> Bool) {
+        center.getPendingNotificationRequests { [center] requests in
+            center.removePendingNotificationRequests(withIdentifiers: requests.map(\.identifier).filter(match))
+        }
     }
 }
