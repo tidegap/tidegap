@@ -357,6 +357,40 @@ export const WORDS = {
     docs: "Docs",
   },
   /** The browser extension's popup (design.md "Extension"); a row's time word is `when_short` of `/api/tasks?states=1`. */
+  /** The Mac menu (`GET /api/view/menu`), in macOS title case (design "Mac app"). */
+  mac: {
+    startService: "Tasks will not run: start the background service",
+    failed: "Failed",
+    late: "Late",
+    needYou: "Need you",
+    next: "Next",
+    paused: "Paused",
+    runNow: "Run Now",
+    move: "Move",
+    pickTime: "Pick a Time on Page…",
+    retry: "Retry",
+    runAgain: "Run Again",
+    runJobNow: "Run the Job Now",
+    dismiss: "Dismiss",
+    reply: "Reply on Page…",
+    cancel: "Cancel Task…",
+    cancelRun: "Cancel Run…",
+    openOnPage: "Open on Page…",
+    openJob: "Open Job on Page…",
+    pause: "Pause",
+    resume: "Resume",
+    editOnPage: "Edit on Page…",
+    newJob: "New Job on Page…",
+    noJobs: "No jobs",
+    /** "Last run: ok today 08:02". */
+    lastRun: "Last run: {last}",
+    /** "Next run 15:00". */
+    nextRun: "Next run {when}",
+    /** "All 12 Jobs…". */
+    allJobs: "All {n} Jobs…",
+    /** "3 more on Page…". */
+    more: "{n} more on Page…",
+  },
   extension: {
     preview: "Preview",
     openInTidegap: "Open in Tidegap",

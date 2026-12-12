@@ -833,3 +833,43 @@ export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: 
 
 /** {@link jobRouteStates} for the extension's popup: it asks before a job's Run now (design.md "Extension"). */
 export const askedJobRouteStates = (ctx: JobsContext, params: URLSearchParams, jobs: readonly JobRecord[]) => jobRouteStates(ctx, params, jobs, true);
+
+// The Mac menu's Jobs submenu ──────────────────────────────────────────────
+
+/** The groups the Mac menu lists, in its order; an ended job is only on the page. */
+const MENU_GROUPS: readonly JobGroup[] = ["needs_you", "running", "planned", "paused"];
+
+/** One job of the Mac menu's Jobs submenu: the Jobs list's line, its states for a caller that asks first, and its last run. */
+export interface MenuJob {
+  job_id: string;
+  title: string;
+  group: JobGroup;
+  line: string;
+  states: ActionStates;
+  last: string;
+}
+
+/**
+ * The jobs of the Mac menu (`GET /api/view/menu`): Needs you first, then the
+ * running and planned jobs, then the paused ones, each in the Jobs list's
+ * order, at most `max`; `total` counts every job, as the list's head does.
+ */
+export async function menuJobs(ctx: ApiContext, params: URLSearchParams, max: number): Promise<{ total: number; canAuthor: boolean; jobs: MenuJob[] }> {
+  const b = await build(ctx, params);
+  const items = MENU_GROUPS.flatMap((g) => b.all.filter((c) => c.group === g)).slice(0, max);
+  const store = b.ctx.store;
+  const lasts = new Map(getMany(store, items.flatMap((c) => (c.f.job.lastTaskId ? [c.f.job.lastTaskId] : []))).map((r) => [r.taskId, r]));
+  const running = items.flatMap((c) => (c.f.next?.status === "running" ? [c.f.next.taskId] : []));
+  const dispatched = listTaskEventsOf(store, running, ["dispatched"]);
+  const nowMs = b.now.getTime();
+  const jobs = items.map(({ f, state, group }) => {
+    const job = f.job;
+    const lastRun = job.lastTaskId ? lasts.get(job.lastTaskId) : undefined;
+    const last = lastRun && runOutcome(lastRun) ? lastRun : undefined;
+    const started = f.next ? (dispatched.get(f.next.taskId)?.at(-1)?.at ?? null) : null;
+    const w: WordsInput = { fmt: b.fmt, nowMs, serviceOff: b.serviceOff, last, secretsGuarded: b.secrets.guarded, startFix: b.startFix };
+    const states = askedJobStates(job.title, actionStatesOf(f, store, b.canAuthor, w, false));
+    return { job_id: job.jobId, title: plainText(job.title), group, line: statusLine(f, state, { ...w, started }), states, last: lastCell(last, b.fmt).text };
+  });
+  return { total: jobsTotal(b.all.map((c) => c.f.job)), canAuthor: b.canAuthor, jobs };
+}
