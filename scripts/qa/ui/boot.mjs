@@ -8,7 +8,7 @@ import { CLI } from "../env.mjs";
 
 export default async function boot({ step, newPage, link, base, pageErrors, expect, waitFor, spawnChild, seedLedger, home, args }) {
   const state = (p) => p.evaluate(() => document.getElementById("app")?.dataset.state);
-  const drawnView = (p) => waitFor(() => p.evaluate(() => document.getElementById("app")?.dataset.state === "view" && document.getElementById("app").dataset.view), 10_000, 100);
+  const drawnView = (p) => waitFor(() => p.evaluate(() => document.getElementById("app")?.dataset.state === "view" && document.getElementById("app").dataset.view).catch(() => null), 10_000, 100);
 
   await step("N1.1", "a link opens the new page: a view draws, the token leaves the address, no page error", async () => {
     const before = pageErrors.length;
@@ -57,7 +57,8 @@ export default async function boot({ step, newPage, link, base, pageErrors, expe
   await step("N1.5", "an expired tab given a new #token= link opens the Agenda and the token leaves the address", async () => {
     const p = await newPage(`${base}/#/journal`);
     expect((await waitFor(async () => (await state(p)) === "link-expired", 10_000, 100)) === true, `state ${await state(p)}`);
-    await p.evaluate((hash) => (location.hash = hash), new URL(link).hash).catch(() => {});
+    // The new token boots the page again: a reload, so wait for it before reading.
+    await Promise.all([p.waitForEvent("load", { timeout: 10_000 }).catch(() => {}), p.evaluate((hash) => (location.hash = hash), new URL(link).hash).catch(() => {})]);
     expect((await drawnView(p)) === "agenda", `view ${await p.evaluate(() => document.getElementById("app")?.dataset.view)}`);
     const hash = await p.evaluate(() => location.hash);
     expect(hash.startsWith("#/agenda"), `address: ${hash}`);

@@ -654,7 +654,8 @@ export default async function notifications({ step, newPage, base, token, pageEr
             await p.click(`#content .nt-card [data-k=card-preset] [data-value=${value || "other"}]`);
             continue;
           }
-          const sel = `#content .nt-card [data-k=f-${name}]`;
+          // The page writes a field's key as ui/notifications.js `key` does: other than a-z, 0-9 and "-" becomes "-".
+          const sel = `#content .nt-card [data-k=f-${name.replace(/[^a-z0-9-]/gi, "-")}]`;
           if ((await p.$eval(sel, (e) => e.tagName)) === "SELECT") await p.selectOption(sel, String(value));
           else await p.fill(sel, String(value));
         }

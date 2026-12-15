@@ -240,7 +240,7 @@ export default async function jobs({ step, newPage, link, base, token, pageError
     }
   };
 
-  await step("N5.10", "a Run now the server refuses (the run started meanwhile): the toast is the server's sentence; the row then has no Run now", async () => {
+  await step("N5.10", "a Run now the server refuses (the run started meanwhile): the toast is the server's sentence; with the change stream back the row has no Run now", async () => {
     const form = await api("/api/view/job-form?template=inbox-summary");
     const start = utc.getUTCHours() + 4;
     const made = await api("/api/jobs", { ...form.values, title: "QA refused run", cadence: { kind: "daily" }, window: { start: hour(start), end: hour(start + 1) }, time_zone: "UTC" });
@@ -265,6 +265,9 @@ export default async function jobs({ step, newPage, link, base, token, pageError
       expect(res.status() >= 400 && Boolean(body.error), `Run now answered ${res.status()} ${JSON.stringify(body)}`);
       const toast = await waitFor(() => p.evaluate(() => document.querySelector(".toasts .toast")?.textContent ?? null), 10_000, 100);
       expect(Boolean(toast?.includes(body.error)), `toast ${toast} lacks the server's ${body.error}`);
+      // A refused act changes nothing and reads nothing again; the change stream brings the running run. Let it through.
+      await p.unroute("**/api/events*");
+      await open(p);
       const gone = await waitFor(() => p.evaluate((x) => ![...document.querySelectorAll(`#content .jr[data-id="${x}"] .jpl .btn`)].some((b) => b.textContent.trim() === "Run now" && b.getAttribute("aria-disabled") !== "true"), id), 10_000, 100);
       expect(gone === true, "an allowed Run now still shows on a running job");
     } finally {
