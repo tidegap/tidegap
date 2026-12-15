@@ -78,17 +78,24 @@ public final class EventStream: @unchecked Sendable {
     private let url: URL
     private let token: String
     private let onSignal: @Sendable (StreamSignal) async -> Void
+    /// Waits out a back-off of that many seconds.
+    private let sleep: @Sendable (TimeInterval) async -> Void
     private var task: Task<Void, Never>?
 
-    public init(port: Int, token: String, onSignal: @escaping @Sendable (StreamSignal) async -> Void) {
+    public convenience init(port: Int, token: String, onSignal: @escaping @Sendable (StreamSignal) async -> Void) {
+        self.init(port: port, token: token, sleep: { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }, onSignal: onSignal)
+    }
+
+    init(port: Int, token: String, sleep: @escaping @Sendable (TimeInterval) async -> Void, onSignal: @escaping @Sendable (StreamSignal) async -> Void) {
         self.url = URL(string: "http://127.0.0.1:\(port)/api/events")!
         self.token = token
+        self.sleep = sleep
         self.onSignal = onSignal
     }
 
     public func start() {
         guard task == nil else { return }
-        task = Task { [url, token, onSignal] in
+        task = Task { [url, token, onSignal, sleep] in
             var attempt = 0
             var connectedBefore = false
             while !Task.isCancelled {
@@ -128,7 +135,7 @@ public final class EventStream: @unchecked Sendable {
                 }
                 if helloAt != nil, !Task.isCancelled { await onSignal(.dropped) }
                 attempt = Self.nextAttempt(attempt, upFor: helloAt.map { Date().timeIntervalSince($0) })
-                try? await Task.sleep(nanoseconds: UInt64(Self.backOff(attempt) * 1_000_000_000))
+                await sleep(Self.backOff(attempt))
             }
         }
     }

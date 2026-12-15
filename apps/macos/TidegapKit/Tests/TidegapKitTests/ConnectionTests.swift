@@ -717,11 +717,12 @@ import Testing
         await c.connect()
         // A shim keeps `--version` open far past its own timeout.
         runner.outputs["--version"] = CommandOutput(status: 0, stdout: "0.20.0\n")
-        runner.delays["--version"] = 1
+        let stuck = Latch()
+        runner.held["--version"] = stuck
         clock.advance(301)
-        let started = Date()
         await c.refresh()
-        #expect(Date().timeIntervalSince(started) < 5)
+        #expect(!stuck.isOpen, "the check returned while the run still ran")
         #expect(runner.spawns.count == 1)
+        stuck.open()
     }
 }

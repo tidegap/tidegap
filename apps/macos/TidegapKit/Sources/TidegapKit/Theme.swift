@@ -107,6 +107,7 @@ public final class ThemeReader {
     public private(set) var theme: WindowTheme
     private let mark: ThemeMark
     private let wait: Duration
+    private let sleep: @MainActor (Duration) async -> Void
     private let onChange: (WindowTheme) -> Void
     /// The server whose read answered, and the one being read.
     private var heard: String?
@@ -115,9 +116,14 @@ public final class ThemeReader {
     private var waitStarted = false
 
     /// `onChange` gets every new theme, and the end of the first start's wait.
-    public init(mark: ThemeMark, wait: Duration = WindowTheme.firstStartWait, onChange: @escaping (WindowTheme) -> Void) {
+    public init(
+        mark: ThemeMark, wait: Duration = WindowTheme.firstStartWait,
+        sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        onChange: @escaping (WindowTheme) -> Void
+    ) {
         self.mark = mark
         self.wait = wait
+        self.sleep = sleep
         self.onChange = onChange
         theme = WindowTheme(kept: mark.kept)
     }
@@ -130,8 +136,8 @@ public final class ThemeReader {
         let current = reads
         if theme.waiting && !waitStarted {
             waitStarted = true
-            Task { [weak self, wait] in
-                try? await Task.sleep(for: wait)
+            Task { [weak self, wait, sleep] in
+                await sleep(wait)
                 guard let self, self.theme.waiting else { return }
                 self.theme.stopWaiting()
                 self.onChange(self.theme)

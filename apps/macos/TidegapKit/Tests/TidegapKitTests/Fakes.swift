@@ -83,8 +83,8 @@ final class FakeRunner: ProcessRunner, @unchecked Sendable {
     var spawnPort = 47931
     /// The `cli_version` a spawned child writes to ui.json.
     var spawnVersion = "0.19.0"
-    /// Seconds a `run` keyed like `outputs` takes before it answers.
-    var delays: [String: TimeInterval] = [:]
+    /// A `run` keyed like `outputs` answers only once its latch opens.
+    var held: [String: Latch] = [:]
     /// Runs before each `spawn`, e.g. to check the old server is gone.
     var onSpawn: (([String]) -> Void)?
     var commandLength = 1
@@ -104,7 +104,7 @@ final class FakeRunner: ProcessRunner, @unchecked Sendable {
         onRun?(argv)
         environments.append(environment)
         let key = argv.dropFirst(commandLength).joined(separator: " ")
-        if let delay = delays[key] { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+        if let latch = held[key] { await latch.wait() }
         return outputs[key] ?? CommandOutput(status: 1, stderr: "error: unknown command '\(key)'")
     }
 
@@ -302,4 +302,37 @@ final class NoticeLog: @unchecked Sendable {
     private var stored: [String] = []
     func append(_ line: String) { lock.withLock { stored.append(line) } }
     var lines: [String] { lock.withLock { stored } }
+}
+
+/// A wait the test ends with `open()`, so a test waits on an event, never on
+/// the clock. A latch nobody opens opens by itself after `fallback` seconds:
+/// code that wrongly waits on it then fails its test instead of hanging it.
+final class Latch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(fallback: TimeInterval = 10) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + fallback) { [weak self] in self?.open() }
+    }
+
+    var isOpen: Bool { lock.withLock { opened } }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock {
+                if !opened { waiters.append(continuation) }
+                return opened
+            }
+            if now { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let woken = lock.withLock {
+            defer { opened = true; waiters = [] }
+            return opened ? [] : waiters
+        }
+        woken.forEach { $0.resume() }
+    }
 }
