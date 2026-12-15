@@ -141,6 +141,12 @@ describe("the settings view", () => {
       expect(rankCatalog(regionCatalog(), "es")[0]!.zone).toBe("ES");
     });
 
+    it("ranks an exact code first, then a start of a code or name, then the rest, each in catalog order", () => {
+      const zone = (zone: string, name: string, operator = "") => ({ zone, name, country: zone.slice(0, 2), countryName: name, operator, dataSource: { id: "x", label: "x" } });
+      const catalog = [zone("US-PJM", "Mid-Atlantic", "PJM ES"), zone("EE", "Estonia"), zone("ES", "Spain"), zone("DE", "Germany", "Elia ES"), zone("ES-IB", "Balearic")];
+      expect(rankCatalog(catalog as never, " es ").map((z) => z.zone)).toEqual(["ES", "ES-IB", "EE", "US-PJM", "DE"]);
+    });
+
     it("Atlantis answers the no-match sentence", async () => {
       const r = (await view("&q=Atlantis")).region;
       expect(r.search.items).toEqual([]);

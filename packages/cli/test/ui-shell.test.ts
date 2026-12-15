@@ -303,6 +303,35 @@ describe("state: live feed", () => {
     expect(f.calls.length).toBe(2);
   });
 
+  it("an event without ids while hidden: nothing then, everything once when shown, the pane included", async () => {
+    const pane = { changed: vi.fn() };
+    st.setPane(pane);
+    doc.setHidden(true);
+    st.start();
+    await flush();
+    st.handle('event: tasks\ndata: {"ids":[]}', false);
+    await flush();
+    expect([f.calls, view.reload.mock.calls.length, pane.changed.mock.calls]).toEqual([[], 0, []]);
+    doc.setHidden(false);
+    await flush();
+    expect(new Set(f.calls)).toEqual(new Set(["needs-you", "status", "usage"]));
+    expect(view.reload).toHaveBeenCalledOnce();
+    expect(pane.changed.mock.calls).toEqual([[null]]);
+  });
+
+  it("a catch-up that fails keeps the last answers and says so", async () => {
+    doc.setHidden(true);
+    st.start();
+    await flush();
+    st.handle('event: tasks\ndata: {"ids":["a"]}', false);
+    f.fail.add("needs-you");
+    doc.setHidden(false);
+    await flush();
+    expect(f.calls).toContain("needs-you");
+    expect(st.state.refreshFailed).toBe(true);
+    expect(st.state.answers["needs-you"].count).toBe(4);
+  });
+
   it("an older answer never replaces a newer one", async () => {
     st.state.answers["needs-you"] = { ...NEEDS, version: 12, count: 9 };
     f.answers["needs-you"] = { ...NEEDS, version: 11, count: 1 };
