@@ -386,6 +386,39 @@ describe("what was typed stays", () => {
   });
 });
 
+describe("the check while typing", () => {
+  it("waits for the typing to stop: no check during the pause, one check after it with the last text", async () => {
+    const { root, checks } = mount(newAnswer());
+    await settle();
+    expect(checks).toHaveLength(1);
+    for (const text of ["W", "We", "Wee", "Week"]) {
+      type(control(root, "title"), text);
+      await vi.advanceTimersByTimeAsync(jobForm.CHECK_PAUSE_MS - 50);
+    }
+    expect(checks).toHaveLength(1);
+    await settle();
+    expect(checks).toHaveLength(2);
+    expect(checks[1].fields.title).toBe("Week");
+  });
+
+  it("never draws an older check's answer over a newer one", async () => {
+    const pending: Any[] = [];
+    const firstRun = (text: string) => ({ ...CHECKED, first_run: { text, tone: "ok" } });
+    const { root } = mount(newAnswer(), { check: () => (pending.length ? new Promise((resolve) => pending.push(resolve)) : (pending.push(null), CHECKED)) });
+    await settle();
+    type(control(root, "title"), "Weekly");
+    await settle();
+    type(control(root, "title"), "Weekly report");
+    await settle();
+    expect(pending).toHaveLength(3);
+    pending[2](firstRun("First run of the newer check"));
+    await vi.advanceTimersByTimeAsync(0);
+    pending[1](firstRun("First run of the older check"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.querySelector(".ftr .prev")!.textContent).toBe("First run of the newer check");
+  });
+});
+
 describe("leaving and saving", () => {
   it("a form that left asks no check: a typed change waiting, or a field losing the focus as it goes", async () => {
     const { root, handle, checks } = mount(newAnswer());

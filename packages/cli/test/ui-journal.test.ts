@@ -7,7 +7,7 @@
  * top of the list (docs/spec/ui-client-api.md "Views for the page").
  */
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { WORDS } from "../src/ui/views/words.js";
 import { doc, FakeEl, installNextDom } from "./fixtures/page-dom.js";
@@ -18,6 +18,7 @@ installNextDom();
 type Any = any;
 const journal = (await import("../ui/journal.js")) as Any;
 const { routeHash } = (await import("../ui/shell.js")) as Any;
+const { BOOT_WORDS } = (await import("../ui/boot-words.js")) as Any;
 
 const flush = async (n = 10) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
@@ -94,7 +95,7 @@ const OLDER = {
   end: { line: "That is all 7 finished tasks.", more: null, jump: null },
 };
 
-function setup({ answers = [answer()], view, post = async () => ({ done: 1, line: "Marked 1 result read." }), route = { view: "journal", pane: null, query: "" } }: Any = {}) {
+function setup({ answers = [answer()], view, gets = {}, post = async () => ({ done: 1, line: "Marked 1 result read." }), route = { view: "journal", pane: null, query: "" } }: Any = {}) {
   const root = new FakeEl("div");
   doc.body.append(root);
   const views: Any[] = [];
@@ -129,6 +130,11 @@ function setup({ answers = [answer()], view, post = async () => ({ done: 1, line
           if (next instanceof Error) throw next;
           return next;
         }),
+      get: async (path: string) => {
+        const hit = gets[path.replace(/\?.*$/, "")];
+        if (!hit) throw new Error(`no get ${path}`);
+        return hit;
+      },
       post: async (path: string, body: Any) => {
         posts.push([path, body]);
         return post(path, body);
@@ -140,6 +146,10 @@ function setup({ answers = [answer()], view, post = async () => ({ done: 1, line
 }
 
 const texts = (els: FakeEl[]) => els.map((e) => e.textContent);
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 const rowIds = (root: FakeEl) => root.querySelectorAll(".row").map((r) => r.getAttribute("data-id"));
 const filterButton = (root: FakeEl, key: string) => root.querySelector(`[data-filter=${key}]`)!;
 
@@ -456,6 +466,26 @@ describe("the Journal: pages, rows and acts", () => {
     const { header } = setup({ answers: [answer({ acts: [] })] });
     await flush();
     expect(header.end).toBeNull();
+  });
+
+  it("Copy title: Copied. only when the clipboard took it; a refused write is the app's refusal", async () => {
+    const menu = { menu: [{ key: "copyTitle", label: "Copy title", state: { allowed: true }, shortcut: null, copy: "Draft three subject lines" }] };
+    const { root, toasts, refused } = setup({ gets: { "/api/view/task/t-subj": menu } });
+    await flush();
+    const copyTitle = async (writeText: (text: string) => Promise<void>) => {
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      root.querySelectorAll(".row").find((r) => r.getAttribute("data-id") === "t-subj")!.querySelector(".more")!.click();
+      await flush();
+      doc.body.querySelector(".pop .mi")!.click();
+      await flush();
+    };
+    const written: string[] = [];
+    await copyTitle(async (text) => void written.push(text));
+    expect(written).toEqual(["Draft three subject lines"]);
+    expect(toasts.map((t: Any) => t.text)).toEqual([BOOT_WORDS.copied]);
+    await copyTitle(async () => Promise.reject(new Error("Write permission denied.")));
+    expect(refused).toEqual([["Copy title", "Write permission denied."]]);
+    expect(toasts).toHaveLength(1);
   });
 });
 
