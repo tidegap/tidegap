@@ -1,33 +1,44 @@
 #!/usr/bin/env node
 // Capture the homepage "See it" product views from a real `tidegap ui`.
 //
-//   node scripts/capture-screens.mjs
+//   node scripts/capture-screens.mjs [--port <n>]
 //
-// Seeds a throwaway ledger with example tasks and serves it through
-// scripts/ui-seed.mjs --serve (HOME redirected, provider and grid secrets
-// removed), then writes:
+// Seeds a scenario of `pnpm ui:shot` (scripts/ui-states/scenarios.mjs) into an
+// isolated home (scripts/qa/env.mjs: temp HOME, launchctl and friends
+// shimmed, no provider secrets) on the fixed clock of
+// scripts/ui-states/clock.mjs, serves it with the built CLI's page server on
+// --port (default 47690; never 47821), and writes, in the dark theme at 2x:
 //
-//   apps/web/public/screens/tidegap-ui.webp        1280x800 at 2x (desktop frame)
-//   apps/web/public/screens/tidegap-ui-phone.webp   640x800 at 2x (queue-list crop)
+//   apps/web/public/screens/tidegap-ui.webp        the Agenda, 1280x800 (`day`)
+//   apps/web/public/screens/tidegap-ui-phone.webp  the Agenda, 640x800 (`day`)
+//   apps/web/public/screens/extension-popup.webp   the extension popup, as
+//                                                  `pnpm ui:shot extension-popup`
+//                                                  opens it (`usage`)
 //
-// Optional: --popup <png> converts a browser-extension popup capture into
-// apps/web/public/screens/extension-popup.webp, cropped to --popup-crop
-// x,y,w,h (CSS px of the source image).
+// The seed's one Gemini task asks Claude here, so no "no Gemini key" warning
+// covers the views. The home's simulated service manager adds a test-mode
+// line to every status answer; the capture drops it, so the views show what
+// a person with a running service sees. The real ~/.tidegap,
+// ~/.config/tidegap, ~/.claude and launchd labels are fingerprinted before
+// and after; a change fails the run.
 //
-// Needs `pnpm build` first (ui-seed runs the built CLI). Renderer:
-// playwright-core with the installed Google Chrome (`channel: "chrome"`), or
-// the browser at TIDEGAP_CHROME_PATH, as in scripts/render-images.mjs. WebP is
-// encoded by Chrome's canvas encoder at quality 0.8, so no image tool is
-// needed. Captures run locally and are committed; CI does not capture.
+// Needs `pnpm build` first (and the extension's build for the popup). Renderer: playwright-core with the installed
+// Google Chrome (`channel: "chrome"`), or the browser at TIDEGAP_CHROME_PATH,
+// as in scripts/render-images.mjs. WebP is encoded by Chrome's canvas encoder
+// at quality 0.8, so no image tool is needed. Captures run locally and are
+// committed; CI does not capture.
 
-import { spawn } from "node:child_process";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
-import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import { chromium } from "playwright-core";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+import { compareProof, ROOT, snapshotRealState } from "./qa/env.mjs";
+import { SHOT_NOW } from "./ui-states/clock.mjs";
+import { sql } from "./ui-states/scenarios.mjs";
+import extensionStates from "./ui-states/states/extension.mjs";
+import { DEFAULT_PORT, REAL_PORT, startScenario, TIME_ZONE } from "./ui-states/shot.mjs";
+
 const OUT = join(ROOT, "apps/web/public/screens");
 const QUALITY = 0.8;
 
@@ -37,55 +48,27 @@ const option = (name) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 
-function freePort() {
-  return new Promise((ok, fail) => {
-    const srv = createServer();
-    srv.once("error", fail);
-    srv.listen(0, "127.0.0.1", () => {
-      const { port } = srv.address();
-      srv.close(() => ok(port));
-    });
-  });
+const port = Number(option("--port") ?? DEFAULT_PORT);
+if (!Number.isInteger(port) || port < 1024 || port > 65435 || port === REAL_PORT) {
+  console.error(`capture-screens: --port is a number from 1024 to 65435, not ${REAL_PORT}`);
+  process.exit(2);
 }
 
-/** Start ui-seed --serve and resolve with the printed tokenised link. */
-async function startUi() {
-  const port = await freePort();
-  const child = spawn(process.execPath, [join(ROOT, "scripts/ui-seed.mjs"), "--serve", "--port", String(port)], {
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  const url = await new Promise((ok, fail) => {
-    let buf = "";
-    const timer = setTimeout(() => fail(new Error("capture-screens: no `tidegap ui` link within 20 s")), 20_000);
-    child.stdout.on("data", (chunk) => {
-      buf += chunk;
-      const match = buf.match(/https?:\/\/127\.0\.0\.1:\d+\/#token=\S+/);
-      if (match) {
-        clearTimeout(timer);
-        ok(match[0]);
-      }
-    });
-    child.on("exit", (code) => fail(new Error(`capture-screens: ui-seed exited (${code}) before serving`)));
-  });
-  return { url, stop: () => child.kill("SIGINT") };
-}
-
-/** Encode a PNG buffer to WebP in the page's canvas, optionally cropped (source px). */
-async function toWebp(page, png, crop) {
+/** Encode a PNG buffer to WebP in the page's canvas. */
+async function toWebp(page, png) {
   const dataUrl = `data:image/png;base64,${png.toString("base64")}`;
   const webp = await page.evaluate(
-    async ({ dataUrl, crop, quality }) => {
+    async ({ dataUrl, quality }) => {
       const img = new Image();
       img.src = dataUrl;
       await img.decode();
-      const c = crop ?? { x: 0, y: 0, w: img.naturalWidth, h: img.naturalHeight };
       const canvas = document.createElement("canvas");
-      canvas.width = c.w;
-      canvas.height = c.h;
-      canvas.getContext("2d").drawImage(img, c.x, c.y, c.w, c.h, 0, 0, c.w, c.h);
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      canvas.getContext("2d").drawImage(img, 0, 0);
       return canvas.toDataURL("image/webp", quality);
     },
-    { dataUrl, crop, quality: QUALITY },
+    { dataUrl, quality: QUALITY },
   );
   if (!webp.startsWith("data:image/webp")) throw new Error("capture-screens: this Chrome cannot encode WebP");
   return Buffer.from(webp.split(",")[1], "base64");
@@ -97,35 +80,83 @@ function write(name, bytes) {
   console.log(`${relative(ROOT, path)}  ${statSync(path).size} bytes`);
 }
 
+// Seeds written in this process read the same zone as the page.
+process.env.TZ = TIME_ZONE;
+
+/** The mixes' one Gemini task would put "there is no Gemini key" over the views (the home has no keys); here it asks Claude. */
+function noGemini(ctx) {
+  const { changes } = sql(ctx.db, (d) =>
+    d.prepare("UPDATE tasks SET body_json = replace(replace(body_json, '\"gemini-2.5-flash\"', '\"claude-haiku-4-5\"'), '\"gemini\"', '\"anthropic\"') WHERE task_id = 'seed-digest'").run(),
+  );
+  if (changes !== 1) throw new Error("capture-screens: the seed has no Gemini task seed-digest to turn into a Claude one");
+}
+
+/** Seeds `scenario` (plus `prepare`), serves it, and runs `fn(page, hook)` in a dark 2x window of `viewport`. */
+async function capture(browser, { scenario, prepare, viewport }, fn) {
+  const cacheDir = mkdtempSync(join(tmpdir(), "tidegap-capture-"));
+  const run = await startScenario(
+    { scenario, prepare: async (ctx) => (noGemini(ctx), prepare?.(ctx)) },
+    { port, now: SHOT_NOW, cache: new Map(), cacheDir },
+  );
+  try {
+    const srv = await run.serve("FR");
+    const context = await browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: "dark", reducedMotion: "reduce", timezoneId: TIME_ZONE, locale: "en-GB" });
+    try {
+      await context.clock.setFixedTime(SHOT_NOW);
+      // The home's simulated service manager adds a test-mode line to every status answer; a person never sees it.
+      await context.route(
+        (url) => url.pathname === "/api/view/status",
+        async (route) => {
+          const res = await route.fetch();
+          const body = await res.json();
+          delete body.test_mode;
+          await route.fulfill({ response: res, json: body });
+        },
+      );
+      const page = await context.newPage();
+      await fn(page, { page, base: srv.base, token: srv.token, built: run.built, db: run.db, env: run.env, home: run.home });
+    } finally {
+      await context.close();
+    }
+  } finally {
+    await run.close();
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+}
+
+const shot = (target) => target.screenshot({ animations: "disabled", caret: "hide" });
+const settle = async (page, ms) => {
+  await page.waitForTimeout(ms);
+  await page.evaluate(() => document.fonts.ready);
+};
+
+const before = snapshotRealState();
 const browser = await chromium.launch(
   process.env.TIDEGAP_CHROME_PATH ? { executablePath: process.env.TIDEGAP_CHROME_PATH } : { channel: "chrome" },
 );
-const ui = await startUi();
 try {
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 800 },
-    deviceScaleFactor: 2,
-    colorScheme: "dark",
-    reducedMotion: "reduce",
+  await capture(browser, { scenario: "day", viewport: { width: 1280, height: 800 } }, async (page, { base, token }) => {
+    await page.goto(`${base}/#token=${token}&view=agenda`, { waitUntil: "load" });
+    await page.waitForSelector("#content .grp", { timeout: 15_000 });
+    await settle(page, 800);
+    write("tidegap-ui.webp", await toWebp(page, await shot(page)));
+    await page.setViewportSize({ width: 640, height: 800 });
+    await settle(page, 500);
+    write("tidegap-ui-phone.webp", await toWebp(page, await shot(page)));
   });
-  const page = await context.newPage();
-  // The page keeps a live connection open, so wait for load plus one refresh, not network idle.
-  await page.goto(ui.url, { waitUntil: "load" });
-  await page.waitForTimeout(2000);
 
-  write("tidegap-ui.webp", await toWebp(page, await page.screenshot()));
-
-  await page.setViewportSize({ width: 640, height: 800 });
-  await page.waitForTimeout(500);
-  write("tidegap-ui-phone.webp", await toWebp(page, await page.screenshot()));
-
-  const popup = option("--popup");
-  if (popup) {
-    const [x, y, w, h] = (option("--popup-crop") ?? "").split(",").map(Number);
-    const crop = Number.isFinite(h) ? { x, y, w, h } : undefined;
-    write("extension-popup.webp", await toWebp(page, readFileSync(popup), crop));
-  }
+  // The popup as `pnpm ui:shot extension-popup` opens it; the picture is the popup alone.
+  const popup = extensionStates.find((e) => e.id === "extension-popup");
+  await capture(browser, { scenario: popup.scenario, prepare: popup.prepare, viewport: { width: 600, height: 760 } }, async (page, hook) => {
+    await popup.open(hook);
+    await popup.steps(hook);
+    await settle(page, 800);
+    write("extension-popup.webp", await toWebp(page, await shot(page.locator("body"))));
+  });
 } finally {
-  ui.stop();
   await browser.close();
 }
+const changed = compareProof(before, snapshotRealState()).filter((p) => p.status === "changed");
+for (const p of changed) console.error(`capture-screens: FAIL isolation: the real ${p.item} changed during the run`);
+if (changed.length) process.exit(1);
+console.log("capture-screens: real state unchanged");

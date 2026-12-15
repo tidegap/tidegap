@@ -8,11 +8,13 @@ import { Section } from "@/components/ui/section";
 // data). Width and height are the CSS size; the files are 2x.
 const UI_DESKTOP = { src: "/screens/tidegap-ui.webp", width: 1280, height: 800 };
 const UI_PHONE = { src: "/screens/tidegap-ui-phone.webp", width: 640, height: 800 };
-// The extension popup, captured from a repo build in Chrome (1x).
-const POPUP = { src: "/screens/extension-popup.webp", width: 352, height: 494 };
+// The extension popup from a repo build.
+const POPUP = { src: "/screens/extension-popup.webp", width: 360, height: 600 };
 
 const UI_ALT =
-  "The tidegap ui page: an agenda of queued AI tasks grouped by day, each with its scheduled hour and a carbon band such as very clean";
+  "The Agenda of the tidegap ui page: the tasks that need you (failures, new results, a late task), the running tasks, and today's queue, each with its hour and a carbon band such as very clean";
+const UI_PHONE_ALT =
+  "The Agenda of the tidegap ui page on a narrow screen: the tasks that need you, each with its next step such as Retry or Reply";
 
 function PreviewStatus({ children }: { children: ReactNode }) {
   return (
@@ -35,7 +37,7 @@ export function Screens() {
       lead="Every queued task, its deadline and its clean hour, on your own computer."
     >
       <div className="grid items-start gap-5 lg:grid-cols-[2fr_1fr]">
-        <Frame caption={<>The queue in your browser (<code className="font-mono">tidegap ui</code>).</>}>
+        <Frame caption={<>The Agenda in your browser (<code className="font-mono">tidegap ui</code>).</>}>
           <Image
             {...UI_DESKTOP}
             alt={UI_ALT}
@@ -45,7 +47,7 @@ export function Screens() {
           />
           <Image
             {...UI_PHONE}
-            alt={UI_ALT}
+            alt={UI_PHONE_ALT}
             loading="lazy"
             sizes="100vw"
             className="aspect-[640/800] h-auto w-full lg:hidden"
@@ -72,7 +74,7 @@ export function Screens() {
           >
             <Image
               {...POPUP}
-              alt="The browser extension popup: the active tasks with their run times, the clean window, and a quick-add form"
+              alt="The browser extension popup: the clean window, the tasks that need you, and the waiting tasks with Later, Cancel and Run now"
               loading="lazy"
               sizes="(min-width: 1024px) 360px, (min-width: 640px) 50vw, 100vw"
               className="aspect-[16/10] h-auto w-full object-cover object-top"

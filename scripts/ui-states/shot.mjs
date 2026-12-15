@@ -87,7 +87,7 @@ export const THEMES = ["light", "dark"];
 /** Every page opens in this zone, so its times read the same on every machine. */
 export const TIME_ZONE = "Europe/Paris";
 /** The owner's page server. */
-const REAL_PORT = 47821;
+export const REAL_PORT = 47821;
 /** The page server's port unless --port: fixed, since a page may show its own address. */
 export const DEFAULT_PORT = 47690;
 /** The scenario home's folder name under the temp dir. */
@@ -256,7 +256,7 @@ function startServer(ctx, port, env, region = "FR") {
  * and starts a new page server on it, so steps that change the ledger in one
  * picture never show in the next, and each server's clock starts at `now`.
  */
-async function startScenario(entry, { port, now, cache, cacheDir }) {
+export async function startScenario(entry, { port, now, cache, cacheDir }) {
   const qa = shotHome(port);
   const ports = { ui: port, tg: await freePort(), sink: await freePort() };
   const env = shotEnv(qa, ports, now);
