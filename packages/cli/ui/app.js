@@ -272,6 +272,8 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
         },
       }),
     );
+    // The panel grows when the setup or the spend arrives: placed again, it stays inside the window.
+    usagePop.place();
   }
 
   async function openUsage(anchor) {

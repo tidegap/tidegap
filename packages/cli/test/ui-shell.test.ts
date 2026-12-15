@@ -1064,6 +1064,22 @@ describe("the app", () => {
     expect(texts(pop)).toContain(USAGE_SETUP.panel.setup.connected);
   });
 
+  it("the usage panel is placed again when its setup arrives, so a taller panel stays inside the window", async () => {
+    fakeServer({ ...views(), usage: USAGE_SETUP });
+    const root = await startApp();
+    const anchor = root.querySelectorAll<HTMLElement>(".sbf .stb")[1]!;
+    // The first panel fits below the control; the setup makes it too tall for that.
+    anchor.getBoundingClientRect = () => ({ top: 500, bottom: 530, left: 20, right: 220, width: 200, height: 30, x: 20, y: 500, toJSON: () => ({}) });
+    anchor.click();
+    const pop = doc.body.querySelector<HTMLElement>(".pop")!;
+    expect(pop.getAttribute("data-side")).toBe("below");
+    Object.defineProperty(pop, "offsetHeight", { configurable: true, get: () => 400 });
+    await flush();
+    expect(texts(pop)).toContain("Connect Claude Code");
+    expect(pop.getAttribute("data-side")).toBe("above");
+    expect(pop.style.top).toBe(`${500 - 4 - 400}px`);
+  });
+
   it("an appearance event switches the theme without a reload; a change refetches the counts", async () => {
     const srv = fakeServer();
     await startApp();
