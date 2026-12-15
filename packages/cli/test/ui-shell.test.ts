@@ -1067,11 +1067,11 @@ describe("the app", () => {
   it("the usage panel is placed again when its setup arrives, so a taller panel stays inside the window", async () => {
     fakeServer({ ...views(), usage: USAGE_SETUP });
     const root = await startApp();
-    const anchor = root.querySelectorAll<HTMLElement>(".sbf .stb")[1]!;
+    const anchor = root.querySelectorAll(".sbf .stb")[1]!;
     // The first panel fits below the control; the setup makes it too tall for that.
     anchor.getBoundingClientRect = () => ({ top: 500, bottom: 530, left: 20, right: 220, width: 200, height: 30, x: 20, y: 500, toJSON: () => ({}) });
     anchor.click();
-    const pop = doc.body.querySelector<HTMLElement>(".pop")!;
+    const pop = doc.body.querySelector(".pop")!;
     expect(pop.getAttribute("data-side")).toBe("below");
     Object.defineProperty(pop, "offsetHeight", { configurable: true, get: () => 400 });
     await flush();
