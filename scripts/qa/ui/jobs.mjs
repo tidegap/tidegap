@@ -295,4 +295,26 @@ export default async function jobs({ step, newPage, link, base, token, pageError
       await revoke(mac.id);
     }
   });
+  await step("N5.12", "a job's run in the Agenda: its row says Job run; its pane's Open job opens the job's pane", async () => {
+    const form = await api("/api/view/job-form?template=inbox-summary");
+    const later = utc.getUTCHours() + 2;
+    const job = await api("/api/jobs", { ...form.values, title: "QA agenda job", cadence: { kind: "daily" }, window: { start: hour(later), end: hour(later + 1) }, time_zone: "UTC" });
+    const id = job.job_id ?? job.id;
+    const run = await waitFor(async () => (await api("/api/jobs")).jobs?.find((j) => j.job_id === id)?.next_run?.task_id, 10_000, 200);
+    expect(Boolean(run), `the job has no next run: ${JSON.stringify(job.next_run ?? null)}`);
+    const p = await newPage();
+    await p.goto(link);
+    await p.waitForSelector("#content");
+    const row = p.locator(`#content .row[data-id="${run}"]`);
+    await row.waitFor({ timeout: 10_000 });
+    expect(((await row.textContent()) ?? "").includes("Job run"), `the run's row: ${await row.textContent()}`);
+    await row.locator(".tt").click();
+    const openJob = p.locator('#pane [data-section="from"] button', { hasText: "Open job" });
+    await openJob.waitFor({ timeout: 10_000 });
+    await openJob.click();
+    const want = `#/jobs/job/${encodeURIComponent(id)}`;
+    expect(Boolean(await waitFor(async () => (await p.evaluate(() => location.hash)) === want, 10_000, 100)), `Open job went to ${await p.evaluate(() => location.hash)}`);
+    await paneDrawn(p);
+    await p.close();
+  });
 }

@@ -285,4 +285,33 @@ export default async function jobForm({ step, newPage, link, base, token, pageEr
     expect(Boolean(other?.disabled) && other.option !== other.label, `a new job's gemini choice: ${JSON.stringify(other)}`);
     await p.close();
   });
+  await step("N6.13", "the end of a job: a date, then a number of runs, then no end; each Save reaches the API and the reopened form", async () => {
+    const created = await api("/api/jobs", { title: "QA job end", runner: "prompt", prompt: "Say hello.", cadence: { kind: "daily" }, notify: "every_run" });
+    const id = created.job_id ?? created.id;
+    expect(Boolean(id), `create: ${JSON.stringify(created)}`);
+    const ends = async () => (await api("/api/jobs")).jobs?.find((j) => j.job_id === id)?.ends;
+    // A day this far out never passes and never comes before the first run, so the step does not depend on the clock.
+    for (const [label, k, value, want] of [
+      ["A date", "until", "2099-12-31", (e) => e?.until === "2099-12-31" && e.runs_left === null],
+      ["A number of runs", "count", "5", (e) => e?.runs_left === 5 && e.until === null],
+      ["No end", null, null, (e) => e === null],
+    ]) {
+      const p = await newPage();
+      await open(p, `#/jobs/edit/${encodeURIComponent(id)}`);
+      await formDrawn(p);
+      await press(p, "until-kind", label);
+      if (k) await p.fill(control(k), value);
+      await answered(p);
+      await p.click("#content .ftr [data-k=save]");
+      expect(Boolean(await hashStarting(p, "#/jobs/job/")), `${label}: Save did not open the job`);
+      const got = await ends();
+      expect(want(got), `${label}: ends ${JSON.stringify(got)}`);
+      await p.evaluate((x) => (location.hash = `#/jobs/edit/${encodeURIComponent(x)}`), id);
+      await formDrawn(p);
+      const chosen = await p.textContent(`${control("until-kind")} button[aria-pressed="true"], ${control("until-kind")} button[aria-checked="true"]`);
+      expect(chosen?.trim() === label, `${label}: the reopened form shows ${chosen}`);
+      if (k) expect((await p.inputValue(control(k))) === value, `${label}: the reopened ${k} is ${await p.inputValue(control(k))}`);
+      await p.close();
+    }
+  });
 }

@@ -191,4 +191,37 @@ export default async function agenda({ step, newPage, link, base, token, pageErr
     await cdp.detach();
     await p.close();
   });
+
+  await step("N3.10", "Move → Pick a time that has passed: the server's sentence at the time, Move grey with its reason, nothing sent", async () => {
+    const p = await newPage(link);
+    await drawn(p);
+    const id = (await waitingIds(p))[0];
+    const before = await task(id);
+    await p.focus(`.row[data-id="${id}"]`);
+    await p.keyboard.press("m");
+    await p.waitForSelector("body > .pop.mv [role=menu] .mi");
+    // Pick a time… is the menu's last item.
+    await p.evaluate(() => [...document.querySelectorAll("body > .pop.mv .mi")].at(-1).click());
+    await p.waitForSelector("body > .pop.mv .mvf select");
+    // Today at the first time of the day (00:00) has passed at any hour the step runs.
+    await p.evaluate(() => {
+      const [day, time] = document.querySelectorAll("body > .pop.mv .mvf select");
+      day.value = day.options[0].value;
+      time.value = time.options[0].value;
+      day.dispatchEvent(new Event("change"));
+      time.dispatchEvent(new Event("change"));
+    });
+    const said = await waitFor(() => p.evaluate(() => document.querySelector("body > .pop.mv .mvf .err")?.textContent ?? ""), 5_000, 100);
+    expect(/^That time has passed\. Pick a time after \d{2}:\d{2}\.$/.test(said.trim()), `the time field says: ${said || "nothing"}`);
+    const go = await p.evaluate(() => {
+      const b = [...document.querySelectorAll("body > .pop.mv .mvb button")].at(-1);
+      return { off: b?.getAttribute("aria-disabled"), why: document.querySelector("body > .pop.mv .mvb .why")?.textContent };
+    });
+    expect(go.off === "true" && go.why === "Move needs a later time", `Move: ${JSON.stringify(go)}`);
+    await p.evaluate(() => [...document.querySelectorAll("body > .pop.mv .mvb button")].at(-1).click());
+    await p.waitForTimeout(1_000);
+    const after = await task(id);
+    expect(after.scheduled_for === before.scheduled_for && after.deadline === before.deadline, `the task moved: ${before.scheduled_for} → ${after.scheduled_for}`);
+    await p.close();
+  });
 }
