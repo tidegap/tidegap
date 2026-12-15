@@ -66,6 +66,8 @@ export function parseRoute(hash) {
   const groupPair = pairs.find((p) => p.startsWith(`${GROUP_KEY}=`));
   const group = groupPair ? decode(groupPair.slice(GROUP_KEY.length + 1)) : null;
   const route = { view, pane: null, form: null, section: null, query: pairs.filter((p) => p !== groupPair).join("&") };
+  // An id of dots or slashes only would read another API path (`/api/view/task/..` is `/api/view/`): the view alone.
+  if (rest.slice(0, 2).some((x) => /^[./\\]+$/.test(x))) return route;
   if ((rest[0] === "task" || rest[0] === "job") && rest[1]) route.pane = { kind: rest[0], id: rest[1], group };
   else if (view === "jobs" && rest[0] === "new") route.form = { id: null };
   else if (view === "jobs" && rest[0] === "edit" && rest[1]) route.form = { id: rest[1] };

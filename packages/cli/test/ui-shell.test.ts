@@ -105,6 +105,10 @@ describe("routes", () => {
     expect(shell.parseRoute("#/agenda/task/seed-done")).toMatchObject({ view: "agenda", pane: { kind: "task", id: "seed-done" } });
     expect(shell.parseRoute("#/jobs/job/job-1")).toMatchObject({ view: "jobs", pane: { kind: "job", id: "job-1" } });
     expect(shell.parseRoute("#/jobs/job-1")).toMatchObject({ view: "jobs", pane: { kind: "job", id: "job-1" } });
+    // An id of dots only would read another API path: the view alone, never a pane or a form.
+    for (const hash of ["#/task/..", "#/agenda/task/.", "#/jobs/..", "#/jobs/edit/..", "#/journal/task/%2E%2E", "#/jobs/job/%2F"]) {
+      expect([hash, shell.parseRoute(hash)]).toMatchObject([hash, { pane: null, form: null }]);
+    }
     expect(shell.parseRoute("#/jobs/new")).toMatchObject({ view: "jobs", form: { id: null } });
     expect(shell.parseRoute("#/jobs/edit/job-1")).toMatchObject({ view: "jobs", form: { id: "job-1" } });
     expect(shell.parseRoute("#/settings/region")).toMatchObject({ view: "settings", section: "region" });
@@ -161,8 +165,10 @@ describe("old routes", () => {
 
   it("old forms the page reads as they are: the views, #/settings, #/jobs/new and #/jobs/<id> (the job's pane)", () => {
     for (const same of ["#/agenda", "#/timeline", "#/journal", "#/jobs", "#/settings", "#/jobs/new", "#/journal?status=cancelled"]) expect(lands(same)).toBe(same);
-    expect(lands("#/jobs/j1")).toBe("#/jobs/job/j1");
-    expect(lands("#/jobs/..")).toBe("#/jobs/job/..");
+    // A dots-only id would read another API path, as the old page guarded: the list alone.
+    expect(lands("#/jobs/..")).toBe("#/jobs");
+    // A dots-only id would read another API path, as the old page guarded: the list alone.
+    expect(lands("#/jobs/..")).toBe("#/jobs");
     expect(lands("#/nowhere")).toBe("#/agenda");
   });
 

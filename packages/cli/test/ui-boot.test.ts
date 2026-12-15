@@ -39,9 +39,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("the token link", () => {
   it("starts the page with the token and replaces the fragment with the view", async () => {
-    const { root } = await boot("#token=abc_DEF-123&view=settings");
+    const { root } = await boot("#token=abc_DEF-123&view=timeline");
     expect(start).toHaveBeenCalledExactlyOnceWith(root, "abc_DEF-123");
-    expect(replaced).toEqual(["#/settings"]);
+    expect(replaced).toEqual(["#/timeline"]);
     expect(replaced.join()).not.toContain("abc_DEF-123");
   });
 
@@ -51,7 +51,7 @@ describe("the token link", () => {
   });
 
   it("a released client's view names land on their views", async () => {
-    for (const [view, to] of [["jobs", "#/jobs"], ["jobs/new", "#/jobs/new"], ["jobs/j1", "#/jobs/job/j1"], ["timeline", "#/timeline"], ["nowhere", "#/agenda"]]) {
+    for (const [view, to] of [["jobs", "#/jobs"], ["jobs/new", "#/jobs/new"], ["jobs/j1", "#/jobs/job/j1"], ["timeline", "#/timeline"], ["settings", "#/settings/notifications"], ["settings/limits", "#/settings/limits"], ["nowhere", "#/agenda"]]) {
       replaced = [];
       await boot(`#token=abc&view=${view}`);
       expect([view, replaced]).toEqual([view, [to]]);

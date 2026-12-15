@@ -16,7 +16,9 @@ const raw = params.get("token");
 const token = raw && /^[A-Za-z0-9_-]+$/.test(raw) ? raw : null;
 
 if (token) {
-  history.replaceState(null, "", routeHash(parseRoute(`#/${params.get("view") ?? "agenda"}`)));
+  // The Mac app's "Integrations…" asks for `view=settings`; the channels are Settings → Notifications.
+  const view = params.get("view") === "settings" ? "settings/notifications" : (params.get("view") ?? "agenda");
+  history.replaceState(null, "", routeHash(parseRoute(`#/${view}`)));
   void start(root, token);
 } else {
   // A refused token leaves the address bar too.
