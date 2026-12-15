@@ -44,11 +44,11 @@
   "dependencies": {},
   "devDependencies": {
     "@tidegap/core": "workspace:*",
-    "typebox": "^1.4.7",
+    "typebox": "^1.4.9",
     "esbuild": "^0.28.2",
     "typescript": "^5.6.3",
     "vitest": "^4.1.12",
-    "@types/node": "^22.20.7"
+    "@types/node": "^22.20.8"
   },
   "publishConfig": {
     "access": "public"
