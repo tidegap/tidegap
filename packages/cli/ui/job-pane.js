@@ -203,8 +203,11 @@ export function render(root, words, ctx) {
   async function act(key, state) {
     const done = await jobAct(ctx, answer, key, state, { asking: (on) => (on ? open++ : closed()) });
     if (!done || left) return;
-    ownUntil = Date.now() + OWN_WRITE_MS;
-    ctx.wrote?.();
+    // A refused write is read again too: the job may have changed meanwhile.
+    if (done === true) {
+      ownUntil = Date.now() + OWN_WRITE_MS;
+      ctx.wrote?.();
+    }
     await load();
   }
 

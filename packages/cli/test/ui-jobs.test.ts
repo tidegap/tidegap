@@ -281,6 +281,20 @@ describe("acts on a row", () => {
     expect(refusing.toasts).toEqual([]);
   });
 
+  it("a refused act reads the list again, once, so the row shows what the server holds", async () => {
+    const err = Object.assign(new Error("The job is already paused."), { status: 409 });
+    const after = list([group("planned", "Planned", [DIGEST]), group("paused_and_ended", "Paused and ended", [ENDED, { ...INBOX, state: "paused", group: "paused" }, PAUSED])]);
+    const { root, views, refused } = setup({ answers: [DAY(), after], post: async () => Promise.reject(err) });
+    await flush();
+    const reads = () => views.filter((v) => !v.group).length;
+    expect(reads()).toBe(1);
+    buttonNamed(rowOf(root, "job-inbox"), "Pause").click();
+    await flush();
+    expect(refused).toEqual([["Pause", "The job is already paused."]]);
+    expect(reads()).toBe(2);
+    expect(groupOf(root, "paused_and_ended").querySelectorAll(".jr").map((r) => r.getAttribute("data-id"))).toContain("job-inbox");
+  });
+
   it("with the service off Run now's toast carries the status's Start it, which runs that fix", async () => {
     const fix = { kind: "start", label: "Start it", state: { allowed: true } };
     const off = row("job-inbox", "Inbox summary", { run_now_toast: { text: "“Inbox summary” will run once more, but tasks cannot run: the background service is off.", fix } });
@@ -575,5 +589,18 @@ describe("the job pane", () => {
     handle.changed(["job-cal~23"], { ids: ["job-cal~23"], jobs: true });
     await flush();
     expect(reads()).toBe(4);
+  });
+
+  it("a refused act reads the pane again, once, and is not the page's own write", async () => {
+    const err = Object.assign(new Error("The job is already paused."), { status: 409 });
+    const { gets, root, refused, wrote } = paneSetup({ post: async () => Promise.reject(err) });
+    await flush();
+    const reads = () => gets.filter((g) => !g.includes("cursor")).length;
+    expect(reads()).toBe(1);
+    buttonNamed(root, "Pause").click();
+    await flush();
+    expect(refused).toEqual([["Pause", "The job is already paused."]]);
+    expect(reads()).toBe(2);
+    expect(wrote).not.toHaveBeenCalled();
   });
 });

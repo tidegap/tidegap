@@ -741,7 +741,7 @@ export function render(root, words, ctx) {
 
   /** Remove job… of a read-only job: the job pane's question in place, then the Jobs list. */
   async function removeJob(state) {
-    if (!(await jobAct(ctx, { job_id: jobId }, "remove", state))) return;
+    if ((await jobAct(ctx, { job_id: jobId }, "remove", state)) !== true) return;
     done = true;
     ctx.go(routeHash({ view: "jobs" }));
   }

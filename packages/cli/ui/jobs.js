@@ -92,7 +92,8 @@ export function problemLine(line, words) {
  * reason; Edit, the form route; an act that asks (Remove…), the server's
  * question first; then the post. Run now shows the server's toast; a
  * refusal is the server's sentence. `asking(on)` is told while the
- * question is open. Resolves true when the server took the write.
+ * question is open. Resolves true when the server took the write, "refused"
+ * when it refused it (the caller reads its view again), else false.
  */
 export async function jobAct(ctx, job, key, state, { asking } = {}) {
   if (!state) return false;
@@ -120,7 +121,7 @@ export async function jobAct(ctx, job, key, state, { asking } = {}) {
     await ctx.api.post(`/api/jobs/${encodeURIComponent(job.job_id)}/${path}`);
   } catch (err) {
     ctx.refused(jobActLabel(ctx.words, key), err);
-    return false;
+    return "refused";
   }
   if (key === "run_now" && job.run_now_toast) ctx.toasts?.show(runNowToast(ctx, job.run_now_toast));
   return true;
@@ -523,12 +524,14 @@ export function render(root, words, ctx) {
     if (el) focusRow(el);
   }
 
-  /** One act of a row; the list is read again once the server answered, so a paused row moves to its group then, not before. */
+  /** One act of a row; the list is read again once the server answered (took it or refused it), so a paused row moves to its group then, not before. */
   async function act(r, key, state) {
     const done = await jobAct(ctx, r, key, state, { asking: (on) => (on ? open++ : closed()) });
     if (!done) return;
-    own++;
-    ownUntil = Date.now() + OWN_WRITE_MS;
+    if (done === true) {
+      own++;
+      ownUntil = Date.now() + OWN_WRITE_MS;
+    }
     await load();
     refocus(r.job_id);
   }
