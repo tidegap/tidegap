@@ -177,6 +177,17 @@ describe("GET /api/view/task/<id>", () => {
     expect((await view("f2", "&group=failed")).head.position).toEqual({ text: "2 of 2 failed", previous: "f1", next: null });
   });
 
+  it("a late task says late and why, as its row does; never 'starts within 5 minutes' (#343)", async () => {
+    store.upsert(row("late", { scheduledFor: iso(T0 - 3 * HOUR) }));
+    const b = await view("late");
+    expect(b.head.line).toBe("late 3 h · Anthropic · claude-sonnet-4-6");
+    expect(section(b, "why").text).toBe("Not started at its time.");
+    off = true;
+    const o = await view("late");
+    expect(o.head.line).toBe("late 3 h · Anthropic · claude-sonnet-4-6");
+    expect(section(o, "why").text).toBe("Tasks cannot run now: the background service is off.");
+  });
+
   it("running Claude Code: the prompt hidden, no conversation, Cancel alone with the one line about Run now and Move", async () => {
     store.upsert(row("run", { status: "running", bodyJson: body("claude-code"), originCwd: "/Users/someone/river-studio", originSessionId: SESSION }));
     event("run", paris("2026-12-05T10:05:00"), "dispatched", "tick");

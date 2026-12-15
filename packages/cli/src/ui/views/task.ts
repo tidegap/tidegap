@@ -42,6 +42,7 @@ import {
   taskSummaryText,
   verifyReceipt,
   type JobRecord,
+  type Readiness,
   type TaskEvent,
   type TaskRecord,
 } from "@tidegap/core";
@@ -54,8 +55,8 @@ import { jobRunNowState } from "./job-rules.js";
 import { listPlace } from "./agenda.js";
 import { journalPlace } from "./journal.js";
 import { attemptsOf, classifyFailure, plainText } from "./failures.js";
-import { dueAt, readinessOrNone, RUNNER_NAMES, serviceOff } from "./needs-you.js";
-import { cancelLabel, clipEnd, runnerName, taskMenu, type Band } from "./rows.js";
+import { dueAt, holdingTask, lateCauses, readinessOrNone, RUNNER_NAMES, serviceOff, type LateCause } from "./needs-you.js";
+import { cancelLabel, clipEnd, lateLine, runnerName, taskMenu, type Band } from "./rows.js";
 import { bandOf, countText, durationText, formatterFor, gramsText, WORDS, type Formatter } from "./words.js";
 
 /** How much of a long text the pane shows before "Show all N lines". */
@@ -356,7 +357,7 @@ function headParts(
   tries: number,
   fmt: Formatter,
   nowMs: number,
-  extra: { runner: Runner; band: Band | null; mark: ReceiptMark | null },
+  extra: { runner: Runner; band: Band | null; mark: ReceiptMark | null; late: boolean },
 ): HeadPart[] {
   const parts: (HeadPart | null)[] = [];
   const text = (t: string | null | undefined) => (t ? { text: t } : null);
@@ -369,7 +370,8 @@ function headParts(
       const due = dueAt(r);
       if (!r.scheduledFor || !Number.isFinite(due)) parts.push(text("not planned yet"), text(finish));
       // A due task (Run now, Retry, a reply) starts at the next check: who runs it, not a clean hour (mockup `task-reply`).
-      else if (due <= nowMs) parts.push(text("starts within 5 minutes"), text(runnerPart(r, extra.runner)));
+      // A late task says so, as its row does: "starts within 5 minutes" would contradict the list.
+      else if (due <= nowMs) parts.push(text(extra.late ? `late ${durationText(nowMs - due)}` : "starts within 5 minutes"), text(runnerPart(r, extra.runner)));
       else parts.push(text(`runs ${fmt.dayTime(due)}`), band, text(finish));
       break;
     }
@@ -764,8 +766,8 @@ const NOT_HERE = {
  * lacks: on a failed run of a job, the job's own retry and its failure count
  * said together (design "Lines about acts").
  */
-async function statesOf(ctx: ApiContext, r: TaskRecord<unknown>, job: JobRecord | undefined, now: Date, fmt: Formatter) {
-  const off = serviceOff(await readinessOrNone(ctx));
+async function statesOf(ctx: ApiContext, r: TaskRecord<unknown>, job: JobRecord | undefined, now: Date, fmt: Formatter, readiness: Readiness | undefined) {
+  const off = serviceOff(readiness);
   const nextRun = job && r.status === "failed" ? jobNextRun(ctx, job) : undefined;
   const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: off, fmt, ...(job ? { job } : {}), ...(nextRun ? { nextRun } : {}) });
   const jobRunNow = job && r.status === "failed" ? jobRunNowState(ctx, job, now, fmt) : undefined;
@@ -830,7 +832,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   }
   if (params.get("menu") === "1") {
     const job = found.jobId ? ctx.store.getJob(found.jobId) : undefined;
-    const { states, jobRunNow } = await statesOf(ctx, found, job, now, fmt);
+    const { states, jobRunNow } = await statesOf(ctx, found, job, now, fmt, await readinessOrNone(ctx));
     return { status: 200, body: { version: ctx.store.ledgerChangeCount(), tz: fmt.zone, task_id: id, menu: taskMenu(found, states, paneTitle(found), job, jobRunNow) } };
   }
 
@@ -846,7 +848,9 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   const job = r.jobId ? ctx.store.getJob(r.jobId) : undefined;
   const waiting = r.status === "queued" || r.status === "scheduled";
   const points = waiting ? forecastPoints(ctx, r.region) : Promise.resolve([]);
-  const { states, paneNote, jobRunNow } = await statesOf(ctx, r, job, now, fmt);
+  const readiness = await readinessOrNone(ctx);
+  const late: LateCause | undefined = waiting ? lateCauses([r], now, readiness).get(r.taskId) : undefined;
+  const { states, paneNote, jobRunNow } = await statesOf(ctx, r, job, now, fmt, readiness);
   const title = orElse(() => paneTitle(r), r.taskId);
   const command = commandOf(r);
   const provider = taskProvider(r);
@@ -889,7 +893,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
       return command ? { id: "output", title: WORDS.pane.output, ...text("output", result) } : { id: "result", title: WORDS.pane.result, ...text("result", result) };
     });
   }
-  const why = await whyLine(points, r, fmt, nowMs).catch(() => null);
+  const why = late ? { text: lateLine(late, { holding: holdingTask(ctx.store, readiness), now }), band: null } : await whyLine(points, r, fmt, nowMs).catch(() => null);
   if (why) out.add(null, () => ({ id: "why", title: null, text: why.text }));
   if (r.status === "submitted") {
     const name = provider ? (RUNNER_NAMES[provider] ?? line1(provider, 40)) : "The provider";
@@ -948,7 +952,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
 
   const band = r.status === "completed" && typeof r.receipt?.intensityGCo2PerKwh === "number" ? bandOf(r.receipt.intensityGCo2PerKwh) : (why?.band ?? null);
   const state = STATE_WORD[r.status];
-  const parts = orElse(() => headParts(r, events, attempts.count, fmt, nowMs, { runner, band, mark }), []);
+  const parts = orElse(() => headParts(r, events, attempts.count, fmt, nowMs, { runner, band, mark, late: late !== undefined }), []);
   return {
     status: 200,
     ...(marked ? { changedIds: [id] } : {}),

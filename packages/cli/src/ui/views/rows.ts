@@ -268,7 +268,8 @@ function cleanestLine(r: TaskRecord<unknown>, ctx: RowContext): string | null {
   return Number.isFinite(deadline) ? `cleanest hour${from} before ${lineWhen(ctx.fmt, deadline)}` : null;
 }
 
-function lateLine(cause: LateCause | undefined, ctx: RowContext): string {
+/** Why a late task has not started: the row's line, and the task pane's (the same words in both). */
+export function lateLine(cause: LateCause | undefined, ctx: Pick<RowContext, "holding" | "now">): string {
   switch (cause) {
     case "cannot_run":
       return "Tasks cannot run now: the background service is off.";
