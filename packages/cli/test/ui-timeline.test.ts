@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { WORDS } from "../src/ui/views/words.js";
-import { doc, FakeEl, installNextDom } from "./fixtures/next-dom.js";
+import { doc, FakeEl, installNextDom } from "./fixtures/page-dom.js";
 
 installNextDom();
 

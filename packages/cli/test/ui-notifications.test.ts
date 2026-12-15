@@ -24,7 +24,7 @@ import { ClientRegistry } from "../src/ui/clients.js";
 import { Integrations } from "../src/ui/integrations.js";
 import { WORDS } from "../src/ui/views/words.js";
 import { startFakeTelegram, type FakeTelegram } from "../../core-ts/test/fixtures/fake-telegram.js";
-import { doc, FakeEl, installNextDom, texts, win } from "./fixtures/next-dom.js";
+import { doc, FakeEl, installNextDom, texts, win } from "./fixtures/page-dom.js";
 
 installNextDom();
 

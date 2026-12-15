@@ -8,7 +8,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { WORDS } from "../src/ui/views/words.js";
-import { doc, FakeEl, installNextDom, texts } from "./fixtures/next-dom.js";
+import { doc, FakeEl, installNextDom, texts } from "./fixtures/page-dom.js";
 
 installNextDom();
 

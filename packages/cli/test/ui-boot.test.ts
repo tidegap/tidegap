@@ -7,7 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { doc, FakeEl, installNextDom, win } from "./fixtures/next-dom.js";
+import { doc, FakeEl, installNextDom, win } from "./fixtures/page-dom.js";
 
 installNextDom();
 
