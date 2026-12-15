@@ -3,8 +3,8 @@ id: telegram
 label: Telegram
 ---
 
-<!-- source: README.md (Telegram), packages/cli/ui/integrations.js, packages/cli/src/channels/telegram-setup.ts, packages/cli/src/commands/channels.ts, packages/cli/src/commands/env-file.ts, packages/core-ts/src/channels/format.ts -->
-Tidegap can send task events to a Telegram chat. You can also run commands from that chat. This is a channel. The events, quiet hours, daily summary and the other channels are on [Notifications](#notifications). Set it up in Settings → Integrations, in the `tidegap ui` page or the Mac app. The CLI does the same from a terminal.
+<!-- source: README.md (Telegram), packages/cli/src/ui/views/channels.ts, packages/cli/src/channels/telegram-setup.ts, packages/cli/src/commands/channels.ts, packages/cli/src/commands/env-file.ts, packages/core-ts/src/channels/format.ts -->
+Tidegap can send task events to a Telegram chat. You can also run commands from that chat. This is a channel. The events, quiet hours, daily summary and the other channels are on [Notifications](#notifications). Set it up in Settings → Notifications, in the `tidegap ui` page or the Mac app. The CLI does the same from a terminal.
 
 ### What you get {#telegram-features}
 
@@ -28,26 +28,27 @@ Task numbers come from the last `/queue`, job numbers from the last `/jobs`. The
 
 In the page or the Mac app:
 
-1. Open Settings. In the page that `tidegap ui` opens, it is the Settings button at the top right. In the Mac app, choose **Integrations…** in the menu.
-2. Create a bot with [@BotFather](https://t.me/BotFather): send `/newbot` and pick a name. Use this bot only for Tidegap.
-3. Paste the token that @BotFather sends into the **Bot token** field and press **Connect** (or Enter). One click does everything: Tidegap tests the token, saves it, sets the bot's description, short description and command menu, and shows the pairing code. If Telegram refuses the token, the card says so under the field. Tidegap saves the token in `~/.config/tidegap/env` and never shows it again. If setting the profile fails, the card says so; pairing still works.
-4. The card shows a 6-digit code, the `/pair <code>` command, the link and a QR code. Click the bot name, the code, the command or the link to copy it; **Open in Telegram** opens the link. Scan the QR code with the phone, or open the link. Telegram opens the bot; press **Start**. The code is valid for 10 minutes.
-5. The card shows "Paired with @you". Press **Send test message** to check it.
-6. Optional: press **Download avatar** on the card, then send `/setuserpic` to @BotFather and choose the file. The Bot API cannot set a bot's picture.
+1. Open **Settings**, then **Notifications**. In the page that `tidegap ui` opens, Settings is at the bottom of the sidebar; on a narrow screen it is in the bottom bar. In the Mac app, choose **Notifications and Grid…** in the menu.
+2. Open **Telegram** and press **Set up**.
+3. Follow the three steps: open @BotFather in Telegram, send `/newbot` and pick a name, then paste the token it sends into **Bot token**. Use a new bot for Tidegap only.
+4. Press **Connect**. Tidegap checks the token with Telegram, saves it, sets the bot's description and command menu, and starts pairing. If Telegram refuses the token, the page says so under the field. Tidegap saves the token in `~/.config/tidegap/env` and never shows it again.
+5. The page shows a 6-digit code, the `/pair <code>` command, the link and a QR code. **Copy** copies each one; **Open in Telegram** opens the link. Scan the QR code with the phone, or open the link. Telegram opens the bot; press **Start**. The code is valid for 10 minutes; the page counts it down.
+6. The page shows **Paired with** and your chat. Press **Send test message** to check it.
+7. Optional: press **Download avatar**, then send `/setuserpic` to @BotFather and choose the file. The Bot API cannot set a bot's picture.
 
-Only the page and the Mac app can open these settings. The browser extensions cannot.
+Only the page and the Mac app can open these settings. The browser extension cannot.
 
-What the card can show, and what to do:
+What the page can show, and what to do:
 
-| The card says | Do this |
+| The page says | Do this |
 | --- | --- |
-| Telegram refused this token | Copy the token again from @BotFather and save it. |
-| Another program reads this bot's messages | Another program polls the same bot. Create a new bot for Tidegap. |
-| Listener not running | Press **Start listener**. |
-| The listener cannot reach Telegram | Check the internet connection. |
-| Listener runs by hand on this computer | Windows has no listener service. Keep `tidegap channels serve` running in a terminal. |
+| Telegram refused this token. | Press **Change token…** and paste the token from @BotFather again. |
+| Another program reads this bot's messages. | Stop the other program, or make a new bot for Tidegap. Then press **Check again**. |
+| Commands do not work: the listener is not running. | Press **Start listener**. Messages still arrive meanwhile. |
+| Commands do not work: the listener cannot reach Telegram. | Check the internet connection, then press **Check again**. |
+| Keep this running in a terminal: | Windows has no listener service. Keep `tidegap channels serve` running in a terminal. |
 
-**Disconnect** removes the paired chat and stops the listener. Tick **Also delete the token** to remove the token from the env file too. A token for a different bot removes the paired chat; connect again after you save it.
+**Disconnect…** removes the paired chat and stops the listener. Tick **Also delete the bot token** to remove the token from the env file too. **Change token…** saves a token for another bot; that removes the paired chat, so connect again after you save it.
 
 From the terminal:
 

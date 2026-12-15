@@ -620,7 +620,7 @@ These switches turn off the desktop notification only; the other channels keep s
 Besides the desktop notification, `tidegap tick` can send task events to
 Telegram, email (SMTP), Slack, Discord, ntfy, Pushover, a webhook (Teams,
 Google Chat, Home Assistant, n8n), a macOS Shortcut or a program on your
-computer. Set one up in Settings → Integrations in `tidegap ui` or the Mac
+computer. Set one up in Settings → Notifications in `tidegap ui` or the Mac
 app: follow the card's steps, fill in the fields and press Connect, which
 sends a test message. From a terminal:
 
@@ -665,12 +665,13 @@ Full rules and the zone table: [tidegap.com/docs#region](https://www.tidegap.com
 
 Tidegap can send the same events to a Telegram chat and take commands from it.
 
-The quick way: open Settings → Integrations in the `tidegap ui` page (the
-Settings button) or the Mac app (**Integrations…** in the menu). Paste a bot
-token from [@BotFather](https://t.me/BotFather), press Connect, then open the
-link or scan the QR code on the phone. The card shows whether the listener
-runs and offers Send test message and Disconnect. Only the page and the Mac
-app can open it; the browser extensions cannot.
+The quick way: open Settings → Notifications → Telegram in the `tidegap ui`
+page (Settings is at the bottom of the sidebar) or the Mac app (**Notifications
+and Grid…** in the menu). Paste a bot token from
+[@BotFather](https://t.me/BotFather), press Connect, then open the link or scan
+the QR code on the phone. The page shows whether the listener runs and offers
+Send test message and Disconnect. Only the page and the Mac app can open it;
+the browser extension cannot.
 
 From a terminal:
 
