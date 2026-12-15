@@ -4,7 +4,7 @@
 // pane open), Mark all read with the sidebar count after it, and the list
 // beside an open pane at five widths.
 
-import { ROW_FORMS, rowProblems } from "../ui-next-rows.mjs";
+import { ROW_FORMS, rowProblems } from "../ui-rows.mjs";
 
 export default async function journal({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
   const auth = { authorization: `Bearer ${token}` };

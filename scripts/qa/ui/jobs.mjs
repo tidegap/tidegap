@@ -3,10 +3,16 @@
 // toast and its grey state after, the keyboard (j, Enter, Escape), a run
 // opened from the pane and Back to it, Remove… asking first, a change from
 // elsewhere read once, and the list beside an open pane at five widths.
+// The negative paths: an extension token reads jobs only (no New job, no
+// Edit, the authoring routes 403), a Run now the server refuses shows its
+// sentence, and the Mac app's link to a job opens its pane with Edit.
 
-import { JOB_ROW_FORMS } from "../ui-next-rows.mjs";
+import { pathToFileURL } from "node:url";
 
-export default async function jobs({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
+import { CORE } from "../env.mjs";
+import { JOB_ROW_FORMS } from "../ui-rows.mjs";
+
+export default async function jobs({ step, newPage, link, base, token, pageErrors, expect, waitFor, seed }) {
   const auth = { authorization: `Bearer ${token}` };
   const api = async (path, body) => {
     const res = await fetch(`${base}${path}`, body === undefined ? { headers: auth } : { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -189,5 +195,101 @@ export default async function jobs({ step, newPage, link, base, token, pageError
     const toast = await p.evaluate(() => [...document.querySelectorAll(".toasts .toast")].map((t) => t.textContent).join(" | "));
     expect(toast.length > 0, "the pane closed without the server's sentence");
     await p.close();
+  });
+
+  /** A new caller of `kind`; its id and token. */
+  const addClient = async (kind) => {
+    const res = await fetch(`${base}/api/clients`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ name: `qa ${kind}`, kind }) });
+    expect(res.status === 201, `client add ${res.status}`);
+    const { client, token: t } = await res.json();
+    return { id: client.id, token: t };
+  };
+  const revoke = (id) => fetch(`${base}/api/clients/${encodeURIComponent(id)}/revoke`, { method: "POST", headers: auth });
+
+  await step("N5.9", "an extension token reads jobs only: its job actions have no Edit or Remove, no New job, and create, preview and secrets answer 403", async () => {
+    const ext = await addClient("extension");
+    try {
+      const as = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${ext.token}`, ...(init.body ? { "content-type": "application/json" } : {}) } });
+      const listed = await (await as("/api/jobs")).json();
+      const job = (listed.jobs ?? []).find((j) => j.job_id === second);
+      expect(job && job.actions.edit === false && job.actions.remove === false && job.actions.pause === true, `actions ${JSON.stringify(job?.actions)}`);
+      const create = await as("/api/jobs", { method: "POST", body: JSON.stringify({ title: "x", cadence: { kind: "daily" }, runner: "prompt", prompt: "x" }) });
+      expect(create.status === 403, `create ${create.status}`);
+      expect((await as("/api/jobs/preview", { method: "POST", body: JSON.stringify({ cadence: { kind: "daily" } }) })).status === 403, "preview is not 403");
+      expect((await as("/api/jobs/secrets")).status === 403, "secrets is not 403");
+      const view = await as("/api/view/jobs?tz=UTC");
+      if (view.status === 200) {
+        const answer = await view.json();
+        expect(answer.new_job === null, `New job for an extension: ${JSON.stringify(answer.new_job)}`);
+        expect(!answer.groups.flatMap((g) => g.rows).some((r) => r.action_states?.edit), "a row offers Edit to an extension");
+      } else expect(view.status === 403, `the jobs view for an extension: ${view.status}`);
+      expect(!(await api("/api/jobs")).jobs.some((j) => j.title === "x"), "an extension created a job");
+    } finally {
+      await revoke(ext.id);
+    }
+  });
+
+  /** Changes a job's run on this flow's ledger, as a tick would (through the core's store, in the QA home). */
+  const onLedger = async (taskId, fn) => {
+    const core = await import(pathToFileURL(CORE).href);
+    const store = new core.TaskStore({ dbPath: seed });
+    try {
+      fn(store, store.get(taskId));
+    } finally {
+      store.close();
+    }
+  };
+
+  await step("N5.10", "a Run now the server refuses (the run started meanwhile): the toast is the server's sentence; the row then has no Run now", async () => {
+    const form = await api("/api/view/job-form?template=inbox-summary");
+    const start = utc.getUTCHours() + 4;
+    const made = await api("/api/jobs", { ...form.values, title: "QA refused run", cadence: { kind: "daily" }, window: { start: hour(start), end: hour(start + 1) }, time_zone: "UTC" });
+    const id = made.job_id ?? made.id;
+    const taskId = (await api("/api/jobs")).jobs.find((j) => j.job_id === id)?.next_run?.task_id;
+    expect(Boolean(taskId), "the new job has no planned run");
+    const p = await newPage();
+    // Hold the change stream: the row keeps its Run now after the run starts on the ledger.
+    await p.route("**/api/events*", () => {});
+    try {
+      await open(p);
+      const btn = `#content .jr[data-id="${id}"] .jpl .btn >> text=Run now`;
+      await p.waitForSelector(btn, { timeout: 10_000 });
+      await onLedger(taskId, (store, row) => {
+        store.upsert({ ...row, status: "running" });
+        store.recordEvent(taskId, { kind: "dispatched", actor: "tick" });
+      });
+      const answer = p.waitForResponse((r) => r.url().includes(`/api/jobs/${id}/`) && r.request().method() === "POST");
+      await p.click(btn);
+      const res = await answer;
+      const body = await res.json().catch(() => ({}));
+      expect(res.status() >= 400 && Boolean(body.error), `Run now answered ${res.status()} ${JSON.stringify(body)}`);
+      const toast = await waitFor(() => p.evaluate(() => document.querySelector(".toasts .toast")?.textContent ?? null), 10_000, 100);
+      expect(Boolean(toast?.includes(body.error)), `toast ${toast} lacks the server's ${body.error}`);
+      const gone = await waitFor(() => p.evaluate((x) => ![...document.querySelectorAll(`#content .jr[data-id="${x}"] .jpl .btn`)].some((b) => b.textContent.trim() === "Run now" && b.getAttribute("aria-disabled") !== "true"), id), 10_000, 100);
+      expect(gone === true, "an allowed Run now still shows on a running job");
+    } finally {
+      await p.close();
+      // Put the run back so Remove can cancel it (a running run is left to its tick).
+      await onLedger(taskId, (store, row) => row?.status === "running" && store.upsert({ ...row, status: "scheduled" }));
+      await fetch(`${base}/api/jobs/${encodeURIComponent(id)}/remove`, { method: "POST", headers: auth });
+    }
+  });
+
+  await step("N5.11", "the Mac app's link #token=<macos>&view=jobs/<id> opens the job's pane; Edit is one click away and opens the form, editable", async () => {
+    const mac = await addClient("macos");
+    try {
+      const p = await newPage(`${base}/#token=${mac.token}&view=jobs/${second}`);
+      await paneDrawn(p);
+      const hash = await p.evaluate(() => location.hash);
+      expect(hash.endsWith(`/job/${second}`), `address: ${hash}`);
+      await p.click("#pane .btn >> text=Edit");
+      await p.waitForSelector("#content .jfo .fs h4", { timeout: 10_000 });
+      const title = p.locator('#content [data-k="title"]');
+      expect((await title.inputValue()) === "QA weekly notes", `title: ${await title.inputValue()}`);
+      expect(await title.isEditable(), "the Mac app got a read-only form");
+      await p.close();
+    } finally {
+      await revoke(mac.id);
+    }
   });
 }

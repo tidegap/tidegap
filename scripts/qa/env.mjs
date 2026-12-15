@@ -284,7 +284,7 @@ export const REAL_UI_PORT = 47821;
  * notifications' second sink +10, the service install's page +11) and the
  * MCP flow's fake API (+100).
  */
-export const PORT_OFFSETS = Object.freeze({ ui: 0, settingsFlow: 9, notificationsSink: 10, serviceFlow: 11, tg: 50, sink: 60, smtp: 70, mcpApi: 100 });
+export const PORT_OFFSETS = Object.freeze({ ui: 0, settingsFlow: 9, notificationsSink: 10, serviceFlow: 11, emptyFlow: 12, kyivFlow: 13, tg: 50, sink: 60, smtp: 70, mcpApi: 100 });
 
 /** Refuses, before anything starts, a base whose derived ports include the real default port. */
 export function assertPortBase(portBase) {

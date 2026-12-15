@@ -2,8 +2,6 @@
 // QA gate: runs one area script, or all of them one after another, and prints
 // `PASS` or one `FAIL <area>: <case ids> log: <path>` line per failing area.
 // The browser area (ui) runs last and alone: `all` never runs it beside another stream.
-// It runs two scripts one after the other: the page's flows, then the new page's
-// (stream `<name>-next`).
 //
 //   node scripts/qa/gate.mjs <cli|telegram|channels|mcp|release|docs|ui|all> [--prefix <p>] [area flags]
 //   pnpm qa <area>
@@ -20,7 +18,7 @@ const AREAS = {
   mcp: "mcp-tools.mjs",
   release: "release-pack.mjs",
   docs: "docs-drift.mjs",
-  ui: ["ui-flows.mjs", "ui-next-flows.mjs"],
+  ui: "ui-flows.mjs",
 };
 
 const argv = process.argv.slice(2);
@@ -42,9 +40,9 @@ const streamAt = rest.indexOf("--stream");
 const explicitStream = streamAt >= 0 ? rest[streamAt + 1] : undefined;
 const pass = streamAt >= 0 ? rest.filter((_, i) => i !== streamAt && i !== streamAt + 1) : rest;
 
-/** Runs one area script (the `i`-th of its area); resolves with its exit code and its one-line result. */
-function run(name, script, i) {
-  const stream = `${explicitStream ?? `${prefix}${name}`}${i > 0 ? "-next" : ""}`;
+/** Runs one area script; resolves with its exit code and its one-line result. */
+function run(name, script) {
+  const stream = explicitStream ?? `${prefix}${name}`;
   return new Promise((ok) => {
     const child = spawn(process.execPath, [join(here, script), "--stream", stream, ...pass], { stdio: ["ignore", "pipe", "inherit"] });
     let out = "";
@@ -55,10 +53,8 @@ function run(name, script, i) {
 
 const failed = [];
 for (const name of area === "all" ? Object.keys(AREAS) : [area]) {
-  for (const [i, script] of [AREAS[name]].flat().entries()) {
-    const { code, line } = await run(name, script, i);
-    if (code !== 0) failed.push(`FAIL ${name}${i > 0 ? "-next" : ""}: ${line.replace(/^FAIL\s*/, "") || `exit ${code}`}`);
-  }
+  const { code, line } = await run(name, AREAS[name]);
+  if (code !== 0) failed.push(`FAIL ${name}: ${line.replace(/^FAIL\s*/, "") || `exit ${code}`}`);
 }
 console.log(failed.length ? failed.join("\n") : "PASS");
 process.exit(failed.length ? 1 : 0);

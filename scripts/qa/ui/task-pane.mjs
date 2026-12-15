@@ -7,12 +7,15 @@
 // 720 px the pane is the whole view with its back bar first; an answer for
 // a task the person already left is never drawn; every seeded task's pane
 // answers; beside an open pane the list keeps one readable line per row and the
-// navigation keeps Settings and the status.
+// navigation keeps Settings and the status. Ported from the old page's flows:
+// Retry of a failed command shows the command and sends only after the
+// confirm; the Mac app's token replies from the pane; a title with markup
+// is text everywhere.
 
 import { pathToFileURL } from "node:url";
 
 import { CORE } from "../env.mjs";
-import { ROW_FORMS, rowProblems } from "../ui-next-rows.mjs";
+import { ROW_FORMS, rowProblems } from "../ui-rows.mjs";
 
 export default async function taskPane({ step, newPage, link, base, token, pageErrors, expect, waitFor, cli, seed, home, shot }) {
   const api = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
@@ -434,6 +437,108 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
       await q.close();
     } finally {
       if (seedTick) await withSeed((store, { LAST_TICK_META_KEY }) => store.setMeta(LAST_TICK_META_KEY, seedTick));
+    }
+  });
+
+  /** Writes `fn(store)` on this run's ledger through the core's store (the ledger is in the QA home). */
+  const onLedger = async (fn) => {
+    expect(seed.startsWith(home), "the ledger is not in the QA home");
+    const core = await import(pathToFileURL(CORE).href);
+    const store = new core.TaskStore({ dbPath: seed });
+    try {
+      return fn(store);
+    } finally {
+      store.close();
+    }
+  };
+  /** The task as `queue show --json` gives it, without marking it read. */
+  const show = (id) => JSON.parse(cli(["queue", "show", id, "--json", "--no-mark-read", "--db", seed]).stdout);
+
+  await step("N4.12", "Retry a failed command: the confirm shows the command, nothing is sent before it, then the task is planned again", async () => {
+    const id = "qa-cmd-failed";
+    await onLedger((store) => {
+      store.upsert({
+        taskId: id,
+        status: "failed",
+        title: "qa failed command",
+        enqueuedAt: new Date().toISOString(),
+        deadline: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+        completedAt: new Date().toISOString(),
+        region: "FR",
+        error: "command exited with code 1",
+        bodyJson: JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "", command: { run: "./qa-check.sh", cwd: "~", secrets: [], origin: "cli" } }),
+      });
+      store.markRead(id);
+    });
+    const p = await newPage(link);
+    try {
+      await drawn(p);
+      await p.evaluate((x) => (location.hash = `#/journal/task/${encodeURIComponent(x)}`), id);
+      await paneDrawn(p);
+      await p.click("#pane button >> text=/^(Retry|Run again…?)$/");
+      await p.waitForSelector(".scrim .dlg", { timeout: 5_000 });
+      expect(((await p.textContent(".scrim .dlg")) ?? "").includes("./qa-check.sh"), "the confirm does not show the command");
+      expect(show(id).status === "failed", "sent before the confirm");
+      await p.click(".scrim .dlg button >> text=/^Run again$/");
+      const planned = await waitFor(() => show(id).status === "scheduled", 10_000, 250);
+      expect(planned === true, `status ${show(id).status}`);
+      expect((show(id).events ?? []).some((e) => e.kind === "rescheduled" && e.details?.reason === "retry"), "no retry event");
+    } finally {
+      await p.close();
+      // The retried task is due now: cancel it, so no later step or tick meets it.
+      if (show(id).status === "scheduled") cli(["queue", "cancel", id, "--db", seed]);
+    }
+  });
+
+  await step("N4.13", "the Mac app's token: Settings in the nav; Journal → a finished task → Reply → ⌘↵ queues the reply, never a forbidden refusal", async () => {
+    const added = await api("/api/clients", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "qa mac reply", kind: "macos" }) });
+    expect(added.status === 201, `client add ${added.status}`);
+    const { client, token: mac } = await added.json();
+    try {
+      const list = await (await api("/api/tasks?status=completed&limit=20")).json();
+      const id = list.tasks.find((t) => t.actions?.reply)?.task_id;
+      expect(Boolean(id), "no finished task to reply to");
+      const p = await newPage(`${base}/#token=${mac}&view=journal`);
+      await p.waitForSelector("#content", { timeout: 10_000 });
+      const nav = await p.$$eval(".sb .nav .nl", (els) => els.map((e) => e.textContent));
+      expect(nav.includes("Settings"), `the Mac app's nav: ${nav}`);
+      await p.evaluate((x) => (location.hash = `#/journal/task/${encodeURIComponent(x)}`), id);
+      await paneDrawn(p);
+      await p.keyboard.press("Shift+R");
+      await waitFor(() => p.evaluate(() => document.activeElement?.matches("#pane .reply textarea")), 3_000, 50);
+      await p.keyboard.type("qa reply from the Mac app");
+      const answer = p.waitForResponse((r) => r.url().includes("/reply") && r.request().method() === "POST");
+      await p.keyboard.press("ControlOrMeta+Enter");
+      const res = await answer;
+      expect(res.status() < 400, `the reply answered ${res.status()}`);
+      const toasts = await p.evaluate(() => [...document.querySelectorAll(".toast")].map((t) => t.textContent).join(" | "));
+      expect(!/forbidden/i.test(toasts), `toasts: ${toasts}`);
+      await p.close();
+    } finally {
+      await api(`/api/clients/${encodeURIComponent(client.id)}/revoke`, { method: "POST" });
+    }
+  });
+
+  await step("N4.14", "a title with markup is text in the Agenda, the Journal, the Timeline and its pane; no markup runs", async () => {
+    const title = `<img src=x onerror="window.__qaXss=1">qa markup`;
+    const add = cli(["queue", "add", "--runner", "command", "--cwd", home, "--by", "6h", "--title", title, "--db", seed, "true"]);
+    const id = add.stdout.trim().split("\n")[0];
+    expect(add.code === 0 && Boolean(id), `queue add exit ${add.code}`);
+    const p = await newPage(link);
+    try {
+      await drawn(p);
+      for (const view of ["agenda", "journal", "timeline"]) {
+        await p.evaluate((v) => (location.hash = `#/${v}`), view);
+        await p.waitForTimeout(600);
+      }
+      await p.evaluate((x) => (location.hash = `#/agenda/task/${encodeURIComponent(x)}`), id);
+      await paneDrawn(p);
+      expect((await p.textContent("#pane .pnb h2")).includes("<img"), "the pane's title is not the text");
+      expect(!(await p.evaluate(() => window.__qaXss)), "the markup ran");
+      expect((await p.$$("#content img, #pane img, .toasts img")).length === 0, "an <img> was drawn from data");
+    } finally {
+      await p.close();
+      cli(["queue", "cancel", id, "--db", seed]);
     }
   });
 }

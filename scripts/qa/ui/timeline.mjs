@@ -3,7 +3,7 @@
 // rows), one read per task event, and the list beside an open pane at five
 // widths with the chart shrinking, never scrolling sideways.
 
-import { ROW_FORMS, rowProblems } from "../ui-next-rows.mjs";
+import { ROW_FORMS, rowProblems } from "../ui-rows.mjs";
 
 export default async function timeline({ step, newPage, link, base, token, pageErrors, expect, waitFor }) {
   const auth = { authorization: `Bearer ${token}` };

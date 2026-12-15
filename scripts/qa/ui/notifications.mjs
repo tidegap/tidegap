@@ -11,8 +11,10 @@
 // on the stream's Telegram port), with a fake token; each one clears Telegram
 // first and writes the chat or the listener's heartbeat it needs.
 
-import { pathToFileURL } from "node:url";
-import { CORE, FAKE_SINK, FAKE_TELEGRAM, FAKE_TG_TOKEN, writeEnvFile } from "../env.mjs";
+import { readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { CORE, FAKE_SINK, FAKE_TELEGRAM, FAKE_TG_TOKEN, startFakeSink, writeEnvFile } from "../env.mjs";
 
 export default async function notifications({ step, newPage, base, token, pageErrors, expect, waitFor, spawnChild, args, qa, home, seed }) {
   const at = (route) => `${base}/#token=${token}&view=${encodeURIComponent(route)}`;
@@ -197,6 +199,10 @@ export default async function notifications({ step, newPage, base, token, pageEr
     await p.selectOption("#content [data-k=digest]", "07:00");
     await waitFor(async () => (await view()).digest.at === "07:00", 10_000, 100);
     await waitFor(async () => (await p.$(".toasts .toast")) !== null, 5_000, 50);
+    // A value outside the server's form is refused at its field.
+    const bad = await api("/api/integrations/digest", { method: "POST", body: JSON.stringify({ at: "7:30" }) });
+    const why = await bad.json();
+    expect(bad.status === 400 && why.field === "at", `a bad time: ${bad.status} ${JSON.stringify(why)}`);
     await p.close();
     await reset();
   });
@@ -625,5 +631,47 @@ export default async function notifications({ step, newPage, base, token, pageEr
       await p.close();
     }
     await tkReset();
+  });
+
+  await step("N10.20", "each kind with a QA fixture (scripts/qa/channels/<kind>.mjs `ui.fields`) connects from its card with the fixture's values", async () => {
+    await reset();
+    // The fixtures reach the stream's fake services: the sink (Pushover's API) and the SMTP server.
+    const stream = { qa, spawnChild };
+    const fake = await startFakeSink(stream, qa.ports.sink);
+    const shown = (await view()).channels.map((c) => c.kind);
+    const dir = join(dirname(fileURLToPath(import.meta.url)), "..", "channels");
+    let tried = 0;
+    try {
+      for (const f of readdirSync(dir).filter((x) => x.endsWith(".mjs")).sort()) {
+        const mod = await import(pathToFileURL(join(dir, f)).href);
+        if (!mod.ui?.fields || !shown.includes(mod.kind)) continue;
+        tried++;
+        const p = await opened();
+        await p.click(`${row(mod.kind)} [data-k=${mod.kind}-set-up]`);
+        await p.waitForSelector("#content .nt-card [data-k=card-connect]");
+        for (const [name, value] of Object.entries(await mod.ui.fields(fake, stream))) {
+          if (name === "preset") {
+            await p.click(`#content .nt-card [data-k=card-preset] [data-value=${value || "other"}]`);
+            continue;
+          }
+          const sel = `#content .nt-card [data-k=f-${name}]`;
+          if ((await p.$eval(sel, (e) => e.tagName)) === "SELECT") await p.selectOption(sel, String(value));
+          else await p.fill(sel, String(value));
+        }
+        await p.click("#content .nt-card [data-k=card-connect]");
+        const state = await waitFor(async () => {
+          const c = (await view()).channels.find((x) => x.kind === mod.kind);
+          return c.state === "connected" ? c.state : null;
+        }, 15_000, 200);
+        expect(state === "connected", `${mod.kind} did not connect from its fixture: ${await p.textContent("#content .nt-card").catch(() => "")}`);
+        await p.close();
+      }
+      expect(tried > 0, "no channel fixture matched a kind the server offers");
+    } finally {
+      await reset();
+      const done = new Promise((ok) => fake.child.once("exit", ok));
+      fake.child.kill("SIGINT");
+      await done;
+    }
   });
 }

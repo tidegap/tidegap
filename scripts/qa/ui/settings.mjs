@@ -429,6 +429,58 @@ export default async function settings({ step, newPage, base, token, pageErrors,
       expect((await limit("command_timeout", [], null)).ok, "limit reset failed");
     }
   });
+
+  await step("N9.15", "Grid region from the time zone Europe/Kyiv: Poland with the server's Ukraine note; Germany picked here reaches the summary and the Timeline's line; Use automatic returns to Poland", async () => {
+    const port = args.portBase + 13;
+    const db = `${home}/seed-kyiv.db`;
+    seedLedger(db);
+    const child = spawnChild(process.execPath, [CLI, "ui", "--no-open", "--db", db, "--port", String(port)], { env: { TZ: "Europe/Kyiv" } });
+    try {
+      const url = await waitFor(() => /(http:\/\/127\.0\.0\.1:\d+\/\S*#token=\S+)/.exec(child.output)?.[1], 20_000);
+      expect(Boolean(url), "the page server in Europe/Kyiv did not start");
+      const tok = /#token=([\w-]+)/.exec(url)[1];
+      const b2 = `http://127.0.0.1:${port}`;
+      const call = (path, init = {}) => fetch(`${b2}${path}`, { ...init, headers: { authorization: `Bearer ${tok}`, ...(init.body ? { "content-type": "application/json" } : {}) } });
+      const region = async () => (await (await call("/api/view/settings")).json()).region;
+      const want = await region();
+      expect(want.state === "approximate" && want.zone === "PL", `the server's region ${want.state}/${want.zone}`);
+      const note = want.notes.find((n) => n.text.includes("Ukrain"))?.text;
+      expect(Boolean(note), `no Ukraine note among ${JSON.stringify(want.notes.map((n) => n.text))}`);
+      const p = await newPage(`${b2}/#token=${tok}&view=${encodeURIComponent("settings/region")}`);
+      await p.waitForSelector("#content .rg-a b");
+      expect((await p.textContent("#content .rg-a b")).includes("Poland"), `answer ${await p.textContent("#content .rg-a b")}`);
+      expect((await p.textContent("#content")).includes(note), "the Ukraine note is not on the page");
+      if (await p.$("#content [data-k=rchange]")) await p.click("#content [data-k=rchange]");
+      await p.waitForSelector("#content .rg-q");
+      await p.click("#content .rg-q");
+      await p.keyboard.type("germ");
+      await waitFor(() => p.$("#content .rg-list [role=option][data-value=DE]"), 10_000);
+      await p.click("#content .rg-list [role=option][data-value=DE]");
+      await p.waitForSelector("#content [data-k=ruse]");
+      await p.click("#content [data-k=ruse]");
+      await waitFor(async () => (await region()).zone === "DE", 10_000, 100);
+      const sum = await (await call("/api/summary")).json();
+      expect(sum.region === "DE" && sum.region_source === "setting", `summary ${sum.region}/${sum.region_source}`);
+      // The page's own region text follows without a reload: the Timeline's line under its title.
+      const line = (await (await call("/api/view/timeline?tz=Europe%2FKyiv")).json()).sub;
+      await p.evaluate(() => (location.hash = "#/timeline"));
+      const shown = await waitFor(async () => {
+        const t = await p.evaluate(() => document.querySelector(".vh .sub")?.textContent ?? "");
+        return /\bDE\b|Germany/.test(t) ? t : null;
+      }, 10_000, 200);
+      expect(Boolean(shown), `the Timeline's line did not follow: ${line}`);
+      await p.evaluate(() => (location.hash = "#/settings/region"));
+      await p.waitForSelector("#content [data-k=rauto]");
+      await p.click("#content [data-k=rauto]");
+      await waitFor(async () => (await region()).zone === "PL", 10_000, 100);
+      expect((await region()).state === "approximate", `after Use automatic: ${(await region()).state}`);
+      await p.close();
+    } finally {
+      const done = new Promise((ok) => child.once("exit", ok));
+      child.kill("SIGINT");
+      await done;
+    }
+  });
 }
 
 /** The fragment of a page address. */

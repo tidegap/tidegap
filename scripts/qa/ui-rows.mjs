@@ -1,4 +1,4 @@
-// The lists beside an open pane at the QA widths (scripts/qa/ui-next/):
+// The lists beside an open pane at the QA widths (scripts/qa/ui/):
 // which form each width expects, and one check of both forms that runs in
 // the page. One line only where a full row cannot fit (rows.css: a list
 // column under 560 px; the Jobs table under 640 px).

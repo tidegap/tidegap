@@ -564,6 +564,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
     ...(opts.guard ? { guard: opts.guard } : {}),
     onChange: (theme) => events.emitAppearance(theme),
   });
+  // Read once at start, as the static files are: serving `/` then only stats the config file.
+  appearance.theme();
   const readiness = opts.readiness ? cachedReadiness(opts.readiness, store, () => (opts.now?.() ?? new Date()).getTime()) : undefined;
   const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, appearance, page: "next", ...(readiness ? { readiness } : {}) };
   const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir(), STATIC_FILES);
