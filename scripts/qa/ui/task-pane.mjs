@@ -117,7 +117,9 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
     await drawn(p);
     await p.evaluate((x) => (location.hash = `#/journal/task/${encodeURIComponent(x)}`), id);
     await paneDrawn(p);
-    await p.waitForTimeout(1_000);
+    // Counting starts after the server's first catch-up event (5 s after the frame draws): a new stream within
+    // 30 s of an earlier flow's commit is told to reload everything once, and that reload reads the pane too.
+    await p.waitForTimeout(5_500);
     await p.evaluate(() => {
       const d = document.querySelector('#pane [data-section="details"]');
       if (d && !d.open) d.querySelector("summary").click();
@@ -421,6 +423,10 @@ export default async function taskPane({ step, newPage, link, base, token, pageE
 
       // The finished task: Reply grey with the whole reason in its pane, and in the row menu.
       const q = await newPage(link);
+      await reveal(q);
+      // Opening it marks it read; the server's first catch-up event (5 s after the frame draws) would then read the
+      // Agenda again without its row, so the row is opened after that event.
+      await q.waitForTimeout(5_500);
       await reveal(q);
       await q.evaluate((s) => document.querySelector(`${s} .tt`).click(), row);
       await paneDrawn(q);

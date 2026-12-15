@@ -146,8 +146,14 @@ export default async function jobForm({ step, newPage, link, base, token, pageEr
     await open(p, `#/jobs/edit/${encodeURIComponent(id)}`);
     await formDrawn(p);
     await answered(p);
-    const before = await api(`/api/view/job-form?job=${encodeURIComponent(id)}`);
-    await api(`/api/jobs/${encodeURIComponent(id)}/update`, { prompt: "Say hello twice.", revision: before.revision });
+    // The server's own notice write on a new job adds one to its revision, and it may land between the read and the
+    // update: a refused update is read and sent again, so the step tests the page, not that race.
+    const updated = await waitFor(async () => {
+      const before = await api(`/api/view/job-form?job=${encodeURIComponent(id)}`);
+      const answer = await api(`/api/jobs/${encodeURIComponent(id)}/update`, { prompt: "Say hello twice.", revision: before.revision });
+      return answer.job_id ? answer : undefined;
+    }, 5_000, 100);
+    expect(updated?.prompt === "Say hello twice.", "the update elsewhere was refused");
     await p.fill(control("title"), "QA conflict typed");
     await p.waitForSelector("#content .jfo [data-k=reload]", { timeout: 10_000 });
     expect((await p.getAttribute("#content .ftr [data-k=save]", "aria-disabled")) === "true", "Save is not off");
