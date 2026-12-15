@@ -193,6 +193,17 @@ describe("Settings › Notifications: the list", () => {
     for (const s of ["slackSecretPart9Q", "hookSecretPart7Z", "tidegap-topicsecret42"]) expect(all).not.toContain(s);
   });
 
+  it("a channel that sends over plain http to a public host says so in its row, in the server's words", async () => {
+    store.insertChannel({ id: "webhook", kind: "webhook", enabled: true, events: ["task_failed"], config: { format: "tidegap" }, createdAt: new Date().toISOString() });
+    writeSecrets("webhook", { url: "http://example.com/hooks/abcdefgh1234" }, join(dir, "channel-secrets.json"));
+    writeLast(store, "webhook", new Date(Date.now() - 30_000), { ok: true });
+    const { root } = setup();
+    await flush();
+    const warning = (await channelsAnswer()).channels.find((c: Any) => c.kind === "webhook").warning;
+    expect(warning).toBe("Messages to this address travel unencrypted (plain http).");
+    expect(rowOf(root, "webhook").querySelector(".call.w")!.textContent).toBe(warning);
+  });
+
   it("a connected channel opens to its event chips, its quiet hours and its acts; a chip and the switch send the change once", async () => {
     seed();
     const { root, posts } = setup({ post: async () => ({ channel: {} }) });

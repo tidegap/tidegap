@@ -79,6 +79,7 @@ const buttonNamed = (root: FakeEl, label: string) => root.querySelectorAll("butt
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe("the Agenda draws the answer", () => {
@@ -584,6 +585,27 @@ describe("held acts, the list's place and the link (review of PR8)", () => {
     await flush();
     expect(header.sub).toBe("24 waiting");
     expect(rowOf(root, "t-a")).toBe(before);
+  });
+
+  it("Copy title: Copied. only when the clipboard took it; a refused write is the app's refusal", async () => {
+    const menu = { menu: [{ key: "copyTitle", label: "Copy title", state: { allowed: true }, shortcut: null, copy: "Check the weekly limit list" }] };
+    const { root, handle, toasts, refused } = setup({ gets: { "/api/view/task/t-a": menu } });
+    await flush();
+    const copyTitle = async (writeText: (text: string) => Promise<void>) => {
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      rowOf(root, "t-a").fire("focus");
+      handle.actions.menu();
+      await flush();
+      doc.body.querySelector(".pop .mi")!.click();
+      await flush();
+    };
+    const written: string[] = [];
+    await copyTitle(async (text) => void written.push(text));
+    expect(written).toEqual(["Check the weekly limit list"]);
+    expect(toasts.map((t: Any) => t.text)).toEqual([BOOT_WORDS.copied]);
+    await copyTitle(async () => Promise.reject(new Error("Write permission denied.")));
+    expect(refused).toEqual([["Copy title", "Write permission denied."]]);
+    expect(toasts).toHaveLength(1);
   });
 
   it("a group act that wrote nothing is no own write: the next event still shows in the pill", async () => {
