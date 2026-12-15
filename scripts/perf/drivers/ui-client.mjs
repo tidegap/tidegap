@@ -103,7 +103,7 @@ export function openEvents(base, token) {
   });
 }
 
-/** The paths one page open requests: `/` and every other file of the CLI's `ui/` folder (not its `next/` folder: the new page, behind a start switch). */
+/** The paths one page open requests: `/` and every other file of the CLI's `ui/` folder. */
 export function staticPaths(cli) {
   const dir = join(dirname(dirname(cli)), "ui");
   const files = readdirSync(dir, { withFileTypes: true }).filter((f) => f.isFile() && f.name !== "index.html" && !f.name.startsWith("."));

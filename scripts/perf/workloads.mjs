@@ -409,7 +409,7 @@ function pageServer() {
   return {
     id: "ui",
     area: "ui",
-    title: "page server: start, RSS, snapshot after a commit, finished list, detail",
+    title: "page server: start, RSS, snapshot after a commit, the Journal, a task pane",
     ledgers: ALL,
     node: true,
     reportOnly: true,
@@ -427,10 +427,10 @@ function pageServer() {
           return { ...r, body: r.body.toString("utf8") };
         };
         const rssStart = rssMb(child.pid);
-        const list = await get("/api/tasks?status=completed,failed,cancelled&limit=1000");
+        const list = await get("/api/view/journal?tz=UTC");
         let detail = { ms: null };
-        const firstId = /"(?:task_id|id)"\s*:\s*"([^"]+)"/.exec(list.body)?.[1];
-        if (firstId) detail = await get(`/api/tasks/${encodeURIComponent(firstId)}`);
+        const firstId = newestCompleted(home);
+        if (firstId) detail = await get(`/api/view/task/${encodeURIComponent(firstId)}?tz=UTC`);
         const cpu0 = cpuMs(child.pid);
         commitTo(join(home.home, ".tidegap", "queue.db"), "meta", 0);
         await sleep(4_000);
@@ -444,7 +444,7 @@ function pageServer() {
             detailMs: detail.ms,
             snapshotCpuMs: cpu0 !== null && cpu1 !== null ? cpu1 - cpu0 : null,
           },
-          notes: list.status === 200 ? [] : [`finished list answered ${list.status}`],
+          notes: list.status === 200 ? [] : [`the Journal answered ${list.status}`],
         };
       } finally {
         await stopProcess(server.child);
@@ -800,12 +800,8 @@ function finishedAt(home, status, which) {
   }
 }
 
-/** The finished task the page's detail opens: the newest finished row of the refresh list. */
-async function firstFinished(server) {
-  const r = await getRaw(server.base, "/api/tasks?status=completed,failed,cancelled&limit=1", server.token);
-  const id = /"(?:task_id|id)"\s*:\s*"([^"]+)"/.exec(r.body.toString("utf8"))?.[1];
-  return id ? [`/api/tasks/${encodeURIComponent(id)}`] : [];
-}
+/** What the page asks when it opens on the Agenda (ui/state.js load, then ui/agenda.js): the words, the shell's views, the Agenda. */
+const PAGE_BOOT = ["words", "needs-you", "status", "usage", "agenda"].map((v) => `/api/view/${v}?tz=UTC`);
 
 function uiWorkloads() {
   return [
@@ -822,12 +818,10 @@ function uiWorkloads() {
     }),
     uiRequests({
       id: "ui-page-refresh",
-      title: "page server: the page's refresh (pending, finished limit 1000, status) and one task detail",
+      title: "page server: the page's open on the shot clock (the words, needs-you, status, usage and the Agenda; the task pane is ui-view-task)",
       ledgers: ALL,
-      requests: () => [
-        { name: "refresh", paths: async () => ["/api/tasks?status=queued,scheduled,submitted,running", "/api/tasks?status=completed,failed,cancelled&limit=1000", "/api/status"] },
-        { name: "detail", paths: firstFinished },
-      ],
+      clock: SHOT_NOW,
+      requests: () => [{ name: "boot", paths: async () => PAGE_BOOT }],
     }),
     // The new page's view answers (redesign): each one's reads must not grow with the ledger past its bound.
     uiRequests({
