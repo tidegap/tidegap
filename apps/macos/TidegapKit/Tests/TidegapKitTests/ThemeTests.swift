@@ -237,15 +237,14 @@ import Testing
 
     // MARK: The background under the page
 
-    /// The one copy of the page's `--bg` equals the page's token files.
+    /// The one copy of the page's `--bg` equals the page's token file; the old page's (a 0.32.0 server's) is fixed.
     @Test func theBackgroundUnderThePageIsThePagesToken() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let classic = try String(contentsOf: root.appendingPathComponent("packages/cli/ui/tokens.css"), encoding: .utf8)
-        let next = try String(contentsOf: root.appendingPathComponent("packages/cli/ui/next/tokens.css"), encoding: .utf8)
-        #expect(PageBackground.hex(.classic, .light) == Self.bg(in: classic, after: ":root {"))
-        #expect(PageBackground.hex(.classic, .dark) == Self.bg(in: classic, after: "@media (prefers-color-scheme: dark)"))
+        let next = try String(contentsOf: root.appendingPathComponent("packages/cli/ui/tokens.css"), encoding: .utf8)
+        #expect(PageBackground.hex(.classic, .light) == "#f6f6f2")
+        #expect(PageBackground.hex(.classic, .dark) == "#101412")
         #expect(PageBackground.hex(.next, .light) == Self.bg(in: next, after: "[data-theme=light] {"))
         #expect(PageBackground.hex(.next, .dark) == Self.bg(in: next, after: "[data-theme=dark] {"))
         #expect(PageBackground.hex(.next, .dark) == Self.bg(in: next, after: "[data-theme=system] {"), "System under a dark Mac")

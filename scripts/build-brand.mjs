@@ -13,7 +13,6 @@
 //   apps/web/public/icon.svg              copy of tidegap-icon.svg
 //   apps/web/src/lib/brand.generated.ts   palette + horizontal header form
 //   packages/cli/ui/index.html            the block between the brand-mark markers
-//   packages/cli/ui/next/index.html       the same block, for the new page
 //
 // Deterministic: fixed attribute order, numbers rounded to 2 decimals, LF
 // endings. Two runs give identical bytes. scripts/check-images.mjs pins the
@@ -291,7 +290,5 @@ for (const [path, text] of Object.entries(files)) {
   writeFileSync(join(ROOT, path), text);
   console.log(`${path}  ${Buffer.byteLength(text)} bytes`);
 }
-for (const file of [BRAND.uiHtml, BRAND.uiHtmlNext]) {
-  writeUiBlock(file);
-  console.log(`${file}  brand-mark block written`);
-}
+writeUiBlock(BRAND.uiHtml);
+console.log(`${BRAND.uiHtml}  brand-mark block written`);

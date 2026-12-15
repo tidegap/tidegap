@@ -121,7 +121,7 @@ OLLAMA_HOST=http://localhost:11434   # local Ollama; presence opts the ollama pr
 TIDEGAP_TELEGRAM_BOT_TOKEN=123:abc   # a bot used only by Tidegap; TELEGRAM_BOT_TOKEN is the fallback
 ```
 
-Settings → Integrations in `tidegap ui` (and the Mac app) writes the Telegram
+Settings → Notifications in `tidegap ui` (and the Mac app) writes the Telegram
 token to this file for you, pairs the chat with a code or a QR code, and loads
 the listener unit; `tidegap channels add telegram` is the terminal way.
 

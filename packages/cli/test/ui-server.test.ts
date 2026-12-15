@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import {
   startUiServer,
   STATIC_FILES,
   UI_MODULES,
+  UI_STYLES,
   type UiServer,
 } from "../src/ui/server.js";
 
@@ -805,7 +806,7 @@ describe("tidegap ui assets", () => {
     const html = read("index.html");
     const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1]!);
     expect(refs.length).toBeGreaterThan(0);
-    for (const ref of refs) expect(ref).toMatch(/^(#|data:,$|[a-z]+\.(js|css)$)/);
+    for (const ref of refs) expect(ref).toMatch(/^(#|data:,$|\/[a-z][a-z-]*\.(js|css)$)/);
     expect(html).not.toMatch(/https?:\/\//);
   });
 
@@ -815,22 +816,6 @@ describe("tidegap ui assets", () => {
     expect(block).toBeDefined();
     expect(block).toMatch(/^<svg [^>]*aria-hidden="true"/);
     expect(block).not.toMatch(/style=|http/);
-  });
-
-  it("the brand word has its own span after the mark, and the link keeps its name", () => {
-    const html = read("index.html");
-    expect(html).toMatch(/<a class="brand" href="#\/agenda" aria-label="Tidegap, Agenda">/);
-    expect(html).toContain('<!-- brand-mark:end --><span class="brand-word">Tidegap</span></a>');
-  });
-
-  it("each status pill holds a long and a short text span, and the long span keeps its id", () => {
-    const html = read("index.html");
-    for (const [pill, long, short] of [["usage-pill", "usage-text", "usage-short"], ["dispatcher-pill", "dispatcher-text", "dispatcher-short"]]) {
-      const button = new RegExp(`<button [^>]*id="${pill}"[^>]*>(.*?)</button>`).exec(html)?.[1];
-      expect([pill, button]).toEqual([pill, expect.any(String)]);
-      const spans = [...button!.matchAll(/<span class="([^"]+)"(?: id="([^"]+)")?/g)].map((m) => [m[1], m[2]]);
-      expect([pill, spans]).toEqual([pill, [["pill-dot", undefined], ["pill-text pill-long", long], ["pill-text pill-short", short]]]);
-    }
   });
 
   /**
@@ -871,20 +856,6 @@ describe("tidegap ui assets", () => {
       const js = read(file);
       expect([file, js]).not.toEqual([file, expect.stringMatching(/["'`]\/api\/tasks["'`]|Queue a task|quick ?add/i)]);
     }
-    expect(read("api.js")).toMatch(/postpone: \(id, target\) => post\(tasksPath\(id, "postpone"\), target\)/);
-  });
-
-  it("the Later menu explains how to give a missing reset time (U9)", async () => {
-    const { laterReason } = (await import(join(dir, "dialog.js"))) as {
-      laterReason: (t: { task_id: string }, o: { preset: string; reason?: string }) => string;
-    };
-    const task = { task_id: "t-1" };
-    expect(laterReason(task, { preset: "after_limit_reset", reason: "needs the reset time" })).toBe(
-      "Tell your agent the reset time, or run `tidegap queue later t-1 --until after-limit-reset --reset-at HH:MM`",
-    );
-    expect(laterReason(task, { preset: "tonight", reason: "less than one hour of tonight is left" })).toBe(
-      "less than one hour of tonight is left",
-    );
   });
 
   it("every module import resolves to a served module", () => {
@@ -897,49 +868,15 @@ describe("tidegap ui assets", () => {
   });
 
   it("the static map and the ui directory list the same files", () => {
-    // `next/` is the new page's folder, served from its own map behind the start switch (ui-next-static.test.ts).
-    expect(statSync(join(dir, "next")).isDirectory()).toBe(true);
-    const onDisk = readdirSync(dir).filter((f) => f !== "next").sort();
+    const onDisk = readdirSync(dir).sort();
     const mapped = Object.values(STATIC_FILES).map((f) => f.file).sort();
     expect(mapped).toEqual(onDisk);
   });
 
   it("stylesheets load no web font or remote resource", () => {
-    for (const file of ["tokens.css", "app.css"]) {
-      expect([file, read(file)]).not.toEqual([file, expect.stringMatching(/@import|@font-face|url\(/)]);
+    for (const file of UI_STYLES) {
+      expect([file, read(file)]).not.toEqual([file, expect.stringMatching(/@import|@font-face|url\((?!"data:)/)]);
     }
-  });
-
-  it("every carbon band label pair meets WCAG AA (4.5:1) in light and dark", () => {
-    const css = read("tokens.css");
-    const dark = css.slice(css.indexOf("@media (prefers-color-scheme: dark)"));
-    const light = css.slice(0, css.indexOf("@media (prefers-color-scheme: dark)"));
-    const lum = (hex: string) => {
-      const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
-      const [r, g, b] = c.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
-    };
-    const ratio = (a: string, b: string) => {
-      const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
-      return (hi! + 0.05) / (lo! + 0.05);
-    };
-    const token = (block: string, name: string) => {
-      const m = new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6});`).exec(block);
-      if (!m) throw new Error(`token --${name} missing`);
-      return m[1]!;
-    };
-    let pairs = 0;
-    for (const block of [light, dark]) {
-      for (const band of ["very-clean", "clean", "average", "dirty", "very-dirty"]) {
-        const r = ratio(token(block, `band-${band}`), token(block, `band-${band}-bg`));
-        expect([band, r >= 4.5]).toEqual([band, true]);
-        pairs++;
-      }
-      for (const [fg, bg] of [["fg", "bg"], ["fg-muted", "surface"], ["accent-fg", "accent"], ["danger", "surface"], ["warn", "surface"]]) {
-        expect([fg, bg, ratio(token(block, fg!), token(block, bg!)) >= 4.5]).toEqual([fg, bg, true]);
-      }
-    }
-    expect(pairs).toBe(10);
   });
 
   it("the real asset directory is served", async () => {
@@ -963,8 +900,8 @@ describe("tidegap ui assets", () => {
           asset.type.split(";")[0],
         );
       }
-      expect(STATIC_FILES["/clients.js"]?.type).toMatch(/^text\/javascript/);
-      expect(STATIC_FILES["/dispatcher.js"]?.type).toMatch(/^text\/javascript/);
+      expect(STATIC_FILES["/boot.js"]?.type).toMatch(/^text\/javascript/);
+      expect(STATIC_FILES["/shell.js"]?.type).toMatch(/^text\/javascript/);
       for (const path of ["/nope.js", "/ui/app.js", "/__proto__", "/constructor"]) {
         const res = await fetch(`${ui.url.replace(/\/$/, "")}${path}`);
         expect([path, res.status]).toEqual([path, 404]);

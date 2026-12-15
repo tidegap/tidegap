@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runQueueRunNow, runQueueShow } from "../src/commands/queue.js";
 import { ClientRegistry } from "../src/ui/clients.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
-import { eventLine } from "../ui/dom.js";
 
 /** The part of a task detail these tests read. */
 type Detail = { events: { kind: string; actor: string; at: string; details: Record<string, unknown> }[] };
@@ -122,23 +121,5 @@ describe("task events surfaces", () => {
       expect(a.events[0]!.details.child_task_id).toBe("c10");
       expect(a.events.at(-1)!.details.child_task_id).toBe("c59");
     });
-  });
-
-  it("the page renders an event as one text line", () => {
-    const line = eventLine(
-      {
-        at: "2026-10-17T10:00:00.000Z",
-        kind: "expedited",
-        actor: "page",
-        details: { from: { not_before: "2026-10-18T09:00:00.000Z", scheduled_for: null }, to: { not_before: null } },
-      },
-      (iso: string) => `[${iso.slice(11, 16)}]`,
-    );
-    expect(line).toBe("[10:00] expedited by page - not before was [09:00]");
-    expect(eventLine({ at: "x", kind: "failed", actor: "tick", details: { error: "boom" } })).toBe("x failed by tick - boom");
-    expect(eventLine({ at: "x", kind: "progress", actor: "tick", details: { line: "step 3 of 9", seq: 2 } })).toBe("x progress by tick - step 3 of 9");
-    expect(eventLine({ at: "x", kind: "dispatched", actor: "tick", details: { provider: "anthropic", model: "claude-sonnet-4-6" } })).toBe(
-      "x dispatched by tick - anthropic · sonnet-4-6",
-    );
   });
 });

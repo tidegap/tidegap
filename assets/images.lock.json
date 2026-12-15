@@ -1,8 +1,8 @@
 {
   "inputsSha256": "12cf46953238af8172055914ed1861e7e5b526b1852540f7fc2284f482d3fd43",
   "renderer": {
-    "playwrightCore": "1.64.0",
-    "chrome": "155.0.8059.82",
+    "playwrightCore": "1.65.1",
+    "chrome": "158.0.8127.108",
     "platform": "darwin"
   },
   "outputs": {
@@ -10,19 +10,19 @@
       "width": 1280,
       "height": 640,
       "bytes": 66955,
-      "sha256": "d2108f4194e6c45e8117fc57c4b078e9f6e8f9e47a5846ff6c4f63224b915b7f"
+      "sha256": "0406ab24566d0a223b46be0d123422c7945e2f2b68b3efcb40f6989736f56c4a"
     },
     "assets/readme-hero.png": {
       "width": 1600,
       "height": 500,
-      "bytes": 41581,
-      "sha256": "cfc5440b72e8b6b0db799a2ae647c5a24e38ead9a2fe9070fd60c4cd4f355f8b"
+      "bytes": 41584,
+      "sha256": "13d5e2415fac550f04d1df928096c9753ffefa9fb6f6972741b10e98c40f5c45"
     },
     "apps/web/public/og-image.png": {
       "width": 1200,
       "height": 630,
-      "bytes": 64084,
-      "sha256": "95ad3e98abe9be93fd3aa79bad34636626aacfad932237806b3af18c3dd40adc"
+      "bytes": 64077,
+      "sha256": "5753c55cee08f698e75a28669de3196c5025418e84e1a638bac3bc7a9e5051c8"
     },
     "assets/brand/tidegap-logo-dark.png": {
       "width": 840,
@@ -65,7 +65,7 @@
     }
   },
   "brand": {
-    "inputsSha256": "30621fca19a8fd6f1c0b0dc225564aa4d8e6ff6481e2f7322e2d732e3e9858f5",
+    "inputsSha256": "c4c36833484fffd707ae21299b64e4e7bf314d6087492065575bc7af2c10189e",
     "outputs": {
       "assets/brand/tidegap-logo-dark.svg": {
         "sha256": "39ea7bf52efd1a6251711deb854ec111e4daaf0195b2020e16e47204020b6116"

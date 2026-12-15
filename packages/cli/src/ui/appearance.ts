@@ -7,11 +7,11 @@
  * macOS guards answers 409 and is never opened; at most 30 writes a minute
  * per server. An older Tidegap ignores the key.
  *
- * `GET|POST /api/settings/appearance`. The new page's `index.html` is served
+ * `GET|POST /api/settings/appearance`. The page's `index.html` is served
  * with `data-theme` already set (see the server).
  */
 
-import { readFileSync, unwatchFile, watchFile } from "node:fs";
+import { readFileSync, statSync, unwatchFile, watchFile } from "node:fs";
 
 import { carbonBudgetConfigPath, parseKeyValues } from "@tidegap/core";
 
@@ -48,6 +48,16 @@ export function readTheme(configPath: string = carbonBudgetConfigPath(), guard?:
   }
 }
 
+/** The config file's size, change time and inode, or `none`; a change of the file changes it. */
+function fileStamp(path: string): string {
+  try {
+    const st = statSync(path, { throwIfNoEntry: false });
+    return st ? `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}` : "none";
+  } catch {
+    return "none";
+  }
+}
+
 /** The answer of both methods: the stored theme, its choices, and the words around it. */
 function body(theme: Theme): Record<string, unknown> {
   const where = machine();
@@ -78,7 +88,10 @@ export class Appearance {
   private readonly streams = new Set<object>();
   /** The theme last announced, so a write and the file check send one event for one change. */
   private last: Theme | undefined;
+  /** The theme `/` paints and the file's stamp it was read at: a request stats the file and reads it only when the stamp moved. */
+  private kept: { theme: Theme; stamp: string } | undefined;
   private readonly fileChanged = () => {
+    this.kept = undefined;
     const theme = readTheme(this.configPath);
     if (theme === this.last) return;
     this.last = theme;
@@ -91,9 +104,13 @@ export class Appearance {
     return this.opts.configPath ?? carbonBudgetConfigPath();
   }
 
-  /** The stored theme. */
+  /** The stored theme, from the kept value while the config file is unchanged (one `stat`, no read). */
   theme(): Theme {
-    return readTheme(this.configPath, this.opts.guard);
+    const stamp = fileStamp(this.configPath);
+    if (this.kept?.stamp === stamp) return this.kept.theme;
+    const theme = readTheme(this.configPath, this.opts.guard);
+    this.kept = { theme, stamp };
+    return theme;
   }
 
   handle(method: string, payload: Record<string, unknown>, now: number = Date.now()): ApiResponse {
@@ -115,6 +132,7 @@ export class Appearance {
       return { status: 500, body: { error: "Tidegap could not save the change. Try again.", code: "internal" } };
     }
     this.last = theme;
+    this.kept = undefined;
     if (theme !== before) this.opts.onChange?.(theme);
     return { status: 200, body: body(theme) };
   }

@@ -739,7 +739,7 @@ The profiles, the folder rules and the result files: [Agent handoff](#handoff-qu
 
 ## UI & apps
 
-`tidegap ui` is a local page for your queue: timeline, inbox, task detail and actions. The browser extension and the Mac app are clients of the same local server.
+`tidegap ui` is a local page for your queue. The sidebar has five views: **Agenda** (what needs you, what runs and what waits, by day), **Journal** (every finished task, newest first), **Jobs**, **Timeline** (the queue on the grid's carbon curve) and **Settings**. On a narrow screen they move to a bar at the bottom. The browser extension and the Mac app are clients of the same local server.
 
 ### tidegap ui
 
@@ -754,32 +754,37 @@ npx -y @tidegap/cli ui --no-open  # prints the link only
 
 ### Settings → Grid region
 
-The **Grid region** card in Settings shows the zone in use, where it came from and its data source, for example "From time zone Europe/Kyiv."
+**Settings → Grid region** shows the zone in use and where it came from, for example "From your time zone, Europe/Paris · live data from …". A pill names the source: Automatic, Approximate, Set here, Set at start or Set in the key file. A zone without live data shows the pill **Sample curve**.
 
-- Type in **Search** to narrow the **Region** list by zone code, name, country, grid operator or data source ("pol" finds Poland, "pjm" finds `US-MIDA-PJM`). Press **Save**. The page and its timeline use the new zone at once; the tick, the queue and the MCP server use it on their next tick or call.
-- **Auto (time zone)** in the list removes the stored zone, so the time-zone guess applies again.
-- When `tidegap ui --region` or `TIDEGAP_DEFAULT_REGION` sets the region, the card names the override and **Save** is off. The stored zone applies again when the override is removed.
-- When the guess is approximate (a Ukrainian time zone gives `PL`: "No Ukrainian grid data yet") or falls back to `GB`, the card shows a note and a **Request your region** link.
+- Press **Change region** and type in **Search a country, a zone code or a grid operator** ("pol" finds Poland, "pjm" finds `US-MIDA-PJM`). Pick a zone. The page uses it at once; the tick, the queue and the MCP server use it on their next tick or call. Waiting tasks keep their hour; new hours use the new region.
+- **Use automatic** removes the stored zone, so the time-zone guess applies again.
+- When `tidegap ui --region`, `TIDEGAP_DEFAULT_REGION` or that line in Tidegap's key file sets the region, the section says so and the choice is locked. The stored zone applies again when that setting is removed.
+- When the guess is approximate (a Ukrainian time zone gives `PL`: "No Ukrainian grid data yet") or falls back to `GB`, the section shows a note and **Not listed? Request your region**.
+- A zone whose live data needs a key shows **How to add the key**.
 
-The card is in the page and in the Mac app's Settings. The browser extension cannot change the region. The same setting from the terminal: [tidegap region](#cli-region).
+The section is in the page and in the Mac app's Settings. The browser extension cannot change the region. The same setting from the terminal: [tidegap region](#cli-region).
 
 ### Settings → Run limits
 
-The **Run limits** card in Settings shows the four [run limits](#limits) in a table: one row for all runners and one per runner. Each cell shows the value a run gets now and where it comes from: set here, all runners, this runner, or the default.
+**Settings → Run limits** shows the four [run limits](#limits) in a table: **Command time limit**, **Model time limit**, **Retries** and **Wait before a retry**. One row is for **All runners**, the others for each runner. Model runners with the same values share one row. Each cell shows the value a run gets now and where it comes from. A task's or a job's own value wins over these.
 
-- Press **Edit** in a cell, type a duration (`90s`, `30m`, `1.5h`, `2d`) or a retry count, and press **Save**. A time limit also takes **No limit**, which stores `none`; the card then says that such a run holds every other due task while it runs. **Use default** removes the line, so the next layer applies.
-- A refused value shows the server's sentence under the cell. `0` is never a time limit: use **No limit**.
-- Lines of `~/.tidegap/config` that are not used show under the table, with the reason.
+- Click a value, type a duration (`90s`, `30m`, `1.5h`, `2d`) or a retry count, and press **Save**. A time limit also takes **No limit** (then **Save no limit**), which stores `none`; such a run holds every other due task while it runs. **Use default** removes the line, so the next layer applies.
+- A refused value shows the server's sentence under the field. `0` is never a time limit: use **No limit**.
+- Lines of `~/.tidegap/config` that are not used show under the table as "Ignored line in the settings file", with the reason.
 
-The card is in the page and in the Mac app's Settings; the browser extension cannot change it. A change applies to the next run. The same settings from the terminal: `tidegap limits`.
+The section is in the page and in the Mac app's Settings; the browser extension cannot change it. A change applies to runs that start from now. The same settings from the terminal: `tidegap limits`.
 
 ### Retry a failed task
 
-A failed task that is no run of a job shows **Retry** in its detail and in the row's menu. The retry is due on the next tick, as attempt 1 of a new count, and ignores the deadline. A `command` task runs its command again, so the page shows the command and asks first. The detail lists each failed attempt of the current count, the next attempt time while a retry waits, and the task's time limits and retries with their sources. A job retries its own runs: use **Run now** on the job instead.
+A failed task that is no run of a job shows **Retry** on its row in the Agenda and in its detail. The retry runs within 5 minutes, as attempt 1 of a new count, and ignores the deadline. A `command` task runs its command again, so the page asks "Run the command again?" and shows the command and its folder first. The detail lists each failed attempt of the current count, the next attempt time while a retry waits, and the task's time limits and retries with their sources. A job retries its own runs, so a job's run has no Retry: use **Run now** on the job instead.
 
 ### Connect an app
 
-Apps use a client token. Mint one in the page ("Connect an app") or on the command line:
+The browser extension uses an access token. The Mac app pairs itself and needs none.
+
+In the page, open **Settings → Browser extension**. Under **Connect the browser extension**, type a name (for example "Chrome on this Mac") and press **Create access token**. The token is shown only once: copy it and paste it into the extension's options, under **Access token**, then press **Save** and **Test connection**. The section lists the tokens with their last use; **Revoke…** stops one. The Mac app's window cannot create a token; use the page in a browser.
+
+The same from the command line:
 
 ```bash
 tidegap clients add --name browser --kind extension
@@ -789,7 +794,7 @@ The token is printed once. `tidegap clients revoke <id>` stops it at once.
 
 ### Jobs view
 
-The **Jobs** tab of `tidegap ui` lists recurring jobs with their guarantee, the next and the last run. Open a job for its history, or create one with **New job**. A preview shows the guarantee and the first planned hour before you save. Deep links: `#/jobs`, `#/jobs/new`, `#/jobs/<id>`. More: [Jobs](#jobs).
+The **Jobs** view of `tidegap ui` lists recurring jobs with their guarantee, the next and the last run. Open a job for its runs and history, or create one with **New job**. A preview shows the guarantee and the first planned hour before you save. Links: `#/jobs`, `#/jobs/new`, `#/jobs/job/<id>` (a job) and `#/jobs/edit/<id>` (its form). More: [Jobs](#jobs).
 
 ### Browser extension
 
@@ -807,15 +812,15 @@ Both apps use the API in [docs/spec/ui-client-api.md](https://github.com/tidegap
 
 Tidegap can tell you when a task finishes, when a task fails, when a clean window starts and when queued tasks cannot run. It can also send one daily summary. Each place it sends to is a **channel**: Telegram, email, Slack, Discord, ntfy, Pushover, a webhook, a macOS Shortcut or a program on your computer. Desktop notifications (`os`) are built in and need no setup.
 
-Set up a channel in Settings → Integrations, in the page that `tidegap ui` opens or in the Mac app. Each kind has a card with "where to get this" steps, the fields it needs and one **Connect** button. Connect checks the fields, sends a test message, saves the settings and turns the channel on. The CLI does the same with `tidegap channels add <kind>` (see [CLI](#notify-cli)).
+Set up a channel in **Settings → Notifications**, in the page that `tidegap ui` opens or in the Mac app. Open a kind to see its steps, the fields it needs and one **Connect** button. "How to set it up" links to its part of this page. Connect checks the fields, sends a test message, saves the settings and turns the channel on. The CLI does the same with `tidegap channels add <kind>` (see [CLI](#notify-cli)).
 
 `tidegap tick` sends the messages. A channel works only while the tick runs (`tidegap install` sets it up; `tidegap status` tells you if it runs).
 
 ### Events and quiet hours
 
-A connected card shows the events as chips. Turn a chip off to stop that event for that channel.
+Open a connected channel to see its events as switches. Turn a switch off to stop that event for that channel.
 
-| Chip | Event | When it is sent |
+| Switch | Event | When it is sent |
 | --- | --- | --- |
 | Task finished | `task_done` | A task completed at this tick. |
 | Task failed | `task_failed` | A task failed at this tick. |
@@ -840,7 +845,7 @@ When the daemon runs again after an alert, the next tick the daemon starts sends
 
 ### Daily summary
 
-The daily summary is one message a day. It goes to each channel with the **Daily summary** chip on. The default time is 09:00 local time, the end of the quiet hours. See or change it with `tidegap channels digest` and `tidegap channels digest --at 07:30`, or in Settings → Integrations: type the time in **Daily summary at** and press Save.
+The daily summary is one message a day. It goes to each channel with the **Daily summary** switch on. The default time is 09:00 local time, the end of the quiet hours. See or change it with `tidegap channels digest` and `tidegap channels digest --at 07:30`, or in Settings → Notifications: pick the time in **Daily summary at**.
 
 The summary lists:
 
@@ -1022,7 +1027,7 @@ Events on by default: `task_done`, `task_failed`, `not_ready`.
 | `rate_limited` | The ntfy server limits messages. Wait a few minutes, or use an account token or your own server. | - |
 | `http_507` | The ntfy server is out of space for this topic. Try again tomorrow, or use your own server. | - |
 
-On a public server such as ntfy.sh, anyone who knows the topic can read your messages. Keep the random topic that the card makes, and treat it like a password.
+On a public server such as ntfy.sh, anyone who knows the topic can read your messages. Keep the random topic that the form fills in, and treat it like a password.
 
 The `Tags` header picks the emoji ntfy shows. A job's notice takes it from its [status](#jobs-summary): ✅ ok, ⚠️ needs a look, ☑️ done, ❌ failed or 🏁 ended. Every other message takes it from its level.
 
@@ -1204,7 +1209,7 @@ tidegap channels add command --path "$HOME/bin/tidegap-notify"
 
 ### CLI
 
-Every card action has a command. Channel ids are the kind (`webhook`, `email`…) or `telegram-<chat id>`. Exit codes: 0 success, 1 a refused value or a failed test, 2 a usage error (for example an unknown kind, or an unknown flag on a kind other than Telegram).
+Every action on the page has a command. Channel ids are the kind (`webhook`, `email`…) or `telegram-<chat id>`. Exit codes: 0 success, 1 a refused value or a failed test, 2 a usage error (for example an unknown kind, or an unknown flag on a kind other than Telegram).
 
 ```bash
 tidegap channels kinds                       # each kind's flags, secrets and presets here
@@ -1342,7 +1347,7 @@ Options:
 
 ## Telegram
 
-Tidegap can send task events to a Telegram chat. You can also run commands from that chat. This is a channel. The events, quiet hours, daily summary and the other channels are on [Notifications](#notifications). Set it up in Settings → Integrations, in the `tidegap ui` page or the Mac app. The CLI does the same from a terminal.
+Tidegap can send task events to a Telegram chat. You can also run commands from that chat. This is a channel. The events, quiet hours, daily summary and the other channels are on [Notifications](#notifications). Set it up in Settings → Notifications, in the `tidegap ui` page or the Mac app. The CLI does the same from a terminal.
 
 ### What you get
 
@@ -1366,26 +1371,27 @@ Task numbers come from the last `/queue`, job numbers from the last `/jobs`. The
 
 In the page or the Mac app:
 
-1. Open Settings. In the page that `tidegap ui` opens, it is the Settings button at the top right. In the Mac app, choose **Integrations…** in the menu.
-2. Create a bot with [@BotFather](https://t.me/BotFather): send `/newbot` and pick a name. Use this bot only for Tidegap.
-3. Paste the token that @BotFather sends into the **Bot token** field and press **Connect** (or Enter). One click does everything: Tidegap tests the token, saves it, sets the bot's description, short description and command menu, and shows the pairing code. If Telegram refuses the token, the card says so under the field. Tidegap saves the token in `~/.config/tidegap/env` and never shows it again. If setting the profile fails, the card says so; pairing still works.
-4. The card shows a 6-digit code, the `/pair <code>` command, the link and a QR code. Click the bot name, the code, the command or the link to copy it; **Open in Telegram** opens the link. Scan the QR code with the phone, or open the link. Telegram opens the bot; press **Start**. The code is valid for 10 minutes.
-5. The card shows "Paired with @you". Press **Send test message** to check it.
-6. Optional: press **Download avatar** on the card, then send `/setuserpic` to @BotFather and choose the file. The Bot API cannot set a bot's picture.
+1. Open **Settings**, then **Notifications**. In the page that `tidegap ui` opens, Settings is at the bottom of the sidebar; on a narrow screen it is in the bottom bar. In the Mac app, choose **Notifications and Grid…** in the menu.
+2. Open **Telegram** and press **Set up**.
+3. Follow the three steps: open @BotFather in Telegram, send `/newbot` and pick a name, then paste the token it sends into **Bot token**. Use a new bot for Tidegap only.
+4. Press **Connect**. Tidegap checks the token with Telegram, saves it, sets the bot's description and command menu, and starts pairing. If Telegram refuses the token, the page says so under the field. Tidegap saves the token in `~/.config/tidegap/env` and never shows it again.
+5. The page shows a 6-digit code, the `/pair <code>` command, the link and a QR code. **Copy** copies each one; **Open in Telegram** opens the link. Scan the QR code with the phone, or open the link. Telegram opens the bot; press **Start**. The code is valid for 10 minutes; the page counts it down.
+6. The page shows **Paired with** and your chat. Press **Send test message** to check it.
+7. Optional: press **Download avatar**, then send `/setuserpic` to @BotFather and choose the file. The Bot API cannot set a bot's picture.
 
-Only the page and the Mac app can open these settings. The browser extensions cannot.
+Only the page and the Mac app can open these settings. The browser extension cannot.
 
-What the card can show, and what to do:
+What the page can show, and what to do:
 
-| The card says | Do this |
+| The page says | Do this |
 | --- | --- |
-| Telegram refused this token | Copy the token again from @BotFather and save it. |
-| Another program reads this bot's messages | Another program polls the same bot. Create a new bot for Tidegap. |
-| Listener not running | Press **Start listener**. |
-| The listener cannot reach Telegram | Check the internet connection. |
-| Listener runs by hand on this computer | Windows has no listener service. Keep `tidegap channels serve` running in a terminal. |
+| Telegram refused this token. | Press **Change token…** and paste the token from @BotFather again. |
+| Another program reads this bot's messages. | Stop the other program, or make a new bot for Tidegap. Then press **Check again**. |
+| Commands do not work: the listener is not running. | Press **Start listener**. Messages still arrive meanwhile. |
+| Commands do not work: the listener cannot reach Telegram. | Check the internet connection, then press **Check again**. |
+| Keep this running in a terminal: | Windows has no listener service. Keep `tidegap channels serve` running in a terminal. |
 
-**Disconnect** removes the paired chat and stops the listener. Tick **Also delete the token** to remove the token from the env file too. A token for a different bot removes the paired chat; connect again after you save it.
+**Disconnect…** removes the paired chat and stops the listener. Tick **Also delete the bot token** to remove the token from the env file too. **Change token…** saves a token for another bot; that removes the paired chat, so connect again after you save it.
 
 From the terminal:
 
@@ -1554,7 +1560,7 @@ The first rule that gives a region wins. `tidegap region show`, `/api/summary`, 
 | 1 | `flag` | `tidegap tick --region` or `tidegap ui --region`, or the `region` argument of a tool call. |
 | 2 | `env` | `TIDEGAP_DEFAULT_REGION` in the environment. The CLI also reads it from `~/.config/tidegap/env`. |
 | 2 | `config` | OpenClaw only, in place of `env`: the plugin's `defaultRegion`. |
-| 3 | `setting` | `TIDEGAP_DEFAULT_REGION` in `~/.tidegap/config`, written by `tidegap region set` or the Settings card. |
+| 3 | `setting` | `TIDEGAP_DEFAULT_REGION` in `~/.tidegap/config`, written by `tidegap region set` or Settings → Grid region. |
 | 4 | `timezone` | A guess from the machine's time zone. Only time zones with one clear grid are mapped (see the table below). |
 | 5 | `fallback` | `GB`, which has live data with no key. |
 
@@ -1568,7 +1574,7 @@ A change applies without a restart. Tasks already queued keep their region.
 | MCP server (`@tidegap/mcp`) | The process environment only: the host's `env` block. It never reads `~/.config/tidegap/env`. A changed value needs a host restart | On the next tool call |
 | OpenClaw plugin | No environment: the plugin `defaultRegion` instead | On the next tool call |
 
-**Unknown zone.** `tidegap region set`, the Settings card and a tool's `region` argument accept only the zones below, in any case. Anything else fails with the closest zones and a link to request a region, for example `Unknown zone UA. Closest: PL. Request a region: <link>`. A tool argument for another zone passes when a key serves it live: any zone except `IT` with `TIDEGAP_ELECTRICITY_MAPS_API_KEY`, and `IT`, an ENTSO-E zone, only with `TIDEGAP_ENTSOE_SECURITY_TOKEN`. A stored value that is not a supported zone is ignored and reported, and the next rule applies.
+**Unknown zone.** `tidegap region set`, Settings → Grid region and a tool's `region` argument accept only the zones below, in any case. Anything else fails with the closest zones and a link to request a region, for example `Unknown zone UA. Closest: PL. Request a region: <link>`. A tool argument for another zone passes when a key serves it live: any zone except `IT` with `TIDEGAP_ELECTRICITY_MAPS_API_KEY`, and `IT`, an ENTSO-E zone, only with `TIDEGAP_ENTSOE_SECURITY_TOKEN`. A stored value that is not a supported zone is ignored and reported, and the next rule applies.
 
 **Ukraine.** There is no Ukrainian grid data yet. A time zone in Ukraine (`Europe/Kyiv`, `Europe/Kiev`, `Europe/Uzhgorod`, `Europe/Zaporozhye`) maps to `PL`, the nearest supported grid in the same synchronous area. The hour-of-day timing carries over; the absolute grams do not. `tidegap region show` and the card say "No Ukrainian grid data yet" and link to a region request.
 
@@ -1838,7 +1844,7 @@ A job can end by itself. Give it an end date, a number of runs, or both:
 - `--until 2026-11-17`: the last local day, in the job's zone, on which a run may start. The run that starts that day still runs; no later one is made. `--until` also takes an ISO instant with `Z` or an offset: a run must start before it. An extra run from `jobs run` is not checked against it.
 - `--count 5`: 5 more runs from now, 1 to 1000. A retry is part of its run. A skipped run and an extra run from `jobs run` do not count. `jobs edit --count N` sets the runs left again from now.
 
-`--until none` and `--count none` remove the end on `jobs edit`. The job form on the Jobs page has the same two fields, **Until** and **Count**; there, an empty field or `none` removes the end. An end date already past is refused. When the end comes, the job's status is `ended`: it keeps its history, it has no next run, and it sends one notice on your channels and the system notification, whatever its `--notify` level. The notice replaces the message of the last run. A paused job whose end date passes ends too, with no run. An ended job cannot be edited, paused, resumed or run; remove it, or add a new job. `tidegap jobs list --all` shows ended jobs.
+`--until none` and `--count none` remove the end on `jobs edit`. The job form on the Jobs page sets one of them under **Until**: **No end**, **A date** or **A number of runs**. An end date already past is refused. When the end comes, the job's status is `ended`: it keeps its history, it has no next run, and it sends one notice on your channels and the system notification, whatever its `--notify` level. The notice replaces the message of the last run. A paused job whose end date passes ends too, with no run. An ended job cannot be edited, paused, resumed or run; remove it, or add a new job. `tidegap jobs list --all` shows ended jobs.
 
 ### Waking the session
 

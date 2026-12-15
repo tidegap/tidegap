@@ -14,13 +14,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..", "..");
 const ORIGIN = "http://gallery.invalid";
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript" };
-/** The gallery's files by path: the gallery itself and the kit of the new page. */
+/** The gallery's files by path: the gallery itself and the page's kit. */
 export const GALLERY_FILES = {
   "/": "scripts/ui-states/gallery.html",
   "/gallery.mjs": "scripts/ui-states/gallery.mjs",
-  "/kit.js": "packages/cli/ui/next/kit.js",
-  "/tokens.css": "packages/cli/ui/next/tokens.css",
-  "/components.css": "packages/cli/ui/next/components.css",
+  "/kit.js": "packages/cli/ui/kit.js",
+  "/tokens.css": "packages/cli/ui/tokens.css",
+  "/components.css": "packages/cli/ui/components.css",
 };
 
 /** Opens gallery state `state` in `page`, its files answered from disk. */

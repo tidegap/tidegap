@@ -34,7 +34,7 @@ The version follows `packages/core-ts/package.json`.
 ## Pair
 
 1. Run `tidegap ui` (0.19 or later). It listens on port 47821 unless that port is taken.
-2. Get an access token on the Tidegap page ("Connect an app"; on the new page, Settings › Browser extension › Connect the browser extension), or run `tidegap clients add --name browser --kind extension`.
+2. Get an access token on the Tidegap page (Settings › Browser extension › Connect the browser extension), or run `tidegap clients add --name browser --kind extension`.
 3. Open the extension options, paste the token under **Access token**, check the **Port**, and click **Save**. Firefox and Safari ask for access to 127.0.0.1 here; allow it. If you do not, the options say "Saved, but access to 127.0.0.1 was not granted." and **Test connection** stays greyed out with the reason.
 4. Click **Test connection**. It says "Connected." and the page server's line (`23 waiting tasks, 2 need you.`).
 

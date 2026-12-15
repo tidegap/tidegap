@@ -199,8 +199,7 @@ describe("the theme through the server", () => {
   let ext: string;
   let mac: string;
 
-  async function start(next: boolean): Promise<void> {
-    vi.stubEnv("TIDEGAP_UI_NEXT", next ? "1" : "");
+  async function start(): Promise<void> {
     ui = await startUiServer({
       token: TOKEN,
       port: 0,
@@ -218,16 +217,14 @@ describe("the theme through the server", () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "tidegap-appearance-srv-"));
-    mkdirSync(join(dir, "ui", "next"), { recursive: true });
-    writeFileSync(join(dir, "ui", "index.html"), '<!doctype html><html lang="en"><title>old</title>');
-    writeFileSync(join(dir, "ui", "next", "index.html"), '<!doctype html>\n<html lang="en" data-theme="system">\n<title>next</title>');
+    mkdirSync(join(dir, "ui"), { recursive: true });
+    writeFileSync(join(dir, "ui", "index.html"), '<!doctype html>\n<html lang="en" data-theme="system">\n<title>page</title>');
     const registry = new ClientRegistry(dir);
     ext = registry.add({ name: "Chrome", kind: "extension" }).token;
     mac = registry.add({ name: "Mac", kind: "macos" }).token;
   });
   afterEach(async () => {
     await ui?.close();
-    vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -238,8 +235,8 @@ describe("the theme through the server", () => {
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
 
-  it("a stored Dark is in the first bytes of the new page, plain and gzip; each change shows on the next open", async () => {
-    await start(true);
+  it("a stored Dark is in the first bytes of the page, plain and gzip; each change shows on the next open", async () => {
+    await start();
     const page = async (gzip: boolean) => {
       const r = await raw(ui.port, "/", gzip ? { "accept-encoding": "gzip" } : {});
       return (gzip ? gunzipSync(r.body) : r.body).toString("utf8");
@@ -252,14 +249,8 @@ describe("the theme through the server", () => {
     expect(await (await call("GET", mac)).json()).toMatchObject({ theme: "light" });
   });
 
-  it("the old page is served as it is, whatever is stored", async () => {
-    writeFileSync(join(dir, "config"), `${THEME_SETTING_KEY}=dark\n`);
-    await start(false);
-    expect((await raw(ui.port, "/")).body.toString("utf8")).toBe('<!doctype html><html lang="en"><title>old</title>');
-  });
-
   it("an extension token gets 403 and stores nothing", async () => {
-    await start(true);
+    await start();
     expect((await call("POST", ext, { theme: "dark" }, "chrome-extension://abcdefghijklmnop")).status).toBe(403);
     expect((await call("GET", ext)).status).toBe(403);
     expect((await call("POST", mac, { theme: "dark" }, "chrome-extension://abcdefghijklmnop")).status).toBe(403);
@@ -267,7 +258,7 @@ describe("the theme through the server", () => {
   });
 
   it("a change reaches an open event stream as an appearance event; a ledger commit sends none", async () => {
-    await start(true);
+    await start();
     const ac = new AbortController();
     const res = await fetch(`${ui.url}api/events`, { headers: { authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
     const reader = res.body!.getReader();
@@ -287,7 +278,7 @@ describe("the theme through the server", () => {
   });
 
   it("a theme written into the config file by hand or by the CLI reaches an open stream", async () => {
-    await start(true);
+    await start();
     const ac = new AbortController();
     const res = await fetch(`${ui.url}api/events`, { headers: { authorization: `Bearer ${mac}` }, signal: ac.signal });
     const reader = res.body!.getReader();

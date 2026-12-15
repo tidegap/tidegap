@@ -42,8 +42,6 @@ export const BRAND = {
   },
   module: "apps/web/src/lib/brand.generated.ts",
   uiHtml: "packages/cli/ui/index.html",
-  /** The new page (ui/next) carries the same block, written by the same generator. */
-  uiHtmlNext: "packages/cli/ui/next/index.html",
   uiStart: "<!-- brand-mark:start -->",
   uiEnd: "<!-- brand-mark:end -->",
 };
@@ -190,9 +188,6 @@ function check() {
     problems.push(`${BRAND.uiHtml}: brand-mark block missing (${BRAND.uiStart} ... ${BRAND.uiEnd})`);
   } else if (lock.brand?.uiBlock?.sha256 !== brand.uiBlock.sha256) {
     problems.push(`${BRAND.uiHtml}: brand-mark block differs from the brand block of ${LOCK_PATH}`);
-  }
-  if (uiBrandBlock(BRAND.uiHtmlNext) !== uiBrandBlock()) {
-    problems.push(`${BRAND.uiHtmlNext}: brand-mark block differs from ${BRAND.uiHtml}'s (run pnpm gen:brand)`);
   }
 
   for (const [path, expected] of Object.entries(OUTPUTS)) {

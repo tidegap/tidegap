@@ -181,9 +181,9 @@ Windsurf, OpenClaw, OpenAI Codex CLI, Pi). The agent asks
 > always-on `tidegap tick` CLI with macOS launchd + Linux systemd +
 > pmset/rtcwake wake events, full control surface (`cancel_task` /
 > `expedite_task` / `update_deadline` / `retry_task` / `cancel_all`),
-> receipt redaction, file output, retry-with-backoff. <!-- tests:start -->**6,767 automated tests** (2034 core-ts + 3249 cli + 184 mcp-server + 126 openclaw-plugin + 180 extension + 18 web + 976 core-py) across 7 packages<!-- tests:end -->. See [QUICKSTART.md](./QUICKSTART.md).
+> receipt redaction, file output, retry-with-backoff. <!-- tests:start -->**6,532 automated tests** (2034 core-ts + 3014 cli + 184 mcp-server + 126 openclaw-plugin + 180 extension + 18 web + 976 core-py) across 7 packages<!-- tests:end -->. See [QUICKSTART.md](./QUICKSTART.md).
 
-<!-- tests-badge:start -->[![Tests](https://img.shields.io/badge/tests-6767%20automated-22c55e)](#tests)<!-- tests-badge:end -->
+<!-- tests-badge:start -->[![Tests](https://img.shields.io/badge/tests-6532%20automated-22c55e)](#tests)<!-- tests-badge:end -->
 [![MCP tools](https://img.shields.io/badge/MCP-12%20tools-5eead4)](https://www.tidegap.com/docs)
 [![Hosts](https://img.shields.io/badge/MCP%20hosts-12-5eead4)](https://www.tidegap.com/docs#install)
 [![Website](https://img.shields.io/badge/website-tidegap.com-5eead4)](https://www.tidegap.com)
@@ -620,7 +620,7 @@ These switches turn off the desktop notification only; the other channels keep s
 Besides the desktop notification, `tidegap tick` can send task events to
 Telegram, email (SMTP), Slack, Discord, ntfy, Pushover, a webhook (Teams,
 Google Chat, Home Assistant, n8n), a macOS Shortcut or a program on your
-computer. Set one up in Settings → Integrations in `tidegap ui` or the Mac
+computer. Set one up in Settings → Notifications in `tidegap ui` or the Mac
 app: follow the card's steps, fill in the fields and press Connect, which
 sends a test message. From a terminal:
 
@@ -665,12 +665,13 @@ Full rules and the zone table: [tidegap.com/docs#region](https://www.tidegap.com
 
 Tidegap can send the same events to a Telegram chat and take commands from it.
 
-The quick way: open Settings → Integrations in the `tidegap ui` page (the
-Settings button) or the Mac app (**Integrations…** in the menu). Paste a bot
-token from [@BotFather](https://t.me/BotFather), press Connect, then open the
-link or scan the QR code on the phone. The card shows whether the listener
-runs and offers Send test message and Disconnect. Only the page and the Mac
-app can open it; the browser extensions cannot.
+The quick way: open Settings → Notifications → Telegram in the `tidegap ui`
+page (Settings is at the bottom of the sidebar) or the Mac app (**Notifications
+and Grid…** in the menu). Paste a bot token from
+[@BotFather](https://t.me/BotFather), press Connect, then open the link or scan
+the QR code on the phone. The page shows whether the listener runs and offers
+Send test message and Disconnect. Only the page and the Mac app can open it;
+the browser extension cannot.
 
 From a terminal:
 

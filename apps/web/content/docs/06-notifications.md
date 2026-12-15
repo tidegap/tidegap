@@ -3,18 +3,18 @@ id: notifications
 label: Notifications
 ---
 
-<!-- source: packages/core-ts/src/channels (KIND_DESCRIPTORS, plan.ts, digest.ts, payload.ts), packages/cli/ui/channel-card.js, packages/cli/src/channels (channel-setup.ts, emit.ts, http.ts, url-policy.ts, secrets.ts, drivers/), packages/cli/src/commands/channels.ts. The per-kind steps, fields, presets and error tables come from KIND_DESCRIPTORS through `pnpm gen:docs`. -->
+<!-- source: packages/core-ts/src/channels (KIND_DESCRIPTORS, plan.ts, digest.ts, payload.ts), packages/cli/src/ui/views/channels.ts, packages/cli/src/channels (channel-setup.ts, emit.ts, http.ts, url-policy.ts, secrets.ts, drivers/), packages/cli/src/commands/channels.ts. The per-kind steps, fields, presets and error tables come from KIND_DESCRIPTORS through `pnpm gen:docs`. -->
 Tidegap can tell you when a task finishes, when a task fails, when a clean window starts and when queued tasks cannot run. It can also send one daily summary. Each place it sends to is a **channel**: Telegram, email, Slack, Discord, ntfy, Pushover, a webhook, a macOS Shortcut or a program on your computer. Desktop notifications (`os`) are built in and need no setup.
 
-Set up a channel in Settings → Integrations, in the page that `tidegap ui` opens or in the Mac app. Each kind has a card with "where to get this" steps, the fields it needs and one **Connect** button. Connect checks the fields, sends a test message, saves the settings and turns the channel on. The CLI does the same with `tidegap channels add <kind>` (see [CLI](#notify-cli)).
+Set up a channel in **Settings → Notifications**, in the page that `tidegap ui` opens or in the Mac app. Open a kind to see its steps, the fields it needs and one **Connect** button. "How to set it up" links to its part of this page. Connect checks the fields, sends a test message, saves the settings and turns the channel on. The CLI does the same with `tidegap channels add <kind>` (see [CLI](#notify-cli)).
 
 `tidegap tick` sends the messages. A channel works only while the tick runs (`tidegap install` sets it up; `tidegap status` tells you if it runs).
 
 ### Events and quiet hours {#notify-events}
 
-A connected card shows the events as chips. Turn a chip off to stop that event for that channel.
+Open a connected channel to see its events as switches. Turn a switch off to stop that event for that channel.
 
-| Chip | Event | When it is sent |
+| Switch | Event | When it is sent |
 | --- | --- | --- |
 | Task finished | `task_done` | A task completed at this tick. |
 | Task failed | `task_failed` | A task failed at this tick. |
@@ -39,7 +39,7 @@ When the daemon runs again after an alert, the next tick the daemon starts sends
 
 ### Daily summary {#notify-digest}
 
-The daily summary is one message a day. It goes to each channel with the **Daily summary** chip on. The default time is 09:00 local time, the end of the quiet hours. See or change it with `tidegap channels digest` and `tidegap channels digest --at 07:30`, or in Settings → Integrations: type the time in **Daily summary at** and press Save.
+The daily summary is one message a day. It goes to each channel with the **Daily summary** switch on. The default time is 09:00 local time, the end of the quiet hours. See or change it with `tidegap channels digest` and `tidegap channels digest --at 07:30`, or in Settings → Notifications: pick the time in **Daily summary at**.
 
 The summary lists:
 
@@ -102,7 +102,7 @@ The URL must be on `discord.com` (or `discordapp.com`, `canary.discord.com`, `pt
 
 <!-- embed:channel-ntfy -->
 
-On a public server such as ntfy.sh, anyone who knows the topic can read your messages. Keep the random topic that the card makes, and treat it like a password.
+On a public server such as ntfy.sh, anyone who knows the topic can read your messages. Keep the random topic that the form fills in, and treat it like a password.
 
 The `Tags` header picks the emoji ntfy shows. A job's notice takes it from its [status](#jobs-summary): ✅ ok, ⚠️ needs a look, ☑️ done, ❌ failed or 🏁 ended. Every other message takes it from its level.
 
@@ -194,7 +194,7 @@ tidegap channels add command --path "$HOME/bin/tidegap-notify"
 
 ### CLI {#notify-cli}
 
-Every card action has a command. Channel ids are the kind (`webhook`, `email`…) or `telegram-<chat id>`. Exit codes: 0 success, 1 a refused value or a failed test, 2 a usage error (for example an unknown kind, or an unknown flag on a kind other than Telegram).
+Every action on the page has a command. Channel ids are the kind (`webhook`, `email`…) or `telegram-<chat id>`. Exit codes: 0 success, 1 a refused value or a failed test, 2 a usage error (for example an unknown kind, or an unknown flag on a kind other than Telegram).
 
 ```bash
 tidegap channels kinds                       # each kind's flags, secrets and presets here
