@@ -1,8 +1,9 @@
 ---
 title: "WKWebView view routing: put the decisions in a pure state machine in TidegapKit, and know the four WebKit orders that break a hash set"
 date: 2026-11-09
+last_updated: 2026-12-15
 category: best-practices
-module: apps/macos/TidegapKit/Sources/TidegapKit/PageRouting.swift, apps/macos/Tidegap/WebPageWindow.swift
+module: apps/macos/TidegapKit/Sources/TidegapKit/PageRouting.swift, apps/macos/TidegapKit/Sources/TidegapKit/Downloads.swift, apps/macos/Tidegap/WebPageWindow.swift
 problem_type: best_practice
 component: tooling
 severity: medium
@@ -10,7 +11,8 @@ applies_when:
   - "The Mac app page window must open a view (a menu item, a restored view after a reload, a new link)"
   - "Code sets location.hash or runs evaluateJavaScript on a WKWebView page that can be loading or reloading"
   - "A WebKit delegate callback decides what the app does next"
-tags: [macos, wkwebview, webkit, state-machine, location-hash, readystate, swift-testing, page-window]
+  - "The page window saves a download (WKDownloadDelegate) or the server must know what the window can do"
+tags: [macos, wkwebview, webkit, state-machine, location-hash, readystate, swift-testing, page-window, downloads, wkdownload, user-agent, origin-check]
 ---
 
 # WKWebView view routing as a tested state machine
@@ -30,6 +32,17 @@ The review of #243 still found three P2 defects. Each one was a WebKit order the
 - **A server error page has no script.** It never reloads for a new link, so `reload` from it would keep a request pending forever (#243 review). The coordinator reads the main-frame status in `decidePolicyFor navigationResponse`; on an error page a pending request is reported, `reload` counts as set, and a restored view is dropped.
 - **A restored view belongs to one load (plan KTD4).** It is set for the fresh link that replaced a reload and dropped at that load's finish or failure. A cancelled load drops nothing: WebKit cancels a load only for a newer one (a port change, another fresh link), and that load replaces or applies both the restored view and a pending request. The plan said to drop the view on a cancel with no newer load; the review accepted the simpler rule because that case does not occur.
 - **A failed script call counts as `set`**, so a request never sticks (KTD3; the review kept this on purpose).
+
+## Downloads take the same shape (#390)
+
+A `WKWebView` saves nothing by itself: Save on an attachment and Download avatar did nothing in the Mac window. #390 added `WKDownloadDelegate`, and put every decision in `Downloads` (`TidegapKit/Sources/TidegapKit/Downloads.swift`, tested by `DownloadsTests.swift`); the window runs only the WebKit calls.
+
+- **Take a download only from the app's own page.** The page's origin (`http://127.0.0.1:<port>`, or a `blob:` of it) is checked on the request and again on the answer after WebKit followed redirects; a redirect that leaves the origin is refused (`followsRedirect`). `data:` links and any other origin are refused.
+- **A non-optional WebKit property can be nil.** `WKNavigationAction.sourceFrame` is declared non-optional in Swift, yet WebKit can hand a nil frame at run time, and reading it then crashes the app (review). `Origin(sourceFrameOf:)` reads the frame and its security origin through `responds(to:)` and key-value coding, and a missing frame refuses the download.
+- **Write a part file, then move.** The bytes stream to a hidden part file in the chosen folder and move to the final name only when complete; a failure or a cancel removes the part. A server file name is cleaned, and a taken name gets a number. Replace happens only when the user confirmed the save panel's own Replace, as one swap (review).
+- **Tell the server what the window can do.** The window's user agent carries `TidegapMac/<version> (downloads)` (`Downloads.userAgentMark`). The server allows Save only where it sees that mark (`MAC_DOWNLOADS_MARK` in `packages/cli/src/ui/views/actions.ts`), and in the window greys Open with "Open works in a browser. Here, use Save.", because the web view opens no new windows. A capability the client announces is something the server can test; a guess from the user agent's browser name is not.
+
+Left: the Mac app 0.32 has no mark, so its window still offers an Open that does nothing (`about:blank` is refused there).
 
 ## Why This Matters
 

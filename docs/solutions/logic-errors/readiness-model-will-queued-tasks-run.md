@@ -1,6 +1,7 @@
 ---
 title: Readiness: "will queued tasks run?" needs a ticker and a runner, and the tick must record itself first
 date: 2026-10-17
+last_updated: 2026-12-15
 category: logic-errors
 module: packages/core-ts/src/readiness.ts, packages/cli/src/readiness.ts, packages/cli/src/commands/tick.ts
 problem_type: logic_error
@@ -37,3 +38,4 @@ Rule: any new early return in `tick` must come after the evidence write. Any sur
 - The ticker problems are the ones a process outside the tick can see (KTD11). The Telegram listener checks them once per poll cycle, because a stopped tick cannot report itself. `TICKER_CODES` and the readiness line are shared, not copied.
 - `tidegap status` exits 0 when ready, 1 when not, creates nothing in `~/.tidegap`, and prints one fix sentence. The UI banner, the dispatcher pill ("Running · nothing can run") and the MCP reply read the same object.
 - The runner snapshot may be stale for `claude` on macOS: the login-shell lookup runs only when a pending task needs it (`claude_lookup: "skipped"`), so a snapshot without `claude` does not prove the runner is missing.
+- On the page server the ticker facts come from a background check (#391). Before its first answer the status view says `checking`: neither ready nor a problem. See `blocking-child-process-calls-in-the-page-server.md`.

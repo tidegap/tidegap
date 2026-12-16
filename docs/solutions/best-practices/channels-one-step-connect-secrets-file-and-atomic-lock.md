@@ -1,16 +1,18 @@
 ---
 title: "Channels: one-step Connect, a secrets file outside process.env, and one atomic writer with a lock"
 date: 2026-10-20
+last_updated: 2026-12-15
 category: best-practices
-module: packages/cli/src/channels (channel-setup.ts, secrets.ts), packages/cli/src/atomic-file.ts, packages/core-ts/src/channels (registry.ts, kinds/)
+module: packages/cli/src/channels (channel-setup.ts, secrets.ts), packages/cli/src/atomic-file.ts, packages/cli/src/commands/install.ts (install lock), packages/core-ts/src/channels (registry.ts, kinds/)
 problem_type: best_practice
 component: tooling
 severity: high
 applies_when:
   - "Adding a notification channel kind or any card that stores a credential"
   - "Two processes (the CLI and tidegap ui) write the same file"
+  - "A lock is held for a long run (an install), across sleep and clock changes"
   - "A stored secret must follow, or not follow, a field the user can edit"
-tags: [channels, connect, secrets, file-lock, atomic-write, keepWith, clear, registry]
+tags: [channels, connect, secrets, file-lock, atomic-write, keepWith, clear, registry, install-lock, monotonic-clock, stale-lock]
 ---
 
 # Channels: one-step Connect, secrets file, atomic lock
@@ -54,6 +56,22 @@ A hint that shows the host is itself a secret for capability-URL hosts (Pipedrea
 - `withFileLock` blocks the UI event loop up to 5 s while a CLI writer holds the lock (accepted, listed as a follow-up).
 
 The first version (#119 before review) used a 10 s stale age and plain delete. The review found the double-takeover race.
+
+### A lock held for a long run: the install lock (#391)
+
+Before #391 the page's install had only an in-memory `running` flag: a second click on the same page server got 409 busy. A flag in one process guards nothing in another, so `tidegap install` in a terminal, a second page server and the Mac app could all write and load the unit at once (issue #363). Any guard between the CLI, the page server and the apps is a file on disk.
+
+`runInstall` takes `<data home>/install.lock` through the same `tryFileLock` before it writes anything, holds it to the end and touches it every 5 s. A dry run takes no lock. The second installer writes nothing: CLI exit 1, page 409 busy.
+
+An install can run for a minute, so the 3 s mtime rule above does not fit. The first version used "not touched for 60 s". The review (F3) found three ways that wall-clock age fails:
+
+- A Mac asleep for more than 60 s mid-install hands the lock to a second installer at wake, before the holder's next touch.
+- A wall clock set back makes a dead lock look fresh for a long time.
+- A killed installer blocks every install for 60 s.
+
+The rule now (`INSTALL_LOCK_STALENESS` in `packages/cli/src/commands/install.ts`, through the `LockStaleness` hook of `atomic-file.ts`): the lock text is `<pid> <monotonic ms>` (`process.hrtime`), written at create and at each touch. The lock is stale when that pid is gone (`kill(pid, 0)` answers ESRCH), or when the reading is more than 60 s old or ahead of now (written before a restart). The monotonic clock does not move in sleep or on a wall-clock change, so neither frees a held lock, and a dead holder frees it at once. A text that is not in this form falls back to the mtime rule. A reused pid after a crash falls back to the 60 s age.
+
+The review (F2) also found a spin: a dangling symlink at the lock path made `open` fail with EEXIST and `stat` fail with ENOENT, which read as "released, try again", forever, on the event loop. The takeover and the release now `lstat` the path and judge a link as itself (`install.test.ts`, "a symlink at the install lock is judged as itself…").
 
 ## keepWith and clear[]
 
