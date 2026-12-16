@@ -71,7 +71,7 @@ const LIVE: ReadonlySet<string> = new Set(["queued", "scheduled", "running", "su
 export const DAY_SHORT: Readonly<Record<Weekday, string>> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
 
 /** When a pending row becomes due: its planned time, or its earliest start when later; NaN without a planned time. */
-export function dueAt(row: TaskRecord<unknown>): number {
+export function dueAt(row: Pick<TaskRecord<unknown>, "scheduledFor" | "notBefore">): number {
   const planned = Date.parse(row.scheduledFor ?? "");
   const earliest = Date.parse(row.notBefore ?? "");
   return earliest > planned ? earliest : planned;

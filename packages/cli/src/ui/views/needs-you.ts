@@ -17,7 +17,7 @@
  * in the tooltip.
  */
 
-import { firstErrorLine, listUnreadFailures, type Readiness, type ReadinessProblem, type TaskRecord, type TaskStore, TICKER_CODES } from "@tidegap/core";
+import { firstErrorLine, listUnreadFailures, type Readiness, type ReadinessProblem, type TaskRecord, type TaskStore, type TaskTimes, TICKER_CODES } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
 import { checkingLine } from "../../readiness.js";
@@ -66,7 +66,7 @@ export function serviceOff(readiness: Readiness | undefined): boolean {
  * rows), keyed by task id. `readiness` absent: the background service's
  * interval and no cause beyond "did not start".
  */
-export function lateCauses(pending: readonly TaskRecord<unknown>[], now: Date, readiness: Readiness | undefined): Map<string, LateCause> {
+export function lateCauses(pending: readonly TaskTimes[], now: Date, readiness: Readiness | undefined): Map<string, LateCause> {
   const out = new Map<string, LateCause>();
   const off = serviceOff(readiness);
   const graceMs = LATE_AFTER_CHECKS * (readiness?.ticker.interval_s ?? DEFAULT_CHECK_S) * 1000;
@@ -87,7 +87,7 @@ export function lateCauses(pending: readonly TaskRecord<unknown>[], now: Date, r
  * The counts. `unread` is the store's unread count (completed and failed),
  * `failed` its unread failures; `pending` the queued and scheduled rows.
  */
-export function needsYouCounts(input: { unread: number; failed: number; pending: readonly TaskRecord<unknown>[]; now: Date; readiness?: Readiness }): NeedsYouCounts {
+export function needsYouCounts(input: { unread: number; failed: number; pending: readonly TaskTimes[]; now: Date; readiness?: Readiness }): NeedsYouCounts {
   const late = lateCauses(input.pending, input.now, input.readiness).size;
   return { count: input.failed + late, failed: input.failed, late, new_results: Math.max(0, input.unread - input.failed) };
 }

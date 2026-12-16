@@ -6,7 +6,7 @@
  * show the same numbers.
  */
 
-import { firstErrorLine, taskActions, taskProvider, type TaskRecord, type TaskStatus, type TaskStore } from "@tidegap/core";
+import { COMPLETED_SINCE_SLACK_MS, firstErrorLine, getMany, listTaskTimes, taskActions, taskProvider, type TaskRecord, type TaskStatus, type TaskStore, type TaskTimes } from "@tidegap/core";
 
 import { taskSummary } from "../commands/queue.js";
 
@@ -32,12 +32,6 @@ export interface CleanWindow {
 }
 
 const HOUR_MS = 3_600_000;
-/**
- * How far below the cursor the finished read starts in SQL, as the core's
- * `COMPLETED_SINCE_SLACK_MS`: the text comparison of `completed_at` then
- * still sees a row stored in another ISO form or by a clock stepped back.
- */
-const FINISHED_SLACK_MS = 86_400_000;
 const CLEAN_BANDS = new Set(["very_clean", "clean"]);
 /** Most finished tasks one summary lists. */
 export const SUMMARY_FINISHED_MAX = 20;
@@ -117,15 +111,23 @@ function capCut(times: readonly number[]): number {
 
 /** The `completedSince` filter for a cursor, or none when the bound is not a valid date. */
 function finishedBound(since: number): { completedSince?: string } {
-  const bound = new Date(since - FINISHED_SLACK_MS);
+  const bound = new Date(since - COMPLETED_SINCE_SLACK_MS);
   return Number.isFinite(bound.getTime()) ? { completedSince: bound.toISOString() } : {};
 }
 
 /**
- * The summary body (KTD5), and the queued and scheduled rows with a planned time it
- * read for `next_run`, which the late rule reads again (redesign KTD4).
+ * The summary body (KTD5); the queued and scheduled rows with a planned time it
+ * read for `next_run`, which the late rule reads again (redesign KTD4); and
+ * the finished rows it lists.
+ * Rows it does not return are read as their times only ({@link listTaskTimes});
+ * whole rows only for `next_run` and `finished`, in the same read transaction,
+ * so a commit by another process between the two reads is not seen.
  */
-export function summaryParts(input: SummaryInput): { body: Record<string, unknown>; pending: TaskRecord<unknown>[]; finished: TaskRecord<unknown>[] } {
+export function summaryParts(input: SummaryInput): { body: Record<string, unknown>; pending: TaskTimes[]; finished: TaskRecord<unknown>[] } {
+  return input.store.snapshot(() => summaryReads(input));
+}
+
+function summaryReads(input: SummaryInput): ReturnType<typeof summaryParts> {
   const { store, now } = input;
   const generatedAt = now.toISOString();
   const byStatus = store.countByStatus({ status: [...ACTIVE_STATUSES] });
@@ -134,10 +136,15 @@ export function summaryParts(input: SummaryInput): { body: Record<string, unknow
     number
   >;
   const active = ACTIVE_STATUSES.reduce((n, s) => n + counts[s], 0);
-  const upcoming = [...store.list({ status: "scheduled" }), ...store.list({ status: "queued" })]
-    .filter((r) => r.scheduledFor && Number.isFinite(Date.parse(r.scheduledFor)))
-    .sort((a, b) => Date.parse(a.scheduledFor!) - Date.parse(b.scheduledFor!));
-  const next = upcoming[0];
+  // By planned time, stably (list order on a tie), each time parsed once.
+  const upcoming = [...listTaskTimes(store, { status: "scheduled", planned: true }), ...listTaskTimes(store, { status: "queued", planned: true })]
+    .flatMap((r) => {
+      const at = r.scheduledFor ? Date.parse(r.scheduledFor) : NaN;
+      return Number.isFinite(at) ? [{ r, at }] : [];
+    })
+    .sort((a, b) => a.at - b.at)
+    .map((p) => p.r);
+  const next = upcoming[0] && store.get(upcoming[0].taskId);
   const body: Record<string, unknown> = {
     generated_at: generatedAt,
     region: input.region,
@@ -154,10 +161,11 @@ export function summaryParts(input: SummaryInput): { body: Record<string, unknow
   // newest of those, so the next poll lists the rest and none is skipped.
   // One read per status keeps the 0.30.0 order of tied completions.
   const bound = finishedBound(since);
-  const after = [...store.list({ status: "completed", ...bound }), ...store.list({ status: "failed", ...bound })]
-    .filter((r) => r.completedAt && Date.parse(r.completedAt) > since)
-    .sort((a, b) => Date.parse(a.completedAt!) - Date.parse(b.completedAt!));
-  const finished = after.slice(0, capCut(after.map((r) => Date.parse(r.completedAt!)))).reverse();
+  const after = [...listTaskTimes(store, { status: "completed", ...bound }), ...listTaskTimes(store, { status: "failed", ...bound })]
+    .map((r) => ({ id: r.taskId, at: Date.parse(r.completedAt ?? "") }))
+    .filter((r) => r.at > since)
+    .sort((a, b) => a.at - b.at);
+  const finished = getMany(store, after.slice(0, capCut(after.map((r) => r.at))).reverse().map((r) => r.id));
   const full = {
     ...body,
     finished: finished.map((r) => {
