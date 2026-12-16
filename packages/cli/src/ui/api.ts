@@ -54,6 +54,7 @@ import {
   type TaskRecord,
   type TaskStatus,
   type TaskStore,
+  type TaskTimes,
 } from "@tidegap/core";
 
 import { taskSessionFields } from "./origin.js";
@@ -1037,7 +1038,7 @@ function appendedFields(read: () => Record<string, unknown>): Record<string, unk
 function needsYouFields(
   ctx: ApiContext,
   params: URLSearchParams,
-  read: { body: Record<string, unknown>; pending: TaskRecord<unknown>[]; readiness: Readiness | undefined; limits: unknown; now: Date; region: string },
+  read: { body: Record<string, unknown>; pending: TaskTimes[]; readiness: Readiness | undefined; limits: unknown; now: Date; region: string },
 ): Record<string, unknown> {
   const { body, readiness, now } = read;
   const counts = body.counts as Record<string, number>;

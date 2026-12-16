@@ -10,7 +10,7 @@
  * the Python core has no consumer.
  */
 
-import type { JobRecord, TaskRecord } from "../types.js";
+import type { JobRecord, TaskRecord, TaskStatus } from "../types.js";
 import { isTaskEventKind, type TaskEvent, type TaskEventKind } from "../task-events.js";
 import { isoBeyondSql, rowToEvent, rowToJob, rowToRecord, TaskStore } from "./sqlite.js";
 
@@ -351,6 +351,50 @@ export function getMany(store: TaskStore, ids: readonly string[]): TaskRecord<un
   for (const row of TaskStore.handleOf(store).prepare(`SELECT * FROM tasks WHERE task_id IN (${unique.map(() => "?").join(", ")})`).all(...unique)) {
     const r = rowToRecord(row);
     byId.set(r.taskId, r);
+  }
+  return unique.flatMap((id) => byId.get(id) ?? []);
+}
+
+/** What `GET /api/summary` reads of the rows it does not return: the times its rules compare. */
+export type TaskTimes = Pick<TaskRecord<unknown>, "taskId" | "status" | "scheduledFor" | "notBefore" | "completedAt">;
+
+const TIMES_COLUMNS = "task_id, status, scheduled_for, not_before, completed_at";
+
+function rowToTimes(r: Record<string, unknown>): TaskTimes {
+  return {
+    taskId: r.task_id as string,
+    status: r.status as TaskStatus,
+    scheduledFor: (r.scheduled_for as string | null) ?? undefined,
+    notBefore: (r.not_before as string | null) ?? undefined,
+    completedAt: (r.completed_at as string | null) ?? undefined,
+  };
+}
+
+/**
+ * The rows `list({ status, completedSince })` returns, in its order, with
+ * only their times; `planned`: only the rows with a planned time.
+ */
+export function listTaskTimes(store: TaskStore, filter: { status: TaskStatus; completedSince?: string; planned?: boolean }): TaskTimes[] {
+  const where = ["status = ?"];
+  const params: unknown[] = [filter.status];
+  if (filter.completedSince !== undefined) {
+    where.push("completed_at >= ?");
+    params.push(filter.completedSince);
+  }
+  if (filter.planned) where.push("scheduled_for IS NOT NULL");
+  return TaskStore.handleOf(store)
+    .prepare(`SELECT ${TIMES_COLUMNS} FROM tasks WHERE ${where.join(" AND ")} ORDER BY enqueued_at ASC, rowid ASC`)
+    .all(...params)
+    .map(rowToTimes);
+}
+
+/** The times of the tasks in `ids` that exist, in the order of `ids`, in one statement. */
+export function getTaskTimes(store: TaskStore, ids: readonly string[]): TaskTimes[] {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  const byId = new Map<string, TaskTimes>();
+  for (const row of TaskStore.handleOf(store).prepare(`SELECT ${TIMES_COLUMNS} FROM tasks WHERE task_id IN (${unique.map(() => "?").join(", ")})`).all(...unique)) {
+    byId.set(row.task_id as string, rowToTimes(row));
   }
   return unique.flatMap((id) => byId.get(id) ?? []);
 }
