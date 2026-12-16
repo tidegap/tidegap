@@ -1,9 +1,9 @@
 ---
 title: "Moving a filter from JS into SQL: prove the new read returns every row the old filter acted on, per sweep, with a mutation check"
 date: 2026-12-05
-last_updated: 2026-12-06
+last_updated: 2026-12-15
 category: best-practices
-module: packages/core-ts/src/storage/sqlite.ts (listPersistedTasks, list, listResultFilesDue), packages/core-ts/src/quota.ts, packages/core-ts/src/handoff.ts, packages/core-py/src/tidegap/scheduler.py
+module: packages/core-ts/src/storage/sqlite.ts (listPersistedTasks, list, listResultFilesDue, snapshot), packages/core-ts/src/storage/view-reads.ts, packages/cli/src/ui/summary.ts, packages/core-ts/src/quota.ts, packages/core-ts/src/handoff.ts, packages/core-py/src/tidegap/scheduler.py
 problem_type: best_practice
 component: database
 severity: high
@@ -12,7 +12,9 @@ applies_when:
   - "Adding a time bound (completed_at >= x) to a ledger read"
   - "Asserting a query plan in a test with EXPLAIN QUERY PLAN"
   - "Bounding a time column in SQL that JavaScript then reads with Date.parse"
-tags: [sqlite, indexes, sweep, status-filter, superset, mutation-check, time-bound, iso-timestamps, explain-query-plan, better-sqlite3, node-sqlite, julianday, date-parse, fuzz, sql-widens-js-decides]
+  - "Splitting one read into a narrow read plus reads by id, or any answer built from several reads"
+  - "Proving a read optimisation leaves every response body unchanged"
+tags: [sqlite, indexes, sweep, status-filter, superset, mutation-check, time-bound, iso-timestamps, explain-query-plan, better-sqlite3, node-sqlite, julianday, date-parse, fuzz, sql-widens-js-decides, read-transaction, snapshot, byte-identical, reference-rule]
 ---
 
 # A status-filtered read must be proven a superset
@@ -48,6 +50,21 @@ Each part of the strict pattern came from a form found to differ:
 How it was proven: a grammar of 47,664 forms plus 400,000 mutations in five zones (SQLite 3.53/3.54), and 207,000 mutations on SQLite 3.49 and 3.54 in three zones. Before the strict pattern the fuzz found 1,917 rows the narrow read dropped that JavaScript acted on; after it, 0. The fuzz ran during the review and is not in CI. The committed differential in `storage-narrow-reads.test.ts` and `sweep-bounds.test.ts` runs 14 stored forms × 14 offsets around each bound plus odd values, in six or seven zones, and a mutation of each part of the pattern fails it.
 
 **Rule:** a SQL time bound may only drop a row whose stored text both engines read the same way. Fuzz the stored forms against both parsers, on every SQLite version CI runs (each driver brings its own), before trusting the bound. Equality and NULL checks (`not_before` in the re-plan read) need none of this.
+
+## One answer from several reads: one read transaction, and byte-identical bodies (#395)
+
+#395 split the summary's whole-row reads (`GET /api/summary`, the Mac app's and the extension's poll) into a read of times only (`listTaskTimes`, `getTaskTimes`) plus whole-row reads by id for the few rows it returns. At 20k rows the row bytes went from 2,159,086 to 453,999.
+
+**The defect the review found (P1):** the times read and the reads by id were separate statements. Another process (the tick, the CLI) can commit between them. A row deleted or reopened in between gave a `next_run` of null while other runs waited, a finished row missing from the list, or a cursor that fell back and repeated notices. The old code read whole rows in each statement, so each statement was consistent on its own; splitting one read into two made the gap.
+
+**Rule:** reads that make one answer run in one read transaction. `TaskStore.snapshot(fn)` (`packages/core-ts/src/storage/sqlite.ts`) runs `fn` inside `BEGIN … COMMIT`, which takes no write lock; inside a write transaction it just runs `fn`. `summary.ts` wraps all its reads in it. Cost: two statements, no rows.
+
+**How the change was proven byte-identical:**
+
+1. Record the response bodies of main first, through the API handler with a fixed clock, then the bodies of the change, and compare bytes: 898 cases. They cover 0 / 1k / 20k ledgers, every stored time form (canonical, offset, local, invalid, empty, missing), cursors (none, in the past, on a 4-way tie, in the future), several zones, unreadable rows, a 0.29.1 ledger (newer indexes absent) and a locked ledger. The first 796 cases had none of the last three; the review added 102 cases for them.
+2. Keep the old rule in the test as the reference. `packages/cli/test/ui-summary-reads.test.ts` holds the 0.30.0 reading rule on whole rows and compares the new picks with it at 10 cursors, ties and every stored form included. A second case commits from another connection between the times read and the read by id and still requires the reference answer.
+3. Break each rule once and see a test fail: the read transaction, the scheduled-before-queued tie order, a last-wins tie, the one-day slack, `>=` to `>` in the finished bound, the `rowid` tie order, the planned filter, `>` to `>=` after the cursor. The core parity test passed a `rowid DESC` mutation until it tied on enqueue time within one status.
+4. An order nobody reads is still an order. The new read returned pending rows in list order, not time order; only the late count read it. The review restored the old order (parse each time once, stable sort), so no later reader meets a changed order.
 
 ## `EXPLAIN QUERY PLAN` in tests: bind every parameter
 
