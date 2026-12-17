@@ -64,7 +64,8 @@ import { gzipSync } from "node:zlib";
 import { ATTACHMENT_TYPES, LAST_TICK_META_KEY, taskAttachments, TaskStore, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, type Readiness } from "@tidegap/core";
 
 import { resolveLauncher } from "../commands/install.js";
-import { claudeSettingsPath, hookLauncher } from "../commands/statusline-setup.js";
+import { claudeSettingsPath } from "../claude-settings.js";
+import { hookLauncher } from "../commands/statusline-setup.js";
 import { actionScheduler } from "../commands/queue.js";
 import { attachmentPath, attachmentsRoot } from "../jobs/attachments.js";
 import { regionGetter } from "../region.js";

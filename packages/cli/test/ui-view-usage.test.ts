@@ -141,7 +141,7 @@ describe("the usage view", () => {
     writeFileSync(settingsPath, "{ not json");
     expect((await view("&setup=1")).panel.setup).toMatchObject({
       state: "unreadable",
-      text: "Tidegap cannot read ~/.claude/settings.json, so it cannot connect: is not valid JSON.",
+      text: `Tidegap cannot read ${settingsPath}, so it cannot connect: is not valid JSON.`,
       hint: "Fix the file, then run this command:",
       action: null,
     });

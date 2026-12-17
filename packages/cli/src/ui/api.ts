@@ -68,7 +68,8 @@ import {
 } from "../commands/queue.js";
 import type { DaemonStatus } from "../platform/index.js";
 import { summaryLimits, type UsageDocument } from "../usage/index.js";
-import { inspectStatusline, launcherCommand, registerHook, SETTINGS_SHOWN } from "../commands/statusline-setup.js";
+import { shownSettingsPath } from "../claude-settings.js";
+import { inspectStatusline, launcherCommand, registerHook } from "../commands/statusline-setup.js";
 import { CLIENT_KINDS, ClientRegistryError, cleanClientName, isClientKind, type ClientRegistry } from "./clients.js";
 import { summaryParts, type CleanWindow, type ForecastPoint } from "./summary.js";
 import type { DispatcherControl } from "./dispatcher.js";
@@ -1093,7 +1094,7 @@ function usageStatusline(ctx: ApiContext, method: string): ApiResponse {
       body: {
         state: insp.state,
         ...(insp.reason ? { reason: insp.reason } : {}),
-        settings: SETTINGS_SHOWN,
+        settings: shownSettingsPath(sl.settingsPath),
         command: launcherCommand(sl.launcher, "usage install-hook"),
       },
     };
