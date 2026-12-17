@@ -153,6 +153,7 @@ import {
   isClaudeOrigin,
   planRun,
   jobWakeNotArmedLine,
+  psStartTime,
   readCapture,
   resumeSettings,
   wakeNotArmedLine,
@@ -530,10 +531,20 @@ function underTest(): boolean {
   return process.env.VITEST !== undefined || process.env.NODE_ENV === "test";
 }
 
-/** The origin sources of this process; the ancestor `claude` is looked up once. */
+/**
+ * The origin sources of this process; the ancestor `claude` and its start
+ * time are looked up once (this server ends with that process, so neither
+ * changes; a `ps` per tool call would).
+ */
 function originSources(over: Partial<OriginSources> = {}): OriginSources {
   const env = over.env ?? readOriginEnv();
   let pid: number | undefined | null = null;
+  const starts = new Map<number, number>();
+  const startedAt = (p: number): number | undefined => {
+    const known = starts.get(p) ?? psStartTime(p);
+    if (known !== undefined) starts.set(p, known);
+    return known;
+  };
   return {
     env,
     claudePid:
@@ -545,7 +556,7 @@ function originSources(over: Partial<OriginSources> = {}): OriginSources {
         if (found !== undefined || !env.claudeCode) pid = found;
         return found;
       }),
-    readCapture: over.readCapture ?? ((p) => readCapture(p)),
+    readCapture: over.readCapture ?? ((p) => readCapture(p, undefined, startedAt)),
     fallbackCwd: over.fallbackCwd ?? (() => originCwd()),
   };
 }

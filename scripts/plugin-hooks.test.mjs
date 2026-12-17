@@ -1306,6 +1306,110 @@ test("session-start.sh with no CLI and the notice and wake hooks with a runtime 
   }
 });
 
+// ── AE3: the delivery hooks with nothing to deliver ──────────────────────────
+// The delivery mode runs these four scripts unchanged on every prompt, turn end and session start or end.
+// With no marker they must add nothing to the context (no output at all) and start no `node` (R3).
+
+const CAPTURE = join(PLUGIN, "hooks/session-capture.sh");
+const captureInput = (event) => JSON.stringify({ session_id: SID, transcript_path: "/tmp/t.jsonl", cwd: "/tmp", hook_event_name: event, ...(event === "SessionStart" ? { source: "startup" } : {}) });
+const DELIVERY_HOOKS = [
+  ["notice", NOTICE, [], () => noticeInput()],
+  ["wake", WAKE, [], () => stopInput()],
+  ["capture start", CAPTURE, ["start"], () => captureInput("SessionStart")],
+  ["capture end", CAPTURE, ["end"], () => captureInput("SessionEnd")],
+];
+
+/**
+ * finderSandbox with a CLI the hooks would find (a `tidegap` and a `node` stub and a runtime), and a `ps`
+ * stub that names the test's process a `claude` of this user, so the capture script writes its file.
+ * `logged` wraps the programs the scripts use in stubs that log their name.
+ */
+function deliverySandbox({ logged = false } = {}) {
+  const box = finderSandbox();
+  box.stub("tidegap");
+  box.stub("node");
+  box.runtime();
+  const bin = join(box.root, "bin");
+  const programs = join(box.root, "programs.log");
+  writeFileSync(join(bin, "ps"), `#!/bin/sh\n${logged ? `echo ps >> "${programs}"\n` : ""}echo '${process.getuid()} 1 /opt/claude/bin/claude'\n`);
+  chmodSync(join(bin, "ps"), 0o755);
+  if (logged) {
+    for (const p of ["cat", "head", "tr", "sed", "awk", "id", "mkdir", "chmod", "date", "mv", "rm", "grep", "printf"]) {
+      const real = ["/usr/bin", "/bin"].map((d) => join(d, p)).find((f) => existsSync(f));
+      if (!real) continue;
+      writeFileSync(join(bin, p), `#!/bin/sh\necho ${p} >> "${programs}"\nexec ${real} "$@"\n`);
+      chmodSync(join(bin, p), 0o755);
+    }
+  }
+  const run = (script, args, input) => {
+    const t0 = process.hrtime.bigint();
+    const r = spawnSync("/bin/sh", [script, ...args], { input, encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, HOME: box.home } });
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr, ms };
+  };
+  const started = () => (existsSync(programs) ? readFileSync(programs, "utf8").split("\n").filter(Boolean).sort() : []);
+  const captureFile = join(box.home, ".tidegap", "sessions", `claude-${process.pid}.json`);
+  return { ...box, run, started, captureFile, reset: () => rmSync(programs, { force: true }) };
+}
+
+test("AE3: with no marker the four delivery hooks exit 0 with empty stdout and stderr and never start node or tidegap", () => {
+  const box = deliverySandbox();
+  try {
+    for (const [name, script, args, input] of DELIVERY_HOOKS) {
+      const r = box.run(script, args, input());
+      assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], name);
+      // The capture's own work happened: start wrote the file, end removed it.
+      if (name === "capture start") assert.match(readFileSync(box.captureFile, "utf8"), new RegExp(`"session_id":"${SID}"`));
+      if (name === "capture end") assert.equal(existsSync(box.captureFile), false);
+    }
+    assert.deepEqual(box.calls(), []);
+  } finally {
+    box.dispose();
+  }
+});
+
+test("AE3: the programs each delivery hook starts besides sh with no marker, by name", () => {
+  const box = deliverySandbox({ logged: true });
+  try {
+    const seen = {};
+    for (const [name, script, args, input] of DELIVERY_HOOKS) {
+      box.reset();
+      assert.equal(box.run(script, args, input()).code, 0, name);
+      seen[name] = box.started();
+    }
+    assert.deepEqual(seen, {
+      notice: ["head", "sed", "tr"],
+      wake: ["head", "sed", "tr"],
+      "capture start": ["cat", "chmod", "chmod", "date", "id", "mkdir", "mv", "ps", "sed", "sed", "tr", "tr"],
+      "capture end": ["cat", "id", "ps", "rm", "sed", "sed", "tr", "tr"],
+    });
+    assert.deepEqual(box.calls(), []);
+  } finally {
+    box.dispose();
+  }
+});
+
+test("AE3: each delivery hook with no marker finishes inside the budget (median of 5 runs under 100 ms beyond the spawn cost)", () => {
+  const box = deliverySandbox();
+  try {
+    for (const [name, script, args, input] of DELIVERY_HOOKS) {
+      const times = [];
+      const spawns = [];
+      for (let i = 0; i < 5; i++) {
+        // `end` removes the file `start` writes, so every start run writes a new one and every end run removes it.
+        if (name === "capture end") box.run(CAPTURE, ["start"], captureInput("SessionStart"));
+        times.push(box.run(script, args, input()).ms);
+        spawns.push(spawnCost(input()));
+      }
+      const ms = (xs) => xs.map((t) => t.toFixed(1)).join(", ");
+      assert.ok(median(times) - median(spawns) < 100, `${name}: ${ms(times)} ms; spawn cost ${ms(spawns)} ms`);
+    }
+    assert.deepEqual(box.calls(), []);
+  } finally {
+    box.dispose();
+  }
+});
+
 // ── scripts/tidegap: the wrapper the commands and the skill run ──────────────
 
 test("the wrapper passes the arguments, stdin, stdout, stderr and the exit code through", () => {

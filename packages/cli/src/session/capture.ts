@@ -3,7 +3,8 @@
  * `~/.tidegap/sessions/claude-<pid>.json`, one per running Claude Code
  * process, rewritten at every SessionStart (startup, resume, clear, compact).
  * A reader opens only the file of its own live ancestor `claude`, so files
- * left by dead processes are never read.
+ * left by dead processes are never read, and it ignores a file written
+ * before that process started: a dead process's file whose pid came back.
  */
 
 import { execFileSync } from "node:child_process";
@@ -32,11 +33,37 @@ export function sessionsDir(home: string = resolveTidegapHome()): string {
 
 const text = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
 
+/** Start time of a pid in ms (whole seconds), or undefined when it is not known. */
+export type StartTimeLookup = (pid: number) => number | undefined;
+
+/** `ps -o lstart= -p <pid>` in the C locale; a failed `ps` or an unreadable date reads as not known. */
+export const psStartTime: StartTimeLookup = (pid) => {
+  try {
+    const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2_000,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, LC_ALL: "C" },
+    });
+    const ms = Date.parse(out.trim());
+    return Number.isFinite(ms) ? ms : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * The capture file of `pid`, or undefined when it is missing, does not
- * parse, names an invalid session id, or belongs to another pid.
+ * parse, names an invalid session id, belongs to another pid, or was
+ * written before the process started (`written_at` against `startedAt`;
+ * both have whole seconds, so a file of the start second is kept). An
+ * unknown start time keeps the file.
  */
-export function readCapture(pid: number, dir: string = sessionsDir()): CapturedSession | undefined {
+export function readCapture(
+  pid: number,
+  dir: string = sessionsDir(),
+  startedAt: StartTimeLookup = psStartTime,
+): CapturedSession | undefined {
   let value: unknown;
   try {
     value = JSON.parse(readFileSync(join(dir, `claude-${pid}.json`), "utf8"));
@@ -48,6 +75,11 @@ export function readCapture(pid: number, dir: string = sessionsDir()): CapturedS
   const hook = file.hook && typeof file.hook === "object" ? (file.hook as Record<string, unknown>) : undefined;
   if (file.pid !== pid || !hook) return undefined;
   if (!isValidSessionId(file.session_id) || hook.session_id !== file.session_id) return undefined;
+  const started = startedAt(pid);
+  if (started !== undefined) {
+    const written = typeof file.written_at === "string" ? Date.parse(file.written_at) : NaN;
+    if (!(written >= started)) return undefined;
+  }
   const out: CapturedSession = { sessionId: file.session_id, pid };
   const projectDir = text(file.project_dir);
   const cwd = text(hook.cwd);

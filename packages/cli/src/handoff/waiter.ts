@@ -399,7 +399,9 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   if (dbPath !== ":memory:" && !existsSync(dbPath)) return idle("no-ledger");
   // The plugin's hooks read the default ledger only: another one's waiter may wake, but leaves the markers alone.
   const ownsMarkers = isDefaultLedger(dbPath);
-  const sessionOf = (pid: number): string | undefined => (proc.session ? proc.session(pid) : readCapture(pid, root)?.sessionId);
+  // No start-time check: `claude` is this waiter's live ancestor, and a `ps` per poll would cost more than it tells.
+  const sessionOf = (pid: number): string | undefined =>
+    proc.session ? proc.session(pid) : readCapture(pid, root, () => undefined)?.sessionId;
   const hookPid = parseHookPid(opts.hookPid);
   let claude: { pid: number; identity: string; session: string | undefined } | undefined;
   let hook: { pid: number; identity: ProcIdentity } | undefined;

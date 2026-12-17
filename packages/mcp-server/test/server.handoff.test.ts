@@ -67,7 +67,7 @@ async function connect(opts: { outside?: boolean; dbPath?: string; origin?: Part
       : {
           env: { claudeCode: true },
           claudePid: () => 200,
-          readCapture: (pid) => readCapture(pid, sessions),
+          readCapture: (pid) => readCapture(pid, sessions, () => undefined),
           fallbackCwd: () => app,
           ...opts.origin,
         },
