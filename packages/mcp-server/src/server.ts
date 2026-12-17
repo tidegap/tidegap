@@ -1154,7 +1154,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
               ...(notBefore ? { notBefore } : {}),
               ...identity,
             });
-            // The marker lets the plugin's Stop hook start its waiter in this same turn.
+            // The marker lets Tidegap's Stop hook start its waiter in this same turn.
             const wakeLine = handoff.wake && origin.sessionId ? wakeMarkerLine(origin.sessionId) : "";
             const gridSource = await fetchGridSource(feed, record.region);
             const resume = resumeCommand(record);
@@ -1888,11 +1888,11 @@ if (isDirectRun()) {
   });
 }
 
-/** Why a wake cannot fire on this server's ledger, or undefined: the plugin's Stop hook reads only the default one. */
+/** Why a wake cannot fire on this server's ledger, or undefined: Tidegap's Stop hook reads only the default one. */
 function wakeLedgerError(dbPath: string | undefined, param: string): string | undefined {
   if (dbPath && isDefaultLedger(dbPath)) return undefined;
   return (
-    `${param} needs the default ledger (${defaultLedgerShown()}): the plugin's Stop hook reads only that one, ` +
+    `${param} needs the default ledger (${defaultLedgerShown()}): Tidegap's Stop hook reads only that one, ` +
     (dbPath === undefined
       ? `and this server keeps its tasks in memory (it could not create its data folder); drop ${param}`
       : `so the wake could never fire; unset TIDEGAP_DB_PATH or drop ${param}`)

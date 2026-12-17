@@ -205,7 +205,7 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
     throw usage("--wake needs a Claude Code session: it wakes the session that queued the task; follow the task with tidegap queue wait instead");
   }
   if (opts.wake && opts.db !== undefined && !isDefaultLedger(opts.db)) {
-    throw usage(`--wake needs the default ledger (${defaultLedgerShown()}): the plugin's Stop hook reads only that one, so the wake could never fire; drop --db or --wake`);
+    throw usage(`--wake needs the default ledger (${defaultLedgerShown()}): Tidegap's Stop hook reads only that one, so the wake could never fire; drop --db or --wake`);
   }
 
   // The text.
@@ -351,14 +351,14 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
     scheduler.shutdown();
     throw err;
   }
-  // The marker lets the plugin's Stop hook of this same turn start its waiter.
+  // The marker lets Tidegap's Stop hook of this same turn start its waiter.
   const wakeProblem = opts.wake && session ? writeWakeMarker(session.sessionId) : undefined;
   // A limit the task may not get: the agent must see it on every output, JSON included.
   const batchNote =
     caps?.llmTimeoutMs !== undefined && mayRunAsBatch(runner, Date.parse(record.deadline ?? ""), now.getTime())
       ? `llm_timeout: ${BATCH_LLM_TIMEOUT_NOTE}`
       : undefined;
-  // Only the plugin's hooks deliver the wake and the notice: say at once, on every output, when they did not run here.
+  // Only Tidegap's hooks deliver the wake and the notice: say at once, on every output, when they did not run here.
   const hooks = session?.hooks;
   const hooksNote =
     hooks === undefined || hooks === "on"
@@ -378,7 +378,7 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
       origin_session_id: record.originSessionId ?? null,
       result_path: resultPath ?? null,
       wake: opts.wake === true,
-      // False when the marker could not be written, or when the plugin's hooks did not run in this session.
+      // False when the marker could not be written, or when Tidegap's hooks did not run in this session.
       wake_armed: opts.wake === true && wakeProblem === undefined && hooks === "on",
       notes: [...(batchNote ? [batchNote] : []), ...(hooksNote ? [hooksNote] : [])],
       region: record.region,

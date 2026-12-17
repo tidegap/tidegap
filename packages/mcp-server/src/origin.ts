@@ -40,7 +40,7 @@ export interface ResolvedOrigin {
   run?: RunOrigin;
   /** Why `origin_session_id` was not used as given, for the reply. */
   warning?: string;
-  /** With `spec`: whether the Tidegap plugin's hooks ran for the session (`unsure` when this server cannot tell). */
+  /** With `spec`: whether Tidegap's hooks ran for the session (`unsure` when this server cannot tell). */
   hooks?: HookDelivery;
 }
 

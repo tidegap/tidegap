@@ -519,7 +519,7 @@ describe("tidegap jobs add | edit --wake (KTD8)", () => {
 
   it("--wake with another --db names the file the hooks read: ~/.tidegap/queue.db, or ~/.ebb/queue.sqlite on a legacy-only home", async () => {
     expect((await refusal(wakeAdd({ wake: "failures", db }))).message).toBe(
-      "--wake needs the default ledger (~/.tidegap/queue.db): the plugin's Stop hook reads only that one, so the wake could never fire; drop --db or --wake",
+      "--wake needs the default ledger (~/.tidegap/queue.db): Tidegap's Stop hook reads only that one, so the wake could never fire; drop --db or --wake",
     );
     const legacy = join(homedir(), ".ebb", "queue.sqlite");
     mkdirSync(dirname(legacy), { recursive: true });
@@ -577,8 +577,8 @@ describe("tidegap jobs add | edit --wake (KTD8)", () => {
     expect(view).toMatchObject({ wake: { on: "failures", session_id: S }, wake_armed: false, wake_note: line.replace(/^wake: /, "") });
     expect(existsSync(marker(S))).toBe(true);
     const text = await out(runJobsEdit(view.job_id, { wake: "match=^ALERT", sessionSources: noHooks(S) }));
-    // The not-armed line takes the place of the rule's line, which would promise a wake.
-    expect(text.split("\n").filter((l) => l.startsWith("wake:"))).toEqual([line]);
+    // The rule names its session without a promise; the not-armed line follows it.
+    expect(text.split("\n").filter((l) => l.startsWith("wake"))).toEqual([`wake rule: session ${S.slice(0, 8)}… on a match of "^ALERT"`, line]);
     expect(text).not.toContain("wakes session");
     // jobs show keeps its line and adds nothing.
     const shown = await out(runJobsShow(view.job_id, { secretsFile }));
