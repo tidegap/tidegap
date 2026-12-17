@@ -533,8 +533,8 @@ describe("the wake waiter", () => {
       }),
     });
     expect(r.exitCode).toBe(2);
-    // The first look, then one after the other connection's commit, then the check of what is left, then the look after the marker's removal.
-    expect(reads).toBe(4);
+    // The first look, then one after the other connection's commit and one more under the delivery lock, then the check of what is left, then the look after the marker's removal.
+    expect(reads).toBe(5);
   });
 
   it("a read that fails after a data_version change reads again at the next poll", async () => {

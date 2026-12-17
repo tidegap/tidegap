@@ -47,6 +47,10 @@
  *   hook's pipe, so a hook that is gone never gets a claimed notice it
  *   cannot pass on. The claim is insert-if-absent: a wake task the prompt
  *   hook claimed first makes the waiter exit 0.
+ * - The read, the write and the claims run under the session's delivery
+ *   lock (`delivery-lock.ts`), so a prompt hook or a second waiter of the
+ *   same session never prints the same notice. A waiter that finds the
+ *   lock held looks again at its next poll.
  * - It removes the wake marker when the session has nothing left to wait
  *   for (`sessionHasWaitWork`: no wake task unfinished or waiting for its
  *   result file, no unclaimed wake notice, no active job bound to it), then
@@ -66,9 +70,11 @@ import { join } from "node:path";
 import { isValidSessionId, noticeWakes, removeWakeMarkerUnlessPending, SESSION_NOTICES_SINCE_META_KEY, sessionHasWaitWork, TaskStore, wakeMarkerPath } from "@tidegap/core";
 import type { SessionNotice } from "@tidegap/core";
 
+import type { FileLock } from "../atomic-file.js";
 import { hookSessionId } from "../commands/queue.js";
 import { defaultDbPath, isDefaultLedger } from "../commands/tick.js";
 import { findAncestorPid, parsePsEntry, readCapture, sessionsDir, type PsEntry } from "../session/capture.js";
+import { deliveryLocksDir, takeDeliveryLock } from "./delivery-lock.js";
 import { removeNoticeMarker, renderNoticeBlock } from "./notices.js";
 
 /** How often the waiter checks the ledger, its pid file and its `claude` process. */
@@ -383,6 +389,7 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   const wakeDir = join(root, "wake");
   const noticeDir = join(root, "notices");
   const waitersDir = join(root, "waiters");
+  const locksDir = deliveryLocksDir(root);
 
   const sessionId = hookSessionId(opts.hookInput);
   if (!sessionId || !isValidSessionId(sessionId)) return idle("no-session");
@@ -556,6 +563,33 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
       return left === "unread" ? "read-failed" : undefined;
     }
     if (elapsed < minWakeMs) return "too-early";
+    const lock = takeDeliveryLock(sessionId!, locksDir);
+    // Another deliverer of this session prints now: look again at the next poll.
+    if (!lock) return "read-failed";
+    try {
+      return await deliver(s, lock);
+    } finally {
+      lock.release();
+    }
+  }
+
+  /**
+   * Under the delivery lock: read the session's rows again, write the
+   * notice, claim it. The lock is touched before each claim and each mark:
+   * one ledger call waits at most the busy timeout (5 s), less than the
+   * lock's stale limit, so a prompt hook never takes the lock over and
+   * prints rows this waiter already wrote.
+   */
+  async function deliver(s: TaskStore, lock: FileLock): Promise<WakeWaiterResult | undefined | "read-failed"> {
+    let notices: SessionNotice[];
+    try {
+      notices = s.listSessionNotices({ sessionId: sessionId!, now: now() });
+    } catch {
+      return "read-failed";
+    }
+    const woke = notices.filter(noticeWakes);
+    // Claimed by another deliverer since the first read: the next poll decides on the marker.
+    if (woke.length === 0) return undefined;
     // The wake tasks come first, so the notice names them even when it is cut.
     const ordered = [...woke, ...notices.filter((n) => !noticeWakes(n))];
     const { text, listed } = renderNoticeBlock(ordered);
@@ -581,6 +615,7 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
     const claimed: string[] = [];
     let failed = false;
     const claim = (n: SessionNotice): boolean => {
+      lock.touch();
       try {
         if (!s.claimNotice(n.record.taskId, { via: "rewake", session_id: sessionId! }, "agent:claude-code")) return false;
       } catch {
@@ -588,6 +623,7 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
         return false;
       }
       claimed.push(n.record.taskId);
+      lock.touch();
       try {
         s.markRead(n.record.taskId);
       } catch {

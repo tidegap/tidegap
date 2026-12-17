@@ -35,7 +35,7 @@ import {
 import { dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 import { AGENT_HOSTS, CLI_AGENTS_BLOCK, resolveTidegapHome, TaskStore, TIDEGAP_HOME_DIR } from "@tidegap/core";
-import { tryFileLock, writeFileAtomic, type LockStaleness } from "../atomic-file.js";
+import { holderStaleness, tryFileLock, writeFileAtomic, type LockStaleness } from "../atomic-file.js";
 import { readEnvCredentials } from "../env.js";
 import {
   currentPlatform,
@@ -77,31 +77,7 @@ const INSTALL_LOCK_FILE = "install";
 const INSTALL_LOCK_STALE_MS = 60_000;
 const INSTALL_LOCK_TOUCH_MS = 5_000;
 
-/** The system's monotonic clock in ms: the same for every process, still while the machine sleeps. */
-const monotonicMs = (): number => Number(process.hrtime.bigint() / 1_000_000n);
-
-/** False only when no process `pid` exists; signal 0 sends nothing. */
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
-export const INSTALL_LOCK_STALENESS: LockStaleness = {
-  stamp: () => `${process.pid} ${monotonicMs()}\n`,
-  isStale: (text) => {
-    const m = /^(\d+) (\d+)\n?$/.exec(text);
-    if (!m) return undefined;
-    const pid = Number(m[1]);
-    const at = Number(m[2]);
-    if (pid > 1 && !pidAlive(pid)) return true;
-    const now = monotonicMs();
-    return now < at || now - at > INSTALL_LOCK_STALE_MS;
-  },
-};
+export const INSTALL_LOCK_STALENESS: LockStaleness = holderStaleness(INSTALL_LOCK_STALE_MS);
 
 /** Thrown by {@link runInstall} when another install holds the lock; nothing was written. */
 export class InstallBusyError extends Error {

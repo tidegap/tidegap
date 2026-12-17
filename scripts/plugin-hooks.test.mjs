@@ -8,7 +8,7 @@
 // Run: node --test scripts/plugin-hooks.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1653,4 +1653,64 @@ test("find-cli.sh needs no jq, python, perl, node or realpath to read the versio
     .filter((l) => !/^\s*#/.test(l))
     .join("\n");
   for (const tool of ["jq", "python", "python3", "perl", "realpath", "readlink -f", "stat "]) assert.ok(!new RegExp(`(^|[\\s|;(])${tool.replace(/ /g, "\\s")}`, "m").test(code), tool);
+});
+
+// R4: the plugin's prompt hook and the delivery mode's copy of it (the same
+// scripts in another folder, as `tidegap delivery on` installs them) run at
+// once for one prompt. The built CLI's per-session delivery lock lets one of
+// them print the notice; the other prints nothing and exits 0.
+const CLI_ENTRY = join(ROOT, "packages/cli/dist/index.js");
+const CORE_ENTRY = join(ROOT, "packages/core-ts/dist/index.js");
+
+test("R4: the plugin's notice hook and a settings copy of it, started at once, print one notice and claim it once", { skip: !(existsSync(CLI_ENTRY) && existsSync(CORE_ENTRY)) && "needs the built CLI and core" }, async () => {
+  const { TaskStore, SESSION_NOTICES_SINCE_META_KEY } = await import(CORE_ENTRY);
+  const root = mkdtempSync(join(tmpdir(), "tidegap-two-carriers-"));
+  const home = join(root, "home");
+  const bin = join(root, "bin");
+  const copy = join(root, "home", ".tidegap", "hooks");
+  for (const d of [bin, copy, join(home, ".tidegap", "sessions", "notices")]) mkdirSync(d, { recursive: true });
+  for (const name of ["session-notice.sh", "find-cli.sh"]) copyFileSync(join(PLUGIN, "hooks", name), join(copy, name));
+  writeFileSync(join(bin, "tidegap"), `#!/bin/sh\nexec '${sq(process.execPath)}' '${sq(CLI_ENTRY)}' "$@"\n`);
+  chmodSync(join(bin, "tidegap"), 0o755);
+  const store = new TaskStore({ dbPath: join(home, ".tidegap", "queue.db") });
+  try {
+    store.setMeta(SESSION_NOTICES_SINCE_META_KEY, "2026-01-01T00:00:00.000Z");
+    for (let round = 1; round <= 3; round++) {
+      const id = `t-r4-${round}`;
+      store.upsert(
+        {
+          taskId: id,
+          status: "completed",
+          enqueuedAt: new Date(Date.now() - 600_000).toISOString(),
+          completedAt: new Date().toISOString(),
+          region: "FR",
+          title: `title ${id}`,
+          originSessionId: SID,
+          bodyJson: JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "", origin: { agent: "claude-code", via: "hook" } }),
+        },
+        { kind: "created", actor: "cli" },
+      );
+      writeFileSync(join(home, ".tidegap", "sessions", "notices", SID), "x\n");
+      const runs = [NOTICE, join(copy, "session-notice.sh")].map((script) => {
+        const child = spawn("/bin/sh", [script], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home } });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
+        child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+        const done = new Promise((ok) => child.on("close", (code) => ok({ code, stdout, stderr })));
+        return { child, done };
+      });
+      // Both shells wait on their input; it reaches them at the same moment.
+      await new Promise((r) => setTimeout(r, 200));
+      for (const r of runs) r.child.stdin.end(noticeInput());
+      const outs = await Promise.all(runs.map((r) => r.done));
+      for (const o of outs) assert.deepEqual([o.code, o.stderr], [0, ""]);
+      assert.equal(outs.filter((o) => o.stdout.includes(id)).length, 1, `round ${round}: ${JSON.stringify(outs)}`);
+      assert.equal(outs.filter((o) => o.stdout === "").length, 1);
+      assert.equal(store.listTaskEvents(id).filter((e) => e.kind === "notified").length, 1);
+    }
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
