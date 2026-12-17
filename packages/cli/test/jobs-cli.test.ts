@@ -467,7 +467,14 @@ describe("tidegap jobs run: an extra run (fake time)", () => {
 describe("tidegap jobs add | edit --wake (KTD8)", () => {
   const S = "5e55a0b1-2222-4333-8444-955566667777";
   const S2 = "77aa0b1c-3333-4444-8555-a66677778888";
-  const session = (id: string | undefined) => ({ claudePid: () => undefined, readCapture: () => undefined, envSessionId: () => id });
+  // A session in which the plugin's SessionStart hook ran: its capture names the session.
+  const session = (id: string | undefined) => ({
+    claudePid: () => (id ? 4242 : undefined),
+    readCapture: (pid: number) => (id ? { sessionId: id, pid } : undefined),
+    envSessionId: () => id,
+  });
+  // The plugin is off: only the environment names the session.
+  const noHooks = (id: string) => ({ claudePid: () => 4242, readCapture: () => undefined, envSessionId: () => id });
   /** The markers belong to the default ledger: the sandbox HOME's. */
   let home: string;
   beforeEach(async () => {
@@ -560,6 +567,25 @@ describe("tidegap jobs add | edit --wake (KTD8)", () => {
     await out(runJobsEdit(id, { wake: "failures", sessionSources: session(S2) }));
     expect(existsSync(marker(S))).toBe(false);
     expect(existsSync(marker(S2))).toBe(true);
+  });
+
+  it("add and edit --wake without the plugin's hooks bind the job and write the marker, but say not armed and name queue list", async () => {
+    const { existsSync } = await import("node:fs");
+    const line =
+      "wake: not armed in this session (the Tidegap plugin's hooks left no record of this Claude Code session); the wake needs the plugin's hooks in this session; read the runs with tidegap queue list";
+    const view = JSON.parse(await out(runJobsAdd({ feed, secretsFile, title: "m", every: "24h", command: "echo hi", wake: "failures", json: true, sessionSources: noHooks(S) })));
+    expect(view).toMatchObject({ wake: { on: "failures", session_id: S }, wake_armed: false, wake_note: line.replace(/^wake: /, "") });
+    expect(existsSync(marker(S))).toBe(true);
+    const text = await out(runJobsEdit(view.job_id, { wake: "match=^ALERT", sessionSources: noHooks(S) }));
+    expect(text.split("\n").at(-1)).toBe(line);
+    // jobs show keeps its line and adds nothing.
+    const shown = await out(runJobsShow(view.job_id, { secretsFile }));
+    expect(shown).toContain('wake: wakes session 5e55a0b1… on a match of "^ALERT"');
+    expect(shown).not.toContain("not armed");
+    // With the hooks run, no line, and wake_note is null.
+    const armed = JSON.parse(await wakeAdd({ wake: "failures", json: true }));
+    expect(armed.wake_armed).toBe(true);
+    expect(armed.wake_note).toBeNull();
   });
 
   it("add without --wake has wake null and wake_armed false", async () => {

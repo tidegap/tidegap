@@ -100,8 +100,12 @@ describe("queue list --session", () => {
   });
 
   it("--session current resolves through the ancestor capture file, then CLAUDE_CODE_SESSION_ID", async () => {
-    expect(currentSession(sources({ capture: S1, env: S2 }))).toEqual({ sessionId: S1, origin: { agent: "claude-code", via: "hook" } });
-    expect(currentSession(sources({ env: S2 }))).toEqual({ sessionId: S2, origin: { agent: "claude-code", via: "env" } });
+    expect(currentSession(sources({ capture: S1, env: S2 }))).toEqual({ sessionId: S1, origin: { agent: "claude-code", via: "hook" }, hooks: "unsure" });
+    expect(currentSession(sources({ capture: S1 }))).toMatchObject({ sessionId: S1, hooks: "on" });
+    expect(currentSession(sources({ capture: S1, env: S1 }))).toMatchObject({ sessionId: S1, hooks: "on" });
+    // No claude process found: its hook could not have written a capture, so Tidegap cannot tell.
+    expect(currentSession(sources({ env: S2 }))).toEqual({ sessionId: S2, origin: { agent: "claude-code", via: "env" }, hooks: "unsure" });
+    expect(currentSession({ ...sources({ env: S2 }), claudePid: () => 42 })).toMatchObject({ sessionId: S2, hooks: "off" });
     expect(currentSession(sources({ env: "bad id" }))).toBeUndefined();
     const s = store();
     s.upsert(task("t-a1", "scheduled"));

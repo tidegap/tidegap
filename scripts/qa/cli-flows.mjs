@@ -845,16 +845,56 @@ function startStopHook(sid) {
   return { stop, ended };
 }
 
+/**
+ * The CLI under a stand-in `claude` process whose plugin hooks ran: like session-capture.sh, the stand-in writes
+ * its capture file for session `sid` before it runs the CLI, and removes it after. With `opts.hooks === false`
+ * it writes none: a `claude` process with the plugin off. Returns cli()'s shape.
+ */
+function cliHooked(sid, args, opts = {}) {
+  const claude = join(home, "s29-fake-claude", "claude");
+  mkdirSync(join(home, "s29-fake-claude"), { recursive: true });
+  if (!existsSync(claude)) symlinkSync(process.execPath, claude);
+  const runner = join(home, "hooked-cli.mjs");
+  writeFileSync(
+    runner,
+    [
+      'import { spawnSync } from "node:child_process";',
+      'import { mkdirSync, rmSync, writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      "const [sid, ...args] = process.argv.slice(2);",
+      'const dir = join(process.env.HOME, ".tidegap", "sessions");',
+      "const file = join(dir, `claude-${process.pid}.json`);",
+      "const hooks = process.env.QA_STAND_IN_HOOKS !== \"0\";",
+      "mkdirSync(dir, { recursive: true });",
+      'const hook = { session_id: sid, cwd: process.cwd(), source: "startup" };',
+      "if (hooks) writeFileSync(file, JSON.stringify({ v: 1, pid: process.pid, session_id: sid, project_dir: process.cwd(), written_at: new Date().toISOString(), hook }));",
+      `const r = spawnSync(process.execPath, [${JSON.stringify(CLI)}, ...args], { encoding: "utf8" });`,
+      "rmSync(file, { force: true });",
+      'process.stdout.write(JSON.stringify({ code: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }));',
+    ].join("\n"),
+  );
+  const env = { ...s.env, CLAUDE_CODE_SESSION_ID: sid, QA_STAND_IN_HOOKS: opts.hooks === false ? "0" : "1", ...opts.env };
+  const res = spawnSync(claude, [runner, sid, ...args], { env, encoding: "utf8", timeout: 60_000, cwd: opts.cwd ?? home });
+  let out;
+  try {
+    out = JSON.parse(res.stdout);
+  } catch {
+    out = { code: res.status ?? 1, stdout: "", stderr: `the stand-in claude failed: ${(res.stderr ?? "").slice(0, 300)}` };
+  }
+  s.log(`$ tidegap ${args.join(" ")} (under a stand-in claude ${opts.hooks === false ? "without the plugin's hooks" : "whose hooks ran"}) → exit ${out.code}`);
+  if (out.stdout.trim()) s.log(out.stdout.trim().replace(/^/gm, "  | "));
+  if (out.stderr.trim()) s.log(out.stderr.trim().replace(/^/gm, "  ! "));
+  return out;
+}
+
 await step("S29.10", "queue notices --wait --rewake exits 2 with the notice on stderr after tick --once completes a wake task", async () => {
   const SID10 = "qa000029-eeee-4000-8000-0000000000e1";
   const marker = join(home, ".tidegap", "sessions", "wake", SID10);
   const pidFile = join(home, ".tidegap", "sessions", "waiters", `${SID10}.pid`);
-  const add = cli(["queue", "add", "--runner", "command", "--cwd", S29_WORK, "--by", "10m", "--wake", "--title", "qa s29 wake", "echo woke"], {
-    env: { CLAUDE_CODE_SESSION_ID: SID10 },
-  });
+  const add = cliHooked(SID10, ["queue", "add", "--runner", "command", "--cwd", S29_WORK, "--by", "10m", "--wake", "--title", "qa s29 wake", "echo woke"]);
   expect(add.code === 0, `queue add --wake exit ${add.code}: ${add.stderr.trim()}`);
   const id = add.stdout.split("\n")[0].trim();
-  expect(/^wake: on /m.test(add.stdout), `queue add output: ${add.stdout.slice(0, 300)}`);
+  expect(/^wake: on /m.test(add.stdout) && !/not armed/.test(add.stdout), `queue add output: ${add.stdout.slice(0, 300)}`);
   expect(existsSync(marker) && (statSync(marker).mode & 0o777) === 0o600, "no 0600 wake marker after queue add --wake");
   expect(showJson(id).wake === true, "queue show --json does not name the wake");
   const hookStart = Date.now();
@@ -965,8 +1005,7 @@ const sessionNoticeEvents = (taskId) => JSON.parse(cli(["queue", "events", taskI
 await step("S39.1", "a --wake match=^ALERT --count 1 command job: the Stop hook exits 2 naming the run, completed and matched; the job ends", async () => {
   const SID = "qa000039-aaaa-4000-8000-0000000000a1";
   const { marker, pidFile } = wakePaths(SID);
-  const env = { CLAUDE_CODE_SESSION_ID: SID };
-  const add = cli(["jobs", "add", "--title", "qa s39 alert", "--command", "echo ALERT disk 91%", "--every", "24h", "--wake", "match=^ALERT", "--count", "1", "--json"], { env });
+  const add = cliHooked(SID, ["jobs", "add", "--title", "qa s39 alert", "--command", "echo ALERT disk 91%", "--every", "24h", "--wake", "match=^ALERT", "--count", "1", "--json"]);
   expect(add.code === 0, `jobs add exit ${add.code}: ${add.stderr.trim()}`);
   const job = JSON.parse(add.stdout);
   expect(job.wake?.on === "match" && job.wake.session_id === SID && job.wake_armed === true, `wake: ${JSON.stringify(job.wake)} armed ${job.wake_armed}`);
@@ -1023,14 +1062,17 @@ await step("S39.2", "a --wake match=^ALERT job whose run prints ok: the Stop hoo
   expect(!existsSync(marker), "jobs remove of the bound job left the marker");
 });
 
-await step("S39.3", "queue add --wake, then queue cancel: the marker is gone when the cancel returns (AE5)", () => {
+await step("S39.3", "queue add --wake without the plugin's hooks says not armed and names queue wait, still writes the marker; queue cancel removes it (AE5)", () => {
   const SID = "qa000039-cccc-4000-8000-0000000000c3";
   const { marker } = wakePaths(SID);
-  const add = cli(["queue", "add", "--runner", "command", "--cwd", S29_WORK, "--by", "10m", "--wake", "--title", "qa s39 cancel", "echo never"], {
-    env: { CLAUDE_CODE_SESSION_ID: SID },
-  });
+  // A claude process with the plugin off: the environment names the session and no capture file exists.
+  const add = cliHooked(SID, ["queue", "add", "--runner", "command", "--cwd", S29_WORK, "--by", "10m", "--wake", "--title", "qa s39 cancel", "echo never"], { hooks: false });
   expect(add.code === 0, `queue add --wake exit ${add.code}: ${add.stderr.trim()}`);
   const id = add.stdout.split("\n")[0].trim();
+  expect(
+    add.stdout.includes(`wake: not armed in this session (the Tidegap plugin's hooks left no record of this Claude Code session); to get the result, run tidegap queue wait ${id} in the background`) && !/^wake: on /m.test(add.stdout),
+    `queue add output: ${add.stdout.slice(0, 400)}`,
+  );
   expect(existsSync(marker), "no wake marker after queue add --wake");
   const cancel = cli(["queue", "cancel", id]);
   expect(cancel.code === 0, `queue cancel exit ${cancel.code}: ${cancel.stderr.trim()}`);
