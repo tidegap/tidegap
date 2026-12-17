@@ -6,18 +6,19 @@
  * delivery works and, when not, the first reason.
  *
  * A Tidegap hook is a command hook that runs one of the delivery scripts
- * from the current hooks folder or from a folder `hooks` inside a folder
- * whose name holds "tidegap" (an older home, a hand edit). Every other key
+ * from the current hooks folder or from any `.tidegap/hooks/` folder (another
+ * home, a hand edit). Every other key
  * and hook of the file keeps its value and its place. The file is written
  * only through `commitClaudeSettings`; a file it refuses is reported and
  * never forced.
  */
 
+import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 
-import { claudeSettingsPath, commitClaudeSettings, readClaudeSettings, shownSettingsPath, type ClaudeSettingsRead } from "../claude-settings.js";
+import { claudeSettingsPath, commitClaudeSettings, formatClaudeSettings, readClaudeSettings, shownSettingsPath, type ClaudeSettingsRead } from "../claude-settings.js";
 import {
   DELIVERY_HANDLERS,
   DELIVERY_SCRIPTS,
@@ -48,7 +49,7 @@ export interface DeliveryOptions {
   version?: string;
   /** Claude Code's managed settings file; null: none. Default the file of this OS. */
   managedSettingsPath?: string | null;
-  /** Default: `tidegap` on PATH, else the runtime CLI with a node (the lookup of `find-cli.sh`). */
+  /** Default {@link hooksFindCli}: the lookup of `find-cli.sh`. */
   cliFound?: () => boolean;
   json?: boolean;
   dryRun?: boolean;
@@ -72,7 +73,7 @@ function entryOf(handler: DeliveryHandler, dir: string): Hook {
 }
 
 const SCRIPT_NAMES = DELIVERY_SCRIPTS.filter((s) => s !== "find-cli.sh");
-const OLD_FOLDER = new RegExp(`[/\\\\][^/\\\\'"\\s]*tidegap[^/\\\\'"\\s]*[/\\\\]hooks[/\\\\](${SCRIPT_NAMES.map((s) => s.replace(".", "\\.")).join("|")})(?![\\w.-])`, "i");
+const OLD_FOLDER = new RegExp(`[/\\\\]\\.tidegap[/\\\\]hooks[/\\\\](${SCRIPT_NAMES.map((s) => s.replace(".", "\\.")).join("|")})(?![\\w.-])`);
 
 /** The delivery script a Tidegap hook runs; undefined for any other hook. */
 export function tidegapScript(hook: unknown, dir: string): string | undefined {
@@ -226,7 +227,11 @@ function resolve(opts: DeliveryOptions): Resolved {
   };
 }
 
-/** Claude Code's managed settings file on this OS. */
+/**
+ * Claude Code's managed settings file on this OS (code.claude.com/docs/en/managed-settings).
+ * The report reads it and the `managed-settings.d/*.json` beside it; an MDM
+ * profile, the registry and server-managed settings it cannot see.
+ */
 export function managedSettingsPath(platform: NodeJS.Platform = process.platform): string | null {
   if (platform === "darwin") return "/Library/Application Support/ClaudeCode/managed-settings.json";
   if (platform === "linux") return "/etc/claude-code/managed-settings.json";
@@ -234,8 +239,20 @@ export function managedSettingsPath(platform: NodeJS.Platform = process.platform
   return null;
 }
 
-function readJsonObject(path: string | null): Record<string, unknown> | undefined {
-  if (!path) return undefined;
+/** The managed file and its drop-ins, in the order Claude Code merges them. */
+function readManaged(path: string | null): Record<string, unknown>[] {
+  if (!path) return [];
+  const dropIns = join(dirname(path), "managed-settings.d");
+  let names: string[] = [];
+  try {
+    names = readdirSync(dropIns).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort();
+  } catch {
+    // No drop-in folder.
+  }
+  return [path, ...names.map((n) => join(dropIns, n))].map(readJsonObject).filter((v) => v !== undefined);
+}
+
+function readJsonObject(path: string): Record<string, unknown> | undefined {
   try {
     const v = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")) as unknown;
     return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
@@ -253,13 +270,20 @@ function executable(path: string): boolean {
   }
 }
 
-/** The lookup of `find-cli.sh`: `tidegap` on PATH, else the runtime CLI with a node (on PATH or pinned by the tick's LaunchAgent). */
-export function hooksFindCli(home: string, env: NodeJS.ProcessEnv): boolean {
-  const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
-  if (dirs.some((d) => executable(join(d, "tidegap")))) return true;
-  const main = join(env.TIDEGAP_RUNTIME_DIR || join(home, ".tidegap", "runtime"), "cli", "dist", "index.js");
-  if (!existsSync(main)) return false;
-  return dirs.some((d) => executable(join(d, "node"))) || existsSync(join(home, "Library", "LaunchAgents", "com.tidegap.tick.plist"));
+/**
+ * Whether the hooks would find a CLI: `tidegap_cli_found` of `find-cli.sh`
+ * itself (`finder`; default this CLI's shipped copy), run under `sh` with
+ * this PATH, HOME and TIDEGAP_RUNTIME_DIR. Without `sh` (Windows) or the
+ * script: `tidegap` on PATH.
+ */
+export function hooksFindCli(home: string, env: NodeJS.ProcessEnv, finder: string = join(shippedScriptsDir(), "find-cli.sh")): boolean {
+  const childEnv: NodeJS.ProcessEnv = { HOME: home, PATH: env.PATH ?? "" };
+  if (env.TIDEGAP_RUNTIME_DIR) childEnv.TIDEGAP_RUNTIME_DIR = env.TIDEGAP_RUNTIME_DIR;
+  if (process.platform !== "win32" && existsSync(finder)) {
+    const r = spawnSync("/bin/sh", ["-c", '. "$1" && tidegap_cli_found', "sh", finder], { env: childEnv, stdio: "ignore", timeout: 5000 });
+    if (!r.error) return r.status === 0;
+  }
+  return (env.PATH ?? "").split(delimiter).some((d) => d && executable(join(d, process.platform === "win32" ? "tidegap.cmd" : "tidegap")));
 }
 
 function pluginOn(settings: Record<string, unknown> | undefined): boolean {
@@ -281,7 +305,7 @@ export function deliveryReport(opts: DeliveryOptions = {}): DeliveryReport {
   const problem = read.settings ? hooksProblem(read.settings) : read.reason;
   const counted = read.settings && !problem ? planHooks(read.settings, r.hooksDir, "on") : undefined;
   const tidegapHooks = counted ? counted.exact + counted.replaced.length + counted.removed : 0;
-  const managed = readJsonObject(opts.managedSettingsPath === undefined ? managedSettingsPath() : opts.managedSettingsPath);
+  const managed: Record<string, unknown> = Object.assign({}, ...readManaged(opts.managedSettingsPath === undefined ? managedSettingsPath() : opts.managedSettingsPath));
   const base = {
     settings: { file: r.settingsPath, shown, readable: read.settings !== undefined, tidegap_hooks: tidegapHooks, of: DELIVERY_HANDLERS.length },
     scripts: { dir: r.hooksDir, shown: hooksShown, state: scriptsState, version: readScriptsManifest(r.hooksDir) ?? null, cli_version: r.version },
@@ -304,12 +328,12 @@ export function deliveryReport(opts: DeliveryOptions = {}): DeliveryReport {
   if (read.settings.disableAllHooks === true) {
     return result("partial", "hooks_disabled", `disableAllHooks is true in ${shown}, so Claude Code runs no hooks`, `remove disableAllHooks from ${shown}`);
   }
-  if (managed?.allowManagedHooksOnly === true || managed?.disableAllHooks === true) {
+  if (managed.allowManagedHooksOnly === true || managed.disableAllHooks === true) {
     return result("partial", "managed_hooks_only", "the managed settings of this computer allow no user hooks", "ask the administrator of this computer");
   }
   if (scriptsState !== "current") {
     return scriptsState === "stale"
-      ? result("partial", "scripts_stale", `the script copies in ${hooksShown} are of another Tidegap version`, ON_FIX)
+      ? result("partial", "scripts_stale", `the script copies in ${hooksShown} are of an older Tidegap version`, ON_FIX)
       : result("partial", "scripts_missing", `the script copies in ${hooksShown} are missing`, ON_FIX);
   }
   if (!cliFound) {
@@ -404,19 +428,31 @@ function copiesCurrent(dir: string, from: string, version: string): boolean {
   }
 }
 
-/** Remove the copies and the manifest, then the folder when nothing else is in it. True when something was removed. */
-function removeCopies(dir: string): boolean {
-  if (!existsSync(dir)) return false;
-  for (const name of [...DELIVERY_SCRIPTS, SCRIPTS_MANIFEST]) rmSync(join(dir, name), { force: true });
+/** Remove the copies and the manifest, then the folder when nothing else is in it. The error code when a copy could not be removed. */
+function removeCopies(dir: string): string | undefined {
+  try {
+    for (const name of [...DELIVERY_SCRIPTS, SCRIPTS_MANIFEST]) rmSync(join(dir, name), { force: true });
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code ?? "error";
+  }
   try {
     if (readdirSync(dir).length === 0) rmdirSync(dir);
   } catch {
     // Left in place; the report names the folder.
   }
-  return true;
+  return undefined;
 }
 
 const OPEN_SESSIONS = "A Claude Code session that is already open gets this change after /clear or a restart.";
+
+/** True when a write reprints the file in another layout (inline lists, escapes, spacing); every value stays. */
+function reprints(read: ClaudeSettingsRead, settings: Record<string, unknown>): boolean {
+  return read.raw !== undefined && formatClaudeSettings(settings, read.raw) !== read.raw;
+}
+
+function layoutLine(dry: boolean): string {
+  return `Layout:   ${dry ? "would be" : "was"} reprinted in Tidegap's layout (spacing, line breaks, escapes); every value stays, and the backup keeps the old file`;
+}
 
 function settingsChange(plan: Plan, verb: { add: string; replace: string; remove: string }): string {
   const parts: string[] = [];
@@ -451,6 +487,8 @@ export function runDeliveryOn(opts: DeliveryOptions = {}): DeliveryCommandResult
   if (refused(edit)) return edit;
   const { read } = edit;
   const plan = planHooks(edit.settings, r.hooksDir, "on");
+  const created = plan.next !== undefined && read.raw === undefined;
+  const reprinted = plan.next !== undefined && reprints(read, edit.settings);
   const from = opts.from ?? shippedScriptsDir();
   const copy = !copiesCurrent(r.hooksDir, from, r.version);
   const shown = shownSettingsPath(r.settingsPath, r.home);
@@ -491,7 +529,7 @@ export function runDeliveryOn(opts: DeliveryOptions = {}): DeliveryCommandResult
           action: "on",
           dry_run: dry,
           changed: plan.next !== undefined || copy,
-          settings: { file: r.settingsPath, shown, added: plan.added, replaced: plan.replaced, removed: plan.removed, backup: backup ?? null },
+          settings: { file: r.settingsPath, shown, created, reprinted, added: plan.added, replaced: plan.replaced, removed: plan.removed, backup: backup ?? null },
           scripts: { dir: r.hooksDir, copied: copy, version: r.version },
           report: after ?? null,
         },
@@ -503,7 +541,8 @@ export function runDeliveryOn(opts: DeliveryOptions = {}): DeliveryCommandResult
   const lines: string[] = [];
   const changes = settingsChange(plan, dry ? { add: "would add", replace: "would replace", remove: "would remove" } : { add: "added", replace: "replaced", remove: "removed" });
   lines.push(dry ? "Delivery on, dry run: nothing was written." : plan.next || copy ? "Delivery: on" : "Delivery: on (nothing changed)");
-  lines.push(`Settings: ${shown}: ${changes || `the ${DELIVERY_HANDLERS.length} Tidegap hooks are already there`}`);
+  lines.push(`Settings: ${shown}${created ? ` (${dry ? "would be created" : "created"})` : ""}: ${changes || `the ${DELIVERY_HANDLERS.length} Tidegap hooks are already there`}`);
+  if (reprinted) lines.push(layoutLine(dry));
   if (backup) lines.push(`Backup:   ${shownSettingsPath(backup, r.home)}`);
   lines.push(`Scripts:  ${hooksShown}: ${copy ? `${dry ? "would copy" : "copied"} (version ${r.version})` : `current (version ${r.version})`}`);
   if (after && after.state !== "on") lines.push(`Note:     ${after.reason_text}; to fix it, ${after.fix}`);
@@ -521,14 +560,19 @@ export function runDeliveryOff(opts: DeliveryOptions = {}): DeliveryCommandResul
   const hooksShown = shownSettingsPath(r.hooksDir, r.home);
   const dry = opts.dryRun === true;
   const copies = existsSync(r.hooksDir);
+  const reprinted = plan.next !== undefined && reprints(edit.read, edit.settings);
+  // A file `on` created holds only {} once its hooks are gone; it stays, as Claude Code reads an empty object fine.
+  const emptied = plan.next !== undefined && Object.keys(plan.next).length === 0;
   let backup: string | undefined;
+  // The hooks are gone once the settings are written; copies left behind run nothing, so this is only a note.
+  let notRemoved: string | undefined;
   if (!dry) {
     if (plan.next) {
       const written = writeSettings(opts, r, edit.read, plan.next);
       if (refused(written)) return written;
       backup = written.backup;
     }
-    removeCopies(r.hooksDir);
+    if (copies) notRemoved = removeCopies(r.hooksDir);
   }
   if (opts.json) {
     return {
@@ -539,8 +583,8 @@ export function runDeliveryOff(opts: DeliveryOptions = {}): DeliveryCommandResul
           action: "off",
           dry_run: dry,
           changed: plan.next !== undefined || copies,
-          settings: { file: r.settingsPath, shown, removed: plan.removed, backup: backup ?? null },
-          scripts: { dir: r.hooksDir, removed: copies },
+          settings: { file: r.settingsPath, shown, reprinted, emptied, removed: plan.removed, backup: backup ?? null },
+          scripts: { dir: r.hooksDir, removed: copies && !notRemoved, error: notRemoved ?? null },
         },
         null,
         2,
@@ -549,9 +593,12 @@ export function runDeliveryOff(opts: DeliveryOptions = {}): DeliveryCommandResul
   }
   const lines: string[] = [];
   lines.push(dry ? "Delivery off, dry run: nothing was written." : plan.next || copies ? "Delivery: off" : "Delivery: off (nothing changed)");
-  lines.push(`Settings: ${shown}: ${plan.removed ? settingsChange(plan, { add: "", replace: "", remove: dry ? "would remove" : "removed" }) : "no Tidegap hooks"}`);
+  const left = emptied ? `; the file ${dry ? "would then hold" : "now holds"} only {}` : "";
+  lines.push(`Settings: ${shown}: ${plan.removed ? settingsChange(plan, { add: "", replace: "", remove: dry ? "would remove" : "removed" }) + left : "no Tidegap hooks"}`);
+  if (reprinted) lines.push(layoutLine(dry));
   if (backup) lines.push(`Backup:   ${shownSettingsPath(backup, r.home)}`);
-  lines.push(`Scripts:  ${hooksShown}: ${copies ? (dry ? "would remove" : "removed") : "none"}`);
+  const scripts = notRemoved ? `could not be removed (${notRemoved}); they run nothing now, remove them by hand` : copies ? (dry ? "would remove" : "removed") : "none";
+  lines.push(`Scripts:  ${hooksShown}: ${scripts}`);
   if (!dry && plan.next) lines.push(OPEN_SESSIONS);
   return { exitCode: 0, out: lines.join("\n") };
 }

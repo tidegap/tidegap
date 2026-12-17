@@ -17,6 +17,7 @@ import {
   installDeliveryScripts,
   readScriptsManifest,
   refreshDeliveryScripts,
+  versionOlder,
   SCRIPTS_MANIFEST,
   shippedScriptsDir,
 } from "../src/delivery/scripts.js";
@@ -64,13 +65,14 @@ describe("the hook table", () => {
     expect(DELIVERY_HANDLERS.map((h) => h.event)).toEqual(["SessionStart", "SessionEnd", "Stop", "UserPromptSubmit"]);
   });
 
-  it("a command runs its script from a folder with a space and a quote, with its arguments, and masks the exit code unless asyncRewake", () => {
-    const hooksDir = join(dir, "it's a \"dir\" $HOME");
+  // Claude Code runs a command hook with `sh -c`; bash and zsh are checked too, for a user's own shell.
+  it.each(["/bin/sh", "/bin/bash", "/bin/zsh"].filter((sh) => existsSync(sh)))("a command runs its script from a folder with a space, quotes, $ and a backtick under %s, with its arguments, and masks the exit code unless asyncRewake", (sh) => {
+    const hooksDir = join(dir, "it's a \"dir\" $HOME `id` \\x");
     mkdirSync(hooksDir);
     for (const name of DELIVERY_SCRIPTS) writeFileSync(join(hooksDir, name), `printf '%s|' ${name} "$@"; exit 2\n`);
     const run = (cmd: string) => {
       try {
-        return { out: execFileSync("/bin/sh", ["-c", cmd], { encoding: "utf8" }), code: 0 };
+        return { out: execFileSync(sh, ["-c", cmd], { encoding: "utf8" }), code: 0 };
       } catch (err) {
         const e = err as { stdout: string; status: number };
         return { out: e.stdout, code: e.status };
@@ -125,6 +127,8 @@ describe("installDeliveryScripts", () => {
     installDeliveryScripts(to, { from: pluginHooks, version: "1.0.0" });
     expect(deliveryScriptsState(to, "1.0.0")).toBe("current");
     expect(deliveryScriptsState(to, "1.0.1")).toBe("stale");
+    // Copies a newer CLI wrote are not stale to an older one.
+    expect(deliveryScriptsState(to, "0.9.9")).toBe("current");
     rmSync(join(to, "find-cli.sh"));
     expect(deliveryScriptsState(to, "1.0.0")).toBe("missing");
     installDeliveryScripts(to, { from: pluginHooks, version: "1.0.0" });
@@ -149,6 +153,33 @@ describe("refreshDeliveryScripts", () => {
     expect(refreshDeliveryScripts(to, { from: pluginHooks, version: "2.0.0" })).toBe("refreshed");
     expect(copies(to)).toEqual(plugin());
     expect(readScriptsManifest(to)).toBe("2.0.0");
+  });
+
+  it("never downgrades: an older CLI's tick leaves newer copies alone", () => {
+    const to = join(dir, "hooks");
+    installDeliveryScripts(to, { from: pluginHooks, version: "2.0.0" });
+    writeFileSync(join(to, "session-notice.sh"), "# a newer copy\n");
+    expect(refreshDeliveryScripts(to, { from: pluginHooks, version: "1.9.0" })).toBe("current");
+    expect(refreshDeliveryScripts(to, { from: pluginHooks, version: "2.0.0-rc.1" })).toBe("current");
+    expect(readFileSync(join(to, "session-notice.sh"), "utf8")).toBe("# a newer copy\n");
+    expect(readScriptsManifest(to)).toBe("2.0.0");
+  });
+
+  it("a folder that holds no copy (off left another file there) gets none back", () => {
+    const to = join(dir, "hooks");
+    mkdirSync(to);
+    writeFileSync(join(to, "mine.txt"), "x\n");
+    expect(refreshDeliveryScripts(to, { from: pluginHooks, version: "2.0.0" })).toBe("absent");
+    expect(readdirSync(to)).toEqual(["mine.txt"]);
+  });
+
+  it("versionOlder compares x.y.z numerically; a pre-release is older than its release", () => {
+    expect(versionOlder("0.9.10", "0.10.0")).toBe(true);
+    expect(versionOlder("0.10.0", "0.9.10")).toBe(false);
+    expect(versionOlder("1.0.0", "1.0.0")).toBe(false);
+    expect(versionOlder("1.0.0-rc.1", "1.0.0")).toBe(true);
+    expect(versionOlder("1.0.0", "1.0.0-rc.1")).toBe(false);
+    expect(versionOlder("junk", "1.0.0")).toBe(true);
   });
 
   it("a folder without a manifest (a copy cut short) is copied again", () => {

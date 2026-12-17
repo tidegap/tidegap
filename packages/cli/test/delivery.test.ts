@@ -25,7 +25,7 @@ vi.mock("../src/claude-settings.js", async (importOriginal) => {
   };
 });
 
-import { deliveryReport, runDeliveryOff, runDeliveryOn, runDeliveryReport, tidegapScript, type DeliveryOptions } from "../src/commands/delivery.js";
+import { deliveryReport, hooksFindCli, runDeliveryOff, runDeliveryOn, runDeliveryReport, tidegapScript, type DeliveryOptions } from "../src/commands/delivery.js";
 import { runStatus } from "../src/commands/status.js";
 import { deliveryHookCommand, DELIVERY_HANDLERS, SCRIPTS_MANIFEST } from "../src/delivery/scripts.js";
 
@@ -177,7 +177,7 @@ describe("tidegap delivery on and off", () => {
   });
 
   it("a hand-edited entry and one of an older home are recognised: replaced in place, never doubled, and removed by off", () => {
-    const old = "/Users/someone/old-tidegap/hooks";
+    const old = "/Users/someone/.tidegap/hooks";
     write(
       `${JSON.stringify(
         {
@@ -213,6 +213,92 @@ describe("tidegap delivery on and off", () => {
     expect(tidegapScript({ type: "prompt", command: command("Stop") }, hooksDir)).toBeUndefined();
     expect(tidegapScript({ type: "command", command: "sh ~/.tidegap/hooks/session-wake.sh" }, hooksDir)).toBe("session-wake.sh");
     expect(tidegapScript({ type: "command", command: command("SessionEnd") }, hooksDir)).toBe("session-capture.sh");
+    // Another home's copies, quoted or not, with a space in the path.
+    expect(tidegapScript({ type: "command", command: "sh '/Users/a b/.tidegap/hooks/session-notice.sh'; exit 0" }, hooksDir)).toBe("session-notice.sh");
+    // A folder that only has "tidegap" in its name is a user's own: a checkout, a backup, a statusline.
+    for (const other of [
+      "sh /src/tidegap/hooks/session-wake.sh",
+      "sh /Users/x/old-tidegap/hooks/session-notice.sh",
+      "sh /Users/x/tidegap-dev/packages/claude-code-plugin/hooks/session-capture.sh start",
+      "tidegap usage --statusline",
+      "sh /x/.tidegap/hooks/session-capture.sh.orig",
+      "sh /x/.tidegap/hooks2/session-capture.sh",
+    ]) {
+      expect(tidegapScript({ type: "command", command: other }, hooksDir), other).toBeUndefined();
+    }
+  });
+
+  it("a file with hooks on SessionStart, Stop, UserPromptSubmit, PreToolUse and MessageDisplay is byte-identical after on then off", () => {
+    const theirs = {
+      model: "opus",
+      hooks: {
+        SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: "~/bin/hello.sh", timeout: 5 }] }],
+        Stop: [{ hooks: [{ type: "command", command: "afplay /System/Library/Sounds/Glass.aiff" }, { type: "command", command: "~/bin/log-stop.sh", async: true }] }],
+        UserPromptSubmit: [{ hooks: [{ type: "command", command: "~/bin/prompt-guard.sh", timeout: 10 }] }],
+        PreToolUse: [
+          { matcher: "Bash", hooks: [{ type: "command", command: "~/bin/bash-guard.sh" }] },
+          { matcher: "Edit|Write", hooks: [{ type: "command", command: "~/bin/edit-guard.sh" }] },
+        ],
+        MessageDisplay: [{ hooks: [{ type: "command", command: "~/bin/display.sh" }] }],
+      },
+      statusLine: { type: "command", command: "tidegap usage --statusline" },
+    };
+    write(`${JSON.stringify(theirs, null, 2)}\n`);
+    const before = bytes();
+    const on = runDeliveryOn(opts());
+    expect(on.out).toContain("added SessionStart, SessionEnd, Stop, UserPromptSubmit");
+    expect(on.out).not.toContain("Layout:");
+    const p = parsed();
+    // Their groups stay first and unchanged; Tidegap's follow in groups of their own.
+    for (const event of ["SessionStart", "Stop", "UserPromptSubmit"] as const) {
+      expect(p.hooks![event]![0]).toEqual(theirs.hooks[event][0]);
+      expect(p.hooks![event]).toHaveLength(2);
+    }
+    expect(p.hooks!.PreToolUse).toEqual(theirs.hooks.PreToolUse);
+    expect(p.hooks!.MessageDisplay).toEqual(theirs.hooks.MessageDisplay);
+    expect(runDeliveryOn(opts()).out).toContain("Delivery: on (nothing changed)");
+    expect(runDeliveryOff(opts({ dryRun: true })).out).toContain("would remove 4 Tidegap hooks");
+    runDeliveryOff(opts());
+    expect(bytes().equals(before)).toBe(true);
+  });
+
+  it("a file in another layout is reprinted, and on, off and their dry runs say so; the values stay", () => {
+    const text = '{ "model": "opus", "permissions": { "allow": ["Bash(ls)", "Read"] }, "note": "caf\\u00e9" }\n';
+    write(text);
+    expect(runDeliveryOn(opts({ dryRun: true })).out).toContain("Layout:   would be reprinted in Tidegap's layout");
+    const on = runDeliveryOn(opts());
+    expect(on.out).toContain("Layout:   was reprinted in Tidegap's layout (spacing, line breaks, escapes); every value stays, and the backup keeps the old file");
+    expect(JSON.parse(runDeliveryOff(opts({ dryRun: true, json: true })).out!).settings.reprinted).toBe(false);
+    const off = runDeliveryOff(opts());
+    expect(off.out).not.toContain("Layout:");
+    expect(parsed()).toEqual(JSON.parse(text));
+    write(text);
+    expect(JSON.parse(runDeliveryOn(opts({ json: true })).out!).settings).toMatchObject({ reprinted: true, created: false });
+  });
+
+  it.skipIf(process.getuid?.() === 0)("off with copies it cannot remove still removes the hooks, exits 0 and names the folder", () => {
+    write("{}\n");
+    runDeliveryOn(opts());
+    chmodSync(hooksDir, 0o500);
+    try {
+      const off = runDeliveryOff(opts());
+      expect(off.exitCode).toBe(0);
+      expect(off.out).toMatch(/Scripts: {2}~\/\.tidegap\/hooks: could not be removed \(EACCES\); they run nothing now, remove them by hand/);
+      expect(parsed()).toEqual({});
+    } finally {
+      chmodSync(hooksDir, 0o700);
+    }
+  });
+
+  it("on names a file it creates, and off says the file then holds only {}", () => {
+    rmSync(settingsPath, { force: true });
+    expect(runDeliveryOn(opts({ dryRun: true })).out).toContain("Settings: ~/.claude/settings.json (would be created): would add");
+    const on = runDeliveryOn(opts());
+    expect(on.out).toContain("Settings: ~/.claude/settings.json (created): added SessionStart, SessionEnd, Stop, UserPromptSubmit");
+    expect(runDeliveryOff(opts({ dryRun: true })).out).toContain("would remove 4 Tidegap hooks; the file would then hold only {}");
+    const off = JSON.parse(runDeliveryOff(opts({ json: true })).out!);
+    expect(off.settings).toMatchObject({ removed: 4, emptied: true });
+    expect(readFileSync(settingsPath, "utf8")).toBe("{}\n");
   });
 
   it("a missing settings file is created by on (LF, two spaces, final newline) with only the hooks", () => {
@@ -231,7 +317,8 @@ describe("tidegap delivery on and off", () => {
     const before = bytes();
     const dry = runDeliveryOn(opts({ dryRun: true }));
     expect(dry.out).toBe(
-      `Delivery on, dry run: nothing was written.\nSettings: ~/.claude/settings.json: would add SessionStart, SessionEnd, Stop, UserPromptSubmit\nScripts:  ~/.tidegap/hooks: would copy (version ${VERSION})`,
+      `Delivery on, dry run: nothing was written.\nSettings: ~/.claude/settings.json: would add SessionStart, SessionEnd, Stop, UserPromptSubmit\n` +
+        `Layout:   would be reprinted in Tidegap's layout (spacing, line breaks, escapes); every value stays, and the backup keeps the old file\nScripts:  ~/.tidegap/hooks: would copy (version ${VERSION})`,
     );
     expect(bytes().equals(before)).toBe(true);
     expect(existsSync(hooksDir)).toBe(false);
@@ -342,12 +429,18 @@ describe("tidegap delivery: the state report", () => {
   const partial: Array<[string, () => DeliveryOptions | void, string, RegExp]> = [
     ["disableAllHooks: true", () => write(`${JSON.stringify({ ...parsed(), disableAllHooks: true }, null, 2)}\n`), "hooks_disabled", /disableAllHooks is true in ~\/\.claude\/settings\.json/],
     ["a missing script copy", () => unlinkSync(join(hooksDir, "session-wake.sh")), "scripts_missing", /the script copies in ~\/\.tidegap\/hooks are missing/],
-    ["copies of another version", () => writeFileSync(join(hooksDir, SCRIPTS_MANIFEST), '{"cli":"0.1.0"}\n'), "scripts_stale", /are of another Tidegap version/],
+    ["copies of another version", () => writeFileSync(join(hooksDir, SCRIPTS_MANIFEST), '{"cli":"0.1.0"}\n'), "scripts_stale", /are of an older Tidegap version/],
     ["no CLI the hooks would find", () => ({ cliFound: () => false }), "no_cli", /the hooks would find no tidegap CLI/],
     ["managed settings that allow managed hooks only", () => {
       const managed = join(tmp, "managed-settings.json");
       writeFileSync(managed, '{"allowManagedHooksOnly": true}');
       return { managedSettingsPath: managed };
+    }, "managed_hooks_only", /allow no user hooks/],
+    ["a managed drop-in that turns all hooks off", () => {
+      mkdirSync(join(tmp, "managed-settings.d"));
+      writeFileSync(join(tmp, "managed-settings.d", "20-hooks.json"), '{"disableAllHooks": true}');
+      writeFileSync(join(tmp, "managed-settings.d", ".30-hidden.json"), '{"disableAllHooks": false}');
+      return { managedSettingsPath: join(tmp, "managed-settings.json") };
     }, "managed_hooks_only", /allow no user hooks/],
     ["three of the four hooks", () => write(`${JSON.stringify({ hooks: { ...parsed().hooks, Stop: undefined } }, null, 2)}\n`), "entries_incomplete", /holds 3 of the 4 Tidegap hooks/],
   ];
@@ -404,3 +497,30 @@ function statusOpts() {
     claudeLookup: { path: "", isExecutable: () => false, loginShell: async () => undefined },
   };
 }
+
+describe("hooksFindCli: find-cli.sh itself decides", () => {
+  const finder = join(PLUGIN_HOOKS, "find-cli.sh");
+  const exe = (path: string) => {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "#!/bin/sh\nexit 0\n");
+    chmodSync(path, 0o755);
+  };
+
+  it.skipIf(process.platform === "win32")("tidegap on PATH; else the runtime with a node on PATH; else none", () => {
+    const bin = join(tmp, "bin");
+    mkdirSync(bin);
+    expect(hooksFindCli(home, { PATH: bin }, finder)).toBe(false);
+    const runtime = join(home, ".tidegap", "runtime", "cli", "dist", "index.js");
+    mkdirSync(join(runtime, ".."), { recursive: true });
+    writeFileSync(runtime, "");
+    // The runtime without a node is not enough.
+    expect(hooksFindCli(home, { PATH: bin }, finder)).toBe(false);
+    exe(join(bin, "node"));
+    expect(hooksFindCli(home, { PATH: bin }, finder)).toBe(true);
+    // TIDEGAP_RUNTIME_DIR moves the runtime.
+    expect(hooksFindCli(home, { PATH: bin, TIDEGAP_RUNTIME_DIR: join(tmp, "elsewhere") }, finder)).toBe(false);
+    const other = join(tmp, "other-bin");
+    exe(join(other, "tidegap"));
+    expect(hooksFindCli(join(tmp, "empty-home"), { PATH: other }, finder)).toBe(true);
+  });
+});

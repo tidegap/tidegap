@@ -100,27 +100,44 @@ export function installDeliveryScripts(dir: string = deliveryHooksDir(), opts: C
   writeFileAtomic(join(dir, SCRIPTS_MANIFEST), `${JSON.stringify({ cli: opts.version ?? deliveryCliVersion() })}\n`, 0o644);
 }
 
-/** `absent`: no folder (the mode was never switched on); `missing`: a script or the manifest is gone; `stale`: another version's copies. */
+/** True when version `a` is older than `b` (x.y.z; a pre-release is older than its release); an unreadable `a` is older. */
+export function versionOlder(a: string, b: string): boolean {
+  const parse = (v: string): number[] | undefined => /^(\d+)\.(\d+)\.(\d+)/.exec(v)?.slice(1, 4).map(Number);
+  const x = parse(a);
+  const y = parse(b);
+  if (!x) return true;
+  if (!y) return false;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! < y[i]!;
+  return a.includes("-") && !b.includes("-");
+}
+
+/**
+ * `absent`: no folder (the mode was never switched on); `missing`: a script
+ * or the manifest is gone; `stale`: copies of an older version. Copies of a
+ * newer version (another, newer CLI wrote them) count as current.
+ */
 export type DeliveryScriptsState = "absent" | "missing" | "stale" | "current";
 
 export function deliveryScriptsState(dir: string = deliveryHooksDir(), version: string = deliveryCliVersion()): DeliveryScriptsState {
   if (!existsSync(dir)) return "absent";
   const marker = readScriptsManifest(dir);
   if (marker === undefined || DELIVERY_SCRIPTS.some((name) => !existsSync(join(dir, name)))) return "missing";
-  return marker === version ? "current" : "stale";
+  return versionOlder(marker, version) ? "stale" : "current";
 }
 
 /**
- * The tick's step: replace the copies when the folder exists and its
- * manifest names another version, or is missing (a copy cut short). One
- * small file read when they are current; nothing when the folder is
- * absent. Never throws.
+ * The tick's step: replace the copies when their manifest names an older
+ * version, or is missing while a script is there (a copy cut short). Never
+ * a downgrade: a tick of an older CLI leaves newer copies alone. One small
+ * file read when they are current; nothing when no copy is there (`off`
+ * leaves a folder that holds other files). Never throws.
  */
 export function refreshDeliveryScripts(dir: string = deliveryHooksDir(), opts: CopyOptions = {}): "absent" | "current" | "refreshed" | "failed" {
   try {
-    if (!existsSync(dir)) return "absent";
     const version = opts.version ?? deliveryCliVersion();
-    if (readScriptsManifest(dir) === version) return "current";
+    const marker = readScriptsManifest(dir);
+    if (marker === undefined && !DELIVERY_SCRIPTS.some((name) => existsSync(join(dir, name)))) return "absent";
+    if (marker !== undefined && !versionOlder(marker, version)) return "current";
     installDeliveryScripts(dir, { ...opts, version });
     return "refreshed";
   } catch {
