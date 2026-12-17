@@ -425,7 +425,7 @@ export function buildProgram(): Command {
       "--retry-delay <duration>",
       `Wait before the first retry, 1s to 7d; each later retry waits twice as long (default: the setting, else ${limitDefaultsText("retry-delay")})`,
     )
-    .option("--wake", "Wake this Claude Code session when the task finishes, if it is idle, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt; needs a session")
+    .option("--wake", "Wake this Claude Code session when the task finishes, if it is idle, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt; needs a Claude Code session in which the Tidegap plugin's hooks run")
     .option("--json", "Emit one JSON object: task_id, status, runner, scheduled_for, deadline, origin_session_id, result_path, wake, wake_armed, notes, region, estimated_carbon_g_co2, grid_source")
     .action(async (text: string, opts: {
       db?: string;
@@ -1016,7 +1016,7 @@ function jobFlags(cmd: Command, collect: (v: string, prev?: string[]) => string[
     .option("--count <N>", "End the job after N more runs (1 to 1000); a retry is part of its run; edit: none clears it")
     .option(
       "--wake <rule>",
-      "Wake this Claude Code session: failures (a run that failed after its retries) or match=<regex> (a run whose output matches, flag m); never unbinds. The notice names the run, never its output",
+      "Wake this Claude Code session: failures (a run that failed after its retries) or match=<regex> (a run whose output matches, flag m); never unbinds. The notice names the run, never its output. Needs a Claude Code session in which the Tidegap plugin's hooks run",
     )
     .option("--file <job.json>", "Read the job from JSON (the client API's JobInput); flags override its fields");
 }

@@ -7,6 +7,9 @@
  *      `/clear` and `/resume`.
  *   2. `CLAUDE_CODE_SESSION_ID` from the environment.
  *
+ * `hooks` says whether the plugin's hooks ran for it (`session/delivery.ts`):
+ * without them no wake and no notice reaches the session.
+ *
  * A session found this way is a checked origin: the body of a task the CLI
  * queues for it gets `origin: { agent: "claude-code", via }`. The MCP server
  * keeps its own rule (`packages/mcp-server/src/origin.ts`).
@@ -15,6 +18,7 @@
 import { isValidSessionId } from "@tidegap/core";
 
 import { findAncestorPid, readCapture, type CapturedSession } from "../session/capture.js";
+import { hookDelivery, type HookDelivery } from "../session/delivery.js";
 
 /** A usage error of a queue watch or session command (bad input, unknown id): exit code 2. */
 export class UsageError extends Error {
@@ -42,6 +46,8 @@ export interface CurrentSession {
   origin: { agent: "claude-code"; via: "hook" | "env"; transcriptPath?: string };
   /** The session's project folder: the capture's `CLAUDE_PROJECT_DIR` (else its `cwd`), or the environment's. */
   cwd?: string;
+  /** Whether the Tidegap plugin's hooks ran for this session: they alone deliver its wakes and notices. */
+  hooks: HookDelivery;
 }
 
 /** This process's sources: a `ps` walk, the capture files under the Tidegap home, the environment. */
@@ -58,18 +64,19 @@ export function defaultSessionSources(env: NodeJS.ProcessEnv = process.env): Ses
 export function currentSession(sources: SessionSources = defaultSessionSources()): CurrentSession | undefined {
   const pid = sources.claudePid();
   const captured = pid !== undefined ? sources.readCapture(pid) : undefined;
+  const envId = sources.envSessionId();
   if (captured && isValidSessionId(captured.sessionId)) {
     const cwd = captured.projectDir ?? captured.cwd;
     return {
       sessionId: captured.sessionId,
       origin: { agent: "claude-code", via: "hook", ...(captured.transcriptPath ? { transcriptPath: captured.transcriptPath } : {}) },
       ...(cwd ? { cwd } : {}),
+      hooks: hookDelivery(captured.sessionId, pid, captured, isValidSessionId(envId) ? envId : undefined),
     };
   }
-  const envId = sources.envSessionId();
   if (isValidSessionId(envId)) {
     const cwd = sources.envProjectDir?.();
-    return { sessionId: envId, origin: { agent: "claude-code", via: "env" }, ...(cwd ? { cwd } : {}) };
+    return { sessionId: envId, origin: { agent: "claude-code", via: "env" }, ...(cwd ? { cwd } : {}), hooks: hookDelivery(envId, pid, undefined, envId) };
   }
   return undefined;
 }

@@ -41,6 +41,7 @@ import type { DeferOptions, DurationValue, ProviderCallOrigin, ProviderCallSpec,
 
 import { readEnvCredentials, readUsageEnv } from "../env.js";
 import { fetchGridSource, formatGridSourceLine } from "../forecast-format.js";
+import { noticeOffLine, wakeNotArmedLine } from "../session/delivery.js";
 import { currentSession, requireOwnSession, UsageError, type CurrentSession, type SessionSources } from "../handoff/session.js";
 import { hostResetTarget, type HostLimitsOptions } from "../usage/index.js";
 import type { TargetResult } from "../usage/target.js";
@@ -357,6 +358,14 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
     caps?.llmTimeoutMs !== undefined && mayRunAsBatch(runner, Date.parse(record.deadline ?? ""), now.getTime())
       ? `llm_timeout: ${BATCH_LLM_TIMEOUT_NOTE}`
       : undefined;
+  // Only the plugin's hooks deliver the wake and the notice: say at once, on every output, when they did not run here.
+  const hooks = session?.hooks;
+  const hooksNote =
+    hooks === undefined || hooks === "on"
+      ? undefined
+      : opts.wake
+        ? wakeNotArmedLine(hooks, record.taskId)
+        : noticeOffLine(hooks, record.taskId);
   const gridSource = await fetchGridSource(feed, record.region);
   if (opts.json) {
     scheduler.shutdown();
@@ -369,9 +378,9 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
       origin_session_id: record.originSessionId ?? null,
       result_path: resultPath ?? null,
       wake: opts.wake === true,
-      // False when the marker could not be written: the notice then waits for the next prompt.
-      wake_armed: opts.wake === true && wakeProblem === undefined,
-      notes: batchNote ? [batchNote] : [],
+      // False when the marker could not be written, or when the plugin's hooks did not run in this session.
+      wake_armed: opts.wake === true && wakeProblem === undefined && hooks === "on",
+      notes: [...(batchNote ? [batchNote] : []), ...(hooksNote ? [hooksNote] : [])],
       region: record.region,
       estimated_carbon_g_co2: record.estimatedCarbonGCo2 ?? null,
       grid_source: gridSource?.source ?? null,
@@ -396,15 +405,16 @@ export async function runQueueAdd(textArg: string, opts: QueueAddOptions = {}): 
     ...(profile ? [`profile: ${profile}`] : []),
     ...(resultPath ? [`result_path: ${stripControlChars(resultPath)}`] : []),
     ...(outputPath ? [`output_path: ${stripControlChars(outputPath)}`] : []),
-    ...(opts.wake
+    ...(opts.wake && !hooksNote
       ? [
           wakeProblem
             ? `wake: not armed (${stripControlChars(wakeProblem)}); the notice comes with the next prompt`
             : "wake: on (this session wakes when the task finishes, if it is idle, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt)",
         ]
       : []),
+    ...(hooksNote ? [hooksNote] : []),
     session
-      ? `origin_session: ${session.sessionId} (its next prompt gets the notice)`
+      ? `origin_session: ${session.sessionId}${hooksNote ? "" : " (its next prompt gets the notice)"}`
       : "notices: off (not queued from a Claude Code session); follow it with tidegap queue wait",
     formatGridSourceLine(gridSource),
     `persisted_to: ${stripControlChars(dbPath)}`,

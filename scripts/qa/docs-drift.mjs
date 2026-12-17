@@ -32,7 +32,8 @@
 // per-runner defaults, the <RUNNER> suffixes and the duration range), K26 (the jobs page's
 // {#jobs-summary} prompt block equals DEFAULT_SUMMARIZE_PROMPT and its emoji table NOTICE_EMOJI), K27 (the
 // receipts page's {#receipt-models} section states the entry fields, the typical count, the order and the
-// rounding of billModelUsage).
+// rounding of billModelUsage), K29 (the keys `jobs add | edit --json` adds, on the jobs page, equal the command's
+// JOBS_WRITTEN_JSON_KEYS, in order).
 // Prints `PASS` or the failed case ids + log path.
 //
 //   node scripts/qa/docs-drift.mjs [--stream docs] [--log-dir <dir>] [--keep]
@@ -460,6 +461,18 @@ await track("K27", "the receipts page's several-model section states the entry f
     billModelUsage: energy.billModelUsage,
     typicalTokens: { input: tables.TYPICAL_INPUT_TOKENS, output: tables.TYPICAL_OUTPUT_TOKENS },
   });
+  expect(bad.length === 0, bad.slice(0, 8).join("; "));
+});
+
+// K29: the code spans after the lead of the one {#jobs-wake} line that starts with it equal JOBS_WRITTEN_JSON_KEYS of the built CLI, in order.
+await track("K29", "the jobs add | edit --json keys on the jobs page equal the command's JOBS_WRITTEN_JSON_KEYS", async () => {
+  const jobs = await import(pathToFileURL(join(ROOT, "packages/cli/dist/commands/jobs.js")).href);
+  const where = `${JOBS.name} {#jobs-wake}`;
+  const lead = "`--json` of `jobs add` and `jobs edit` adds three keys to the job:";
+  const hits = pageSection(read(JOBS.path), "jobs-wake").split("\n").filter((l) => l.startsWith(lead));
+  const bad = hits.length === 1
+    ? listProblems(where, [...hits[0].slice(lead.length).matchAll(/`([^`]+)`/g)].map((m) => m[1]), [...(jobs.JOBS_WRITTEN_JSON_KEYS ?? [])], "JOBS_WRITTEN_JSON_KEYS", { ordered: true })
+    : [`${where}: ${hits.length} lines start with ${lead}, want 1`];
   expect(bad.length === 0, bad.slice(0, 8).join("; "));
 });
 

@@ -17,3 +17,5 @@ export {
   resumeSettings,
 } from "./plan.js";
 export type { PlanInput, ResumeSettings, RunOrigin, RunPlan } from "./plan.js";
+export { hookDelivery, jobWakeNotArmedLine, noticeOffLine, wakeNotArmedLine } from "./delivery.js";
+export type { HookDelivery, NoHooks } from "./delivery.js";

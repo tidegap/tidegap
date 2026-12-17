@@ -44,14 +44,16 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-async function connect(opts: { dbPath?: string | null; outside?: boolean } = {}) {
+async function connect(opts: { dbPath?: string | null; outside?: boolean; noHooks?: boolean } = {}) {
   const built = createEbbServer({
     feed: mockGridFeed(),
     ...(opts.dbPath === null ? {} : { dbPath: opts.dbPath ?? join(root, "queue.db") }),
     origin: {
       env: { claudeCode: false },
       claudePid: () => (opts.outside ? undefined : 200),
-      readCapture: (pid) => readCapture(pid, sessions),
+      // noHooks: the plugin is off, so no capture; the environment names the session.
+      readCapture: (pid) => (opts.noHooks ? undefined : readCapture(pid, sessions)),
+      ...(opts.noHooks ? { env: { claudeCode: true, sessionId: SESSION } } : {}),
       fallbackCwd: () => "/fallback",
     },
   });
@@ -424,6 +426,20 @@ describe("schedule_task with a job repeat and a wake (KTD8)", () => {
     expect(run.originSessionId).toBe(SESSION);
     expect(JSON.parse(run.bodyJson!).jobWake).toEqual({ on: "match", session: SESSION });
     expect(JSON.parse(run.bodyJson!).origin).toBeUndefined();
+  });
+
+  it("a job wake without the plugin's hooks binds the job, but the reply says not armed and names queue list", async () => {
+    const { call } = await connect({ dbPath: ledger(), noHooks: true });
+    const r = await call("schedule_task", { prompt: "check the deploy", repeat: "daily", wake_session: true });
+    expect(r.isError).toBeFalsy();
+    expect(text(r)).not.toContain("wakes this session");
+    expect(text(r)).toContain(
+      "wake: not armed in this session (the Tidegap plugin's hooks left no record of this Claude Code session); the wake needs the plugin's hooks in this session; read the runs with tidegap queue list\n",
+    );
+    expect(existsSync(marker())).toBe(true);
+    const hooked = await (await connect({ dbPath: ledger() })).call("schedule_task", { prompt: "check", repeat: "daily", wake_session: true });
+    expect(text(hooked)).not.toContain("not armed");
+    expect(text(hooked)).toContain("wake: on a failure (wakes this session on a run that failed after its retries)\n");
   });
 
   it("cancel_task of a wake task and cancel_task series=true of a bound job remove the marker; on another ledger nothing is removed", async () => {

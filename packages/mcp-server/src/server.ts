@@ -152,8 +152,10 @@ import {
   findAncestorPid,
   isClaudeOrigin,
   planRun,
+  jobWakeNotArmedLine,
   readCapture,
   resumeSettings,
+  wakeNotArmedLine,
   type SessionFs,
 } from "@tidegap/cli/session";
 import { fetchGridSource, formatForecast, formatGridSourceLine, formatRecommendation, routingBlockPayload } from "@tidegap/cli/forecast";
@@ -761,7 +763,9 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
       { actor: "agent:mcp" },
     );
     const wakeSession = jobWakeSession(job);
-    const wakeLine = wakeSession ? `wake: ${jobWakeText(job)}\n${wakeMarkerLine(wakeSession)}` : "";
+    const noHooks = wakeSession && origin.hooks && origin.hooks !== "on" ? jobWakeNotArmedLine(origin.hooks) : undefined;
+    // Without the hooks the rule's own line would promise a wake: the not-armed line takes its place.
+    const wakeLine = wakeSession ? `${noHooks ?? `wake: ${jobWakeText(job)}`}\n${wakeMarkerLine(wakeSession)}` : "";
     const view = jobToolView(scheduler, job);
     const first = view.nextTaskId ? scheduler.loadPersistedTask(view.nextTaskId) : undefined;
     const now = new Date();
@@ -1042,12 +1046,15 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
           const profile = provider === "claude-code" ? profileTools(parsed.permission_profile, parsed.cwd) : {};
           const runTools = profile.tools ?? parsed.tools;
           const runsIn = runsInLine(provider, origin, runTools, origins, deps.sessionFs, parsed.cwd);
-          const handoffLines =
+          // The wake line names the task id, which only the enqueue knows: a dry run shows it as <task_id>.
+          const handoffLines = (taskId: string): string =>
             (parsed.cwd !== undefined ? `cwd: ${parsed.cwd}\n` : "") +
             (profile.profile ? `profile: ${profile.profile}\n` : "") +
             (runTools !== undefined ? `tools: ${runTools.length > 0 ? runTools.join(", ") : "none"}\n` : "") +
             (parsed.result_path !== undefined ? `result_path: ${parsed.result_path}\n` : "") +
-            (parsed.wake_session === true ? `wake: ${WAKE_ON}\n` : "");
+            (parsed.wake_session === true
+              ? `${origin.hooks && origin.hooks !== "on" ? wakeNotArmedLine(origin.hooks, taskId) : `wake: ${WAKE_ON}`}\n`
+              : "");
           const identity = {
             title: parsed.title,
             originHost: "mcp" as const,
@@ -1090,7 +1097,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
                     `provider: ${spec.provider}\n` +
                     `model: ${spec.model}\n` +
                     runsIn +
-                    handoffLines +
+                    handoffLines("<task_id>") +
                     `region: ${plan.region}\n` +
                     regionSourceLine +
                     `scheduled_for: ${plan.scheduledFor}\n` +
@@ -1154,7 +1161,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
                     `provider: ${spec.provider}\n` +
                     `model: ${spec.model}\n` +
                     runsIn +
-                    handoffLines +
+                    handoffLines(record.taskId) +
                     wakeLine +
                     `region: ${record.region}\n` +
                     regionSourceLine +
