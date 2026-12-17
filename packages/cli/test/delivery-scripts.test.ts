@@ -65,25 +65,30 @@ describe("the hook table", () => {
     expect(DELIVERY_HANDLERS.map((h) => h.event)).toEqual(["SessionStart", "SessionEnd", "Stop", "UserPromptSubmit"]);
   });
 
-  // Claude Code runs a command hook with `sh -c`; bash and zsh are checked too, for a user's own shell.
-  it.each(["/bin/sh", "/bin/bash", "/bin/zsh"].filter((sh) => existsSync(sh)))("a command runs its script from a folder with a space, quotes, $ and a backtick under %s, with its arguments, and masks the exit code unless asyncRewake", (sh) => {
+  // Claude Code runs a command hook with `sh -c`; bash and zsh are checked too where they exist, for a user's own shell.
+  // One test for every shell, so the test count does not depend on the machine.
+  it("a command runs its script from a folder with a space, quotes, $ and a backtick under sh, bash and zsh, with its arguments, and masks the exit code unless asyncRewake", () => {
     const hooksDir = join(dir, "it's a \"dir\" $HOME `id` \\x");
     mkdirSync(hooksDir);
     for (const name of DELIVERY_SCRIPTS) writeFileSync(join(hooksDir, name), `printf '%s|' ${name} "$@"; exit 2\n`);
-    const run = (cmd: string) => {
-      try {
-        return { out: execFileSync(sh, ["-c", cmd], { encoding: "utf8" }), code: 0 };
-      } catch (err) {
-        const e = err as { stdout: string; status: number };
-        return { out: e.stdout, code: e.status };
-      }
-    };
-    expect(DELIVERY_HANDLERS.map((h) => run(deliveryHookCommand(h, hooksDir)))).toEqual([
-      { out: "session-capture.sh|start|delivery|", code: 0 },
-      { out: "session-capture.sh|end|", code: 0 },
-      { out: "session-wake.sh|", code: 2 },
-      { out: "session-notice.sh|", code: 0 },
-    ]);
+    const shells = ["/bin/sh", "/bin/bash", "/bin/zsh"].filter((sh) => existsSync(sh));
+    expect(shells).toContain("/bin/sh");
+    for (const sh of shells) {
+      const run = (cmd: string) => {
+        try {
+          return { out: execFileSync(sh, ["-c", cmd], { encoding: "utf8" }), code: 0 };
+        } catch (err) {
+          const e = err as { stdout: string; status: number };
+          return { out: e.stdout, code: e.status };
+        }
+      };
+      expect(DELIVERY_HANDLERS.map((h) => run(deliveryHookCommand(h, hooksDir))), sh).toEqual([
+        { out: "session-capture.sh|start|delivery|", code: 0 },
+        { out: "session-capture.sh|end|", code: 0 },
+        { out: "session-wake.sh|", code: 2 },
+        { out: "session-notice.sh|", code: 0 },
+      ]);
+    }
   });
 
   it("the default folder is ~/.tidegap/hooks of the test's own temp home", () => {
