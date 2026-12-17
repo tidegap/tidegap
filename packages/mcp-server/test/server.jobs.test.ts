@@ -52,7 +52,7 @@ async function connect(opts: { dbPath?: string | null; outside?: boolean; noHook
       env: { claudeCode: false },
       claudePid: () => (opts.outside ? undefined : 200),
       // noHooks: the plugin is off, so no capture; the environment names the session.
-      readCapture: (pid) => (opts.noHooks ? undefined : readCapture(pid, sessions)),
+      readCapture: (pid) => (opts.noHooks ? undefined : readCapture(pid, sessions, () => undefined)),
       ...(opts.noHooks ? { env: { claudeCode: true, sessionId: SESSION } } : {}),
       fallbackCwd: () => "/fallback",
     },

@@ -296,18 +296,24 @@ describe("queue add --wake", () => {
     expect(JSON.parse((await add(outside, { wake: false, json: true })).rendered).notes).toEqual([]);
   });
 
-  it("a capture of this session while the environment names another, or no claude process found, says not confirmed, never armed", async () => {
-    const stale: SessionSources = { ...inside, envSessionId: () => "sess-other-0000" };
-    const noClaude: SessionSources = { ...noHooks, claudePid: () => undefined };
-    for (const sources of [stale, noClaude]) {
-      const json = JSON.parse((await add(sources, { json: true })).rendered);
-      const line = `wake: not confirmed in this session (Tidegap could not confirm that the Tidegap plugin's hooks ran in this Claude Code session); to get the result, run tidegap queue wait ${json.task_id} in the background`;
-      expect(json).toMatchObject({ wake: true, wake_armed: false, notes: [line] });
-      const res = await add(sources);
-      expect(res.rendered.split("\n").filter((l) => l.startsWith("wake:") || l.startsWith("notice:"))).toEqual([line.replace(json.task_id, res.record.taskId)]);
-      const plain = await add(sources, { wake: false });
-      expect(plain.rendered).toContain(`notice: may not come with the next prompt (Tidegap could not confirm that the Tidegap plugin's hooks ran in this Claude Code session); to get the result, run tidegap queue wait ${plain.record.taskId} in the background`);
-    }
+  it("after /clear without the hooks the task binds to the environment's new session and says not armed", async () => {
+    // The capture still names the session before /clear; the environment names the new one.
+    const cleared: SessionSources = { ...inside, envSessionId: () => "sess-other-0000" };
+    const json = JSON.parse((await add(cleared, { json: true })).rendered);
+    expect(store().get(json.task_id)!.originSessionId).toBe("sess-other-0000");
+    expect(json).toMatchObject({ wake: true, wake_armed: false });
+    expect(json.notes).toEqual([expect.stringMatching(/^wake: not armed in this session \(the Tidegap plugin's hooks left no record of this Claude Code session\)/)]);
+  });
+
+  it("no claude process found says not confirmed, never armed", async () => {
+    const sources: SessionSources = { ...noHooks, claudePid: () => undefined };
+    const json = JSON.parse((await add(sources, { json: true })).rendered);
+    const line = `wake: not confirmed in this session (Tidegap could not confirm that the Tidegap plugin's hooks ran in this Claude Code session); to get the result, run tidegap queue wait ${json.task_id} in the background`;
+    expect(json).toMatchObject({ wake: true, wake_armed: false, notes: [line] });
+    const res = await add(sources);
+    expect(res.rendered.split("\n").filter((l) => l.startsWith("wake:") || l.startsWith("notice:"))).toEqual([line.replace(json.task_id, res.record.taskId)]);
+    const plain = await add(sources, { wake: false });
+    expect(plain.rendered).toContain(`notice: may not come with the next prompt (Tidegap could not confirm that the Tidegap plugin's hooks ran in this Claude Code session); to get the result, run tidegap queue wait ${plain.record.taskId} in the background`);
   });
 
   it("queue show names the wake setting of a wake task, in text and JSON", async () => {
@@ -533,8 +539,8 @@ describe("the wake waiter", () => {
       }),
     });
     expect(r.exitCode).toBe(2);
-    // The first look, then one after the other connection's commit, then the check of what is left, then the look after the marker's removal.
-    expect(reads).toBe(4);
+    // The first look, then one after the other connection's commit and one more under the delivery lock, then the check of what is left, then the look after the marker's removal.
+    expect(reads).toBe(5);
   });
 
   it("a read that fails after a data_version change reads again at the next poll", async () => {

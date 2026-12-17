@@ -1,24 +1,26 @@
 /**
- * Whether the Tidegap plugin's hooks run in a Claude Code session, and the
- * words every surface uses when they do not. The wake (Stop hook) and the
- * notice with the next prompt (UserPromptSubmit hook) come only from those
- * hooks, so a session without them gets neither, and the command that
- * queued the task says so at once.
+ * Whether Tidegap's hooks (the plugin or the delivery mode) run in a Claude
+ * Code session, and the words every surface uses when they do not. The
+ * wake (Stop hook) and the notice with the next prompt (UserPromptSubmit
+ * hook) come only from those hooks, so a session without them gets
+ * neither, and the command that queued the task says so at once.
  *
- * The signal is the capture file that the plugin's SessionStart hook writes
- * for the session's `claude` process (`hooks/session-capture.sh`). It errs
- * toward "off": no capture, or a capture of another session, is "off"; a
- * capture of this session while the environment names another is "unsure",
- * and so is a caller that cannot find the session's `claude` process (the
- * hook cannot find it either, so no capture can exist). A plugin switched
- * off in a running session leaves the capture in place until the next
- * SessionStart, so that one case reads "on"; the Stop and UserPromptSubmit
- * hooks write nothing that could tell it.
+ * The signal is the capture file that the SessionStart hook of either
+ * carrier writes for the session's `claude` process
+ * (`hooks/session-capture.sh`). It errs toward "off": no capture, or a
+ * capture of another session, is "off"; a capture of this session while
+ * the environment names another is "unsure" (the MCP server's environment
+ * is fixed at its start), and so is a caller that cannot find the
+ * session's `claude` process (the hook cannot find it either, so no
+ * capture can exist). Hooks switched off in a running session leave the
+ * capture in place until the next SessionStart, so that one case reads
+ * "on"; the Stop and UserPromptSubmit hooks write nothing that could tell
+ * it.
  */
 
 import type { CapturedSession } from "./capture.js";
 
-/** `on`: the hooks ran for this session; `off`: they did not; `unsure`: the facts disagree. */
+/** `on`: Tidegap's hooks ran for this session; `off`: they did not; `unsure`: the facts disagree. */
 export type HookDelivery = "on" | "off" | "unsure";
 
 /**

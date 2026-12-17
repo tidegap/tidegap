@@ -92,6 +92,7 @@ import { envFileTelegramToken, loadEnvFileIntoProcess, TELEGRAM_TOKEN_KEYS } fro
 import { currentRegion } from "../region.js";
 import { tryFileLock, type FileLock } from "../atomic-file.js";
 import { installLogStamps, removeLogStamps } from "../log-stamp.js";
+import { sweepDeliveryLocks } from "../handoff/delivery-lock.js";
 import { noticeSweep, wakeSweep } from "../handoff/notices.js";
 import { resultFileSweep } from "../handoff/results.js";
 import { rotateOwnLog } from "../logs/rotate.js";
@@ -591,6 +592,7 @@ function sweepHousekeeping(dbPath: string, eiaNoticeDay?: string | null): void {
         // old wake markers still go
         wakeSweep(undefined);
       }
+      sweepDeliveryLocks();
     }
     sweepAttachmentStore(dbPath, store);
   } finally {

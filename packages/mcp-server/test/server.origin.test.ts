@@ -62,7 +62,7 @@ async function connect(env: Partial<OriginEnv> = {}, withPid = true) {
     origin: {
       env: { claudeCode: false, ...env },
       claudePid: () => (withPid ? 200 : undefined),
-      readCapture: (pid) => readCapture(pid, sessions),
+      readCapture: (pid) => readCapture(pid, sessions, () => undefined),
       fallbackCwd: () => "/fallback",
     },
     sessionFs: { ...nodeSessionFs, isDirectory: (p) => p === "/work/app" },
