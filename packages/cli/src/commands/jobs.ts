@@ -410,8 +410,9 @@ function missingLines(v: View): string[] {
 /**
  * A job as text. `language` is the notice language setting; a job with a
  * summarize step names it, or the job title's language when unset.
+ * `notArmed` takes the place of the wake rule's line, which would promise a wake.
  */
-export function renderJob(v: View, language?: NoticeLanguage): string {
+export function renderJob(v: View, language?: NoticeLanguage, notArmed?: string): string {
   const caps = v.caps as Record<string, number>;
   const lines = [
     `${v.job_id}  ${safe(String(v.title))}  (${v.status})`,
@@ -445,7 +446,7 @@ export function renderJob(v: View, language?: NoticeLanguage): string {
   if (typeof ends?.runs_left === "number" && v.status !== "ended") lines.push(`runs left: ${ends.runs_left}`);
   if (v.status === "ended") lines.push(`ended: ${v.ended_at} (${jobEndText(v.end_reason as JobEndReason, ends?.until ?? undefined)})`);
   const wake = v.wake as { on: string; pattern: string | null; session_id: string } | null;
-  if (wake) lines.push(`wake: ${wakeText(wake)}`);
+  if (wake) lines.push(notArmed ?? `wake: ${wakeText(wake)}`);
   if (v.status === "paused") lines.push(`paused: ${safe(String(v.pause_reason ?? "manual"))}`);
   else if ((v.consecutive_failures as number) > 0) lines.push(`failed runs in a row: ${v.consecutive_failures}`);
   lines.push(...missingLines(v));
@@ -537,8 +538,8 @@ function written(
     };
     return JSON.stringify(out, null, 2);
   }
-  const notArmed = noHooks ? [noHooks] : armed ? [`wake: not armed (${safe(armed)}); the notice comes with the session's next prompt`] : [];
-  return [head, renderJob(view, loadNoticeLanguage(opts.config).language), ...notArmed].join("\n");
+  const notArmed = noHooks ?? (armed ? `wake: not armed (${safe(armed)}); the notice comes with the session's next prompt` : undefined);
+  return [head, renderJob(view, loadNoticeLanguage(opts.config).language, notArmed)].join("\n");
 }
 
 /** `tidegap jobs add`: create a job from flags and `--file`; prints it with its first run. */

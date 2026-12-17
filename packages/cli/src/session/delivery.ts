@@ -45,30 +45,33 @@ export type NoHooks = Exclude<HookDelivery, "on">;
 
 function reason(delivery: NoHooks): string {
   return delivery === "off"
-    ? "the Tidegap plugin's hooks left no record of this Claude Code session"
-    : "Tidegap could not confirm that the Tidegap plugin's hooks ran in this Claude Code session";
+    ? "Tidegap's hooks left no record of this Claude Code session"
+    : "Tidegap could not confirm that its hooks ran in this Claude Code session";
 }
 
 function notArmed(delivery: NoHooks): string {
   return delivery === "off" ? "not armed" : "not confirmed";
 }
 
+/** The lasting fix every line names: the hooks without the plugin, from the next session start or `/clear`. */
+const DELIVERY_FIX = "for notices and wakes in later sessions, run tidegap delivery on";
+
 /** The `wake:` line of a task queued with a wake in a session without the hooks. */
 export function wakeNotArmedLine(delivery: NoHooks, taskId: string): string {
-  return `wake: ${notArmed(delivery)} in this session (${reason(delivery)}); ${queueWaitHint(taskId)}`;
+  return `wake: ${notArmed(delivery)} in this session (${reason(delivery)}); ${queueWaitHint(taskId)}; ${DELIVERY_FIX}`;
 }
 
 /** The line of a task bound to a session without the hooks: no notice comes with its next prompt. */
 export function noticeOffLine(delivery: NoHooks, taskId: string): string {
   const none = delivery === "off" ? "none with the next prompt" : "may not come with the next prompt";
-  return `notice: ${none} (${reason(delivery)}); ${queueWaitHint(taskId)}`;
+  return `notice: ${none} (${reason(delivery)}); ${queueWaitHint(taskId)}; ${DELIVERY_FIX}`;
 }
 
 /** The `wake:` line of a job bound to a session without the hooks (a job has no `queue wait`). */
 export function jobWakeNotArmedLine(delivery: NoHooks): string {
-  return `wake: ${notArmed(delivery)} in this session (${reason(delivery)}); the wake needs the plugin's hooks in this session; read the runs with tidegap queue list`;
+  return `wake: ${notArmed(delivery)} in this session (${reason(delivery)}); read the runs with tidegap queue list; ${DELIVERY_FIX}`;
 }
 
 function queueWaitHint(taskId: string): string {
-  return `to get the result, run tidegap queue wait ${taskId} in the background`;
+  return `to get the result now, run tidegap queue wait ${taskId} in the background`;
 }

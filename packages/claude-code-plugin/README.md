@@ -262,6 +262,18 @@ never its result. Three options to get the result itself:
    wire a tiny `fswatch` / `entr` loop to forward to Telegram, email,
    macOS notifications — your choice.
 
+### With the plugin off
+
+The notice and the wake come from four of the plugin's hooks. To keep
+them where the plugin is off, without its commands, skill, prompt hint
+and cron guard, run `tidegap delivery on`: it copies the same delivery
+scripts to `~/.tidegap/hooks` and adds their four hooks to your Claude
+Code user settings. `tidegap delivery off` removes them, and
+`tidegap delivery` says whether delivery works and why not. With the
+plugin on as well, each result still comes once. A session that is
+already open gets the change after `/clear` or a restart. See
+"Delivery without the plugin" on the site (`/docs#handoff-delivery`).
+
 ## Example
 
 ```

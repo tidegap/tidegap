@@ -1070,7 +1070,7 @@ await step("S39.3", "queue add --wake without the plugin's hooks says not armed 
   expect(add.code === 0, `queue add --wake exit ${add.code}: ${add.stderr.trim()}`);
   const id = add.stdout.split("\n")[0].trim();
   expect(
-    add.stdout.includes(`wake: not armed in this session (the Tidegap plugin's hooks left no record of this Claude Code session); to get the result, run tidegap queue wait ${id} in the background`) && !/^wake: on /m.test(add.stdout),
+    add.stdout.includes(`wake: not armed in this session (Tidegap's hooks left no record of this Claude Code session); to get the result now, run tidegap queue wait ${id} in the background; for notices and wakes in later sessions, run tidegap delivery on`) && !/^wake: on /m.test(add.stdout),
     `queue add output: ${add.stdout.slice(0, 400)}`,
   );
   expect(existsSync(marker), "no wake marker after queue add --wake");
