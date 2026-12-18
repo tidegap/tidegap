@@ -239,6 +239,10 @@ describe("the routes, for an extension caller and for the page", () => {
     expect((page.body as Record<string, unknown>).db_path).toBe(":memory:");
   });
 
+  it("the extension may not start the dispatcher, whose answer names its pid and log", async () => {
+    expect(await handleApi(ext, "POST", "/api/dispatcher/start", new URLSearchParams())).toEqual({ status: 403, body: { error: "forbidden" } });
+  });
+
   it("the extension's summary is built from the fields it reads; the page's keeps every field", async () => {
     const since = "since=2000-01-01T00:00:00.000Z&tz=Europe/Paris";
     const extBody = await get(ext, "/api/summary", since);

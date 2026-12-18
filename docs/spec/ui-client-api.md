@@ -356,7 +356,7 @@ The page fetches the file with its bearer header and shows an image through a `b
 
 ### Other routes
 
-The page's other routes (`GET /api/tasks/<id>` apart from `events`, `GET /api/forecast`, `POST /api/tasks/<id>/reschedule`, `/read`, `/unread`, `GET /api/series/<id>`, `POST /api/dispatcher/start`) take a client token too. They are not part of this contract and can change with the page.
+The page's other routes (`GET /api/tasks/<id>` apart from `events`, `GET /api/forecast`, `POST /api/tasks/<id>/reschedule`, `/read`, `/unread`, `GET /api/series/<id>`, `POST /api/dispatcher/start`) take a client token too (`POST /api/dispatcher/start` answers an `extension` caller 403, from the release after 0.32.0). They are not part of this contract and can change with the page.
 
 ## Jobs
 

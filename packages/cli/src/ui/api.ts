@@ -1217,6 +1217,8 @@ export async function handleApi(
   if (route.length === 1 && route[0] === "usage") return get ? usage(ctx, params) : error(405, "method not allowed");
   if (route.length === 2 && route[0] === "usage" && route[1] === "statusline") return usageStatusline(ctx, method);
   if (route.length === 2 && route[0] === "dispatcher" && route[1] === "start") {
+    // Its answer names the dispatcher's pid and log path; the extension never starts it.
+    if (ctx.caller === "extension") return error(403, "forbidden");
     return method === "POST" ? startDispatcher(ctx) : error(405, "method not allowed");
   }
   if (route.length === 1 && route[0] === "clients") {
