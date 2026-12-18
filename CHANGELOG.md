@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Dev and release tooling dependencies updated** for five Dependabot alerts: `vite` 8.1.6 → 8.1.7 (pnpm override `vite@<8.1.7`; GHSA-p4f5-76q4-ffq7), `css-what` 6.2.2 → 8.1.0 (pnpm override `css-what@<8.1.0`; GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4, GHSA-9j36-46c5-8qff) and `semver` 7.8.5 → 7.8.6 in the pinned ClawHub CLI of the release tools (npm override; GHSA-rfgr-cjwv-66j6). `vite` is a peer of `vitest`, `css-what` comes in through the extension's `addons-linter`, and `semver` only through the release workflow: none of them ships in a published package.
+
 ### Added
 
 - **The page server words and formats what the new page shows.** `GET /api/view/words` serves every fixed label of the redesigned page, keyed, with a version to cache by; the server's formatters write times in the caller's zone (`tz`) with 24 hours (`today 15:00`, `Sun 03:00`), durations (`95 min`), counts (`20,412`), grams (`2.1 g`) and ages. `/api/view/<name>` answers the page token and a Mac app token; an extension token reads only `words`.
