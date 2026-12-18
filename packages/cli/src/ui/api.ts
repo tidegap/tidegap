@@ -78,7 +78,7 @@ import type { ServiceInstaller } from "./service-install.js";
 import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./integrations.js";
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
 import { envGuardedReason, handleSettings } from "./settings.js";
-import { handleJobs, jobsPostBodyKind, jobsSummary, type JobsContext } from "./jobs-api.js";
+import { EXTENSION_FIELDS, handleJobs, jobsPostBodyKind, jobsSummary, picked, type JobsContext } from "./jobs-api.js";
 import { ASKED, askedTaskStates, commandOf, taskActionStates } from "./views/actions.js";
 import { askedJobRouteStates, jobRouteStates } from "./views/jobs.js";
 import { checkingLine } from "../readiness.js";
@@ -366,7 +366,8 @@ async function itemStates(ctx: ApiContext, params: URLSearchParams): Promise<Ite
     const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: off, fmt, ...(job ? { job } : {}) });
     if (ctx.caller !== "extension") return { action_states: states, action_note: note };
     const asked = askedTaskStates(r, states);
-    return { action_states: asked, action_note: note, ...popupRowWords(r, asked, fmt) };
+    // Only the popup's buttons: a command task's Retry question quotes its command and folder.
+    return { action_states: picked(asked, EXTENSION_FIELDS.task_action_states), action_note: note, ...popupRowWords(r, asked, fmt) };
   };
 }
 
@@ -1003,27 +1004,37 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
   }
   const { body, pending, finished } = summaryParts({ store: ctx.store, region: region.region, now, points, ...(since ? { since } : {}) });
   const readiness = ctx.readiness ? await ctx.readiness() : undefined;
-  // A failed task's error line can quote a command or a folder: the extension words its own notice.
-  const shown = ctx.caller === "extension" && Array.isArray(body.finished) ? { ...body, finished: (body.finished as Record<string, unknown>[]).map(({ error: _error, ...f }) => f) } : body;
+  const common: Record<string, unknown> = {
+    ...body,
+    ...jobsSummary(ctx.store),
+    region_source: region.source,
+    ...(readiness ? { readiness } : {}),
+    ...(limits !== undefined ? { limits } : {}),
+    // Redesign KTD4, after every older field: what needs the person, the badge and the tooltip.
+    ...appendedFields(() => needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region })),
+  };
+  // The extension's summary is built from the fields it reads: a failed task's error line can quote a command or a folder.
+  if (ctx.caller === "extension") return { status: 200, body: extensionSummary(common) };
   return {
     status: 200,
     body: {
-      ...shown,
-      ...jobsSummary(ctx.store),
-      region_source: region.source,
-      ...(readiness ? { readiness } : {}),
-      ...(limits !== undefined ? { limits } : {}),
-      // Redesign KTD4, after every older field: what needs the person, the badge and the tooltip.
-      ...appendedFields(() => needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region })),
-      // Redesign U38, last: the Mac app's notifications, worded (not for the extension, which words its own).
-      ...(ctx.caller === "extension" ? {} : appendedFields(() => {
+      ...common,
+      // Redesign U38, last: the Mac app's notifications, worded.
+      ...appendedFields(() => {
         const fmt = formatterFor(params, now);
         return { notices: { tasks: taskNotices(ctx.store, finished, fmt), clean_window: cleanNotice(body.clean_window as CleanWindow | null, region.region, fmt) } };
-      })),
+      }),
       // Redesign U44, last: which page the server serves, so the Mac app maps its links to that page's routes.
       ...(ctx.page ? { page: ctx.page } : {}),
     },
   };
+}
+
+/** {@link EXTENSION_FIELDS} of a summary, each finished task cut to its listed fields. */
+function extensionSummary(all: Record<string, unknown>): Record<string, unknown> {
+  const out = picked(all, EXTENSION_FIELDS.summary);
+  if (Array.isArray(out.finished)) out.finished = (out.finished as Record<string, unknown>[]).map((f) => picked(f, EXTENSION_FIELDS.finished));
+  return out;
 }
 
 /**
@@ -1200,7 +1211,8 @@ export async function handleApi(
     return get ? listTasks(ctx, params) : method === "POST" ? quickAdd(ctx, body) : error(405, "method not allowed");
   }
   if (route.length === 1 && route[0] === "forecast") return get ? forecast(ctx, params) : error(405, "method not allowed");
-  if (route.length === 1 && route[0] === "status") return get ? status(ctx) : error(405, "method not allowed");
+  // The page's status names the ledger's and the tick log's paths; the extension reads readiness from the summary.
+  if (route.length === 1 && route[0] === "status") return ctx.caller === "extension" ? error(403, "forbidden") : get ? status(ctx) : error(405, "method not allowed");
   if (route.length === 1 && route[0] === "summary") return get ? summary(ctx, params) : error(405, "method not allowed");
   if (route.length === 1 && route[0] === "usage") return get ? usage(ctx, params) : error(405, "method not allowed");
   if (route.length === 2 && route[0] === "usage" && route[1] === "statusline") return usageStatusline(ctx, method);

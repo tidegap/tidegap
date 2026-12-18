@@ -848,7 +848,9 @@ export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: 
     const started = f.next ? (dispatched.get(f.next.taskId)?.at(-1)?.at ?? null) : null;
     const line = statusLine(f, state, { fmt, nowMs: now.getTime(), serviceOff: false, last: lastRun && runOutcome(lastRun) ? lastRun : undefined, started });
     const states = jobStatesOfFacts(f, store, ctx.canAuthorJobs !== false, now, fmt);
-    return { ...view, action_states: asks ? askedJobStates(job.title, states) : states, group: GROUP_OF[state], status_line: line };
+    // The extension's line names no secret.
+    const shown = asks && state === "secret_missing" ? "a secret is not set" : line;
+    return { ...view, action_states: asks ? askedJobStates(job.title, states) : states, group: GROUP_OF[state], status_line: shown };
   };
 }
 

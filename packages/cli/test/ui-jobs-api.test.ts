@@ -546,6 +546,45 @@ describe("an extension token gets only the listed fields of a job or a task (#37
     for (const r of runs) expect(Object.keys(r).sort()).toEqual([...EXTENSION_FIELDS.run].sort());
   });
 
+  it("the change stream gives an extension only ids, the jobs flag and the theme while a command job runs, fails and pauses", async () => {
+    for (const call of EXTENSIONS) {
+      // A new job each time: a run that ends the same way again is no change.
+      const id = (await created(SCOPED)).job_id as string;
+      const headers: Record<string, string> = { authorization: `Bearer ${as(call).token}` };
+      if (call.origin) headers.origin = call.origin;
+      const res = await fetch(`${ui.url}api/events`, { headers });
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (!buf.includes("event: hello")) buf += decoder.decode((await reader.read()).value);
+      const store = new TaskStore({ dbPath: join(dir, "queue.db") });
+      try {
+        store.upsert({ taskId: `${id}~1`, enqueuedAt: new Date().toISOString(), status: "running", region: "FR", jobId: id, title: "Logs" } as never);
+      } finally {
+        store.close();
+      }
+      ranAndPaused(id);
+      // Bounded by the stream's own reads: the poll (50 ms) reports the failed run and the paused job.
+      const until = Date.now() + 2_000;
+      while (!(buf.includes(`${id}~3`) && buf.includes('"jobs":true')) && Date.now() < until) {
+        const next = await Promise.race([reader.read(), new Promise<null>((r) => setTimeout(() => r(null), Math.max(1, until - Date.now())))]);
+        if (!next || next.done) break;
+        buf += decoder.decode(next.value);
+      }
+      await reader.cancel();
+      holdsNone("events", buf);
+      const frames = [...buf.matchAll(/^event: (\w+)\ndata: (.*)$/gm)].map((m) => [m[1], JSON.parse(m[2]!)] as const);
+      expect(frames.some(([e, d]) => e === "tasks" && d.ids.includes(`${id}~3`))).toBe(true);
+      expect(frames.some(([, d]) => d.jobs === true)).toBe(true);
+      for (const [event, data] of frames) {
+        expect(["hello", "tasks", "appearance"]).toContain(event);
+        for (const key of Object.keys(data)) expect(["ids", "jobs", "theme"]).toContain(key);
+        for (const taskId of data.ids ?? []) expect(taskId).toMatch(new RegExp(`^${id}~\\d+$`));
+      }
+    }
+  }, 15_000);
+
   it("a prompt job's prompt and folder stay with the page and the Mac app too", async () => {
     const job = await created({ ...PROMPT_JOB, cwd: "~/fixture-folder" });
     const body = (await api(`/api/jobs/${job.job_id}?states=1`, { token: ext })).body;

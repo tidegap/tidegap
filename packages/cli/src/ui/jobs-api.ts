@@ -637,19 +637,23 @@ export function jobsSummary(store: TaskStore): { jobs: { active: number; paused:
 // ── What an extension gets (#377) ─────────────────────────────────────────
 
 /**
- * The fields of a job answer an extension token gets: what its popup reads,
- * by name. A field not listed here (a command, a prompt, a folder, a run's
- * output or error, a session) stays with the page and the Mac app, and so
- * does any field a later release adds.
+ * The fields of a job, a summary and a task's action states an extension
+ * token gets: what its popup and poller read, by name. A field not listed
+ * here (a command, a prompt, a folder, a run's output or error, a session)
+ * stays with the page and the Mac app, and so does any field a later
+ * release adds.
  */
 export const EXTENSION_FIELDS = {
   job: ["job_id", "title", "status", "runner", "consecutive_failures", "pause_reason", "actions", "action_states", "status_line"],
   next_run: ["task_id", "status", "earliest", "scheduled_for"],
   last_run: ["task_id", "outcome", "started_at", "completed_at"],
   run: ["task_id", "status", "scheduled_for", "started_at", "completed_at", "late"],
+  summary: ["region", "active", "clean_window", "forecast_ok", "cursor", "finished", "jobs", "readiness", "limits", "needs_you", "badge", "tooltip", "lines"],
+  finished: ["task_id", "title", "status", "completed_at"],
+  task_action_states: ["later", "cancel", "runNow"],
 } as const;
 
-function picked(from: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+export function picked(from: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const k of keys) if (Object.hasOwn(from, k)) out[k] = from[k];
   return out;
