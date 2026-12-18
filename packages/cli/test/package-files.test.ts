@@ -35,6 +35,7 @@ function closure(entries: string[]): Set<string> {
 }
 
 describe("published files", () => {
+  // The 60 s limit is a safety net, not a measure: `pnpm pack` takes about 1.5 s alone and up to 9 s on a loaded machine.
   it("carry everything the entry, the bundles and the subpath exports reach", () => {
     for (const b of BUNDLES) if (!existsSync(join(cliRoot, b))) throw new Error(`build the CLI first: ${b} is missing`);
     // pnpm packs the release (release.yml); its `files` matching differs from npm's.
@@ -48,9 +49,12 @@ describe("published files", () => {
       const tgz = join(out, readdirSync(out).find((f) => f.endsWith(".tgz"))!);
       const list = spawnSync("tar", ["-tzf", tgz], { encoding: "utf8" });
       packed = new Set(list.stdout.split("\n").filter(Boolean).map((f) => f.replace(/^package\//, "")));
+      // One extraction for every file read below: a `tar` per file cost seven more process starts.
+      expect(spawnSync("tar", ["-xzf", tgz, "-C", out]).status).toBe(0);
+      const packedText = (file: string) => readFileSync(join(out, "package", file), "utf8");
       // The packed bundles, not only the built ones, come from one build.
-      packedStamps = BUNDLES.map((b) => stampOf(spawnSync("tar", ["-xzOf", tgz, `package/${b}`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).stdout));
-      packedScripts = DELIVERY_SCRIPTS.map((name) => spawnSync("tar", ["-xzOf", tgz, `package/dist/hooks/${name}`], { encoding: "utf8" }).stdout);
+      packedStamps = BUNDLES.map((b) => stampOf(packedText(b)));
+      packedScripts = DELIVERY_SCRIPTS.map((name) => packedText(`dist/hooks/${name}`));
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
@@ -68,7 +72,7 @@ describe("published files", () => {
     // The delivery only mode's scripts, byte-identical to the plugin's, their only source.
     expect([...packed].filter((f) => f.startsWith("dist/hooks/")).sort()).toEqual(DELIVERY_SCRIPTS.map((name) => `dist/hooks/${name}`).sort());
     expect(packedScripts).toEqual(DELIVERY_SCRIPTS.map((name) => readFileSync(join(cliRoot, "..", "claude-code-plugin", "hooks", name), "utf8")));
-  });
+  }, 60_000);
 
   it("the program and the resident entries come from one build of the same sources", () => {
     // `scripts/bundle.mjs` stamps all three with one hash of the files they read; a bundle left from another build, or one an edit later replaced (`tsc --watch`), has another stamp or none.
