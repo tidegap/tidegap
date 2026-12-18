@@ -198,9 +198,7 @@ describe("routing", () => {
     const port = await freePort();
     for (const args of [["ui", "--no-open", "--port", String(port)], ["ui", "--port", String(port), "--no-open", "--db", join(home, "q.db"), "--region", "DE"]]) {
       const d = startDaemon([join(pkg, "dist", "index.js"), ...args], envFor(homeFor("entry")));
-      const [, url] = await d.waitFor(/tidegap ui: (http:\/\/[^#\s]+)/);
-      // The server prints its line before it adds its SIGTERM listener: one answer proves the listener is on.
-      await (await fetch(url!)).arrayBuffer();
+      await d.waitFor(/tidegap ui: http/);
       expect(await d.stop()).toEqual({ code: 0, signal: null });
       expect(withoutSqliteWarning(d.err())).toBe("");
     }
@@ -535,4 +533,44 @@ describe("the entries parse as the program does", () => {
       expect(parseChannelsServe(["channels", "serve", ...rest]), JSON.stringify(rest)).toBeUndefined();
     }
   });
+});
+
+describe("a SIGTERM the moment the ready line arrives", () => {
+  /** Starts `argv` and sends SIGTERM from the stdout listener that first sees `ready`; resolves when the process has exited. */
+  function stopOnReadyLine(argv: string[], env: Record<string, string>, ready: RegExp) {
+    const child = spawn(process.execPath, argv, { env, cwd: env.HOME, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    let sent = false;
+    child.stdout.on("data", (d: Buffer) => {
+      out += d.toString();
+      if (!sent && ready.test(out)) sent = child.kill("SIGTERM");
+    });
+    child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    return new Promise<{ code: number | null; signal: NodeJS.Signals | null; sent: boolean; err: string }>((res) =>
+      child.on("close", (code, signal) => res({ code, signal, sent, err })),
+    );
+  }
+
+  // Three starts per way: with the listeners added after the line, most starts end by the signal even on an idle machine.
+  // The 60 s limits are safety nets: each test takes under 1 s alone.
+  it("ui, through the entry and the program, closes the server, removes ui.json and exits 0", async () => {
+    for (const way of Object.keys(WAYS) as Way[]) {
+      const h = homeFor(way);
+      for (let i = 0; i < 3; i++) {
+        const r = await stopOnReadyLine(WAYS[way](["ui", "--no-open", "--port", String(await freePort())]), envFor(h), /tidegap ui: http/);
+        expect({ way, code: r.code, signal: r.signal, sent: r.sent }).toEqual({ way, code: 0, signal: null, sent: true });
+        expect(withoutSqliteWarning(r.err)).toBe("");
+        expect(existsSync(join(h, ".tidegap", "ui.json"))).toBe(false);
+      }
+    }
+  }, 60_000);
+
+  it("tick --daemon exits 0", async () => {
+    const h = homeFor("entry");
+    for (let i = 0; i < 3; i++) {
+      const r = await stopOnReadyLine([entry, "tick", "--daemon", "--interval", "3600", "--no-notify", "--db", join(h, "q.db")], envFor(h), /tick daemon: every/);
+      expect({ code: r.code, signal: r.signal, sent: r.sent }).toEqual({ code: 0, signal: null, sent: true });
+    }
+  }, 60_000);
 });
