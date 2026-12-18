@@ -35,10 +35,19 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** A second connection to the ledger, as another process would hold it. */
+/**
+ * A second connection to the ledger, as another process would hold it, with
+ * TaskStore's backend order: node:sqlite, else better-sqlite3 (CI's Node 20),
+ * resolved from the core package that depends on it.
+ */
 function openRawDb(path: string): RawDb {
-  const { DatabaseSync } = requireFn("node:sqlite") as { DatabaseSync: new (p: string) => RawDb };
-  return new DatabaseSync(path);
+  try {
+    const { DatabaseSync } = requireFn("node:sqlite") as { DatabaseSync: new (p: string) => RawDb };
+    return new DatabaseSync(path);
+  } catch {
+    const Database = createRequire(import.meta.resolve("@tidegap/core"))("better-sqlite3") as new (p: string) => RawDb;
+    return new Database(path);
+  }
 }
 
 /** The server over a scheduler whose ledger waits 50 ms for a lock (the seam for the 5 s busy timeout). */
