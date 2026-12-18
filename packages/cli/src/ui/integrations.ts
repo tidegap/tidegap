@@ -7,7 +7,7 @@
  * channel through `ChannelSetup` (contract:
  * `docs/plans/2026-10-19-channels-api-contract.md`).
  *
- * Answers carry the status (token as its last 4 characters only) or one fixed
+ * Answers carry the status (token as its hint only) or one fixed
  * sentence; never a token, a path or exception text (R7, R10). The one
  * exception is the `guarded_folder` refusal, which names the file under `~`
  * so the user can fix it.

@@ -57,12 +57,12 @@ describe("page in /api/summary", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("names the new page last, to every client", async () => {
+  it("names the new page last, to the Mac app and the page; the extension, which opens no route, gets no page", async () => {
     const server = await start();
     const body = await summary(server, mac);
     expect(body.page).toBe("next");
     expect(Object.keys(body).at(-1)).toBe("page");
-    expect((await summary(server, ext)).page).toBe("next");
+    expect(await summary(server, ext)).not.toHaveProperty("page");
     expect((await summary(server, TOKEN)).page).toBe("next");
   });
 });

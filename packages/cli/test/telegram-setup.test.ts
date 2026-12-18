@@ -92,6 +92,13 @@ describe("TelegramSetup", () => {
     expect(readFileSync(envFile, "utf8")).toBe(`TIDEGAP_TELEGRAM_BOT_TOKEN=${TOKEN}\n`);
   });
 
+  it("a short saved token gets no hint: the hint follows the channels' rule", async () => {
+    saveToken("123456:abcd");
+    const out = await status(setup());
+    expect(out.state).not.toBe("not_configured");
+    expect(out.token_hint).toBeUndefined();
+  });
+
   it("the status calls getMe once per token in 10 minutes", async () => {
     saveToken();
     const s = setup();

@@ -6,8 +6,8 @@
  * Rules:
  * - The env file is the token's only store; it is read on every call, never
  *   from `process.env`, so a long-running `tidegap ui` sees a new token (KTD4).
- * - The token never leaves this module: a status carries its last 4
- *   characters only, and errors are fixed sentences (R7, R10).
+ * - The token never leaves this module: a status carries its hint only
+ *   (`secretTail`), and errors are fixed sentences (R7, R10).
  * - A bot change resets the update offset and drops the paired chat (KTD6).
  * - Pairing from the page is one in-memory session per process (KTD5).
  * - Listener health is the heartbeat the listener writes to ledger meta (KTD7).
@@ -41,6 +41,7 @@ import {
 } from "../platform/index.js";
 import { CHANNELS_LAUNCHD_LABEL, channelsLaunchdPlist, LAUNCHD_LABEL } from "../platform/macos.js";
 import { CHANNELS_SYSTEMD_UNIT, channelsSystemdService, SYSTEMD_UNIT } from "../platform/linux.js";
+import { secretTail } from "./channel-setup.js";
 import { writeLast } from "./emit.js";
 import { pairTelegram, type InstallListenerHook, type PairCode, type PairFailure, type PairStore } from "./pair.js";
 import { BOT_ID_META_KEY, LISTENER_META_KEY, readHeartbeat, syncBotId } from "./serve.js";
@@ -148,7 +149,7 @@ export type ListenerState = "running" | "not_running" | "conflict" | "unauthoriz
 
 export interface TelegramStatus {
   state: TelegramState;
-  /** Last 4 characters of the saved token; never more. */
+  /** The saved token's last characters ({@link secretTail}: at most 4, a quarter of it); absent for a token under 12 characters. */
   token_hint?: string;
   bot_username?: string;
   /** The bot's description, short description and command menu were set (best effort, tried on token save and Connect). */
@@ -364,7 +365,8 @@ export class TelegramSetup {
     const token = this.token();
     const out: TelegramStatus = { state: "not_configured" };
     if (token) {
-      out.token_hint = token.slice(-4);
+      const hint = secretTail(token);
+      if (hint) out.token_hint = hint;
       const bot = await this.botFor(token, lookup);
       if (lookup.timeoutMs && bot.failed) out.bot_lookup_failed = true;
       if (bot.user?.username) out.bot_username = bot.user.username;

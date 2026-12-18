@@ -149,7 +149,9 @@ describe("GET /api/summary notices", () => {
     const ext = await handleApi({ ...ctx, caller: "extension" }, "GET", "/api/summary", query);
     expect(ext.status).toBe(200);
     expect(ext.body).not.toHaveProperty("notices");
-    expect(ext.body).toHaveProperty("menu_bar");
+    // The extension's summary holds what its popup reads: the badge, not the Mac menu bar.
+    expect(ext.body).toHaveProperty("badge");
+    expect(ext.body).not.toHaveProperty("menu_bar");
   });
 
   it("a job run whose job has no planned run says only its cause; a paused job too", async () => {

@@ -206,7 +206,59 @@ describe("the routes, for an extension caller and for the page", () => {
     expect(wait.action_line).toBeNull();
     expect(wait.action_note).toBeNull();
     expect(rows.get("cmd-run")!.action_line).toBe("Later and Run now are off while a task runs.");
-    expect(Object.keys(rows.get("cmd-done")!.action_states)).toEqual(["markRead"]);
+    // Only the popup's buttons: Mark read is the page's.
+    expect(rows.get("cmd-done")!.action_states).toEqual({});
+  });
+
+  it("a failed command task's Retry question, with its command and folder, stays with the page and the Mac app", async () => {
+    const command = JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "", command: { run: "fixture-cmd --x", cwd: "~/fixture-folder" } });
+    store.upsert(row("cmd-fail", { bodyJson: command, status: "failed", error: "exit 1", completedAt: iso(T0 - 5 * MIN), scheduledFor: undefined }));
+    for (const path of ["/api/tasks", "/api/tasks/cmd-fail"]) {
+      const extBody = await get(ext, path, "status=failed&unread=1&states=1&tz=Europe/Paris");
+      expect(JSON.stringify(extBody), path).not.toMatch(/fixture-cmd|fixture-folder/);
+      const t = path === "/api/tasks" ? byId(extBody).get("cmd-fail")! : extBody;
+      expect(Object.keys(t.action_states)).toEqual([]);
+      const page = await get(ctx, path, "status=failed&states=1&tz=Europe/Paris");
+      const p = path === "/api/tasks" ? byId(page).get("cmd-fail")! : page;
+      expect(p.action_states.retry.confirm).toMatchObject({ command: "fixture-cmd --x", folder: "~/fixture-folder" });
+    }
+  });
+
+  it("a waiting task's extension states are Later, Cancel and Run now only", async () => {
+    store.upsert(row("series", { seriesId: "s-1", repeat: "daily" }));
+    const rows = byId(await get(ext, "/api/tasks", "status=scheduled&states=1&tz=Europe/Paris"));
+    for (const t of rows.values()) for (const key of Object.keys(t.action_states)) expect(["later", "cancel", "runNow"]).toContain(key);
+    expect(Object.keys(rows.get("wait")!.action_states).sort()).toEqual(["cancel", "later", "runNow"]);
+  });
+
+  it("/api/status is the page's and the Mac app's: 403 for the extension, which reads readiness from the summary", async () => {
+    const res = await handleApi(ext, "GET", "/api/status", new URLSearchParams());
+    expect(res).toEqual({ status: 403, body: { error: "forbidden" } });
+    const page = await handleApi(ctx, "GET", "/api/status", new URLSearchParams());
+    expect(page.status).toBe(200);
+    expect((page.body as Record<string, unknown>).db_path).toBe(":memory:");
+  });
+
+  it("the extension may not start the dispatcher, whose answer names its pid and log", async () => {
+    expect(await handleApi(ext, "POST", "/api/dispatcher/start", new URLSearchParams())).toEqual({ status: 403, body: { error: "forbidden" } });
+  });
+
+  it("the extension's summary is built from the fields it reads; the page's keeps every field", async () => {
+    const since = "since=2000-01-01T00:00:00.000Z&tz=Europe/Paris";
+    const extBody = await get(ext, "/api/summary", since);
+    expect(Object.keys(extBody).sort()).toEqual(["active", "badge", "clean_window", "cursor", "finished", "forecast_ok", "jobs", "lines", "needs_you", "readiness", "region", "tooltip"]);
+    expect(extBody.finished).toEqual([{ task_id: "fail", title: "title fail", status: "failed", completed_at: iso(T0 - 32 * MIN) }]);
+    const page = await get(ctx, "/api/summary", since);
+    for (const key of ["counts", "unread", "next_run", "next_job_run", "region_source", "menu_bar", "notices", "generated_at"]) expect(Object.hasOwn(page, key), key).toBe(true);
+    expect(page.finished[0].error).toBe("429 Too Many Requests");
+    for (const key of Object.keys(extBody)) if (key !== "finished") expect(extBody[key], key).toEqual(page[key]);
+  });
+
+  it("a job whose secret is not set: the extension's line names no secret; the page's names it", async () => {
+    store.insertJob({ ...job("job-2", "Mail"), template: { runner: "command", command: "true", secrets: ["FIXTURE_SECRET"] } } as JobRecord);
+    const line = async (c: ApiContext) => ((await get(c, "/api/jobs", "states=1&tz=Europe/Paris")).jobs as Record<string, any>[]).find((j) => j.job_id === "job-2")!.status_line;
+    expect(await line(ext)).toBe("a secret is not set");
+    expect(await line(ctx)).toBe("FIXTURE_SECRET is not set");
   });
 
   it("the extension's list comes soonest start first, no start last; the page's list keeps the store's order", async () => {
@@ -222,15 +274,11 @@ describe("the routes, for an extension caller and for the page", () => {
     expect(ids(await get({ ...ext, caller: "page" }, "/api/tasks", query))).toEqual(ids(await get(ctx, "/api/tasks", query)));
   });
 
-  it("a long failure line is cut between words, never inside a number; the page's row keeps its own cut", async () => {
-    const error = `Upstream answered: ${Array.from({ length: 30 }, (_, i) => `retry ${1000 + i}`).join(" ")}`;
+  it("an error of no known kind reaches the extension as a fixed sentence, never its text; the page's row has no failure_line", async () => {
+    const error = `fixture-cmd ~/fixture-folder: ${Array.from({ length: 30 }, (_, i) => `retry ${1000 + i}`).join(" ")}`;
     store.upsert(row("long", { status: "failed", error, completedAt: iso(T0 - MIN), scheduledFor: undefined }));
     const query = "status=failed&states=1&tz=Europe/Paris";
-    const line = byId(await get(ext, "/api/tasks", query)).get("long")!.failure_line as string;
-    expect(line.length).toBeLessThanOrEqual(200);
-    expect(line.endsWith("…")).toBe(true);
-    const words = line.slice(0, -1).split(" ");
-    expect(error.split(" ").slice(0, words.length)).toEqual(words);
+    expect(byId(await get(ext, "/api/tasks", query)).get("long")!.failure_line).toBe("Open Tidegap to read the cause.");
     expect(byId(await get(ctx, "/api/tasks", query)).get("long")!.failure_line).toBeUndefined();
     expect(clipWords("a 123456", 6)).toBe("a…");
     expect(clipWords("short", 200)).toBe("short");

@@ -22,7 +22,7 @@ import {
 
 import { taskSummary } from "../../commands/queue.js";
 import { commandOf, popupActionLine, taskActionStates, type ActionState, type ActionStates } from "./actions.js";
-import { failureSentence, plainText } from "./failures.js";
+import { extensionFailureSentence, failureSentence, plainText } from "./failures.js";
 import { dueAt, RUNNER_NAMES, waitsForText, type HoldingTask, type LateCause } from "./needs-you.js";
 import { bandOf, durationText, gramsText, machine, WORDS, type Formatter } from "./words.js";
 
@@ -232,13 +232,14 @@ function popupWhen(r: TaskRecord<unknown>, fmt: Formatter): string | null {
 /**
  * A task row's words in the extension's popup: `when_short`, `action_line`
  * (its refused acts in one sentence, named as its buttons) and, on a failed
- * task, `failure_line` (the cause, as the Agenda's failed row says it).
+ * task, `failure_line` (the cause of a known kind as the Agenda's failed
+ * row says it; any other error line as a fixed sentence).
  */
 export function popupRowWords(r: TaskRecord<unknown>, states: ActionStates, fmt: Formatter): Record<string, string | null> {
   return {
     when_short: popupWhen(r, fmt),
     action_line: popupActionLine(states),
-    ...(r.status === "failed" ? { failure_line: clipWords(failureSentence(r.error, taskProvider(r)), LINE_MAX) } : {}),
+    ...(r.status === "failed" ? { failure_line: clipWords(extensionFailureSentence(r.error, taskProvider(r)), LINE_MAX) } : {}),
   };
 }
 

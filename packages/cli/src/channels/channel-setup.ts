@@ -172,17 +172,29 @@ function deliveryFailure(descriptor: KindDescriptor, code: string): ChannelSetup
   return new ChannelSetupError(isUnreachable(code) ? "unreachable" : "test_failed", text, field, code);
 }
 
-/** Secrets shorter than this show as "stored": four characters of a short value say too much. */
+/** Secrets shorter than this show no characters: even a few of a short value say too much. */
 const MIN_HINT_LENGTH = 12;
 
 /**
- * A secret's hint (R6): the last 4 characters; a URL also shows its host,
- * with `http://` in front when it is not https. The card reads the origin
- * back from it to tell whether a `keepWith` secret is still kept.
+ * The characters a hint may show of a secret: its last ones, at most 4 and
+ * at most a quarter of it, and none of a value under 12 characters. Every
+ * hint of a stored secret (channels, the Telegram bot token) uses it.
+ */
+export function secretTail(value: string): string {
+  if (value.length < MIN_HINT_LENGTH) return "";
+  return value.slice(-Math.min(4, Math.floor(value.length / 4)));
+}
+
+/**
+ * A secret's hint (R6): its {@link secretTail}, or `stored` when that is
+ * empty; a URL also shows its host, with `http://` in front when it is not
+ * https. The card reads the origin back from it to tell whether a
+ * `keepWith` secret is still kept.
  */
 export function secretHint(field: KindField, value: string): string {
-  if (value.length < MIN_HINT_LENGTH) return "stored";
-  const tail = `…${value.slice(-4)}`;
+  const shown = secretTail(value);
+  if (!shown) return "stored";
+  const tail = `…${shown}`;
   if (field.input !== "url") return tail;
   try {
     const url = new URL(value);

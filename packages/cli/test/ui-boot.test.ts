@@ -25,7 +25,13 @@ async function boot(hash: string, inApp = false): Promise<{ root: FakeEl; posted
   vi.stubGlobal("location", win.location);
   vi.stubGlobal("addEventListener", win.addEventListener.bind(win));
   vi.stubGlobal("window", inApp ? { webkit: { messageHandlers: { tidegap: { postMessage: (m: unknown) => posted.push(m) } } } } : {});
-  vi.stubGlobal("history", { replaceState: (_s: unknown, _t: string, url: string) => replaced.push(url) });
+  // As a browser: the replaced fragment is the address from then on.
+  vi.stubGlobal("history", {
+    replaceState: (_s: unknown, _t: string, url: string) => {
+      replaced.push(url);
+      win.location._hash = url;
+    },
+  });
   vi.resetModules();
   await import("../ui/boot.js");
   return { root, posted };
@@ -56,6 +62,33 @@ describe("the token link", () => {
       await boot(`#token=abc&view=${view}`);
       expect([view, replaced]).toEqual([view, [to]]);
     }
+  });
+});
+
+describe("the address after the page read a token", () => {
+  const noToken = () => expect(win.location.hash).not.toMatch(/token/);
+
+  it("a token the server takes: the page starts with it, and the address keeps no #token=", async () => {
+    const { root } = await boot("#token=abc_DEF-123&view=jobs");
+    expect(start).toHaveBeenCalledExactlyOnceWith(root, "abc_DEF-123");
+    expect(win.location.hash).toBe("#/jobs");
+    noToken();
+  });
+
+  it("a token the server will refuse (an old link, another server) leaves the address before any request", async () => {
+    await boot("#view=timeline&token=old_link-0123456789");
+    expect(win.location.hash).toBe("#/timeline");
+    noToken();
+  });
+
+  it("an empty or broken #token= leaves the address too", async () => {
+    for (const hash of ["#token=", "#token", "#token=&view=jobs", "#token=a%20b<c>"]) {
+      replaced = [];
+      const { root } = await boot(hash);
+      expect([hash, root.dataset.state]).toEqual([hash, "link-expired"]);
+      expect([hash, win.location.hash]).toEqual([hash, "#/agenda"]);
+    }
+    expect(start).not.toHaveBeenCalled();
   });
 });
 

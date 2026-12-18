@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { TaskStore } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ChannelSetup, ChannelSetupError, secretHint, type ChannelSetupStore } from "../src/channels/channel-setup.js";
+import { ChannelSetup, ChannelSetupError, secretHint, secretTail, type ChannelSetupStore } from "../src/channels/channel-setup.js";
 import { CHANNEL_LAST_META_PREFIX, channelSender, emitEvents, registryDeps } from "../src/channels/emit.js";
 import { readSecrets } from "../src/channels/secrets.js";
 import { startFakeSink, type FakeSink } from "./fixtures/fake-sink.js";
@@ -404,5 +404,18 @@ describe("ChannelSetup", () => {
     expect(secretHint(f, "0123456789abcdef")).toBe("…cdef");
     expect(secretHint({ ...f, input: "url" }, "https://hooks.example.com/services/T0/B0/xyz9")).toBe("hooks.example.com …xyz9");
     expect(secretHint({ ...f, input: "url" }, "http://192.168.1.5:8123/api/webhook/xyz9")).toBe("http://192.168.1.5:8123 …xyz9");
+  });
+
+  it("a hint shows at most a quarter of a secret, and nothing of one under 12 characters", () => {
+    const f = { name: "t", label: "T", input: "password" } as const;
+    const value = (n: number) => "abcdefghijklmnopqrstuvwxyz0123456789ABCD".slice(0, n);
+    const tails: Record<number, string> = { 0: "", 1: "", 4: "", 8: "", 11: "", 12: "jkl", 16: "mnop", 40: "ABCD" };
+    for (const [n, tail] of Object.entries(tails)) {
+      const v = value(Number(n));
+      expect(v).toHaveLength(Number(n));
+      expect(secretTail(v), `length ${n}`).toBe(tail);
+      expect(secretTail(v).length * 4, `length ${n}`).toBeLessThanOrEqual(v.length);
+      expect(secretHint(f, v), `length ${n}`).toBe(tail ? `…${tail}` : "stored");
+    }
   });
 });

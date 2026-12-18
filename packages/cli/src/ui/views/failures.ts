@@ -215,6 +215,16 @@ export function failureSentence(error: string | undefined, provider: string | un
   return classifyFailure(error, provider).sentence;
 }
 
+/**
+ * The extension's cause of a failure (`failure_line`): the plain sentence of
+ * a known kind; an error line no kind matches can quote a command, a folder
+ * or output, so it becomes a fixed sentence.
+ */
+export function extensionFailureSentence(error: string | undefined, provider: string | undefined): string {
+  const f = classifyFailure(error, provider);
+  return f.kind === "unknown" && (error ?? "").trim() ? "Open Tidegap to read the cause." : f.sentence;
+}
+
 /** `temporary` for a failure the retry policy may retry, `permanent` for one it never does. */
 function classWord(cls: unknown): string | null {
   if (cls === "transient" || cls === "timeout" || cls === "exit" || cls === "interrupted") return "temporary";
