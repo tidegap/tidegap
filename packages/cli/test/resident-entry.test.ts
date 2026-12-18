@@ -241,8 +241,8 @@ describe("routing", () => {
 describe("what each bundle carries", () => {
   // The page's view reads (core `storage/view-reads.ts`) are the page server's alone: the channels daemon, the tick and the CLI program stay without them.
   const VIEW_READS = [
-    "countFinished", "countWaitingAfter", "countWaitingByDeadline", "getMany", "jobRunTotals", "listFinishedOdd", "listFinishedPage", "listJobRuns",
-    "listJobsThatMayNeedYou", "listTaskEventsOf", "listUnreadCompleted", "listUnreadFailures", "listWaitingAfter", "listWaitingOddAfter", "unreadCompletedIds",
+    "countFinished", "countWaitingAfter", "countWaitingByDeadline", "getMany", "getTaskTimes", "jobRunTotals", "listFinishedOdd", "listFinishedPage", "listJobRuns",
+    "listJobsThatMayNeedYou", "listTaskEventsOf", "listTaskTimes", "listUnreadCompleted", "listUnreadFailures", "listWaitingAfter", "listWaitingOddAfter", "unreadCompletedIds",
   ];
   const carried = (file: string) => {
     const code = readFileSync(join(cliRoot, "dist", file), "utf8");

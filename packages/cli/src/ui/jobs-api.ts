@@ -22,6 +22,7 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   durationSeconds,
   getJob,
+  getTaskTimes,
   loadRunLimitSettings,
   guaranteeText,
   JobActionError,
@@ -613,17 +614,19 @@ export function jobRuns(store: TaskStore, jobId: string, opts: { limit: number; 
 export function jobsSummary(store: TaskStore): { jobs: { active: number; paused: number }; next_job_run: { job_id: string; title: string; at: string } | null } {
   const jobs = store.listJobs({ status: ["active", "paused"] });
   let next: { job_id: string; title: string; at: string } | null = null;
-  for (const job of jobs) {
-    if (job.status !== "active") continue;
+  const active = jobs.filter((j) => j.status === "active");
+  // One read of the runs' times, not one per run.
+  const runs = new Map(getTaskTimes(store, active.flatMap((j) => [j.pendingTaskId, j.extraTaskId]).filter((id): id is string => !!id)).map((t) => [t.taskId, t]));
+  for (const job of active) {
     // Each pending run counts: an extra run that is running leaves the planned occurrence next.
     for (const id of [job.pendingTaskId, job.extraTaskId]) {
-      const t = id ? store.get(id) : undefined;
+      const t = id ? runs.get(id) : undefined;
       const at = t && (t.status === "scheduled" || t.status === "queued") ? (t.scheduledFor ?? t.notBefore) : undefined;
       if (at && (!next || Date.parse(at) < Date.parse(next.at))) next = { job_id: job.jobId, title: job.title, at };
     }
   }
   return {
-    jobs: { active: jobs.filter((j) => j.status === "active").length, paused: jobs.filter((j) => j.status === "paused").length },
+    jobs: { active: active.length, paused: jobs.filter((j) => j.status === "paused").length },
     next_job_run: next,
   };
 }

@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_JOB_CAPS, displayTitle, TaskStore } from "../src/index.js";
 import { inZone, times, ZONES } from "./fixtures/time-forms.js";
 import type { JobRecord, TaskRecord, TaskStatus } from "../src/index.js";
-import { countFinished, countWaitingAfter, countWaitingByDeadline, getMany, jobRunTotals, listFinishedOdd, listFinishedPage, listJobRuns, listJobsThatMayNeedYou, listTaskEventsOf, listUnreadCompleted, listUnreadFailures, listWaitingAfter, listWaitingOddAfter, unreadCompletedIds } from "../src/storage/view-reads.js";
+import { countFinished, countWaitingAfter, countWaitingByDeadline, getMany, getTaskTimes, jobRunTotals, listFinishedOdd, listFinishedPage, listJobRuns, listJobsThatMayNeedYou, listTaskEventsOf, listTaskTimes, listUnreadCompleted, listUnreadFailures, listWaitingAfter, listWaitingOddAfter, unreadCompletedIds } from "../src/storage/view-reads.js";
 
 const STATUSES: TaskStatus[] = ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"];
 const ERRORS = [undefined, "", "boom", "first line\nsecond line", "  \n  spaced"];
@@ -723,5 +723,53 @@ describe("the Journal's reads", () => {
     expect(got.get(iso(NOW + 3_600_000))).toBe(2);
     expect(got.get("2026-11-02T10:00:00+01:00")).toBe(1);
     expect(got.has(iso(NOW))).toBe(false);
+  });
+});
+
+describe("the summary's time reads, on every stored time form", () => {
+  const NOW = Date.parse("2026-11-01T09:07:30.000Z");
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const timesOf = (r: TaskRecord<unknown>) => ({ taskId: r.taskId, status: r.status, scheduledFor: r.scheduledFor, notBefore: r.notBefore, completedAt: r.completedAt });
+  let dir: string;
+  let store: TaskStore;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-view-reads-times-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    let n = 0;
+    for (const value of times(NOW)) {
+      for (const status of ["scheduled", "queued", "completed", "failed"] as TaskStatus[]) {
+        const done = status === "completed" || status === "failed";
+        store.upsert({
+          taskId: `f${String(n).padStart(4, "0")}`,
+          status,
+          // Two time values share an enqueue time: each status has rows that tie on it.
+          enqueuedAt: iso(NOW - 3_600_000 + Math.floor(n++ / 8) * 1000),
+          region: "FR",
+          ...(value === null ? {} : done ? { completedAt: value } : { scheduledFor: value }),
+          ...(n % 3 === 0 && value !== null ? { notBefore: value } : {}),
+        });
+      }
+    }
+  });
+  afterEach(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("listTaskTimes returns the rows of list() in its order, with their times", () => {
+    for (const status of ["scheduled", "queued", "completed", "failed"] as TaskStatus[]) {
+      const planned = store.list({ status }).filter((r) => r.scheduledFor !== undefined);
+      expect(listTaskTimes(store, { status, planned: true }), status).toEqual(planned.map(timesOf));
+      for (const since of [iso(NOW - 86_400_000), iso(NOW), "2026-11-01", "not a date"]) {
+        expect(listTaskTimes(store, { status, completedSince: since }), `${status} ${since}`).toEqual(store.list({ status, completedSince: since }).map(timesOf));
+      }
+    }
+  });
+
+  it("getTaskTimes returns the times get returns, in the order asked, unknown and repeated ids once", () => {
+    const ids = ["f0009", "nope", "f0002", "f0009", "f0005"];
+    expect(getTaskTimes(store, ids)).toEqual(["f0009", "f0002", "f0005"].map((id) => timesOf(store.get(id)!)));
+    expect(getTaskTimes(store, [])).toEqual([]);
   });
 });

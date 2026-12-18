@@ -5,7 +5,7 @@
 
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -14,6 +14,7 @@ import type { TaskRecord, TaskStatus } from "@tidegap/core";
 
 import { runQueueNotices, type QueueNoticesOptions } from "../src/commands/queue-watch.js";
 import { defaultDbPath, isDefaultLedger, runTickOnce } from "../src/commands/tick.js";
+import { DELIVERY_LOCK_SWEEP_MS, deliveryLocksDir } from "../src/handoff/delivery-lock.js";
 import { noticeMarkerPath, noticesDir, noticeSweep } from "../src/handoff/notices.js";
 import { wakeMarkerPath, writeWakeMarker } from "@tidegap/core";
 import { UsageError, type SessionSources } from "../src/handoff/session.js";
@@ -425,8 +426,16 @@ describe("noticeSweep", () => {
     ledger().upsert(finished("t-tick", "completed"));
     const home = noticesDir(sessionsDir());
     expect(existsSync(join(home, S1))).toBe(false);
+    // A delivery lock a killed holder left an hour ago: the tick removes it.
+    const lock = join(deliveryLocksDir(), `${S2}.lock`);
+    expect(lock.startsWith(`${homedir()}/`) && homedir().startsWith(tmpdir().replace(/\/$/, ""))).toBe(true);
+    mkdirSync(deliveryLocksDir(), { recursive: true });
+    writeFileSync(lock, `${2 ** 22 + 12_345} 1\n`);
+    const old = (Date.now() - DELIVERY_LOCK_SWEEP_MS - 60_000) / 1000;
+    utimesSync(lock, old, old);
     expect(await tickOnce(db)).toMatch(/no adapters configured/);
     expect(existsSync(join(home, S1))).toBe(true);
+    expect(existsSync(lock)).toBe(false);
     // A claimed notice: the next tick on the default ledger removes the marker.
     store().claimNotice("t-tick", { via: "cli", session_id: S1 }, "cli");
     await tickOnce(db);

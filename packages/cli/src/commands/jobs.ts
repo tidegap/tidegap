@@ -66,6 +66,7 @@ import {
 
 import { assertJobSecretName, listJobSecretNames, removeJobSecret, setJobSecret } from "../jobs/secrets.js";
 import { currentSession, UsageError, type SessionSources } from "../handoff/session.js";
+import { jobWakeNotArmedLine, type HookDelivery } from "../session/delivery.js";
 import { JobInputError, jobDetailView, jobInputFromJson, jobPatchFromJson, jobRuns, jobView, runView } from "../ui/jobs-api.js";
 import { EXIT } from "./channels.js";
 import { PromptCancelled, promptSecret } from "./prompt-secret.js";
@@ -75,6 +76,9 @@ import { defaultDbPath } from "./tick.js";
 
 /** The line `tidegap jobs` with no command prints after the list (R36). */
 export const JOBS_SNIPPET_HINT = "Make your agent prefer Tidegap over cron: tidegap jobs snippet";
+
+/** The keys `jobs add | edit --json` adds to the job view, in print order. The jobs page lists them; docs-drift compares. */
+export const JOBS_WRITTEN_JSON_KEYS = Object.freeze(["wake_armed", "wake_note", "wake_unbound_session"] as const);
 
 /** A refusal with its exit code: {@link EXIT.usage} for bad input, {@link EXIT.failed} otherwise. */
 export class JobsCommandError extends Error {
@@ -324,10 +328,10 @@ function folderPath(dir: string): string {
 /**
  * The wake binding `--wake` asks for, or undefined without the flag. A rule
  * other than `never` needs the Claude Code session the CLI runs in, and the
- * default ledger: the plugin's Stop hook reads only that one.
+ * default ledger: Tidegap's Stop hook reads only that one.
  */
-function wakeFlag(f: JobFlags): JobWakeInput | undefined {
-  if (f.wake === undefined) return undefined;
+function wakeFlag(f: JobFlags): { wake?: JobWakeInput; hooks?: HookDelivery } {
+  if (f.wake === undefined) return {};
   let rule: JobWakeRule;
   try {
     rule = parseWakeRule(f.wake);
@@ -335,13 +339,13 @@ function wakeFlag(f: JobFlags): JobWakeInput | undefined {
     if (err instanceof JobWakeError) return usage(err.message);
     throw err;
   }
-  if (rule.on === "never") return rule;
+  if (rule.on === "never") return { wake: rule };
   const session = currentSession(f.sessionSources);
   if (!session) return usage("--wake needs a Claude Code session: it wakes the session that set it");
   if (f.db !== undefined && !isDefaultLedger(f.db)) {
-    return usage(`--wake needs the default ledger (${defaultLedgerShown()}): the plugin's Stop hook reads only that one, so the wake could never fire; drop --db or --wake`);
+    return usage(`--wake needs the default ledger (${defaultLedgerShown()}): Tidegap's Stop hook reads only that one, so the wake could never fire; drop --db or --wake`);
   }
-  return { ...rule, sessionId: session.sessionId, agent: session.origin.agent };
+  return { wake: { ...rule, sessionId: session.sessionId, agent: session.origin.agent }, hooks: session.hooks };
 }
 
 /** Whether a bound job's session marker is armed: undefined for an unbound job, else the write's error or "". */
@@ -406,8 +410,9 @@ function missingLines(v: View): string[] {
 /**
  * A job as text. `language` is the notice language setting; a job with a
  * summarize step names it, or the job title's language when unset.
+ * `notArmed` follows the wake rule, which then names its session without promising a wake.
  */
-export function renderJob(v: View, language?: NoticeLanguage): string {
+export function renderJob(v: View, language?: NoticeLanguage, notArmed?: string): string {
   const caps = v.caps as Record<string, number>;
   const lines = [
     `${v.job_id}  ${safe(String(v.title))}  (${v.status})`,
@@ -441,7 +446,8 @@ export function renderJob(v: View, language?: NoticeLanguage): string {
   if (typeof ends?.runs_left === "number" && v.status !== "ended") lines.push(`runs left: ${ends.runs_left}`);
   if (v.status === "ended") lines.push(`ended: ${v.ended_at} (${jobEndText(v.end_reason as JobEndReason, ends?.until ?? undefined)})`);
   const wake = v.wake as { on: string; pattern: string | null; session_id: string } | null;
-  if (wake) lines.push(`wake: ${wakeText(wake)}`);
+  if (wake && notArmed) lines.push(`wake rule: ${wakeRuleText(wake)}`, notArmed);
+  else if (wake) lines.push(`wake: wakes ${wakeRuleText(wake)}`);
   if (v.status === "paused") lines.push(`paused: ${safe(String(v.pause_reason ?? "manual"))}`);
   else if ((v.consecutive_failures as number) > 0) lines.push(`failed runs in a row: ${v.consecutive_failures}`);
   lines.push(...missingLines(v));
@@ -449,9 +455,9 @@ export function renderJob(v: View, language?: NoticeLanguage): string {
 }
 
 /** `wakes session 5e55a0b1… on a match of "^ALERT"`, or `… on a failure`. */
-function wakeText(wake: { on: string; pattern: string | null; session_id: string }): string {
+function wakeRuleText(wake: { on: string; pattern: string | null; session_id: string }): string {
   const what = wake.on === "match" ? `on a match of ${JSON.stringify(safe(wake.pattern ?? ""))}` : "on a failure";
-  return `wakes session ${safe(wake.session_id).slice(0, 8)}… ${what}`;
+  return `session ${safe(wake.session_id).slice(0, 8)}… ${what}`;
 }
 
 function cadenceLabel(v: View): string {
@@ -507,8 +513,11 @@ export async function runJobsShow(jobId: string, opts: JobsOptions = {}): Promis
 /**
  * A written job as text or JSON. `armed` is {@link armWake}'s answer after
  * an add or edit: JSON gets `wake_armed`, and the text says when the marker
- * could not be written. `unboundFrom` is the session an edit took the
- * wake from (a rebind or `--wake never`): JSON gets `wake_unbound_session`.
+ * could not be written. `hooks` says whether Tidegap's hooks ran in the
+ * session `--wake` bound: without them JSON gets `wake_armed: false` and
+ * that line in `wake_note` (null otherwise; present with `wake_armed`), and
+ * the text says so. `unboundFrom` is the session an edit
+ * took the wake from (a rebind or `--wake never`): JSON gets `wake_unbound_session`.
  */
 function written(
   job: JobRecord,
@@ -518,25 +527,31 @@ function written(
   head: string,
   armed?: string | null,
   unboundFrom?: string,
+  hooks?: HookDelivery,
 ): string {
   const view = viewOf(job, store, scheduler, opts);
+  const noHooks = typeof armed === "string" && hooks !== undefined && hooks !== "on" ? jobWakeNotArmedLine(hooks) : undefined;
   if (opts.json) {
-    const out = { ...view, ...(armed === null ? {} : { wake_armed: armed === "" }), ...(unboundFrom ? { wake_unbound_session: unboundFrom } : {}) };
+    const out = {
+      ...view,
+      ...(armed === null ? {} : { wake_armed: armed === "" && noHooks === undefined, wake_note: noHooks?.replace(/^wake: /, "") ?? null }),
+      ...(unboundFrom ? { wake_unbound_session: unboundFrom } : {}),
+    };
     return JSON.stringify(out, null, 2);
   }
-  const notArmed = armed ? [`wake: not armed (${safe(armed)}); the notice comes with the session's next prompt`] : [];
-  return [head, renderJob(view, loadNoticeLanguage(opts.config).language), ...notArmed].join("\n");
+  const notArmed = noHooks ?? (armed ? `wake: not armed (${safe(armed)}); the notice comes with the session's next prompt` : undefined);
+  return [head, renderJob(view, loadNoticeLanguage(opts.config).language, notArmed)].join("\n");
 }
 
 /** `tidegap jobs add`: create a job from flags and `--file`; prints it with its first run. */
 export async function runJobsAdd(flags: JobFlags): Promise<string> {
   const body = jobBodyFromFlags(flags);
   promptJobDefaults(body, flags);
-  const wake = wakeFlag(flags);
+  const { wake, hooks } = wakeFlag(flags);
   return withScheduler(flags, async (scheduler, store) => {
     const input = { ...jobInputFromJson(body, { host: "cli" }), ...(wake ? { wake } : {}) };
     const job = await createJob(scheduler, input, { actor: "cli" });
-    return written(job, store, scheduler, flags, `created ${job.jobId}`, armWake(job));
+    return written(job, store, scheduler, flags, `created ${job.jobId}`, armWake(job), undefined, hooks);
   });
 }
 
@@ -545,7 +560,7 @@ export async function runJobsEdit(jobId: string, flags: JobFlags): Promise<strin
   return withScheduler(flags, async (scheduler, store) => {
     const current = requireJob(store, jobId);
     const body = jobBodyFromFlags(flags, current);
-    const wake = wakeFlag(flags);
+    const { wake, hooks } = wakeFlag(flags);
     if (Object.keys(body).length === 0 && !wake) usage("nothing to change: give at least one flag");
     const patch = { ...(Object.keys(body).length > 0 ? jobPatchFromJson(body, current) : {}), ...(wake ? { wake } : {}) };
     const job = await updateJob(scheduler, jobId, patch, { actor: "cli" });
@@ -554,7 +569,7 @@ export async function runJobsEdit(jobId: string, flags: JobFlags): Promise<strin
     const from = jobWakeSession(current);
     const to = jobWakeSession(job);
     const moved = from && to && from !== to ? `; wake moved from session ${safe(from).slice(0, 8)}… to this session` : "";
-    return written(job, store, scheduler, flags, `updated ${job.jobId}${moved}`, wake && wake.on !== "never" ? armWake(job) : null, from && from !== to ? from : undefined);
+    return written(job, store, scheduler, flags, `updated ${job.jobId}${moved}`, wake && wake.on !== "never" ? armWake(job) : null, from && from !== to ? from : undefined, hooks);
   });
 }
 

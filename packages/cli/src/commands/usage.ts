@@ -10,10 +10,10 @@
 
 import { stripControlChars } from "@tidegap/core";
 
+import { claudeSettingsPath } from "../claude-settings.js";
 import { readUsageEnv } from "../env.js";
 import { resolveLauncher } from "./install.js";
 import {
-  claudeSettingsPath,
   hookLauncher,
   inspectStatusline,
   installHookCommand,

@@ -11,7 +11,8 @@
  * current reading.
  */
 
-import { inspectStatusline, launcherCommand, SETTINGS_SHOWN, type StatuslineState } from "../../commands/statusline-setup.js";
+import { shownSettingsPath } from "../../claude-settings.js";
+import { inspectStatusline, launcherCommand, type StatuslineState } from "../../commands/statusline-setup.js";
 import type { ClaudeLimitState, LimitWindow, UsageDocument } from "../../usage/index.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import { formatterFor, type Formatter } from "./words.js";
@@ -197,7 +198,13 @@ function spendTable(d: UsageDocument, fmt: Formatter): Record<string, unknown> |
 }
 
 /** What Connect Claude Code would do for this statusLine state. */
-function setupFor(state: StatuslineState, reason: string | undefined, command: string, noReading: boolean): Record<string, unknown> | null {
+function setupFor(
+  state: StatuslineState,
+  reason: string | undefined,
+  command: string,
+  noReading: boolean,
+  shown: string,
+): Record<string, unknown> | null {
   const connect = {
     text: NOT_SENT,
     hint: "Connect Claude Code adds one line to Claude Code's settings so it shares its limits after each answer. Nothing else changes, and you can remove it.",
@@ -221,7 +228,7 @@ function setupFor(state: StatuslineState, reason: string | undefined, command: s
       return {
         ...base,
         state,
-        text: `Tidegap cannot read ${SETTINGS_SHOWN}, so it cannot connect: ${reason ?? "it cannot be read"}.`,
+        text: `Tidegap cannot read ${shown}, so it cannot connect: ${reason ?? "it cannot be read"}.`,
         hint: "Fix the file, then run this command:",
         action: null,
         after: null,
@@ -254,7 +261,7 @@ export async function usageView(ctx: ApiContext, params: URLSearchParams): Promi
   let setup: Record<string, unknown> | null = null;
   if (statusline && (noReading || (c.source === "statusline" && c.stale))) {
     const insp = inspectStatusline(statusline.settingsPath);
-    setup = setupFor(insp.state, insp.reason, launcherCommand(statusline.launcher, "usage install-hook"), noReading);
+    setup = setupFor(insp.state, insp.reason, launcherCommand(statusline.launcher, "usage install-hook"), noReading, shownSettingsPath(insp.path));
   }
   return {
     status: 200,

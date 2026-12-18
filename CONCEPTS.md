@@ -113,6 +113,10 @@ Starting an idle Claude Code session again when its **Task** or bound **Job** ru
 ### Handoff
 A Claude Code session queuing a **Task** and getting its outcome back in the same session, with no person relaying it. ([docs](https://www.tidegap.com/docs#handoff-queue))
 
+### Delivery only mode
+The four hooks that bring a **Notice** and a **Wake** back to a Claude Code session, without the rest of the plugin: `tidegap delivery on` adds them to the user's Claude Code settings. ([docs](https://www.tidegap.com/docs#handoff-delivery))
+*Avoid:* delivery plugin, hooks mode
+
 ### CLI mode
 How the Claude Code plugin works: each `/tidegap` command runs the `tidegap` CLI once, and no MCP server stays running. ([docs](https://www.tidegap.com/docs#commands))
 

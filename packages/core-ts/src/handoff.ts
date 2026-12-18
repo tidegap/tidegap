@@ -41,7 +41,7 @@ export interface HandoffSpec {
   resultPath?: string;
   /**
    * Wake the idle Claude Code session that queued the task when it
-   * finishes (the plugin's Stop hook). Needs a checked session origin.
+   * finishes (Tidegap's Stop hook). Needs a checked session origin.
    */
   wake?: boolean;
 }
@@ -454,7 +454,7 @@ export function wakeError(wake: unknown, origin: { agent?: unknown } | undefined
 
 /**
  * The default ledger, `~/.tidegap/queue.db`: the one the CLI, the tick
- * and the plugin's hooks read when no path is given. When only the legacy
+ * and Tidegap's hooks read when no path is given. When only the legacy
  * `~/.ebb/queue.sqlite` exists, that file is returned, so its data stays
  * visible. The MCP server's own default is `queue.db` with no legacy
  * fallback; it creates that file at start, so the two agree from then on.
@@ -488,7 +488,7 @@ export function wakeShapeText(shape: Pick<TaskWorkShape, "wake" | "wakeRule">): 
 
 /**
  * True when `dbPath` is the default ledger. The session notice and wake
- * markers under `~/.tidegap/sessions` belong to it: the plugin's hooks
+ * markers under `~/.tidegap/sessions` belong to it: Tidegap's hooks
  * read that ledger only, so a pass over another ledger must neither
  * create nor remove them, and a wake for a task in another ledger could
  * never fire. Compares real paths; a missing file compares by
@@ -532,7 +532,7 @@ export function wakeMarkerPath(sessionId: string, dir: string = wakeMarkersDir()
 
 /**
  * Create or refresh a session's wake marker (file `0600`, folder `0700`),
- * so the plugin's Stop hook starts its waiter; its time is `now`. Returns
+ * so Tidegap's Stop hook starts its waiter; its time is `now`. Returns
  * the error message, or undefined. Something other than a regular file at
  * the path is left alone and reported. A waiter or the sweep may remove
  * or write the marker at the same moment: a refresh that finds it gone

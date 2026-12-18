@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 
 import { pendingProvidersFromStore, problemLine, TaskStore, type DaemonFact, type Readiness } from "@tidegap/core";
 
+import { deliveryReport, statusDeliveryLine, type DeliveryOptions, type DeliveryReport } from "./delivery.js";
 import { gatherReadiness, type GatherReadinessOptions } from "../readiness.js";
 import { listenerUnitStatus, type DaemonStatus } from "../platform/index.js";
 import { defaultDbPath } from "./tick.js";
@@ -17,6 +18,8 @@ export interface StatusCommandOptions extends GatherReadinessOptions {
   /** Ledger path (`--db`); default the CLI's `defaultDbPath()`. */
   db?: string;
   json?: boolean;
+  /** The delivery report's inputs; default the user's home (`home`) and `process.env`. */
+  delivery?: DeliveryOptions;
 }
 
 export interface StatusResult {
@@ -81,7 +84,7 @@ export function channelsLine(paired: number, unit: DaemonStatus): string | null 
 }
 
 /** The status lines for a readiness result. */
-export function renderStatus(r: Readiness, pending: Record<string, number>, now: Date, channels: string | null = null): string {
+export function renderStatus(r: Readiness, pending: Record<string, number>, now: Date, channels: string | null = null, delivery: string | null = null): string {
   const lines: string[] = [];
   lines.push(`Daemon:     ${DAEMON_TEXT[r.ticker.daemon]}`);
   lines.push(`Last tick:  ${r.ticker.last_tick_at ? `${tickAge(r.ticker.last_tick_at, r.ticker.slept_s, now)} (${r.ticker.last_tick_at})` : "never"}`);
@@ -92,6 +95,7 @@ export function renderStatus(r: Readiness, pending: Record<string, number>, now:
   const entries = Object.entries(pending).filter(([, n]) => n > 0).sort(([a], [b]) => a.localeCompare(b));
   lines.push(`Pending:    ${entries.length > 0 ? entries.map(([p, n]) => `${p} ${n}`).join(", ") : "none"}`);
   if (channels) lines.push(channels);
+  if (delivery) lines.push(delivery);
   for (const note of r.notes) lines.push(`Note:       ${note}`);
   lines.push("");
   if (r.ready) {
@@ -105,17 +109,28 @@ export function renderStatus(r: Readiness, pending: Record<string, number>, now:
   return lines.join("\n");
 }
 
+/** The delivery report; undefined when it cannot be made (delivery is optional: status never fails on it). */
+function deliveryOf(opts: DeliveryOptions): DeliveryReport | undefined {
+  try {
+    return deliveryReport(opts);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runStatus(opts: StatusCommandOptions = {}): Promise<StatusResult> {
   const now = opts.now ?? new Date();
   const dbPath = opts.db ?? opts.dbPath ?? defaultDbPath();
   const readiness = await gatherReadiness({ ...opts, dbPath, now });
+  const delivery = deliveryOf({ home: opts.home, ...opts.delivery });
   const rendered = opts.json
-    ? JSON.stringify(readiness, null, 2)
+    ? JSON.stringify({ ...readiness, delivery: delivery ?? null }, null, 2)
     : renderStatus(
         readiness,
         pendingByProvider(dbPath),
         now,
         channelsLine(telegramChannels(dbPath), listenerUnitStatus(opts.platform, opts.home)),
+        delivery ? statusDeliveryLine(delivery) : null,
       );
   return { exitCode: readiness.ready ? 0 : 1, rendered, readiness };
 }

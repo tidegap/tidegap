@@ -4,8 +4,8 @@
  * server (capture and the `runs_in:` reply) and the claude-code adapter.
  */
 
-export { defaultPs, findAncestorPid, readCapture, sessionsDir } from "./capture.js";
-export type { AncestorOptions, CapturedSession, PsEntry, PsRunner } from "./capture.js";
+export { defaultPs, findAncestorPid, psStartTime, readCapture, sessionsDir } from "./capture.js";
+export type { AncestorOptions, CapturedSession, PsEntry, PsRunner, StartTimeLookup } from "./capture.js";
 export { derivedTranscriptPath, estimateContextTokens, nodeSessionFs, TAIL_BYTES } from "./estimate.js";
 export type { SessionFs } from "./estimate.js";
 export {
@@ -17,3 +17,5 @@ export {
   resumeSettings,
 } from "./plan.js";
 export type { PlanInput, ResumeSettings, RunOrigin, RunPlan } from "./plan.js";
+export { hookDelivery, jobWakeNotArmedLine, noticeOffLine, wakeNotArmedLine } from "./delivery.js";
+export type { HookDelivery, NoHooks } from "./delivery.js";

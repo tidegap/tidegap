@@ -196,7 +196,10 @@ async function waiter(opts: Partial<WakeWaiterOptions> & { proc?: WaiterProcess 
 }
 
 describe("queue add --wake", () => {
-  const inside: SessionSources = { claudePid: () => undefined, readCapture: () => undefined, envSessionId: () => S };
+  // The plugin's SessionStart hook ran: its capture names the session the environment names.
+  const inside: SessionSources = { claudePid: () => 4242, readCapture: (pid) => ({ sessionId: S, pid }), envSessionId: () => S };
+  // The plugin is off: no capture, only the environment.
+  const noHooks: SessionSources = { claudePid: () => 4242, readCapture: () => undefined, envSessionId: () => S };
   const outside: SessionSources = { claudePid: () => undefined, readCapture: () => undefined, envSessionId: () => undefined };
   const add = (sources: SessionSources, extra: Record<string, unknown> = {}) =>
     runQueueAdd("echo hi", { db, feed: mockGridFeed(), region: "DE", workDir: dir, runner: "command", by: "10m", wake: true, sessionSources: sources, ...extra });
@@ -253,6 +256,67 @@ describe("queue add --wake", () => {
     const res = await add(inside, { db: join(alias, "queue.db"), json: true });
     expect(JSON.parse(res.rendered)).toMatchObject({ wake: true, wake_armed: true });
     expect(existsSync(join(homedir(), ".tidegap", "sessions", "wake", S))).toBe(true);
+  });
+
+  it("without the plugin's hooks the task is queued and the marker written, but the text and --json say not armed and name queue wait; exit 0", async () => {
+    const marker = join(homedir(), ".tidegap", "sessions", "wake", S);
+    rmSync(marker, { force: true });
+    const res = await add(noHooks);
+    const id = res.record.taskId;
+    const line = `wake: not armed in this session (Tidegap's hooks left no record of this Claude Code session); to get the result now, run tidegap queue wait ${id} in the background; for notices and wakes in later sessions, run tidegap delivery on`;
+    const lines = res.rendered.split("\n");
+    expect(lines).toContain(line);
+    expect(lines).toContain(`origin_session: ${S}`);
+    expect(res.rendered).not.toMatch(/^wake: on /m);
+    expect(res.rendered).not.toMatch(/next prompt gets the notice/);
+    expect(store().get(id)!.status).toBe("scheduled");
+    expect(existsSync(marker)).toBe(true);
+    const json = JSON.parse((await add(noHooks, { json: true })).rendered);
+    expect(json).toMatchObject({ wake: true, wake_armed: false });
+    expect(json.notes).toEqual([line.replace(id, json.task_id)]);
+  });
+
+  it("without the plugin's hooks and without --wake, one line says no notice comes with the next prompt; --json carries it in notes", async () => {
+    const res = await add(noHooks, { wake: false });
+    const id = res.record.taskId;
+    const line = `notice: none with the next prompt (Tidegap's hooks left no record of this Claude Code session); to get the result now, run tidegap queue wait ${id} in the background; for notices and wakes in later sessions, run tidegap delivery on`;
+    expect(res.rendered.split("\n").filter((l) => l.startsWith("notice:") || l.startsWith("wake:"))).toEqual([line]);
+    const json = JSON.parse((await add(noHooks, { wake: false, json: true })).rendered);
+    expect(json).toMatchObject({ wake: false, wake_armed: false, notes: [line.replace(id, json.task_id)] });
+  });
+
+  it("with the hooks run (the plugin's or delivery mode's: the same capture) there is no new line and notes stay empty; outside a session nothing changes", async () => {
+    const res = await add(inside, { wake: false });
+    expect(res.rendered).not.toMatch(/^notice:/m);
+    const woken = await add(inside);
+    expect(woken.rendered).toMatch(/^wake: on /m);
+    expect(`${res.rendered}\n${woken.rendered}`).not.toContain("tidegap delivery on");
+    expect(res.rendered).toContain(`origin_session: ${S} (its next prompt gets the notice)`);
+    expect(JSON.parse((await add(inside, { json: true })).rendered).notes).toEqual([]);
+    const out = await add(outside, { wake: false });
+    expect(out.rendered).not.toMatch(/^notice:|^wake:/m);
+    expect(out.rendered).toContain("notices: off (not queued from a Claude Code session); follow it with tidegap queue wait");
+    expect(JSON.parse((await add(outside, { wake: false, json: true })).rendered).notes).toEqual([]);
+  });
+
+  it("after /clear without the hooks the task binds to the environment's new session and says not armed", async () => {
+    // The capture still names the session before /clear; the environment names the new one.
+    const cleared: SessionSources = { ...inside, envSessionId: () => "sess-other-0000" };
+    const json = JSON.parse((await add(cleared, { json: true })).rendered);
+    expect(store().get(json.task_id)!.originSessionId).toBe("sess-other-0000");
+    expect(json).toMatchObject({ wake: true, wake_armed: false });
+    expect(json.notes).toEqual([expect.stringMatching(/^wake: not armed in this session \(Tidegap's hooks left no record of this Claude Code session\)/)]);
+  });
+
+  it("no claude process found says not confirmed, never armed", async () => {
+    const sources: SessionSources = { ...noHooks, claudePid: () => undefined };
+    const json = JSON.parse((await add(sources, { json: true })).rendered);
+    const line = `wake: not confirmed in this session (Tidegap could not confirm that its hooks ran in this Claude Code session); to get the result now, run tidegap queue wait ${json.task_id} in the background; for notices and wakes in later sessions, run tidegap delivery on`;
+    expect(json).toMatchObject({ wake: true, wake_armed: false, notes: [line] });
+    const res = await add(sources);
+    expect(res.rendered.split("\n").filter((l) => l.startsWith("wake:") || l.startsWith("notice:"))).toEqual([line.replace(json.task_id, res.record.taskId)]);
+    const plain = await add(sources, { wake: false });
+    expect(plain.rendered).toContain(`notice: may not come with the next prompt (Tidegap could not confirm that its hooks ran in this Claude Code session); to get the result now, run tidegap queue wait ${plain.record.taskId} in the background; for notices and wakes in later sessions, run tidegap delivery on`);
   });
 
   it("queue show names the wake setting of a wake task, in text and JSON", async () => {
@@ -478,8 +542,8 @@ describe("the wake waiter", () => {
       }),
     });
     expect(r.exitCode).toBe(2);
-    // The first look, then one after the other connection's commit, then the check of what is left, then the look after the marker's removal.
-    expect(reads).toBe(4);
+    // The first look, then one after the other connection's commit and one more under the delivery lock, then the check of what is left, then the look after the marker's removal.
+    expect(reads).toBe(5);
   });
 
   it("a read that fails after a data_version change reads again at the next poll", async () => {

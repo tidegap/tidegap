@@ -36,15 +36,16 @@ import Testing
     @Test func streamThatEndsSignalsADropBeforeTheBackOff() async throws {
         let server = try #require(OneShotSSEServer())
         let signals = SignalLog()
-        let stream = EventStream(port: server.port, token: "t") { await signals.append($0) }
-        let started = Date()
+        let backingOff = Latch(), backOffEnds = Latch()
+        let stream = EventStream(port: server.port, token: "t", sleep: { _ in
+            backingOff.open()
+            await backOffEnds.wait()
+        }) { await signals.append($0) }
         stream.start()
-        defer { stream.stop() }
-        while await signals.all.count < 2, Date().timeIntervalSince(started) < 1.5 {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await backingOff.wait()
         #expect(await signals.all == [.hello(reconnected: false), .dropped])
-        #expect(Date().timeIntervalSince(started) < 1.5)
+        stream.stop()
+        backOffEnds.open()
     }
 
     /// Only a stream that stayed up resets the back-off; one that drops right

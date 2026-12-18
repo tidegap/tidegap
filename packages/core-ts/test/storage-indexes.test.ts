@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { TaskStore } from "../src/index.js";
 import type { TaskRecord, TaskStatus } from "../src/index.js";
-import { listJobRuns } from "../src/storage/view-reads.js";
+import { getTaskTimes, listJobRuns, listTaskTimes } from "../src/storage/view-reads.js";
 
 interface RawStatement {
   all(...a: unknown[]): Array<Record<string, unknown>>;
@@ -277,6 +277,14 @@ describe("hot statements use the read indexes", () => {
         "tasks_status_enqueued_idx",
       ],
       ["newest cutoff", () => store.newestCutoff(["completed"], 20), /^SELECT enqueued_at FROM tasks/, "tasks_status_enqueued_idx"],
+      ["the summary's planned times", () => listTaskTimes(store, { status: "scheduled", planned: true }), /^SELECT task_id, status, scheduled_for/, "tasks_status_enqueued_idx"],
+      [
+        "the summary's finished times",
+        () => listTaskTimes(store, { status: "completed", completedSince: "2026-11-01T00:00:00.000Z" }),
+        /^SELECT task_id, status, scheduled_for/,
+        "tasks_status_completed_idx",
+      ],
+      ["times by id", () => getTaskTimes(store, ["t001", "t002"]), /^SELECT task_id, status, scheduled_for/, "sqlite_autoindex_tasks_1"],
       ["a job's newest runs", () => listJobRuns(store, "job-0000000a", { limit: 20 }), /ORDER BY completed_at DESC/, "tasks_job_completed_idx"],
       [
         "a job's older runs",

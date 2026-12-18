@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { mockGridFeed, TaskStore } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { guardedCommand } from "../src/commands/statusline-setup.js";
 import { handleApi, type ApiContext } from "../src/ui/api.js";
 import type { UsageDocument } from "../src/usage/index.js";
 import { compactCount } from "../src/ui/views/usage.js";
@@ -140,12 +141,22 @@ describe("the usage view", () => {
     writeFileSync(settingsPath, "{ not json");
     expect((await view("&setup=1")).panel.setup).toMatchObject({
       state: "unreadable",
-      text: "Tidegap cannot read ~/.claude/settings.json, so it cannot connect: is not valid JSON.",
+      text: `Tidegap cannot read ${settingsPath}, so it cannot connect: is not valid JSON.`,
       hint: "Fix the file, then run this command:",
       action: null,
     });
     usage = doc();
     expect((await view("&setup=1")).panel.setup).toBeNull();
+  });
+
+  it("a hook from an older version or an old install: Reconnect, with what is wrong", async () => {
+    usage = doc({ status: "unavailable", error: { cause: "no_data", message: "no reading" }, five_hour: undefined, seven_day: undefined, scoped: [] });
+    const launcher = ctx.statusline!.launcher;
+    writeFileSync(settingsPath, JSON.stringify({ statusLine: { type: "command", command: `${launcher.join(" ")} usage hook -- sh -c 'echo me'` } }));
+    expect((await view("&setup=1")).panel.setup).toMatchObject({ state: "legacy", text: "The Tidegap hook is from an older version.", action: "Reconnect" });
+    // The launcher's paths do not exist here: the hook points at an install that is gone.
+    writeFileSync(settingsPath, JSON.stringify({ statusLine: { type: "command", command: guardedCommand(launcher) } }));
+    expect((await view("&setup=1")).panel.setup).toMatchObject({ state: "stale", text: "The Tidegap hook points at an old install.", action: "Reconnect" });
   });
 
   it("could not read them: Claude limits ?, the reason in the panel; a failed read is never a 5xx", async () => {

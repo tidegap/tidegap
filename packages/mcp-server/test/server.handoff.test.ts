@@ -15,6 +15,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { mockGridFeed, TaskStore, type ProviderCallSpec, type TaskRecord } from "@tidegap/core";
 import { nodeSessionFs, readCapture } from "@tidegap/cli/session";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { OriginSources } from "../src/origin.js";
 import { createEbbServer } from "../src/server.js";
 
 type TextResult = { content: Array<{ type: string; text: string }>; isError?: boolean };
@@ -55,7 +56,7 @@ afterEach(() => {
 });
 
 /** The server inside the captured Claude Code session, or with `outside` in a host that is not one. */
-async function connect(opts: { outside?: boolean; dbPath?: string } = {}) {
+async function connect(opts: { outside?: boolean; dbPath?: string; origin?: Partial<OriginSources> } = {}) {
   const built = createEbbServer({
     feed: mockGridFeed(),
     dbPath: "dbPath" in opts ? opts.dbPath : dbPath,
@@ -66,8 +67,9 @@ async function connect(opts: { outside?: boolean; dbPath?: string } = {}) {
       : {
           env: { claudeCode: true },
           claudePid: () => 200,
-          readCapture: (pid) => readCapture(pid, sessions),
+          readCapture: (pid) => readCapture(pid, sessions, () => undefined),
           fallbackCwd: () => app,
+          ...opts.origin,
         },
     sessionFs: nodeSessionFs,
   });
@@ -266,11 +268,47 @@ describe("schedule_task wake_session", () => {
     expect(statSync(wakeMarker()).mode & 0o777).toBe(0o600);
     const shown = text(await call("check_queue_status", { task_id: row!.taskId }));
     expect(shown).toContain("wake: on (wakes its idle session when it finishes)");
+    // With Tidegap's hooks in the session (the plugin's or delivery mode's) no line names the fix.
+    expect(`${text(r)}${shown}`).not.toContain("tidegap delivery on");
     // wake_session false is the default: no wake, no line.
     await call("schedule_task", { prompt: "no wake", deadline: deadline(), wake_session: false });
     const plain = rows().find((x) => x.taskId !== row!.taskId)!;
     expect(plain.spec.handoff).toBeUndefined();
     expect(text(await call("check_queue_status", { task_id: plain.taskId }))).not.toContain("wake:");
+  });
+
+  it("wake_session without the plugin's hooks queues the task and writes the marker, but says not armed and names queue wait", async () => {
+    const { call } = await connect({ origin: { env: { claudeCode: true, sessionId: SESSION }, readCapture: () => undefined } });
+    const r = await call("schedule_task", { prompt: "run the tests", deadline: deadline(), wake_session: true });
+    expect(r.isError).toBeFalsy();
+    const [row] = rows();
+    expect(text(r)).toContain(
+      `wake: not armed in this session (Tidegap's hooks left no record of this Claude Code session); to get the result now, run tidegap queue wait ${row!.taskId} in the background; for notices and wakes in later sessions, run tidegap delivery on\n`,
+    );
+    expect(text(r)).not.toContain("wake: on");
+    expect(row!.spec.handoff).toEqual({ wake: true });
+    expect(existsSync(wakeMarker())).toBe(true);
+    // check_queue_status says the same as the reply, not the stored rule.
+    const shown = text(await call("check_queue_status", { task_id: row!.taskId }));
+    expect(shown.split("\n").filter((l) => l.startsWith("wake:"))).toEqual([
+      `wake: not armed in this session (Tidegap's hooks left no record of this Claude Code session); to get the result now, run tidegap queue wait ${row!.taskId} in the background; for notices and wakes in later sessions, run tidegap delivery on`,
+    ]);
+    // Another session cannot tell about this one: it shows the stored rule.
+    const other = await connect({ origin: { env: { claudeCode: true, sessionId: "sess-other-0000" }, readCapture: () => undefined } });
+    expect(text(await other.call("check_queue_status", { task_id: row!.taskId }))).toContain("wake: on (wakes its idle session when it finishes)");
+  });
+
+  it("wake_session when the server cannot tell (no claude process found, or its environment names another session) promises nothing", async () => {
+    for (const origin of [
+      { env: { claudeCode: true, sessionId: SESSION }, claudePid: () => undefined },
+      { env: { claudeCode: true, sessionId: "sess-older-0000" } },
+    ] as Partial<OriginSources>[]) {
+      const { call } = await connect({ origin });
+      const r = await call("schedule_task", { prompt: "run the tests", deadline: deadline(), wake_session: true });
+      expect(r.isError, JSON.stringify(origin.env)).toBeFalsy();
+      expect(text(r)).toMatch(/^wake: not confirmed in this session \(Tidegap could not confirm that its hooks ran in this Claude Code session\); to get the result now, run tidegap queue wait \S+ in the background; for notices and wakes in later sessions, run tidegap delivery on$/m);
+      expect(text(r)).not.toContain("wake: on");
+    }
   });
 
   it("wake_session without a session origin is refused, also with an unchecked origin_session_id; nothing is queued and no marker is written", async () => {

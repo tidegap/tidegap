@@ -54,6 +54,7 @@ import {
   type TaskRecord,
   type TaskStatus,
   type TaskStore,
+  type TaskTimes,
 } from "@tidegap/core";
 
 import { taskSessionFields } from "./origin.js";
@@ -67,7 +68,8 @@ import {
 } from "../commands/queue.js";
 import type { DaemonStatus } from "../platform/index.js";
 import { summaryLimits, type UsageDocument } from "../usage/index.js";
-import { inspectStatusline, launcherCommand, registerHook, SETTINGS_SHOWN } from "../commands/statusline-setup.js";
+import { shownSettingsPath } from "../claude-settings.js";
+import { inspectStatusline, launcherCommand, registerHook } from "../commands/statusline-setup.js";
 import { CLIENT_KINDS, ClientRegistryError, cleanClientName, isClientKind, type ClientRegistry } from "./clients.js";
 import { summaryParts, type CleanWindow, type ForecastPoint } from "./summary.js";
 import type { DispatcherControl } from "./dispatcher.js";
@@ -1037,7 +1039,7 @@ function appendedFields(read: () => Record<string, unknown>): Record<string, unk
 function needsYouFields(
   ctx: ApiContext,
   params: URLSearchParams,
-  read: { body: Record<string, unknown>; pending: TaskRecord<unknown>[]; readiness: Readiness | undefined; limits: unknown; now: Date; region: string },
+  read: { body: Record<string, unknown>; pending: TaskTimes[]; readiness: Readiness | undefined; limits: unknown; now: Date; region: string },
 ): Record<string, unknown> {
   const { body, readiness, now } = read;
   const counts = body.counts as Record<string, number>;
@@ -1092,7 +1094,7 @@ function usageStatusline(ctx: ApiContext, method: string): ApiResponse {
       body: {
         state: insp.state,
         ...(insp.reason ? { reason: insp.reason } : {}),
-        settings: SETTINGS_SHOWN,
+        settings: shownSettingsPath(sl.settingsPath),
         command: launcherCommand(sl.launcher, "usage install-hook"),
       },
     };

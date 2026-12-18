@@ -99,14 +99,19 @@ describe("queue list --session", () => {
     expect(JSON.parse((await runQueueList({ db, json: true })).rendered)).not.toHaveProperty("session_id");
   });
 
-  it("--session current resolves through the ancestor capture file, then CLAUDE_CODE_SESSION_ID", async () => {
-    expect(currentSession(sources({ capture: S1, env: S2 }))).toEqual({ sessionId: S1, origin: { agent: "claude-code", via: "hook" } });
-    expect(currentSession(sources({ env: S2 }))).toEqual({ sessionId: S2, origin: { agent: "claude-code", via: "env" } });
+  it("--session current resolves through CLAUDE_CODE_SESSION_ID, then the ancestor capture file", async () => {
+    // After /clear without the hooks the capture names the old session: the environment wins and reads off.
+    expect(currentSession(sources({ capture: S1, env: S2 }))).toEqual({ sessionId: S2, origin: { agent: "claude-code", via: "env" }, hooks: "off" });
+    expect(currentSession(sources({ capture: S1 }))).toMatchObject({ sessionId: S1, hooks: "on" });
+    expect(currentSession(sources({ capture: S1, env: S1 }))).toMatchObject({ sessionId: S1, hooks: "on" });
+    // No claude process found: its hook could not have written a capture, so Tidegap cannot tell.
+    expect(currentSession(sources({ env: S2 }))).toEqual({ sessionId: S2, origin: { agent: "claude-code", via: "env" }, hooks: "unsure" });
+    expect(currentSession({ ...sources({ env: S2 }), claudePid: () => 42 })).toMatchObject({ sessionId: S2, hooks: "off" });
     expect(currentSession(sources({ env: "bad id" }))).toBeUndefined();
     const s = store();
     s.upsert(task("t-a1", "scheduled"));
     s.upsert(task("t-b1", "scheduled", { session: S2 }));
-    const viaHook = JSON.parse((await runQueueList({ db, json: true, session: "current", sessionSources: sources({ capture: S1, env: S2 }) })).rendered);
+    const viaHook = JSON.parse((await runQueueList({ db, json: true, session: "current", sessionSources: sources({ capture: S1 }) })).rendered);
     expect(viaHook.session_id).toBe(S1);
     expect(viaHook.tasks.map((t: { task_id: string }) => t.task_id)).toEqual(["t-a1"]);
     const viaEnv = JSON.parse((await runQueueList({ db, json: true, session: "current", sessionSources: sources({ env: S2 }) })).rendered);

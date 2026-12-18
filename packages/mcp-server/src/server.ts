@@ -152,8 +152,12 @@ import {
   findAncestorPid,
   isClaudeOrigin,
   planRun,
+  jobWakeNotArmedLine,
+  psStartTime,
   readCapture,
   resumeSettings,
+  wakeNotArmedLine,
+  type NoHooks,
   type SessionFs,
 } from "@tidegap/cli/session";
 import { fetchGridSource, formatForecast, formatGridSourceLine, formatRecommendation, routingBlockPayload } from "@tidegap/cli/forecast";
@@ -528,10 +532,20 @@ function underTest(): boolean {
   return process.env.VITEST !== undefined || process.env.NODE_ENV === "test";
 }
 
-/** The origin sources of this process; the ancestor `claude` is looked up once. */
+/**
+ * The origin sources of this process; the ancestor `claude` and its start
+ * time are looked up once (this server ends with that process, so neither
+ * changes; a `ps` per tool call would).
+ */
 function originSources(over: Partial<OriginSources> = {}): OriginSources {
   const env = over.env ?? readOriginEnv();
   let pid: number | undefined | null = null;
+  const starts = new Map<number, number>();
+  const startedAt = (p: number): number | undefined => {
+    const known = starts.get(p) ?? psStartTime(p);
+    if (known !== undefined) starts.set(p, known);
+    return known;
+  };
   return {
     env,
     claudePid:
@@ -543,7 +557,7 @@ function originSources(over: Partial<OriginSources> = {}): OriginSources {
         if (found !== undefined || !env.claudeCode) pid = found;
         return found;
       }),
-    readCapture: over.readCapture ?? ((p) => readCapture(p)),
+    readCapture: over.readCapture ?? ((p) => readCapture(p, undefined, startedAt)),
     fallbackCwd: over.fallbackCwd ?? (() => originCwd()),
   };
 }
@@ -761,7 +775,9 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
       { actor: "agent:mcp" },
     );
     const wakeSession = jobWakeSession(job);
-    const wakeLine = wakeSession ? `wake: ${jobWakeText(job)}\n${wakeMarkerLine(wakeSession)}` : "";
+    const noHooks = wakeSession && origin.hooks && origin.hooks !== "on" ? jobWakeNotArmedLine(origin.hooks) : undefined;
+    // Without the hooks the rule's own line would promise a wake: the not-armed line takes its place.
+    const wakeLine = wakeSession ? `${noHooks ?? `wake: ${jobWakeText(job)}`}\n${wakeMarkerLine(wakeSession)}` : "";
     const view = jobToolView(scheduler, job);
     const first = view.nextTaskId ? scheduler.loadPersistedTask(view.nextTaskId) : undefined;
     const now = new Date();
@@ -1042,12 +1058,15 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
           const profile = provider === "claude-code" ? profileTools(parsed.permission_profile, parsed.cwd) : {};
           const runTools = profile.tools ?? parsed.tools;
           const runsIn = runsInLine(provider, origin, runTools, origins, deps.sessionFs, parsed.cwd);
-          const handoffLines =
+          // The wake line names the task id, which only the enqueue knows: a dry run shows it as <task_id>.
+          const handoffLines = (taskId: string): string =>
             (parsed.cwd !== undefined ? `cwd: ${parsed.cwd}\n` : "") +
             (profile.profile ? `profile: ${profile.profile}\n` : "") +
             (runTools !== undefined ? `tools: ${runTools.length > 0 ? runTools.join(", ") : "none"}\n` : "") +
             (parsed.result_path !== undefined ? `result_path: ${parsed.result_path}\n` : "") +
-            (parsed.wake_session === true ? `wake: ${WAKE_ON}\n` : "");
+            (parsed.wake_session === true
+              ? `${origin.hooks && origin.hooks !== "on" ? wakeNotArmedLine(origin.hooks, taskId) : `wake: ${WAKE_ON}`}\n`
+              : "");
           const identity = {
             title: parsed.title,
             originHost: "mcp" as const,
@@ -1090,7 +1109,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
                     `provider: ${spec.provider}\n` +
                     `model: ${spec.model}\n` +
                     runsIn +
-                    handoffLines +
+                    handoffLines("<task_id>") +
                     `region: ${plan.region}\n` +
                     regionSourceLine +
                     `scheduled_for: ${plan.scheduledFor}\n` +
@@ -1135,7 +1154,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
               ...(notBefore ? { notBefore } : {}),
               ...identity,
             });
-            // The marker lets the plugin's Stop hook start its waiter in this same turn.
+            // The marker lets Tidegap's Stop hook start its waiter in this same turn.
             const wakeLine = handoff.wake && origin.sessionId ? wakeMarkerLine(origin.sessionId) : "";
             const gridSource = await fetchGridSource(feed, record.region);
             const resume = resumeCommand(record);
@@ -1154,7 +1173,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
                     `provider: ${spec.provider}\n` +
                     `model: ${spec.model}\n` +
                     runsIn +
-                    handoffLines +
+                    handoffLines(record.taskId) +
                     wakeLine +
                     `region: ${record.region}\n` +
                     regionSourceLine +
@@ -1267,6 +1286,12 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
           if (task.status === "completed" || task.status === "failed") {
             scheduler.markTaskRead(task.taskId);
           }
+          // A wake task of this session without Tidegap's hooks: say what queue add said, not the stored rule.
+          let noHooks: NoHooks | undefined;
+          if (task.originSessionId && taskWorkShape(task).wake) {
+            const caller = resolveOrigin(undefined, origins);
+            if (caller.sessionId === task.originSessionId && caller.hooks && caller.hooks !== "on") noHooks = caller.hooks;
+          }
           return {
             content: [
               {
@@ -1275,6 +1300,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
                   children: knownChildren(scheduler, task.taskId),
                   events: scheduler.listTaskEvents(task.taskId, { limit: MCP_TASK_EVENTS }),
                   limits: scheduler.taskRunLimits(fresh() ?? task),
+                  noHooks,
                 }),
               },
             ],
@@ -1584,7 +1610,7 @@ const MCP_TASK_EVENTS = 5;
 export function formatTask(
   task: TaskRecord<unknown> | undefined,
   quota: QuotaResetConfig = {},
-  related: { children?: readonly string[]; events?: readonly TaskEvent[]; limits?: TaskRunLimitsView } = {},
+  related: { children?: readonly string[]; events?: readonly TaskEvent[]; limits?: TaskRunLimitsView; noHooks?: NoHooks } = {},
 ): string {
   if (!task) return "";
   const lines = [`task_id: ${task.taskId}`];
@@ -1627,7 +1653,9 @@ export function formatTask(
     lines.push(`result_file: ${stripControlChars(resultFileText(latestResultFile(related.events)))}`);
   }
   const wake = wakeShapeText(shape);
-  if (wake) lines.push(`wake: ${wake}`);
+  if (wake && related.noHooks) {
+    lines.push(shape.wakeRule ? jobWakeNotArmedLine(related.noHooks) : wakeNotArmedLine(related.noHooks, task.taskId));
+  } else if (wake) lines.push(`wake: ${wake}`);
   const ifNow = related.limits?.from === "dispatch" ? "" : ", if it ran now";
   const limits = related.limits ? runLimitsText(related.limits.limits) : undefined;
   if (limits) lines.push(`time_limits: ${limits}${ifNow}`);
@@ -1860,11 +1888,11 @@ if (isDirectRun()) {
   });
 }
 
-/** Why a wake cannot fire on this server's ledger, or undefined: the plugin's Stop hook reads only the default one. */
+/** Why a wake cannot fire on this server's ledger, or undefined: Tidegap's Stop hook reads only the default one. */
 function wakeLedgerError(dbPath: string | undefined, param: string): string | undefined {
   if (dbPath && isDefaultLedger(dbPath)) return undefined;
   return (
-    `${param} needs the default ledger (${defaultLedgerShown()}): the plugin's Stop hook reads only that one, ` +
+    `${param} needs the default ledger (${defaultLedgerShown()}): Tidegap's Stop hook reads only that one, ` +
     (dbPath === undefined
       ? `and this server keeps its tasks in memory (it could not create its data folder); drop ${param}`
       : `so the wake could never fire; unset TIDEGAP_DB_PATH or drop ${param}`)

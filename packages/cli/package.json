@@ -49,6 +49,7 @@
     "dist/session/*.d.ts",
     "dist/usage/*.js",
     "dist/usage/*.d.ts",
+    "dist/hooks/*.sh",
     "!dist/**/*.map",
     "ui",
     "README.md",

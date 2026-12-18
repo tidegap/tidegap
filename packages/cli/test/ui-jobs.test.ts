@@ -390,6 +390,21 @@ describe("the feed, the keys and the pane", () => {
     expect(rowIds(root)).toEqual(["job-inbox"]);
   });
 
+  it("never draws an older list over a newer one", async () => {
+    const pending: Any[] = [];
+    const deferred = () => new Promise((resolve) => pending.push(resolve));
+    const { handle, root } = setup({ answers: [DAY(), deferred(), deferred()] });
+    await flush();
+    void handle.reload();
+    void handle.reload();
+    await flush();
+    pending[1](list([group("planned", "Planned", [INBOX])]));
+    await flush();
+    pending[0](list([group("needs_you", "Needs you", [FAILING])]));
+    await flush();
+    expect(rowIds(root)).toEqual(["job-inbox"]);
+  });
+
   it("j, k and Enter move the selection and open the job's pane; the pane follows the selection", async () => {
     const { handle, root } = setup();
     await flush();

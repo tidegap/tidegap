@@ -80,6 +80,7 @@ import { runLanguageReset, runLanguageSet, runLanguageShow } from "./language.js
 import { runRegisterWake } from "./commands/register-wake.js";
 import { runStats } from "./commands/stats.js";
 import { runStatus } from "./commands/status.js";
+import { runDeliveryOff, runDeliveryOn, runDeliveryReport, type DeliveryCommandResult } from "./commands/delivery.js";
 import { runTick } from "./commands/tick.js";
 import { runUsage, runUsageHook, runUsageInstallHook } from "./commands/usage.js";
 import { hookLauncher, offerStatuslineInteractive } from "./commands/statusline-setup.js";
@@ -193,6 +194,42 @@ export function buildProgram(): Command {
       console.log(res.rendered);
       process.exit(res.exitCode);
     });
+
+  const printDelivery = (res: DeliveryCommandResult) => {
+    // eslint-disable-next-line no-console
+    if (res.out) console.log(res.out);
+    // eslint-disable-next-line no-console
+    if (res.err) console.error(res.err);
+    process.exitCode = res.exitCode;
+  };
+  const delivery = program
+    .command("delivery")
+    .description(
+      "Task notices and wakes without the full plugin: on adds four hooks to your Claude Code settings, off removes them; alone, says whether delivery works and why not",
+    )
+    // Declared on the group only: commander reads a group option after a subcommand too.
+    .option("--json", "Print one JSON object")
+    .action((opts: { json?: boolean }, cmd: Command) => {
+      if (cmd.args.length > 0) {
+        printDelivery({ exitCode: 2, err: `delivery: unknown command ${JSON.stringify(cmd.args[0])}; see tidegap delivery --help` });
+        return;
+      }
+      printDelivery(runDeliveryReport({ json: opts.json === true }));
+    });
+  delivery
+    .command("on")
+    .description("Copy the delivery scripts to ~/.tidegap/hooks and add their four hooks to your Claude Code user settings")
+    .option("--dry-run", "Print what would change; write nothing")
+    .action((opts: { dryRun?: boolean }, cmd: Command) =>
+      printDelivery(runDeliveryOn({ dryRun: opts.dryRun === true, json: cmd.optsWithGlobals().json === true })),
+    );
+  delivery
+    .command("off")
+    .description("Remove the Tidegap delivery hooks from your Claude Code user settings and the script copies")
+    .option("--dry-run", "Print what would change; write nothing")
+    .action((opts: { dryRun?: boolean }, cmd: Command) =>
+      printDelivery(runDeliveryOff({ dryRun: opts.dryRun === true, json: cmd.optsWithGlobals().json === true })),
+    );
 
   const queue = program
     .command("queue")
@@ -425,7 +462,7 @@ export function buildProgram(): Command {
       "--retry-delay <duration>",
       `Wait before the first retry, 1s to 7d; each later retry waits twice as long (default: the setting, else ${limitDefaultsText("retry-delay")})`,
     )
-    .option("--wake", "Wake this Claude Code session when the task finishes, if it is idle, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt; needs a session")
+    .option("--wake", "Wake this Claude Code session when the task finishes, if it is idle, while the session runs (up to 23 days after its last turn); otherwise the notice comes with the next prompt; needs Tidegap's hooks in this Claude Code session: the plugin's, or tidegap delivery on without the plugin")
     .option("--json", "Emit one JSON object: task_id, status, runner, scheduled_for, deadline, origin_session_id, result_path, wake, wake_armed, notes, region, estimated_carbon_g_co2, grid_source")
     .action(async (text: string, opts: {
       db?: string;
@@ -1016,7 +1053,7 @@ function jobFlags(cmd: Command, collect: (v: string, prev?: string[]) => string[
     .option("--count <N>", "End the job after N more runs (1 to 1000); a retry is part of its run; edit: none clears it")
     .option(
       "--wake <rule>",
-      "Wake this Claude Code session: failures (a run that failed after its retries) or match=<regex> (a run whose output matches, flag m); never unbinds. The notice names the run, never its output",
+      "Wake this Claude Code session: failures (a run that failed after its retries) or match=<regex> (a run whose output matches, flag m); never unbinds. The notice names the run, never its output. Needs Tidegap's hooks in this Claude Code session: the plugin's, or tidegap delivery on without the plugin",
     )
     .option("--file <job.json>", "Read the job from JSON (the client API's JobInput); flags override its fields");
 }

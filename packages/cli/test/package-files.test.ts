@@ -6,6 +6,8 @@ import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { DELIVERY_SCRIPTS } from "../src/delivery/scripts.js";
+
 const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(cliRoot, "dist");
 /** The files `scripts/bundle.mjs` writes: the program and the entries of the resident processes. */
@@ -39,6 +41,7 @@ describe("published files", () => {
     const out = mkdtempSync(join(tmpdir(), "tidegap-pack-"));
     let packed: Set<string>;
     let packedStamps: (string | undefined)[];
+    let packedScripts: string[];
     try {
       const r = spawnSync("pnpm", ["pack", "--pack-destination", out], { cwd: cliRoot, encoding: "utf8" });
       expect(r.status, r.stderr).toBe(0);
@@ -47,6 +50,7 @@ describe("published files", () => {
       packed = new Set(list.stdout.split("\n").filter(Boolean).map((f) => f.replace(/^package\//, "")));
       // The packed bundles, not only the built ones, come from one build.
       packedStamps = BUNDLES.map((b) => stampOf(spawnSync("tar", ["-xzOf", tgz, `package/${b}`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).stdout));
+      packedScripts = DELIVERY_SCRIPTS.map((name) => spawnSync("tar", ["-xzOf", tgz, `package/dist/hooks/${name}`], { encoding: "utf8" }).stdout);
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
@@ -61,6 +65,9 @@ describe("published files", () => {
     expect([...packed].filter((f) => f.endsWith(".map"))).toEqual([]);
     expect(packed.has("dist/THIRD-PARTY-NOTICES.txt")).toBe(true);
     expect(packedStamps).toEqual(BUNDLES.map((b) => stampOf(readFileSync(join(cliRoot, b), "utf8"))));
+    // The delivery only mode's scripts, byte-identical to the plugin's, their only source.
+    expect([...packed].filter((f) => f.startsWith("dist/hooks/")).sort()).toEqual(DELIVERY_SCRIPTS.map((name) => `dist/hooks/${name}`).sort());
+    expect(packedScripts).toEqual(DELIVERY_SCRIPTS.map((name) => readFileSync(join(cliRoot, "..", "claude-code-plugin", "hooks", name), "utf8")));
   });
 
   it("the program and the resident entries come from one build of the same sources", () => {

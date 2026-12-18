@@ -140,15 +140,17 @@ import Testing
         let (mark, done) = try Self.mark()
         defer { done() }
         let never = Gate()
+        let waitEnds = Latch()
+        var waits: [Duration] = []
         var seen: [WindowTheme] = []
-        let reader = ThemeReader(mark: mark) { seen.append($0) }
-        let start = ContinuousClock.now
+        let reader = ThemeReader(mark: mark, sleep: { waits.append($0); await waitEnds.wait() }) { seen.append($0) }
         reader.ask(server: "47931|tgc_x") { await never.value() }
         #expect(!reader.theme.mayLoad)
+        try await Self.until { !waits.isEmpty }
+        #expect(waits == [WindowTheme.firstStartWait])
+        #expect(!reader.theme.mayLoad, "the page waits until the bound passes")
+        waitEnds.open()
         try await Self.until { reader.theme.mayLoad }
-        let waited = ContinuousClock.now - start
-        #expect(waited >= WindowTheme.firstStartWait)
-        #expect(waited < WindowTheme.firstStartWait + .seconds(1))
         #expect(seen.count == 1, "the end of the wait is announced once")
         #expect(mark.kept == nil, "nothing heard, nothing kept")
         never.open(.offline)

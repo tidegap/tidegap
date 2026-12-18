@@ -254,6 +254,15 @@ describe("every status × runner × caller × service state × action", () => {
   });
 });
 
+describe("the page carries out every task action", () => {
+  it("each action key the server can send has its case in the page's acts: a write, Reply or Move", async () => {
+    // The page drops a key it has no case for (acts.js run): the button would do nothing.
+    const { ACT_POSTS } = (await import("../ui/row.js")) as { ACT_POSTS: Record<string, unknown> };
+    const own = ["reply", "later", "reschedule"];
+    expect(ACTIONS.filter((key) => !own.includes(key) && !(key in ACT_POSTS))).toEqual([]);
+  });
+});
+
 /**
  * Cancel per status and runner: a waiting task undoes for 5 seconds, with the
  * toast that says what happens to its series or job; a started one asks first

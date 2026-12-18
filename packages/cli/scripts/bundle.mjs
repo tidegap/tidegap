@@ -5,7 +5,7 @@
  * and the subpath files stay as tsc wrote them.
  */
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -142,3 +142,11 @@ writeFileSync(
   join(cliDist, "THIRD-PARTY-NOTICES.txt"),
   `${carriers.join(" and ")} ${carriers.length > 1 ? "include" : "includes"} the following third-party packages.\n\n${notices.join("\n---\n\n")}`,
 );
+
+/** The delivery only mode's scripts (`src/delivery/scripts.ts`), copied from the plugin, their only source, into `dist/hooks/`. */
+const { DELIVERY_SCRIPTS } = await import(pathToFileURL(join(cliDist, "delivery", "scripts.js")).href);
+const pluginHooks = join(cliDist, "..", "..", "claude-code-plugin", "hooks");
+const shippedHooks = join(cliDist, "hooks");
+rmSync(shippedHooks, { recursive: true, force: true });
+mkdirSync(shippedHooks);
+for (const name of DELIVERY_SCRIPTS) copyFileSync(join(pluginHooks, name), join(shippedHooks, name));

@@ -15,7 +15,7 @@
  */
 
 import { isValidSessionId, type ProviderCallOrigin } from "@tidegap/core";
-import type { CapturedSession, RunOrigin } from "@tidegap/cli/session";
+import { hookDelivery, type CapturedSession, type HookDelivery, type RunOrigin } from "@tidegap/cli/session";
 
 import type { OriginEnv } from "./env.js";
 
@@ -40,6 +40,8 @@ export interface ResolvedOrigin {
   run?: RunOrigin;
   /** Why `origin_session_id` was not used as given, for the reply. */
   warning?: string;
+  /** With `spec`: whether Tidegap's hooks ran for the session (`unsure` when this server cannot tell). */
+  hooks?: HookDelivery;
 }
 
 function resolved(
@@ -63,13 +65,15 @@ export function resolveOrigin(arg: unknown, sources: OriginSources): ResolvedOri
   const captured = pid !== undefined ? sources.readCapture(pid) : undefined;
   const capturedCwd = captured ? (captured.projectDir ?? captured.cwd) : undefined;
   const envId = isValidSessionId(env.sessionId) ? env.sessionId : undefined;
+  // The environment is fixed at server start, so after /clear it names an older session: that reads `unsure`.
+  const hooks = (sessionId: string): HookDelivery => hookDelivery(sessionId, pid, captured, envId);
   let warning: string | undefined;
   if (isValidSessionId(arg)) {
     if (captured?.sessionId === arg || envId === arg) {
       // The capture file belongs to this process, so its directory holds even
       // when the argument names the environment's session; its transcript does not.
       const same = captured?.sessionId === arg ? captured : undefined;
-      return resolved(arg, capturedCwd ?? env.projectDir ?? sources.fallbackCwd(), "arg", true, same?.transcriptPath);
+      return { ...resolved(arg, capturedCwd ?? env.projectDir ?? sources.fallbackCwd(), "arg", true, same?.transcriptPath), hooks: hooks(arg) };
     }
     if (captured || envId) {
       warning = `origin_session_id ${arg} is not this Claude Code session; it is ignored and the current session is used.`;
@@ -85,9 +89,9 @@ export function resolveOrigin(arg: unknown, sources: OriginSources): ResolvedOri
     }
   }
   const out = captured
-    ? resolved(captured.sessionId, capturedCwd ?? sources.fallbackCwd(), "hook", true, captured.transcriptPath)
+    ? { ...resolved(captured.sessionId, capturedCwd ?? sources.fallbackCwd(), "hook", true, captured.transcriptPath), hooks: hooks(captured.sessionId) }
     : envId
-      ? resolved(envId, env.projectDir ?? sources.fallbackCwd(), "env", true)
+      ? { ...resolved(envId, env.projectDir ?? sources.fallbackCwd(), "env", true), hooks: hooks(envId) }
       : undefined;
   if (out) return warning ? { ...out, warning } : out;
   const cwd = sources.fallbackCwd();

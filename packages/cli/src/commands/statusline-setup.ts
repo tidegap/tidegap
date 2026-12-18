@@ -1,13 +1,13 @@
 /**
  * The Claude Code statusLine registration, shared by `tidegap install` (a
  * terminal yes), `tidegap usage install-hook` and the page's Connect button.
- * Nothing else writes `~/.claude/settings.json`, and each of those writes
- * only on the user's explicit act.
+ * Each writes only on the user's explicit act, through the one settings
+ * module (`../claude-settings.ts`), which keeps the file's shape and guards
+ * the write.
  *
  * Three steps: inspect (classify the `statusLine`), plan (the command to
- * store), write (backup, mode kept, a symlink's target replaced, atomic
- * rename, after a re-read shows the file unchanged). An existing statusLine
- * command is wrapped, never replaced, and `removeHook` restores it exactly.
+ * store), write. An existing statusLine command is wrapped, never replaced,
+ * and `removeHook` restores it exactly.
  *
  * The stored command is guarded: one `sh -c` program, with the launcher
  * paths and the user's command as positional arguments, so no path or user
@@ -23,24 +23,10 @@
  * near the error, and the file can hold secrets in `env`.
  */
 
-import {
-  chmodSync,
-  constants,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 
-/** The settings file as every message names it. */
-export const SETTINGS_SHOWN = "~/.claude/settings.json";
+import { claudeSettingsPath, commitClaudeSettings, readClaudeSettings, shownSettingsPath } from "../claude-settings.js";
 
 const SAFE_WORD = /^[A-Za-z0-9_./:@%+=-]+$/;
 
@@ -165,10 +151,6 @@ function parseLegacyCommand(cmd: string): { userCommand?: string } | undefined {
   return rest.length === 4 && rest[0] === "--" && rest[1] === "sh" && rest[2] === "-c" ? { userCommand: rest[3]! } : undefined;
 }
 
-export function claudeSettingsPath(home: string = homedir()): string {
-  return join(home, ".claude", "settings.json");
-}
-
 /**
  * `absent`: no statusLine command. `other`: the user's own command.
  * `connected`: the guarded hook with every path present, or a command with
@@ -196,34 +178,12 @@ export interface StatuslineInspection {
 
 type StatusLineValue = { type?: unknown; command?: unknown; [k: string]: unknown };
 
-function readRaw(path: string): string | undefined {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw err;
-  }
-}
-
 /** Read and classify the statusLine of `path`. Never throws. */
 export function inspectStatusline(path: string = claudeSettingsPath()): StatuslineInspection {
-  let raw: string | undefined;
-  try {
-    raw = readRaw(path);
-  } catch (err) {
-    return { path, state: "unreadable", reason: `cannot be read (${(err as NodeJS.ErrnoException).code ?? "error"})` };
-  }
-  if (raw === undefined) return { path, state: "absent", settings: {} };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { path, state: "unreadable", reason: "is not valid JSON", raw };
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { path, state: "unreadable", reason: "is not a JSON object", raw };
-  }
-  const settings = parsed as Record<string, unknown>;
+  const read = readClaudeSettings(path);
+  const { raw, settings } = read;
+  if (!settings) return { ...read, state: "unreadable" };
+  if (raw === undefined) return { path, state: "absent", settings };
   const sl = settings.statusLine;
   const base = { path, raw, settings };
   if (sl === undefined) return { ...base, state: "absent" };
@@ -254,14 +214,16 @@ export type RegisterOutcome = { ok: true; result: HookResult; command?: string; 
 export type RemoveOutcome = { ok: true; result: "removed"; restored?: string; backup?: string } | { ok: true; result: "none" } | Refusal;
 
 function unreadable(insp: StatuslineInspection): Refusal {
-  return { ok: false, result: "unreadable", rule: `Tidegap cannot read ${SETTINGS_SHOWN}, so it cannot connect: ${insp.reason}.` };
+  return { ok: false, result: "unreadable", rule: `Tidegap cannot read ${shownSettingsPath(insp.path)}, so it cannot connect: ${insp.reason}.` };
 }
 
-const CHANGED: Refusal = {
-  ok: false,
-  result: "changed",
-  rule: `${SETTINGS_SHOWN} changed while Tidegap was updating it; nothing was written. Try again.`,
-};
+function changed(insp: StatuslineInspection): Refusal {
+  return {
+    ok: false,
+    result: "changed",
+    rule: `${shownSettingsPath(insp.path)} changed while Tidegap was updating it; nothing was written. Try again.`,
+  };
+}
 
 /** What a register over `insp` does, and the command it stores; undefined when the file is unreadable. */
 export function planHook(insp: StatuslineInspection, launcher: string[]): { result: HookResult; command?: string } | undefined {
@@ -279,12 +241,6 @@ export function planHook(insp: StatuslineInspection, launcher: string[]): { resu
   }
 }
 
-/** Write `settings` back, unless the file changed since `insp` read it. */
-function commit(insp: StatuslineInspection, settings: Record<string, unknown>): { backup?: string } | undefined {
-  if (readRaw(insp.path) !== insp.raw) return undefined;
-  return { backup: writeSettings(insp.path, `${JSON.stringify(settings, null, 2)}\n`) };
-}
-
 /**
  * Register the hook for `launcher`. `inspection` is the state the user saw
  * (the terminal question); the write is refused when the file changed since.
@@ -295,8 +251,8 @@ export function registerHook(opts: { launcher: string[]; settingsPath?: string; 
   if (!plan) return unreadable(insp);
   if (!plan.command) return { ok: true, result: plan.result };
   const current = (insp.settings!.statusLine ?? {}) as StatusLineValue;
-  const written = commit(insp, { ...insp.settings, statusLine: { ...current, type: "command", command: plan.command } });
-  if (!written) return CHANGED;
+  const written = commitClaudeSettings(insp, { ...insp.settings, statusLine: { ...current, type: "command", command: plan.command } });
+  if (!written) return changed(insp);
   const wraps = insp.userCommand === undefined ? {} : { userCommand: insp.userCommand };
   return { ok: true, result: plan.result, command: plan.command, ...wraps, ...written };
 }
@@ -314,7 +270,7 @@ export function removeHook(opts: { settingsPath?: string; inspection?: Statuslin
     return {
       ok: false,
       result: "foreign",
-      rule: `The statusLine in ${SETTINGS_SHOWN} runs \`usage hook\` in a form Tidegap did not write; edit it by hand.`,
+      rule: `The statusLine in ${shownSettingsPath(insp.path)} runs \`usage hook\` in a form Tidegap did not write; edit it by hand.`,
     };
   }
   const { statusLine, ...rest } = insp.settings!;
@@ -325,42 +281,9 @@ export function removeHook(opts: { settingsPath?: string; inspection?: Statuslin
       : Object.keys(fields).length
         ? { ...insp.settings, statusLine: fields }
         : rest;
-  const written = commit(insp, next);
-  if (!written) return CHANGED;
+  const written = commitClaudeSettings(insp, next);
+  if (!written) return changed(insp);
   return { ok: true, result: "removed", ...(insp.userCommand === undefined ? {} : { restored: insp.userCommand }), ...written };
-}
-
-/**
- * Backup, then an atomic write that keeps the file's mode and replaces the
- * target of a symlink, not the link. A link at the backup or temp path is
- * removed first, never written through. Returns the backup path.
- */
-function writeSettings(path: string, text: string): string | undefined {
-  let target = path;
-  let mode = 0o600;
-  let backup: string | undefined;
-  if (existsSync(path)) {
-    target = realpathSync(path);
-    mode = statSync(target).mode & 0o777;
-    backup = `${target}.tidegap.bak`;
-    rmSync(backup, { force: true });
-    copyFileSync(target, backup, constants.COPYFILE_EXCL);
-    chmodSync(backup, mode);
-  } else {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  }
-  const tmp = `${target}.tidegap.tmp`;
-  rmSync(tmp, { force: true });
-  try {
-    writeFileSync(tmp, text, { encoding: "utf8", mode, flag: "wx" });
-    chmodSync(tmp, mode);
-    renameSync(tmp, target);
-  } catch (err) {
-    // The settings file is untouched; leave no temp file beside it.
-    rmSync(tmp, { force: true });
-    throw err;
-  }
-  return backup;
 }
 
 /** The first `name` on `pathEnv` whose real path is `real`. */
@@ -418,7 +341,7 @@ export function statuslineStatus(insp: StatuslineInspection, command: string): s
     case "connected":
       return "connected (the statusLine runs the Tidegap usage hook).";
     case "absent":
-      return `not connected (no statusLine in ${SETTINGS_SHOWN}). To connect, run: ${command}`;
+      return `not connected (no statusLine in ${shownSettingsPath(insp.path)}). To connect, run: ${command}`;
     case "other":
       return `not connected (your own statusLine; the hook wraps it, so it keeps working). To connect, run: ${command}`;
     case "legacy":
@@ -426,7 +349,7 @@ export function statuslineStatus(insp: StatuslineInspection, command: string): s
     case "stale":
       return `the Tidegap hook points at an old install. To reconnect, run: ${command}`;
     default:
-      return `Tidegap cannot read ${SETTINGS_SHOWN}: ${insp.reason}. Fix the file, then run: ${command}`;
+      return `Tidegap cannot read ${shownSettingsPath(insp.path)}: ${insp.reason}. Fix the file, then run: ${command}`;
   }
 }
 

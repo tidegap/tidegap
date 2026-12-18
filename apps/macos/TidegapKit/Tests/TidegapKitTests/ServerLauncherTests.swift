@@ -588,29 +588,35 @@ import Testing
         let l = launcher(runner: runner, shell: ("/usr/bin", "/opt/homebrew/bin/tidegap"),
                          executables: ["/opt/homebrew/bin/tidegap"], versionTimeout: 0.05)
         runner.outputs["--version"] = CommandOutput(status: 0, stdout: "0.19.0\n")
-        runner.delays["--version"] = 0.3
+        let stuck = Latch()
+        runner.held["--version"] = stuck
         var versionRuns: Int { runner.runs.filter { $0.contains("--version") }.count }
         #expect(await l.currentVersion() == nil)
         #expect(await l.currentVersion() == nil)
         #expect(versionRuns == 1)
-        // The late answer goes to the next call, and then a new run starts.
-        try await Task.sleep(nanoseconds: 400_000_000)
-        #expect(await l.currentVersion() == "0.19.0")
+        // The late answer goes to a later call, and then a new run starts.
+        // Each call asks until one gets an answer: a busy machine may need more than one.
+        func answer() async -> String? {
+            for _ in 0..<200 { if let version = await l.currentVersion() { return version } }
+            return nil
+        }
+        stuck.open()
+        runner.held["--version"] = nil
+        #expect(await answer() == "0.19.0")
         #expect(versionRuns == 1)
-        runner.delays["--version"] = nil
-        #expect(await l.currentVersion() == "0.19.0")
+        #expect(await answer() == "0.19.0")
         #expect(versionRuns == 2)
     }
 
     @Test func timeoutDoesNotWaitForAnOperationThatIgnoresCancellation() async {
-        let started = Date()
+        let stuck = Latch()
         let value: Int? = await withTimeout(0.05) {
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global().asyncAfter(deadline: .now() + 1) { continuation.resume(returning: 1) }
-            }
+            await stuck.wait()
+            return 1
         }
         #expect(value == nil)
-        #expect(Date().timeIntervalSince(started) < 0.5)
+        #expect(!stuck.isOpen, "returned while the operation still ran")
+        stuck.open()
         #expect(await withTimeout(1) { 7 } == 7)
     }
 

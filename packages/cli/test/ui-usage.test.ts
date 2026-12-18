@@ -300,7 +300,7 @@ describe("/api/usage/statusline: the statusLine state and Connect Claude Code", 
 
   it("GET with the page token and a macos token: the state and the install-hook command", async () => {
     seed({ type: "command", command: "echo me" });
-    const want = { state: "other", settings: "~/.claude/settings.json", command: `${launcher.join(" ")} usage install-hook` };
+    const want = { state: "other", settings, command: `${launcher.join(" ")} usage install-hook` };
     for (const token of [TOKEN, macToken]) {
       const res = await call("GET", token);
       expect(res.status).toBe(200);
@@ -345,7 +345,7 @@ describe("/api/usage/statusline: the statusLine state and Connect Claude Code", 
     const res = await call("POST", TOKEN);
     expect([res.status, JSON.parse(res.body)]).toEqual([
       409,
-      { error: "Tidegap cannot read ~/.claude/settings.json, so it cannot connect: is not a JSON object." },
+      { error: `Tidegap cannot read ${settings}, so it cannot connect: is not a JSON object.` },
     ]);
     expect(readFileSync(settings, "utf8")).toBe("[1]");
   });

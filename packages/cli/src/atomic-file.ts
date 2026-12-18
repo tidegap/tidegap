@@ -97,6 +97,39 @@ export interface LockStaleness {
   isStale(text: string): boolean | undefined;
 }
 
+/** The system's monotonic clock in ms: the same for every process, still while the machine sleeps. */
+const monotonicMs = (): number => Number(process.hrtime.bigint() / 1_000_000n);
+
+/** False only when no process `pid` exists; signal 0 sends nothing. */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/**
+ * The holder writes its pid and the monotonic clock; the lock is stale when
+ * that pid is gone, or when the clock reading is more than `maxMs` old or
+ * ahead of now (a restart). Text in another shape falls back to the mtime.
+ */
+export function holderStaleness(maxMs: number): LockStaleness {
+  return {
+    stamp: () => `${process.pid} ${monotonicMs()}\n`,
+    isStale: (text) => {
+      const m = /^(\d+) (\d+)\n?$/.exec(text);
+      if (!m) return undefined;
+      const pid = Number(m[1]);
+      const at = Number(m[2]);
+      if (pid > 1 && !pidAlive(pid)) return true;
+      const now = monotonicMs();
+      return now < at || now - at > maxMs;
+    },
+  };
+}
+
 /**
  * One attempt at `<target>.lock`, with the stale takeover of
  * {@link withFileLock}; undefined when another process holds a lock younger

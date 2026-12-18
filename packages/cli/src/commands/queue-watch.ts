@@ -25,6 +25,8 @@ import {
 } from "@tidegap/core";
 import type { TaskEvent, TaskRecord, TaskStatus } from "@tidegap/core";
 
+import type { FileLock } from "../atomic-file.js";
+import { deliveryLocksDir, takeDeliveryLock } from "../handoff/delivery-lock.js";
 import { noticesDir, removeNoticeMarker, renderNoticeBlock } from "../handoff/notices.js";
 import { requireOwnSession, resolveSessionArg, UsageError, type SessionSources } from "../handoff/session.js";
 import { daemonStatus, type DaemonStatus } from "../platform/index.js";
@@ -365,10 +367,11 @@ export interface QueueNoticesOptions {
   print?: (text: string) => void;
   /** When the deadline of `hook` starts, in epoch ms; default now. The CLI passes its process start. */
   startedAt?: number;
-  /** Tests: the clock, the session sources and the markers folder. */
+  /** Tests: the clock, the session sources, the markers folder and the delivery locks folder. */
   now?: () => Date;
   sessionSources?: SessionSources;
   dir?: string;
+  locks?: string;
 }
 
 export interface QueueNoticesResult {
@@ -386,8 +389,10 @@ export interface QueueNoticesResult {
  * {@link NOTICE_HOOK_DEADLINE_MS} passed since `startedAt` (the process
  * start): before the print it prints nothing, after it it
  * claims no more, so a notice whose output Claude Code may drop comes back
- * on the next prompt. Throws {@link UsageError} outside `--hook` when the
- * session is not this one (without `--peek`).
+ * on the next prompt. `--hook` holds the session's delivery lock
+ * (`handoff/delivery-lock.ts`) from the read to the last claim; when another
+ * process holds it, it prints nothing. Throws {@link UsageError} outside
+ * `--hook` when the session is not this one (without `--peek`).
  */
 export async function runQueueNotices(opts: QueueNoticesOptions = {}): Promise<QueueNoticesResult> {
   const now = opts.now ?? (() => new Date());
@@ -408,6 +413,12 @@ export async function runQueueNotices(opts: QueueNoticesOptions = {}): Promise<Q
   const dbPath = opts.db ?? defaultDbPath();
   // Do not create a ledger just to say there is nothing in it.
   if (dbPath !== ":memory:" && !existsSync(dbPath)) return none;
+  let lock: FileLock | undefined;
+  if (opts.hook) {
+    // Another carrier's hook delivers this session's notice now (R4).
+    lock = takeDeliveryLock(sessionId, opts.locks ?? deliveryLocksDir());
+    if (!lock) return none;
+  }
   let store: TaskStore | undefined;
   try {
     store = new TaskStore({ dbPath, ...(opts.hook ? { busyTimeoutMs: NOTICE_HOOK_BUSY_MS } : {}) });
@@ -441,5 +452,6 @@ export async function runQueueNotices(opts: QueueNoticesOptions = {}): Promise<Q
     } catch {
       // ignore
     }
+    lock?.release();
   }
 }

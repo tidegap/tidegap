@@ -1,8 +1,14 @@
 #!/bin/sh
 # Tidegap session capture: Claude Code SessionStart / SessionEnd hook.
 #
-#   session-capture.sh start   <hook JSON on stdin>
-#   session-capture.sh end     <hook JSON on stdin>
+#   session-capture.sh start [delivery]   <hook JSON on stdin>
+#   session-capture.sh end                <hook JSON on stdin>
+#
+# `start delivery` is the call of the delivery only mode (`tidegap delivery
+# on`), which has no session-start.sh: when no CLI is found (find-cli.sh)
+# and the session is new ("source" is "startup" or absent), it also prints
+# the one no-CLI line, as a JSON systemMessage that the user sees and the
+# session's context does not get. The plugin's call has no such argument.
 #
 # `start` writes ~/.tidegap/sessions/claude-<pid>.json, where <pid> is the
 # nearest ancestor process named `claude` that runs as this user. The tidegap
@@ -11,20 +17,41 @@
 # SessionStart again). `end` deletes the file when it still names the ending
 # session.
 #
-# Rules: print nothing (SessionStart stdout becomes session context), always
-# exit 0, never pass hook input to a shell or a command line. Needs only
-# sh, ps, id, mkdir, cat, mv, rm, tr, sed and date.
+# Rules: print nothing but that line (SessionStart stdout becomes session
+# context), always exit 0, never pass hook input to a shell or a command
+# line. Needs only sh, ps, id, mkdir, cat, mv, rm, tr, sed and date.
 
 mode=${1:-}
+carrier=${2:-}
 umask 077
 # No pathname expansion: `set -- $line` below splits ps output only.
 set -f
 
-[ -n "${HOME:-}" ] || exit 0
-dir="$HOME/.tidegap/sessions"
+# A JSON string body: backslash and quote escaped, control characters dropped.
+json_text() {
+  printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
 
 # The hook JSON is one object; read it whole, with newlines removed.
 input=$(cat 2>/dev/null | tr -d '\n\r')
+
+# The no-CLI line of the delivery only mode. The CLI lookup comes first: it
+# uses shell builtins only, so a found CLI starts no program here.
+if [ "$mode" = start ] && [ "$carrier" = delivery ]; then
+  case "$0" in */*) hooks_dir=${0%/*} ;; *) hooks_dir=. ;; esac
+  if [ -f "$hooks_dir/find-cli.sh" ]; then
+    . "$hooks_dir/find-cli.sh"
+    if ! tidegap_cli_found; then
+      src=$(printf '%s' "$input" | LC_ALL=C sed -n 's/.*"source"[[:space:]]*:[[:space:]]*"\([A-Za-z_-]*\)".*/\1/p')
+      case "$src" in
+        "" | startup) printf '{"systemMessage":"%s"}\n' "$(json_text "$(tidegap_cli_missing_line delivery)")" ;;
+      esac
+    fi
+  fi
+fi
+
+[ -n "${HOME:-}" ] || exit 0
+dir="$HOME/.tidegap/sessions"
 
 # The session id, only when it is 8-128 letters, digits, '-' or '_'.
 session_id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]\{8,128\}\)".*/\1/p')
@@ -57,11 +84,6 @@ find_claude() {
     i=$((i + 1))
   done
   return 1
-}
-
-# A JSON string body: backslash and quote escaped, control characters dropped.
-json_text() {
-  printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 pid=$(find_claude) || exit 0

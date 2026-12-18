@@ -320,7 +320,7 @@ describe("statusLine registration", () => {
       expect(registerHook({ launcher, settingsPath: path })).toMatchObject({
         ok: false,
         result: "unreadable",
-        rule: "Tidegap cannot read ~/.claude/settings.json, so it cannot connect: is not valid JSON.",
+        rule: `Tidegap cannot read ${path}, so it cannot connect: is not valid JSON.`,
       });
       expect(readFileSync(path, "utf8")).toBe("{ // comment\n}");
     });
@@ -590,7 +590,7 @@ describe("statusLine registration", () => {
         await offerStatuslineInteractive(launcher, { settingsPath: path, pathEnv: "" });
         const lines = log.mock.calls.map((c) => String(c[0]));
         expect(lines).toEqual([
-          `Claude Code limits: not connected (no statusLine in ~/.claude/settings.json). To connect, run: ${launcher.join(" ")} usage install-hook`,
+          `Claude Code limits: not connected (no statusLine in ${path}). To connect, run: ${launcher.join(" ")} usage install-hook`,
           `Claude Code limits: not connected (your own statusLine; the hook wraps it, so it keeps working). To connect, run: ${launcher.join(" ")} usage install-hook`,
         ]);
         expect(readFileSync(path).equals(bytes)).toBe(true);
