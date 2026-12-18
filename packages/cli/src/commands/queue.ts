@@ -856,9 +856,11 @@ export async function runQueueCancelAll(
     for (const t of targets) {
       try {
         // Only a row still pending: one a tick claimed meanwhile runs to its end.
-        const rec = scheduler.cancelTask(t.taskId, { expectedStatus: CANCEL_ALL_STATUSES });
-        if (rec.status !== "cancelled") {
-          refusals.push(`${safe(t.taskId)}: it is ${rec.status} now, not cancelled`);
+        const { record: rec, cancelled: changed } = scheduler.cancelIfPending(t.taskId);
+        if (!changed) {
+          // A row another process cancelled first is not counted as cancelled by this call.
+          const why = rec.status === "cancelled" ? "it is cancelled now, not by this call" : `it is ${rec.status} now, not cancelled`;
+          refusals.push(`${safe(t.taskId)}: ${why}`);
           continue;
         }
         cancelled++;

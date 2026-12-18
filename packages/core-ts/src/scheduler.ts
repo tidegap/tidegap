@@ -788,9 +788,10 @@ export class Scheduler {
       deadline: deadline.toISOString(),
       ...identityFields(taskId, opts, opts.title !== undefined ? deriveTitle(opts.title) : undefined),
     };
+    // Ledger first: a write that fails (a busy ledger) leaves nothing in memory.
+    this.store?.upsert(record, this.eventFor(undefined, record, { kind: "created", actor: opts.actor }));
     this.tasks.set(taskId, record);
     this.bodies.set(taskId, task as DeferrableTask<unknown>);
-    this.store?.upsert(record, this.eventFor(undefined, record, { kind: "created", actor: opts.actor }));
     // Fire-and-forget, but never unhandled: a rejecting grid feed (or any
     // scheduling error) must fail the task — rejecting the defer() promise
     // — instead of crashing the process with an unhandledRejection.
@@ -945,18 +946,18 @@ export class Scheduler {
       record.notBefore = start.notBefore;
       record.scheduledFor = start.scheduledFor;
     }
-    this.tasks.set(taskId, record);
     // Insert once: another process that enqueued the same id since the
-    // check above keeps its row.
+    // check above keeps its row. Ledger first: an insert that fails (a busy
+    // ledger) leaves nothing in memory.
     const created = this.eventFor(undefined, record, {
       kind: "created",
       actor: opts.actor,
       details: opts.parentTaskId ? { parent_task_id: opts.parentTaskId } : {},
     });
     if (this.store && !this.store.insertIfAbsent(record, created)) {
-      this.tasks.delete(taskId);
       throw new Error(`Task id "${taskId}" is already in the queue`);
     }
+    this.tasks.set(taskId, record);
     // A task from a session counts for that session's notices even when the
     // first notice query runs only after it finished.
     if (record.originSessionId) this.store?.startSessionNotices(new Date(record.enqueuedAt));
@@ -1611,6 +1612,25 @@ export class Scheduler {
     taskId: string,
     opts: { series?: boolean; details?: Record<string, unknown>; expectedStatus?: readonly TaskStatus[] } & ActorOptions = {},
   ): TaskRecord<unknown> {
+    return this.cancelRow(taskId, opts).record;
+  }
+
+  /**
+   * Cancel a row only while it is queued or scheduled. `cancelled` is the
+   * ledger's answer for this call: true only when this call's write changed
+   * the row, so a row another process cancelled first is not counted.
+   */
+  cancelIfPending(
+    taskId: string,
+    opts: { details?: Record<string, unknown> } & ActorOptions = {},
+  ): { record: TaskRecord<unknown>; cancelled: boolean } {
+    return this.cancelRow(taskId, { ...opts, expectedStatus: PENDING_STATUSES });
+  }
+
+  private cancelRow(
+    taskId: string,
+    opts: { series?: boolean; details?: Record<string, unknown>; expectedStatus?: readonly TaskStatus[] } & ActorOptions,
+  ): { record: TaskRecord<unknown>; cancelled: boolean } {
     for (let attempt = 0; attempt < 2; attempt++) {
       const record = this.refreshTask(taskId);
       if (!record) {
@@ -1623,9 +1643,9 @@ export class Scheduler {
           const live = this.store?.list({ seriesId: record.seriesId }).find((r) => !TERMINAL.has(r.status));
           if (live) this.cancelTask(live.taskId, { series: true, actor: opts.actor });
         }
-        return record;
+        return { record, cancelled: false };
       }
-      if (opts.expectedStatus && !opts.expectedStatus.includes(record.status)) return record;
+      if (opts.expectedStatus && !opts.expectedStatus.includes(record.status)) return { record, cancelled: false };
       this.clearPendingTimer(taskId);
       if (record.status === "submitted") {
         // The task is already in flight at the provider's Batch API. We
@@ -1661,9 +1681,9 @@ export class Scheduler {
       resolver?.reject(new Error(`task ${taskId} cancelled`));
       this.bodies.delete(taskId);
       this.resolvers.delete(taskId);
-      return record;
+      return { record, cancelled: true };
     }
-    return this.refreshTask(taskId)!;
+    return { record: this.refreshTask(taskId)!, cancelled: false };
   }
 
   /**

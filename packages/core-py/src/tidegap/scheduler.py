@@ -2494,16 +2494,16 @@ class Scheduler:
             title=_derive_title(spec.prompt, spec.redact_in_receipt),
             deadline_kind="absolute",
         )
-        self._tasks[task_id] = record
         # Insert once (the TS ``insertIfAbsent``): another process that
-        # enqueued the same id since the check above keeps its row.
+        # enqueued the same id since the check above keeps its row. Ledger
+        # first: an insert that fails (a busy ledger) leaves nothing in memory.
         if (
             self._store is not None
             and self._connected
             and not await self._store.insert_if_absent(record)
         ):
-            del self._tasks[task_id]
             raise ValueError(f"Task id {task_id!r} is already in the queue")
+        self._tasks[task_id] = record
 
         # Pick a carbon window and update status to "scheduled" but do
         # NOT register an in-process timer: provider-call tasks are
