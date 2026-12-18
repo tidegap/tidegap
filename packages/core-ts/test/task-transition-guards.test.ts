@@ -6,6 +6,7 @@
  * twins with the same file.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -344,23 +345,81 @@ describe("compare-and-set: enqueueProviderCall inserts once", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("never overwrites a row another process inserted after the duplicate check", async () => {
+  it("never overwrites a row another process inserted, and reads no row first", async () => {
     const store = new TaskStore({ dbPath });
     const s = new Scheduler({ dbPath, feed: mockGridFeed(), signing: false });
     try {
       store.upsert(row("running"));
-      // The duplicate check reads before the other process's insert lands.
-      vi.spyOn(TaskStore.prototype, "get").mockReturnValueOnce(undefined);
+      // The insert-once is the duplicate check: a given id costs no ledger read.
+      const get = vi.spyOn(TaskStore.prototype, "get");
       await expect(
         s.enqueueProviderCall(
           { type: "provider_call", provider: "anthropic", model: "m", prompt: "again" },
           { taskId: TASK, deadline: new Date(Date.now() + 3 * HOUR) },
         ),
       ).rejects.toThrow("already in the queue");
+      expect(get).not.toHaveBeenCalled();
       expect(store.get(TASK)!.status).toBe("running");
       expect(s.getTask(TASK)!.status).toBe("running");
     } finally {
       store.close();
+      s.shutdown();
+    }
+  });
+});
+
+describe("cancelTask on a busy ledger", () => {
+  // A fixed instant with the clean hour ahead: the closure gets a timer.
+  const NOW = Date.parse("2026-11-02T10:07:30.000Z");
+  const hour = (h: number): string => new Date(Date.UTC(2026, 10, 2, h)).toISOString();
+  let dir: string;
+  let dbPath: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-cancel-busy-"));
+    dbPath = join(dir, "queue.sqlite");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A second connection with TaskStore's backend order: node:sqlite, else better-sqlite3 (CI's Node 20). */
+  function openRawDb(path: string): { exec(sql: string): void; close(): void } {
+    const req = createRequire(import.meta.url);
+    try {
+      return new (req("node:sqlite").DatabaseSync)(path);
+    } catch {
+      return new (req("better-sqlite3"))(path);
+    }
+  }
+
+  it("a cancel the ledger refused leaves the closure task's timer armed", async () => {
+    const feed: GridFeed = {
+      source: "mock",
+      async fetchForecast(region) {
+        const entry = (h: number, g: number) => ({ datetime: hour(h), carbonIntensityGCo2PerKwh: g, band: "average" as const });
+        return { region, source: "mock", generatedAt: new Date().toISOString(), entries: [entry(10, 900), entry(11, 50), entry(12, 900)] };
+      },
+    };
+    const s = new Scheduler({ store: new TaskStore({ dbPath, busyTimeoutMs: 50 }), signing: false, feed });
+    try {
+      const ran: number[] = [];
+      const rec = s.enqueue(() => ran.push(1), { deadline: new Date(NOW + 3 * HOUR) });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(s.getTask(rec.taskId)!.status).toBe("scheduled");
+      const raw = openRawDb(dbPath);
+      raw.exec("BEGIN IMMEDIATE");
+      try {
+        expect(() => s.cancelTask(rec.taskId)).toThrow();
+      } finally {
+        raw.exec("ROLLBACK");
+        raw.close();
+      }
+      // The ledger still says scheduled, so the task runs at its window.
+      await vi.advanceTimersByTimeAsync(HOUR);
+      expect(ran).toEqual([1]);
+    } finally {
       s.shutdown();
     }
   });

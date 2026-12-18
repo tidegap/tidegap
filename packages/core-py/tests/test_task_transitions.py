@@ -735,17 +735,17 @@ async def test_update_deadline_refuses_when_another_process_runs_the_task_now_me
 async def test_enqueue_provider_call_never_overwrites_a_row_another_process_inserted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another process inserts the same id between the duplicate check and
-    the insert: its row stays, and this enqueue is refused."""
+    """A row with the same id from another process stays, and this enqueue
+    is refused by the insert-once, with no ledger read first."""
     db = tmp_path / "queue.db"
     async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
         assert s._store is not None
         _insert(db, TASK, "running")
 
-        async def not_there_yet(task_id: str) -> TaskRecord | None:
-            return None
+        async def no_read(task_id: str) -> TaskRecord | None:
+            raise AssertionError("the duplicate check read the ledger")
 
-        monkeypatch.setattr(s._store, "load", not_there_yet)
+        monkeypatch.setattr(s._store, "load", no_read)
         spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
         with pytest.raises(ValueError, match="already in the queue"):
             await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=3)), task_id=TASK))

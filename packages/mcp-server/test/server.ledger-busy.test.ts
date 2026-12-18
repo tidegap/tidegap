@@ -133,6 +133,20 @@ describe("schedule_task on a locked ledger", () => {
     expect(rejected.isError).toBe(true);
     expect(text(rejected)).toMatch(/^schedule_task rejected: the task was not queued: the ledger is busy/);
   });
+  it("a busy write after the task was written names the queued task instead of saying not queued", async () => {
+    const { scheduler, call } = await connect();
+    const enqueue = scheduler.enqueueProviderCall.bind(scheduler);
+    vi.spyOn(scheduler, "enqueueProviderCall").mockImplementationOnce(async (spec, opts) => {
+      await enqueue(spec, opts);
+      throw Object.assign(new Error("database is locked"), { errcode: 5 });
+    });
+    const r = await call("schedule_task", { ...schedule, deadline: new Date(Date.now() + 6 * H).toISOString() });
+    const [row] = scheduler.listPersistedTasks();
+    expect(r.isError).toBe(true);
+    expect(text(r)).toBe(
+      `schedule_task rejected: the ledger is busy (another process held its write lock too long) after the task was written: task_id ${row!.taskId} is ${row!.status} in the ledger. Check it with check_queue_status before you schedule it again.`,
+    );
+  });
 });
 
 describe("cancel_all", () => {

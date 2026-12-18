@@ -919,10 +919,10 @@ export class Scheduler {
       if (typeof opts.taskId !== "string" || opts.taskId.length === 0) {
         throw new Error(`Invalid taskId: must be a non-empty string`);
       }
-      // Check both the in-memory map and the durable store: a fresh
-      // process re-using an old id must not silently overwrite a
-      // persisted (possibly completed + signed) ledger row.
-      if (this.tasks.has(opts.taskId) || this.store?.get(opts.taskId)) {
+      // A persisted row with this id (possibly completed + signed) is
+      // refused by the insert-once below, with the same error, so a given
+      // id costs no extra ledger read.
+      if (this.tasks.has(opts.taskId)) {
         throw new Error(`Task id "${opts.taskId}" is already in the queue`);
       }
     }
@@ -946,8 +946,8 @@ export class Scheduler {
       record.notBefore = start.notBefore;
       record.scheduledFor = start.scheduledFor;
     }
-    // Insert once: another process that enqueued the same id since the
-    // check above keeps its row. Ledger first: an insert that fails (a busy
+    // Insert once: a row with this id, from an earlier run or another
+    // process, keeps its row. Ledger first: an insert that fails (a busy
     // ledger) leaves nothing in memory.
     const created = this.eventFor(undefined, record, {
       kind: "created",
@@ -1637,6 +1637,8 @@ export class Scheduler {
         throw new TaskActionError(`cancelTask: task ${JSON.stringify(taskId)} not found`);
       }
       if (TERMINAL.has(record.status)) {
+        // The ledger says it is over (another process may have cancelled it).
+        this.clearPendingTimer(taskId);
         // "Stop series" from a finished occurrence ends the series at its
         // live occurrence, so a later run does not roll it on.
         if (opts.series && record.seriesId) {
@@ -1646,7 +1648,6 @@ export class Scheduler {
         return { record, cancelled: false };
       }
       if (opts.expectedStatus && !opts.expectedStatus.includes(record.status)) return { record, cancelled: false };
-      this.clearPendingTimer(taskId);
       if (record.status === "submitted") {
         // The task is already in flight at the provider's Batch API. We
         // have no adapter handle here (cancelTask takes no adapters), so we
@@ -1676,6 +1677,9 @@ export class Scheduler {
         details: { ...opts.details, ...(opts.series ? { series: true } : {}) },
       };
       if (!this.writeIf(record, next, [record.status], event)) continue;
+      // Only after the ledger holds the cancel: a write that throws (a busy
+      // ledger) leaves the task able to run, as the ledger still says.
+      this.clearPendingTimer(taskId);
       if (opts.series) this.endSeriesOccurrences(record, opts.actor);
       const resolver = this.resolvers.get(taskId);
       resolver?.reject(new Error(`task ${taskId} cancelled`));
