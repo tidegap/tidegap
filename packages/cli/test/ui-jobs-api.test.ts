@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { listJobSecretNames, setJobSecret } from "../src/jobs/secrets.js";
 import { ClientRegistry } from "../src/ui/clients.js";
-import { isJobWriteRoute, JOB_FORM_CHECKS_PER_MINUTE, JOB_PREVIEWS_PER_MINUTE, JOB_WRITES_PER_MINUTE } from "../src/ui/jobs-api.js";
+import { EXTENSION_FIELDS, isJobWriteRoute, JOB_FORM_CHECKS_PER_MINUTE, JOB_PREVIEWS_PER_MINUTE, JOB_WRITES_PER_MINUTE } from "../src/ui/jobs-api.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
 
 const PAGE = "page-token-jobs-0123456789";
@@ -476,59 +476,106 @@ describe("job routes: scopes and body rules (KTD13)", () => {
   });
 });
 
-describe("a command job's text stays with the page and the Mac app", () => {
+describe("an extension token gets only the listed fields of a job or a task (#377)", () => {
   const SCOPED = { ...COMMAND_JOB, command: "fixture-cmd --flag=fixture-arg", prompt: "fixture-llm-step", cwd: "~/fixture-folder" };
-  const HIDDEN = ["fixture-cmd", "fixture-arg", "fixture-llm-step", "fixture-folder"];
+  const HIDDEN = ["fixture-cmd", "fixture-arg", "fixture-llm-step", "fixture-folder", "fixture-output", "IMAP_PASSWORD"];
   const EXTENSIONS: Call[] = [{ token: "ext" }, { token: "ext", origin: EXT_ORIGIN }, { token: "mac", origin: EXT_ORIGIN }];
   const as = (call: Call): Call => ({ ...call, token: call.token === "ext" ? ext : mac });
-  const holdsNone = (body: unknown) => {
+  const holdsNone = (path: string, body: unknown) => {
     const text = JSON.stringify(body);
-    for (const h of HIDDEN) expect(text).not.toContain(h);
+    for (const h of HIDDEN) expect(text, path).not.toContain(h);
   };
+  const JOB_KEYS = [...EXTENSION_FIELDS.job, "next_run", "last_run"].sort();
 
-  it("an extension reads the job's kind but no command line, LLM step or working folder on any job, task or summary route", async () => {
+  /** A failed and a completed run whose texts quote the command, its folder and output; the job paused by its failures. */
+  function ranAndPaused(jobId: string): void {
+    const store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    try {
+      const at = (i: number) => new Date(Date.now() - 60_000 + i * 1000).toISOString();
+      const run = (i: number, over: Record<string, unknown>) =>
+        store.upsert({ taskId: `${jobId}~${i}`, enqueuedAt: at(i), completedAt: at(i), region: "FR", jobId, title: "Logs", ...over } as never);
+      run(2, { status: "completed", result: { text: "fixture-output in ~/fixture-folder" } });
+      run(3, { status: "failed", error: "fixture-cmd: ~/fixture-folder: no such file" });
+      const job = store.getJob(jobId)!;
+      store.updateJobIf({ ...job, status: "paused", pauseReason: "auto: fixture-cmd: ~/fixture-folder: no such file", consecutiveFailures: 3, lastTaskId: `${jobId}~3`, lastOutcome: "failed" }, job.revision);
+    } finally {
+      store.close();
+    }
+  }
+
+  it("no job, run, task or summary route gives an extension a command, LLM step, folder, output, error line or secret name", async () => {
     freezeMidday();
-    const job = await created(SCOPED);
-    const id = job.job_id as string;
-    const reads = ["/api/jobs", "/api/jobs?states=1", `/api/jobs/${id}`, `/api/jobs/${id}?states=1`, `/api/jobs/${id}/history`, "/api/summary", "/api/tasks?states=1", `/api/tasks/${id}~1`, `/api/tasks/${id}~1?states=1`];
+    const id = (await created(SCOPED)).job_id as string;
+    ranAndPaused(id);
+    const reads = [
+      "/api/jobs",
+      "/api/jobs?states=1",
+      `/api/jobs/${id}`,
+      `/api/jobs/${id}?states=1`,
+      `/api/jobs/${id}/history`,
+      "/api/summary?since=2000-01-01T00:00:00.000Z",
+      "/api/tasks?states=1",
+      "/api/tasks?status=failed&unread=1&states=1",
+      `/api/tasks/${id}~1`,
+      `/api/tasks/${id}~3`,
+      `/api/tasks/${id}~3?states=1`,
+    ];
     for (const call of EXTENSIONS) {
       for (const path of reads) {
         const res = await api(path, as(call));
         expect(res.status, path).toBe(200);
-        holdsNone(res.body);
+        holdsNone(path, res.body);
       }
-      // The writes answer the same Job (Run now shares their path and is refused while the first run is due).
-      for (const act of ["pause", "resume"]) {
+      // A job write answers the same cut Job.
+      for (const act of ["resume", "pause"]) {
         const res = await post(`/api/jobs/${id}/${act}`, undefined, as(call));
         expect(res.status, act).toBe(200);
-        holdsNone(res.body);
+        holdsNone(act, res.body);
       }
+      ranAndPaused(id);
     }
-    const listed = (await api("/api/jobs", { token: ext })).body.jobs[0];
-    expect(listed).toMatchObject({ runner: "command", command: null, prompt: null, cwd: null, secrets: ["IMAP_PASSWORD"] });
-    const run = (await api(`/api/tasks/${id}~1`, { token: ext })).body;
-    expect(run).toMatchObject({ command: null, prompt: null, history: [], origin_cwd: null, resume_command: null });
+    // The popup's fields stay: the kind, the paused-by-failures class, the failed row's cause as a fixed sentence.
+    const listed = (await api("/api/jobs?states=1", { token: ext })).body;
+    expect(Object.keys(listed)).toEqual(["jobs"]);
+    expect(Object.keys(listed.jobs[0]).sort()).toEqual(JOB_KEYS);
+    expect(listed.jobs[0]).toMatchObject({ runner: "command", status: "paused", pause_reason: "auto", consecutive_failures: 3, last_run: { task_id: `${id}~3`, outcome: "failed" } });
+    const failed = (await api("/api/tasks?status=failed&unread=1&states=1", { token: ext })).body.tasks[0];
+    expect(failed.failure_line).toBe("Open Tidegap to read the cause.");
+    const runs = (await api(`/api/jobs/${id}/history`, { token: ext })).body.runs as Record<string, unknown>[];
+    for (const r of runs) expect(Object.keys(r).sort()).toEqual([...EXTENSION_FIELDS.run].sort());
   });
 
-  it("the page and a macos token get the same job and run as before; the extension's job differs only in the cut fields and its actions", async () => {
+  it("a prompt job's prompt and folder stay with the page and the Mac app too", async () => {
+    const job = await created({ ...PROMPT_JOB, cwd: "~/fixture-folder" });
+    const body = (await api(`/api/jobs/${job.job_id}?states=1`, { token: ext })).body;
+    expect(Object.keys(body).sort()).toEqual(JOB_KEYS);
+    expect(body).toMatchObject({ runner: "prompt", title: "Mail triage" });
+    holdsNone("prompt job", body);
+    expect((await api(`/api/jobs/${job.job_id}`, { token: mac })).body).toMatchObject({ prompt: "check mail", cwd: "~/fixture-folder" });
+  });
+
+  it("the page and a macos token get the same job, run and task as before; the extension's job is the listed part of it", async () => {
     freezeMidday();
-    const job = await created(SCOPED);
-    const id = job.job_id as string;
-    for (const path of [`/api/jobs/${id}`, `/api/jobs/${id}?states=1`, `/api/tasks/${id}~1`]) {
+    const id = (await created(SCOPED)).job_id as string;
+    ranAndPaused(id);
+    for (const path of ["/api/jobs", `/api/jobs/${id}`, `/api/jobs/${id}?states=1`, `/api/jobs/${id}/history`, `/api/tasks/${id}~3`, "/api/summary?since=2000-01-01T00:00:00.000Z"]) {
       const page = await api(path);
       expect((await api(path, { token: mac })).body, path).toEqual(page.body);
     }
     const page = (await api(`/api/jobs/${id}`)).body;
-    expect(page).toMatchObject({ command: "fixture-cmd --flag=fixture-arg", prompt: "fixture-llm-step", cwd: "~/fixture-folder" });
+    expect(page).toMatchObject({ command: "fixture-cmd --flag=fixture-arg", prompt: "fixture-llm-step", cwd: "~/fixture-folder", secrets: ["IMAP_PASSWORD"] });
+    expect(page.pause_reason).toContain("fixture-cmd");
+    const pick = (from: Record<string, any>, keys: readonly string[]) => Object.fromEntries(keys.map((k) => [k, from[k]]));
     const extension = (await api(`/api/jobs/${id}`, { token: ext })).body;
-    expect(extension).toEqual({ ...page, command: null, prompt: null, cwd: null, actions: { ...page.actions, edit: false, remove: false } });
-    const pageRun = (await api(`/api/tasks/${id}~1`)).body;
-    expect(pageRun).toMatchObject({ command: "fixture-cmd --flag=fixture-arg", prompt: "fixture-llm-step", origin_cwd: "~/fixture-folder" });
-  });
-
-  it("a prompt job keeps its prompt and folder for the extension: the rule is about command jobs", async () => {
-    const job = await created({ ...PROMPT_JOB, cwd: "~/fixture-folder" });
-    expect((await api(`/api/jobs/${job.job_id}`, { token: ext })).body).toMatchObject({ runner: "prompt", command: null, prompt: "check mail", cwd: "~/fixture-folder" });
+    expect(extension).toEqual({
+      ...pick(page, EXTENSION_FIELDS.job),
+      next_run: page.next_run && pick(page.next_run, EXTENSION_FIELDS.next_run),
+      last_run: pick(page.last_run, EXTENSION_FIELDS.last_run),
+      pause_reason: "auto",
+      actions: { ...page.actions, edit: false, remove: false },
+    });
+    const pageRun = (await api(`/api/tasks/${id}~3`)).body;
+    expect(pageRun).toMatchObject({ error: "fixture-cmd: ~/fixture-folder: no such file" });
   });
 });
 

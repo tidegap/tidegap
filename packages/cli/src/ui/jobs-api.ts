@@ -27,6 +27,7 @@ import {
   guaranteeText,
   JobActionError,
   JobScheduleError,
+  jobAutoPauseReason,
   jobLastRun,
   jobNextRun,
   jobRunLimits,
@@ -91,7 +92,7 @@ export interface JobsContext {
   actor?: string;
   /** The caller may create, edit and remove jobs (the page and a `macos` token, KTD13). Absent = true. */
   canAuthorJobs?: boolean;
-  /** Who asks (the page server's `caller`): an `extension` never gets a command job's command, LLM step or folder. Absent = the page. */
+  /** Who asks (the page server's `caller`): an `extension` gets only {@link EXTENSION_FIELDS} of a job or a run. Absent = the page. */
   caller?: "page" | "macos" | "extension";
   /** Names in the job secrets file; never values. */
   jobSecretNames?: () => string[];
@@ -503,15 +504,13 @@ export function jobWakeView(job: JobRecord): { on: "failures" | "match"; pattern
  * The `Job` object. `actions` follow the caller: `edit` and `remove` only
  * for a caller that may author jobs. `missing_secrets` names the job's
  * secrets that the secrets file lacks (names only, never values); none when
- * `secretsUnknown` (the file could not be read). An `extension` caller gets
- * a command job's `command`, `prompt` and `cwd` as `null`: the runner stays.
+ * `secretsUnknown` (the file could not be read).
  */
 export function jobView(
   job: JobRecord,
-  ctx: { store: TaskStore; scheduler?: Scheduler; canAuthorJobs?: boolean; caller?: JobsContext["caller"]; secretNames?: readonly string[]; secretsUnknown?: boolean; now?: Date },
+  ctx: { store: TaskStore; scheduler?: Scheduler; canAuthorJobs?: boolean; secretNames?: readonly string[]; secretsUnknown?: boolean; now?: Date },
 ): JobView {
   const flat = flatOf(job.template);
-  const hideText = ctx.caller === "extension" && flat.runner === "command";
   const limits = jobRunLimits(job, ctx.scheduler);
   // The next run is the planned occurrence or the extra run that run now added, whichever runs first.
   const live = jobNextRun(ctx.store, job);
@@ -539,12 +538,12 @@ export function jobView(
     time_zone: job.timeZone,
     guarantee,
     runner: flat.runner,
-    command: hideText ? null : (flat.command ?? null),
-    prompt: hideText ? null : (flat.prompt ?? null),
+    command: flat.command ?? null,
+    prompt: flat.prompt ?? null,
     provider: flat.provider ?? null,
     model: flat.model ?? null,
     tools: flat.tools,
-    cwd: hideText ? null : (flat.cwd ?? "~"),
+    cwd: flat.cwd ?? "~",
     secrets: flat.secrets,
     missing_secrets: ctx.secretsUnknown ? [] : flat.secrets.filter((n) => !known.has(n)),
     caps: capsView(job.caps, limits),
@@ -635,6 +634,42 @@ export function jobsSummary(store: TaskStore): { jobs: { active: number; paused:
   };
 }
 
+// ── What an extension gets (#377) ─────────────────────────────────────────
+
+/**
+ * The fields of a job answer an extension token gets: what its popup reads,
+ * by name. A field not listed here (a command, a prompt, a folder, a run's
+ * output or error, a session) stays with the page and the Mac app, and so
+ * does any field a later release adds.
+ */
+export const EXTENSION_FIELDS = {
+  job: ["job_id", "title", "status", "runner", "consecutive_failures", "pause_reason", "actions", "action_states", "status_line"],
+  next_run: ["task_id", "status", "earliest", "scheduled_for"],
+  last_run: ["task_id", "outcome", "started_at", "completed_at"],
+  run: ["task_id", "status", "scheduled_for", "started_at", "completed_at", "late"],
+} as const;
+
+function picked(from: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of keys) if (Object.hasOwn(from, k)) out[k] = from[k];
+  return out;
+}
+
+/** {@link EXTENSION_FIELDS} of a `Job`; a pause by failures says `auto`, never the failure's error line. */
+export function extensionJob(view: JobView): JobView {
+  const run = (key: "next_run" | "last_run") => {
+    const v = view[key];
+    return v && typeof v === "object" ? picked(v as Record<string, unknown>, EXTENSION_FIELDS[key]) : null;
+  };
+  const reason = view.pause_reason;
+  return {
+    ...picked(view, EXTENSION_FIELDS.job),
+    next_run: run("next_run"),
+    last_run: run("last_run"),
+    pause_reason: typeof reason !== "string" ? null : jobAutoPauseReason(reason) !== undefined ? "auto" : reason === "manual" ? "manual" : null,
+  };
+}
+
 // ── Routes ────────────────────────────────────────────────────────────────
 
 function error(status: number, message: string, code?: string): JobsResponse {
@@ -656,7 +691,7 @@ function refusal(err: unknown): JobsResponse {
 }
 
 function viewCtx(ctx: JobsContext, secrets = secretNames(ctx)) {
-  return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, caller: ctx.caller, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now: ctx.now?.() };
+  return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now: ctx.now?.() };
 }
 
 /** The job answer, plus what `states=1` adds when the server gives it; without it the answer stays as before. */
@@ -704,10 +739,12 @@ function list(ctx: JobsContext, params: URLSearchParams): JobsResponse {
   const secrets = secretNames(ctx);
   const view = viewCtx(ctx, secrets);
   const states = withStates(ctx, params, jobs);
+  const views = jobs.map((j) => states(j, jobView(j, view)));
+  if (ctx.caller === "extension") return { status: 200, body: { jobs: views.map(extensionJob) } };
   return {
     status: 200,
     body: {
-      jobs: jobs.map((j) => states(j, jobView(j, view))),
+      jobs: views,
       run_limits: runLimitsByRunner(ctx.scheduler),
       // A guarded secrets file: the secrets are unknown, not missing, and the answer says why.
       ...(secrets.guarded ? { secrets_guarded: secrets.guarded } : {}),
@@ -718,7 +755,9 @@ function list(ctx: JobsContext, params: URLSearchParams): JobsResponse {
 function detail(ctx: JobsContext, jobId: string, params: URLSearchParams): JobsResponse {
   const job = ctx.store.getJob(jobId);
   if (!job) return error(404, "job not found");
-  return { status: 200, body: withStates(ctx, params, [job])(job, jobDetailView(job, viewCtx(ctx))) };
+  const states = withStates(ctx, params, [job]);
+  if (ctx.caller === "extension") return { status: 200, body: extensionJob(states(job, jobView(job, viewCtx(ctx)))) };
+  return { status: 200, body: states(job, jobDetailView(job, viewCtx(ctx))) };
 }
 
 function history(ctx: JobsContext, jobId: string, params: URLSearchParams): JobsResponse {
@@ -728,7 +767,8 @@ function history(ctx: JobsContext, jobId: string, params: URLSearchParams): Jobs
   if (!Number.isInteger(limit) || limit < 1 || limit > JOB_HISTORY_MAX) return error(400, `limit must be 1 to ${JOB_HISTORY_MAX}`);
   try {
     const page = jobRuns(ctx.store, jobId, { limit, before: params.get("before") ?? undefined });
-    return { status: 200, body: { runs: page.runs.map((r) => runView(r, ctx.scheduler)), next_before: page.nextBefore } };
+    const runs = page.runs.map((r) => runView(r, ctx.scheduler));
+    return { status: 200, body: { runs: ctx.caller === "extension" ? runs.map((r) => picked(r, EXTENSION_FIELDS.run)) : runs, next_before: page.nextBefore } };
   } catch (err) {
     return refusal(err);
   }
@@ -740,7 +780,8 @@ async function write(ctx: JobsContext, jobId: string | undefined, run: (s: Sched
   if (jobId && !before) return error(404, "job not found");
   try {
     const after = await run(ctx.scheduler);
-    return { status, body: jobView(after, viewCtx(ctx)), changedIds: touched(before, after), jobsChanged: true };
+    const view = jobView(after, viewCtx(ctx));
+    return { status, body: ctx.caller === "extension" ? extensionJob(view) : view, changedIds: touched(before, after), jobsChanged: true };
   } catch (err) {
     return refusal(err);
   }

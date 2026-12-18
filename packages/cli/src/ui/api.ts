@@ -483,32 +483,31 @@ async function taskDetail(ctx: ApiContext, taskId: string, params: URLSearchPara
   if (!r) return error(404, "task not found");
   const states = await itemStates(ctx, params);
   const [item] = await listItems(ctx, [r]);
+  // An extension gets the task's list item and nothing of its detail: no prompt, command, folder, session, output or error text.
+  if (ctx.caller === "extension") return { status: 200, body: { ...item, ...states?.(r) } };
   const titles = new Map<string, string | null>();
   const events = ctx.store.listTaskEvents(r.taskId);
   const quota = ctx.quota();
   const schedule = r.deadlineKind === "quota_reset" ? quota[r.quotaProvider ?? ""] : undefined;
-  const command = commandOf(r);
-  // An extension gets a command task's kind and output, never its command line, LLM step or folder.
-  const hideText = ctx.caller === "extension" && command !== undefined;
   return {
     status: 200,
     body: {
       ...item,
       enqueued_at: r.enqueuedAt,
-      origin_cwd: hideText ? null : (r.originCwd ?? null),
+      origin_cwd: r.originCwd ?? null,
       origin_session_id: r.originSessionId ?? null,
-      resume_command: hideText ? null : (resumeCommand(r) ?? null),
+      resume_command: resumeCommand(r) ?? null,
       ...taskSessionFields(r),
       parent: parentSummary(ctx, r),
       children: ctx.store.list({ parentTaskId: r.taskId }).map((c) => listSummary(ctx, c, titles)),
       series: r.seriesId ? seriesInfo(ctx, r.seriesId) : null,
       deadline_label: deadlineKindLabel(r, quota),
       quota_margin_h: schedule?.marginH ?? null,
-      prompt: hideText ? null : (taskPrompt(r) ?? null),
-      history: hideText ? [] : taskHistory(r),
+      prompt: taskPrompt(r) ?? null,
+      history: taskHistory(r),
       events: events.slice(-TASK_EVENTS_MAX).map(taskEventJson),
       ...attemptFields(ctx, r, events),
-      command: hideText ? null : (command?.run ?? null),
+      command: commandOf(r)?.run ?? null,
       result_text: taskResultText(r) ?? null,
       summary_text: taskSummaryText(r) ?? null,
       summary_error: taskSummaryError(r) ?? null,
@@ -1004,10 +1003,12 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
   }
   const { body, pending, finished } = summaryParts({ store: ctx.store, region: region.region, now, points, ...(since ? { since } : {}) });
   const readiness = ctx.readiness ? await ctx.readiness() : undefined;
+  // A failed task's error line can quote a command or a folder: the extension words its own notice.
+  const shown = ctx.caller === "extension" && Array.isArray(body.finished) ? { ...body, finished: (body.finished as Record<string, unknown>[]).map(({ error: _error, ...f }) => f) } : body;
   return {
     status: 200,
     body: {
-      ...body,
+      ...shown,
       ...jobsSummary(ctx.store),
       region_source: region.source,
       ...(readiness ? { readiness } : {}),

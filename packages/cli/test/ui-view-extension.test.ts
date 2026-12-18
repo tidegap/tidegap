@@ -222,15 +222,11 @@ describe("the routes, for an extension caller and for the page", () => {
     expect(ids(await get({ ...ext, caller: "page" }, "/api/tasks", query))).toEqual(ids(await get(ctx, "/api/tasks", query)));
   });
 
-  it("a long failure line is cut between words, never inside a number; the page's row keeps its own cut", async () => {
-    const error = `Upstream answered: ${Array.from({ length: 30 }, (_, i) => `retry ${1000 + i}`).join(" ")}`;
+  it("an error of no known kind reaches the extension as a fixed sentence, never its text; the page's row has no failure_line", async () => {
+    const error = `fixture-cmd ~/fixture-folder: ${Array.from({ length: 30 }, (_, i) => `retry ${1000 + i}`).join(" ")}`;
     store.upsert(row("long", { status: "failed", error, completedAt: iso(T0 - MIN), scheduledFor: undefined }));
     const query = "status=failed&states=1&tz=Europe/Paris";
-    const line = byId(await get(ext, "/api/tasks", query)).get("long")!.failure_line as string;
-    expect(line.length).toBeLessThanOrEqual(200);
-    expect(line.endsWith("…")).toBe(true);
-    const words = line.slice(0, -1).split(" ");
-    expect(error.split(" ").slice(0, words.length)).toEqual(words);
+    expect(byId(await get(ext, "/api/tasks", query)).get("long")!.failure_line).toBe("Open Tidegap to read the cause.");
     expect(byId(await get(ctx, "/api/tasks", query)).get("long")!.failure_line).toBeUndefined();
     expect(clipWords("a 123456", 6)).toBe("a…");
     expect(clipWords("short", 200)).toBe("short");
