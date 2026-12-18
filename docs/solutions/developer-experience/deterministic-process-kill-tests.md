@@ -1,7 +1,7 @@
 ---
 title: Deterministic tests for killing a process group and for async races
 date: 2026-10-17
-last_updated: 2026-11-12
+last_updated: 2026-12-17
 category: developer-experience
 module: packages/cli/test (claude-code-adapter.test.ts, jobs-runner.test.ts, jobs-tick.test.ts, channel-setup.test.ts, fixtures/fake-sink.ts), apps/macos/TidegapKit/Tests/TidegapKitTests/ServerLauncherTests.swift
 problem_type: developer_experience
@@ -15,7 +15,8 @@ applies_when:
   - "A signal or process test fails rarely in CI and passes in a local loop"
   - "A test waits for a file that another process writes"
   - "A test frees a port and expects it to stay free while other tests run"
-tags: [flaky-test, process-group, kill, polling, ci, signals, daemon, race, forced-exit, fake-timers, pid-file, ephemeral-port, swift-testing]
+  - "A test passes a pid, a shell or a stderr text that depends on the machine it runs on"
+tags: [flaky-test, process-group, kill, polling, ci, signals, daemon, race, forced-exit, fake-timers, pid-file, ephemeral-port, swift-testing, made-up-pid, test-count, node-warning]
 ---
 
 # Process-group kill tests and async race tests
@@ -105,3 +106,11 @@ Rule: wait for the content that the reader needs, not for the file. A file writt
 Rule: a listener on port 0 gets an ephemeral port, and every outgoing connection on the machine draws from the same range. A test that frees a port and expects it to stay free picks the port outside that range. A foreign process can still bind that exact port between the close and the probe; the #196 review accepted this as unlikely.
 
 Each fix was proved by breaking it: the helper tests failed before the helper, and the Swift probe, inverted in a throwaway copy, failed both expectations.
+
+## Tests that read the host (#398, #399)
+
+Three CI failures in two PRs came from a test that read the machine it ran on. Each passed on the developer's Mac.
+
+- **A made-up pid meets a real process.** Three MCP test files wrote a capture for pid 200 and let `readCapture` ask the real `ps` for that pid's start time. On a CI runner where pid 200 was alive and had started after the capture's `written_at`, the capture was ignored and 23 tests failed on the Node 20 leg and on a leg with another time zone. Fix: the tests pass `() => undefined` as the start-time lookup, as `session-capture.test.ts` already did. Rule: a pid in a test either belongs to a process the test started, or every lookup on it is injected.
+- **A case per installed program changes the test count.** `it.each` over `/bin/sh`, `/bin/bash` and `/bin/zsh`, filtered by what exists, made one test fewer on Linux (no `zsh`), and `gen:tests:check` failed on the count. Fix: one test loops over the shells that exist and asserts `/bin/sh` is among them (`delivery-scripts.test.ts`). Rule: the number of tests never depends on the host; vary the cases inside one test.
+- **Node prints a warning on stderr that a newer Node does not.** Node 20 to 24 print the `node:sqlite` ExperimentalWarning; the local Node 26 does not. A test that expected an empty stderr from a child passed locally and failed on CI. Fix: strip that one warning, as `resident-entry.test.ts` does, and keep the empty-stderr check for everything else.

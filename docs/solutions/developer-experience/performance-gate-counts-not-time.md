@@ -1,6 +1,7 @@
 ---
 title: "A performance gate that cannot flake: enforce counts and byte sizes, report time; the probes must not change the process they measure"
 date: 2026-12-05
+last_updated: 2026-12-17
 category: developer-experience
 module: scripts/perf (run.mjs, report.mjs, seed.mjs, probes/node-preload.mjs, budgets/*.json), .github/workflows/ci.yml (perf budgets step)
 problem_type: developer_experience
@@ -11,7 +12,8 @@ applies_when:
   - "Writing a probe (a preload, a PATH shim, a wrapper) that counts what a process does"
   - "A perf budget fails on a PR that did not touch the measured path"
   - "Measuring a daemon written in another language with the same workloads"
-tags: [performance, ci, budgets, flaky-test, preload, promisify, seeded-ledger, signal-handlers, perf-harness, process-only]
+  - "A byte budget passes locally and fails on CI's Node 24 leg"
+tags: [performance, ci, budgets, flaky-test, preload, promisify, seeded-ledger, signal-handlers, perf-harness, process-only, tarball-bytes, ci-measurement, headroom]
 ---
 
 # A performance gate that cannot flake
@@ -28,6 +30,7 @@ PR #329 added `pnpm perf` and `pnpm perf --check`, which CI runs on the Node 24 
 - **Clean up on a signal.** `run.mjs` handles `SIGINT`, `SIGTERM` and `SIGHUP`: it kills the long-lived children it started (daemons, the waiter) and removes its run folder. A CI cancel or Ctrl-C otherwise leaves a waiter polling for days.
 - **Tag the metrics that only Node writes.** A daemon in another language is measured with the same workloads by replacing its command line (`TIDEGAP_PERF_TICK_CMD` and the others). It writes no Node trace, so its module and SQL metrics read `n/a`. `--check --process-only` leaves out every metric in `NODE_TRACE_METRICS` and checks the rest, without an edit to a budget file.
 - **Counts exact, bytes with headroom.** A byte budget equal to the measured value fails the next PR that adds one line: #330 tripped the `cli-start` `moduleBytes` budgets with about 2.6 KB of its own compiled core code, and had to raise them. Since #332: module and other counts stay exact (a count is the precise guard against a new eager import or query), `moduleBytes` gets 3 % over the measured value, tarball bytes 2 %. `scripts/perf/README.md` states the rule.
+- **A byte budget comes from CI's number, plus its headroom.** `npm pack` on this Mac and on CI's Linux Node 24 gives different tarball bytes for the same code: CI packs about 4 KB more (#399: 944,194 here, 948,499 on CI). A local `pnpm perf --check` therefore passes a `pack-cli` budget that CI fails. #397, #398 and #399 each failed CI on `pack-cli tarballBytes` after a local pass, and each set the budget to CI's value with no headroom, so the next PR that adds code to the CLI fails again. Take the value from the CI log of the final code, add the 2 % that `budgets/packages.json` states for tarball bytes, and write both numbers in the budget note. The same holds the other way: `ui-view-jobs@20k jobRouteRowBytes` was set on CI's Linux with no headroom and fails on macOS only (465,172 > 464,422); a PR that does not touch the jobs route leaves it alone and names it.
 
 ## How a later PR uses it
 
