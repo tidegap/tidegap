@@ -202,8 +202,8 @@ describe("cancel_all and a task a tick claimed meanwhile", () => {
       ids.push(/task_id: (t-[0-9a-f-]{36})/.exec(textOf(res))![1]!);
     }
     const [ok, claimed] = ids as [string, string];
-    const original = scheduler.cancelTask.bind(scheduler);
-    vi.spyOn(scheduler, "cancelTask").mockImplementation((taskId, opts) => {
+    const original = scheduler.cancelIfPending.bind(scheduler);
+    vi.spyOn(scheduler, "cancelIfPending").mockImplementation((taskId, opts) => {
       if (taskId === claimed) {
         // A tick claims the row between the list and the cancel.
         const store = new TaskStore({ dbPath });

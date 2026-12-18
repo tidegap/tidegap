@@ -753,3 +753,25 @@ async def test_enqueue_provider_call_never_overwrites_a_row_another_process_inse
         row = await s.load_persisted_task(TASK)
         assert s.get_task(TASK) is None
     assert row is not None and row.status == "running"
+
+
+async def test_enqueue_provider_call_on_a_busy_ledger_leaves_nothing_in_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The insert fails (another process holds the write lock past the busy
+    timeout): the error reaches the caller and no task stays in memory."""
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        assert s._store is not None
+
+        async def busy(record: TaskRecord) -> bool:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(s._store, "insert_if_absent", busy)
+        spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=3)), task_id=TASK))
+        monkeypatch.undo()
+        assert s.get_task(TASK) is None
+        assert s.list_tasks() == []
+        assert await s.load_persisted_task(TASK) is None

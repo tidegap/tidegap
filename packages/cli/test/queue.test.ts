@@ -1134,8 +1134,8 @@ describe("queue cancel --series on a job's run and --all, reschedule --deadline,
     seed("ok");
     seed("claimed");
     seed("gone");
-    const original = Scheduler.prototype.cancelTask;
-    const spy = vi.spyOn(Scheduler.prototype, "cancelTask").mockImplementation(function (this: Scheduler, taskId, opts) {
+    const original = Scheduler.prototype.cancelIfPending;
+    const spy = vi.spyOn(Scheduler.prototype, "cancelIfPending").mockImplementation(function (this: Scheduler, taskId, opts) {
       if (taskId === "gone") throw new Error(`cancelTask: task "gone" not found`);
       if (taskId === "claimed") {
         // A tick claims the row between the list and the cancel.
@@ -1168,6 +1168,28 @@ describe("queue cancel --series on a job's run and --all, reschedule --deadline,
     expect(process.exitCode).toBe(1);
     expect(err.mock.calls.flat()).toEqual(expect.arrayContaining(["claimed: it is running now, not cancelled"]));
     expect(log.mock.calls.flat().join("\n")).toMatch(/^Cancelled 1 of 3 queued or scheduled tasks\.$/m);
+  });
+
+  it("--all does not count a task another process cancelled first", async () => {
+    seed("ok");
+    seed("taken");
+    const original = Scheduler.prototype.cancelIfPending;
+    const spy = vi.spyOn(Scheduler.prototype, "cancelIfPending").mockImplementation(function (this: Scheduler, taskId, opts) {
+      if (taskId === "taken") {
+        // Another process cancels the row between the list and this cancel.
+        const other = new Scheduler({ store: new TaskStore({ dbPath: db }), feed });
+        try {
+          other.cancelTask("taken");
+        } finally {
+          other.shutdown();
+        }
+      }
+      return original.call(this, taskId, opts);
+    });
+    onTestFinished(() => spy.mockRestore());
+    const res = await runQueueCancelAll({ db, feed });
+    expect(res.rendered).toBe("Cancelled 1 of 2 queued or scheduled tasks.");
+    expect(res.refusals).toEqual(["taken: it is cancelled now, not by this call"]);
   });
 
   it("--all removes the wake marker of a session whose only wake task it cancelled", async () => {
