@@ -572,9 +572,22 @@ function spawnCost(input) {
   return Number(process.hrtime.bigint() - t0) / 1e6;
 }
 
-// A loaded CI runner slows every process start (the guard's median reached 110 ms there), so the
-// budget is the hook's cost beyond the spawn cost measured beside it; the program count test above
-// holds the number of processes.
+/**
+ * A loaded machine slows every process start (the guard's median reached 110 ms on a CI runner), so a
+ * hook's budget is its median of 5 runs beyond the median spawn cost measured beside them; the program
+ * count tests hold the number of processes. `once` runs the hook and returns its wall time in ms.
+ */
+function assertInsideBudget(label, once, input) {
+  const times = [];
+  const spawns = [];
+  for (let i = 0; i < 5; i++) {
+    times.push(once());
+    spawns.push(spawnCost(input));
+  }
+  const ms = (xs) => xs.map((t) => t.toFixed(1)).join(", ");
+  assert.ok(median(times) - median(spawns) < 100, `${label}: ${ms(times)} ms; spawn cost ${ms(spawns)} ms`);
+}
+
 test("both hooks finish inside the latency budget (median of 5 runs under 100 ms beyond the spawn cost)", () => {
   for (const [script, input] of [
     [HINT, prompt("set up a cron that runs the tests every night")],
@@ -583,14 +596,7 @@ test("both hooks finish inside the latency budget (median of 5 runs under 100 ms
     [GUARD, bash("ls -la")],
     [GUARD, bash("tidegap queue add --runner command --by 10m 'echo hi'")],
   ]) {
-    const times = [];
-    const spawns = [];
-    for (let i = 0; i < 5; i++) {
-      times.push(run(script, input).ms);
-      spawns.push(spawnCost(input));
-    }
-    const ms = (xs) => xs.map((t) => t.toFixed(1)).join(", ");
-    assert.ok(median(times) - median(spawns) < 100, `${script}: ${ms(times)} ms; spawn cost ${ms(spawns)} ms`);
+    assertInsideBudget(script, () => run(script, input).ms, input);
   }
 });
 
@@ -761,11 +767,10 @@ test("a session id with a slash or dots never reaches a path", () => {
   }
 });
 
-test("session-notice.sh finishes inside the latency budget (median of 5 runs under 100 ms) without a marker", () => {
+test("session-notice.sh finishes inside the latency budget (median of 5 runs under 100 ms beyond the spawn cost) without a marker", () => {
   const box = noticeSandbox();
   try {
-    const times = Array.from({ length: 5 }, () => box.run(noticeInput()).ms);
-    assert.ok(median(times) < 100, times.map((t) => t.toFixed(1)).join(", "));
+    assertInsideBudget("session-notice.sh", () => box.run(noticeInput()).ms, noticeInput());
     assert.deepEqual(box.calls(), []);
   } finally {
     box.dispose();
@@ -863,11 +868,10 @@ test("session-wake.sh never starts tidegap without a wake marker", () => {
   }
 });
 
-test("session-wake.sh finishes inside the latency budget (median of 5 runs under 100 ms) without a marker", () => {
+test("session-wake.sh finishes inside the latency budget (median of 5 runs under 100 ms beyond the spawn cost) without a marker", () => {
   const box = wakeSandbox();
   try {
-    const times = Array.from({ length: 5 }, () => box.run(stopInput()).ms);
-    assert.ok(median(times) < 100, times.map((t) => t.toFixed(1)).join(", "));
+    assertInsideBudget("session-wake.sh", () => box.run(stopInput()).ms, stopInput());
     assert.deepEqual(box.calls(), []);
   } finally {
     box.dispose();
@@ -1289,16 +1293,14 @@ test("the hooks.json description and the no-CLI line say the same fix", () => {
 test("session-start.sh with no CLI and the notice and wake hooks with a runtime but no marker stay inside the latency budget", () => {
   const box = finderSandbox();
   try {
-    const start = Array.from({ length: 5 }, () => box.run(START, startInput("startup")).ms);
-    assert.ok(median(start) < 100, start.map((t) => t.toFixed(1)).join(", "));
+    assertInsideBudget("session-start.sh", () => box.run(START, startInput("startup")).ms, startInput("startup"));
     box.stub("node");
     box.runtime();
     for (const [script, input] of [
       [NOTICE, noticeInput()],
       [WAKE, stopInput()],
     ]) {
-      const times = Array.from({ length: 5 }, () => box.run(script, input).ms);
-      assert.ok(median(times) < 100, times.map((t) => t.toFixed(1)).join(", "));
+      assertInsideBudget(script, () => box.run(script, input).ms, input);
     }
     assert.deepEqual(box.calls(), []);
   } finally {
@@ -1396,16 +1398,12 @@ test("AE3: each delivery hook with no marker finishes inside the budget (median 
   const box = deliverySandbox();
   try {
     for (const [name, script, args, input] of DELIVERY_HOOKS) {
-      const times = [];
-      const spawns = [];
-      for (let i = 0; i < 5; i++) {
+      const once = () => {
         // `end` removes the file `start` writes, so every start run writes a new one and every end run removes it.
         if (name === "capture end") box.run(CAPTURE, ["start"], captureInput("SessionStart"));
-        times.push(box.run(script, args, input()).ms);
-        spawns.push(spawnCost(input()));
-      }
-      const ms = (xs) => xs.map((t) => t.toFixed(1)).join(", ");
-      assert.ok(median(times) - median(spawns) < 100, `${name}: ${ms(times)} ms; spawn cost ${ms(spawns)} ms`);
+        return box.run(script, args, input()).ms;
+      };
+      assertInsideBudget(name, once, input());
     }
     assert.deepEqual(box.calls(), []);
   } finally {

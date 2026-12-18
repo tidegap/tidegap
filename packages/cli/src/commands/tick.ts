@@ -995,8 +995,6 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
     const interval = Math.max(1, opts.interval ?? 60);
     // Each line in the daemon's log starts with its UTC time; launchd and systemd add none.
     installLogStamps();
-    // eslint-disable-next-line no-console
-    console.log(`[tidegap] tick daemon: every ${interval}s, db=${opts.db ?? defaultDbPath()}`);
     // SIGINT or SIGTERM: the tick dispatches no further row (a running
     // command is stopped by the runner's own handler), and the sleep wakes.
     // A later one, at least FORCED_STOP_GAP_MS after the first, ends the
@@ -1029,6 +1027,9 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
     };
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
+    // After the listeners: a stop that follows this line at once ends the daemon with exit 0.
+    // eslint-disable-next-line no-console
+    console.log(`[tidegap] tick daemon: every ${interval}s, db=${opts.db ?? defaultDbPath()}`);
     try {
       while (!stop.signal.aborted) {
         rotateOwnLog(TICK_LOGS);

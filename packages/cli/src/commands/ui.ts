@@ -262,6 +262,12 @@ export async function startUi(
 }
 
 export async function runUi(opts: UiCommandOptions = {}): Promise<number> {
+  // Listen first: a stop right after ui.json or the link line exits 0.
+  const stopped = new Promise<void>((resolve) => {
+    const stop = () => resolve();
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+  });
   const { server, link, warning, testMode } = await startUi(opts);
   // eslint-disable-next-line no-console
   if (warning) console.warn(warning);
@@ -274,11 +280,7 @@ export async function runUi(opts: UiCommandOptions = {}): Promise<number> {
       `do not share it. Press Ctrl-C to stop.`,
   );
   if (opts.open !== false) openBrowser(link);
-  await new Promise<void>((resolve) => {
-    const stop = () => resolve();
-    process.once("SIGINT", stop);
-    process.once("SIGTERM", stop);
-  });
+  await stopped;
   await server.close();
   return 0;
 }
