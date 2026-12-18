@@ -121,22 +121,36 @@ jobs:
       - run: node --test compat/test/shims.test.mjs compat/test/clawhub-shim.test.mjs scripts/check-versions.test.mjs scripts/check-hygiene.test.mjs scripts/plugin-hooks.test.mjs scripts/qa/env.test.mjs scripts/qa/docs-drift-jobs.test.mjs scripts/qa/docs-drift-channels.test.mjs scripts/qa/docs-drift-plugin.test.mjs scripts/qa/docs-drift-receipts.test.mjs scripts/test/tmp-leak-guard.test.mjs
       - run: node scripts/test/tmp-leak-guard.mjs check "$RUNNER_TEMP/tmp-leak-guard.json"
 
-  # The cron-guard differential (about 8 minutes: every shell with every awk
-  # the runner image has) is the longest scripts test file, so it runs alone.
-  # It imports Node built-ins only and runs the shell hook, so no install.
+  # The cron-guard differential (about 10 minutes: every shell with every awk
+  # the runner image has) is the longest scripts test file, so it runs alone,
+  # one shell per job. It imports Node built-ins only and runs the shell hook,
+  # so no install.
   cron-guard:
-    name: cron guard differential (node ${{ matrix.node }})
+    name: cron guard differential (node ${{ matrix.node }}, ${{ matrix.shell }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
         node: ["20", "22", "24"]
+        shell: ["dash", "bash"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
       - run: node scripts/test/tmp-leak-guard.mjs snapshot "$RUNNER_TEMP/tmp-leak-guard.json"
-      - run: node --test scripts/cron-guard-diff.test.mjs
+      # Five tests per shell on this image (system awk, mawk, busybox and the two
+      # failing-awk shims). Any other pass count fails the job, so a name pattern
+      # that matches nothing, or an awk the image drops, cannot pass empty.
+      - name: cron guard differential under /bin/${{ matrix.shell }}
+        run: |
+          node --test --test-name-pattern='\(/bin/${{ matrix.shell }}, ' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/cron-guard.tap" \
+            scripts/cron-guard-diff.test.mjs
+          grep -qx '# pass 5' "$RUNNER_TEMP/cron-guard.tap" || {
+            echo "::error::expected 5 passing cron guard tests under /bin/${{ matrix.shell }}, got: $(grep -E '^# (tests|pass)' "$RUNNER_TEMP/cron-guard.tap" | tr '\n' ' ')"
+            exit 1
+          }
       - run: node scripts/test/tmp-leak-guard.mjs check "$RUNNER_TEMP/tmp-leak-guard.json"
 
   # Perf budgets (scripts/perf): load-independent counts only (modules,
