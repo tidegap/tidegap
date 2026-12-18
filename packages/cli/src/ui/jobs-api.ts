@@ -91,6 +91,8 @@ export interface JobsContext {
   actor?: string;
   /** The caller may create, edit and remove jobs (the page and a `macos` token, KTD13). Absent = true. */
   canAuthorJobs?: boolean;
+  /** Who asks (the page server's `caller`): an `extension` never gets a command job's command, LLM step or folder. Absent = the page. */
+  caller?: "page" | "macos" | "extension";
   /** Names in the job secrets file; never values. */
   jobSecretNames?: () => string[];
   now?: () => Date;
@@ -501,13 +503,15 @@ export function jobWakeView(job: JobRecord): { on: "failures" | "match"; pattern
  * The `Job` object. `actions` follow the caller: `edit` and `remove` only
  * for a caller that may author jobs. `missing_secrets` names the job's
  * secrets that the secrets file lacks (names only, never values); none when
- * `secretsUnknown` (the file could not be read).
+ * `secretsUnknown` (the file could not be read). An `extension` caller gets
+ * a command job's `command`, `prompt` and `cwd` as `null`: the runner stays.
  */
 export function jobView(
   job: JobRecord,
-  ctx: { store: TaskStore; scheduler?: Scheduler; canAuthorJobs?: boolean; secretNames?: readonly string[]; secretsUnknown?: boolean; now?: Date },
+  ctx: { store: TaskStore; scheduler?: Scheduler; canAuthorJobs?: boolean; caller?: JobsContext["caller"]; secretNames?: readonly string[]; secretsUnknown?: boolean; now?: Date },
 ): JobView {
   const flat = flatOf(job.template);
+  const hideText = ctx.caller === "extension" && flat.runner === "command";
   const limits = jobRunLimits(job, ctx.scheduler);
   // The next run is the planned occurrence or the extra run that run now added, whichever runs first.
   const live = jobNextRun(ctx.store, job);
@@ -535,12 +539,12 @@ export function jobView(
     time_zone: job.timeZone,
     guarantee,
     runner: flat.runner,
-    command: flat.command ?? null,
-    prompt: flat.prompt ?? null,
+    command: hideText ? null : (flat.command ?? null),
+    prompt: hideText ? null : (flat.prompt ?? null),
     provider: flat.provider ?? null,
     model: flat.model ?? null,
     tools: flat.tools,
-    cwd: flat.cwd ?? "~",
+    cwd: hideText ? null : (flat.cwd ?? "~"),
     secrets: flat.secrets,
     missing_secrets: ctx.secretsUnknown ? [] : flat.secrets.filter((n) => !known.has(n)),
     caps: capsView(job.caps, limits),
@@ -652,7 +656,7 @@ function refusal(err: unknown): JobsResponse {
 }
 
 function viewCtx(ctx: JobsContext, secrets = secretNames(ctx)) {
-  return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now: ctx.now?.() };
+  return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, caller: ctx.caller, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now: ctx.now?.() };
 }
 
 /** The job answer, plus what `states=1` adds when the server gives it; without it the answer stays as before. */

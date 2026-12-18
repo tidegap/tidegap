@@ -476,6 +476,62 @@ describe("job routes: scopes and body rules (KTD13)", () => {
   });
 });
 
+describe("a command job's text stays with the page and the Mac app", () => {
+  const SCOPED = { ...COMMAND_JOB, command: "fixture-cmd --flag=fixture-arg", prompt: "fixture-llm-step", cwd: "~/fixture-folder" };
+  const HIDDEN = ["fixture-cmd", "fixture-arg", "fixture-llm-step", "fixture-folder"];
+  const EXTENSIONS: Call[] = [{ token: "ext" }, { token: "ext", origin: EXT_ORIGIN }, { token: "mac", origin: EXT_ORIGIN }];
+  const as = (call: Call): Call => ({ ...call, token: call.token === "ext" ? ext : mac });
+  const holdsNone = (body: unknown) => {
+    const text = JSON.stringify(body);
+    for (const h of HIDDEN) expect(text).not.toContain(h);
+  };
+
+  it("an extension reads the job's kind but no command line, LLM step or working folder on any job, task or summary route", async () => {
+    freezeMidday();
+    const job = await created(SCOPED);
+    const id = job.job_id as string;
+    const reads = ["/api/jobs", "/api/jobs?states=1", `/api/jobs/${id}`, `/api/jobs/${id}?states=1`, `/api/jobs/${id}/history`, "/api/summary", "/api/tasks?states=1", `/api/tasks/${id}~1`, `/api/tasks/${id}~1?states=1`];
+    for (const call of EXTENSIONS) {
+      for (const path of reads) {
+        const res = await api(path, as(call));
+        expect(res.status, path).toBe(200);
+        holdsNone(res.body);
+      }
+      // The writes answer the same Job (Run now shares their path and is refused while the first run is due).
+      for (const act of ["pause", "resume"]) {
+        const res = await post(`/api/jobs/${id}/${act}`, undefined, as(call));
+        expect(res.status, act).toBe(200);
+        holdsNone(res.body);
+      }
+    }
+    const listed = (await api("/api/jobs", { token: ext })).body.jobs[0];
+    expect(listed).toMatchObject({ runner: "command", command: null, prompt: null, cwd: null, secrets: ["IMAP_PASSWORD"] });
+    const run = (await api(`/api/tasks/${id}~1`, { token: ext })).body;
+    expect(run).toMatchObject({ command: null, prompt: null, history: [], origin_cwd: null, resume_command: null });
+  });
+
+  it("the page and a macos token get the same job and run as before; the extension's job differs only in the cut fields and its actions", async () => {
+    freezeMidday();
+    const job = await created(SCOPED);
+    const id = job.job_id as string;
+    for (const path of [`/api/jobs/${id}`, `/api/jobs/${id}?states=1`, `/api/tasks/${id}~1`]) {
+      const page = await api(path);
+      expect((await api(path, { token: mac })).body, path).toEqual(page.body);
+    }
+    const page = (await api(`/api/jobs/${id}`)).body;
+    expect(page).toMatchObject({ command: "fixture-cmd --flag=fixture-arg", prompt: "fixture-llm-step", cwd: "~/fixture-folder" });
+    const extension = (await api(`/api/jobs/${id}`, { token: ext })).body;
+    expect(extension).toEqual({ ...page, command: null, prompt: null, cwd: null, actions: { ...page.actions, edit: false, remove: false } });
+    const pageRun = (await api(`/api/tasks/${id}~1`)).body;
+    expect(pageRun).toMatchObject({ command: "fixture-cmd --flag=fixture-arg", prompt: "fixture-llm-step", origin_cwd: "~/fixture-folder" });
+  });
+
+  it("a prompt job keeps its prompt and folder for the extension: the rule is about command jobs", async () => {
+    const job = await created({ ...PROMPT_JOB, cwd: "~/fixture-folder" });
+    expect((await api(`/api/jobs/${job.job_id}`, { token: ext })).body).toMatchObject({ runner: "prompt", command: null, prompt: "check mail", cwd: "~/fixture-folder" });
+  });
+});
+
 describe("job rate limits", () => {
   it("the limits keep their numbers: 60 job writes and 20 previews per minute", () => {
     expect(JOB_WRITES_PER_MINUTE).toBe(60);

@@ -487,25 +487,28 @@ async function taskDetail(ctx: ApiContext, taskId: string, params: URLSearchPara
   const events = ctx.store.listTaskEvents(r.taskId);
   const quota = ctx.quota();
   const schedule = r.deadlineKind === "quota_reset" ? quota[r.quotaProvider ?? ""] : undefined;
+  const command = commandOf(r);
+  // An extension gets a command task's kind and output, never its command line, LLM step or folder.
+  const hideText = ctx.caller === "extension" && command !== undefined;
   return {
     status: 200,
     body: {
       ...item,
       enqueued_at: r.enqueuedAt,
-      origin_cwd: r.originCwd ?? null,
+      origin_cwd: hideText ? null : (r.originCwd ?? null),
       origin_session_id: r.originSessionId ?? null,
-      resume_command: resumeCommand(r) ?? null,
+      resume_command: hideText ? null : (resumeCommand(r) ?? null),
       ...taskSessionFields(r),
       parent: parentSummary(ctx, r),
       children: ctx.store.list({ parentTaskId: r.taskId }).map((c) => listSummary(ctx, c, titles)),
       series: r.seriesId ? seriesInfo(ctx, r.seriesId) : null,
       deadline_label: deadlineKindLabel(r, quota),
       quota_margin_h: schedule?.marginH ?? null,
-      prompt: taskPrompt(r) ?? null,
-      history: taskHistory(r),
+      prompt: hideText ? null : (taskPrompt(r) ?? null),
+      history: hideText ? [] : taskHistory(r),
       events: events.slice(-TASK_EVENTS_MAX).map(taskEventJson),
       ...attemptFields(ctx, r, events),
-      command: commandOf(r)?.run ?? null,
+      command: hideText ? null : (command?.run ?? null),
       result_text: taskResultText(r) ?? null,
       summary_text: taskSummaryText(r) ?? null,
       summary_error: taskSummaryError(r) ?? null,
