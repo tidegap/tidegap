@@ -26,6 +26,9 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEbbServer, formatQueueSummary, ledgerReadiness, readinessReplyLine } from "../src/server.js";
 
+// A safety net, not a measure: tests seed up to 700 rows, 0.4 s alone and over 5 s on a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
+
 type TextResult = { content: Array<{ type: string; text: string }>; isError?: boolean };
 
 const cleanups: Array<() => void> = [];

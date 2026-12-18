@@ -25,6 +25,9 @@ import {
 import type { CarbonBudgetWindowKind, QuotaResetSchedule, TaskListFilter, TaskRecord, TaskStatus } from "../src/index.js";
 import type { ProviderAdapter } from "../src/providers/base.js";
 
+// A safety net, not a measure: each test seeds hundreds of rows, 0.1-0.3 s alone and up to 6 s on a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
+
 const STATUSES: TaskStatus[] = ["queued", "scheduled", "running", "submitted", "completed", "failed", "cancelled"];
 const FINISHED = new Set<TaskStatus>(["completed", "failed", "cancelled"]);
 
