@@ -2,17 +2,18 @@
 title: Vetting a process named only by a pid before reuse or signal (Mac app)
 date: 2026-10-20
 category: best-practices
-module: apps/macos/TidegapKit/Sources/TidegapKit/ServerVetting.swift, ServerLauncher.swift, Connection.swift, TerminationSignals.swift, apps/macos/scripts/install.sh
+module: apps/macos/TidegapKit/Sources/TidegapKit/ServerVetting.swift, ServerLauncher.swift, Connection.swift, TerminationSignals.swift, apps/macos/scripts/install.sh, packages/cli/src/session/capture.ts (psStartTime, readCapture), packages/cli/src/handoff/session.ts
 problem_type: best_practice
 component: tooling
 severity: high
-last_updated: 2026-11-11
+last_updated: 2026-12-17
 applies_when:
   - "A program finds a pid in a file (ui.json) and must decide to attach to it, kill it, or ignore it"
   - "The process may be old code, an orphan, or a pid the kernel gave to another program"
   - "A script must stop the Mac app before it replaces the bundle"
   - "Two copies of the app (or two launchers) can each decide to replace the other's server"
-tags: [macos, pid, sysctl, sigterm, ui-json, orphan, pid-reuse, quit, osascript, sigkill, dispatch-source, two-instances, replace-hold, settle-test]
+  - "A record keyed by a pid (a capture file, a lock) names which session or holder that process is"
+tags: [macos, pid, sysctl, sigterm, ui-json, orphan, pid-reuse, quit, osascript, sigkill, dispatch-source, two-instances, replace-hold, settle-test, lstart, locale, session-identity, capture-file]
 ---
 
 # Vetting a process named only by a pid
@@ -88,6 +89,17 @@ Two copies of the app (an installed one and a dev build, or two bundles) that re
 - **Parent rule.** `ServerVetting.verdict` takes `parentIsOtherApp`: the server's parent is a live process, not this app, whose argv (`KERN_PROCARGS2`) runs a `.app/Contents/MacOS/<name>` executable with this app's name. Such a server is `.reuse` whatever its version, and the launcher skips the `--version` run for it.
 - **Time-boxed backstop.** The parent rule misses some cases (an executable under another name, a parent that already exited). So the launcher records its last replace on the injected clock. Within `replaceHoldInterval` (10 minutes) a second `.replace` verdict reuses the server and logs once. A clock set back makes the time since negative, and that ends the hold, so a wrong clock never holds a replace for good.
 - **Settle tests, not single verdicts.** A verdict test cannot show that two launchers stop fighting. `twoAppInstancesSettleOnOneServer` runs two launchers on one fake `ui.json` over 30 minutes of simulated 30 s polls, in both start orders, and counts SIGTERMs and spawns: at most one SIGTERM, one spawn, the same pid at the end. With the parent rule switched off it counts 11 SIGTERMs. `instancesTheParentRuleMissesReplaceOncePerTenMinutes` checks the backstop alone: at most 6 replaces in 30 minutes, 119 with the hold off. `aClockSetBackEndsTheHold` covers the clock. For the next rule that keeps two processes from undoing each other: write the settle test with both orders and a count, and run it once with the rule off to see it fail.
+
+## A session's identity from a pid (CLI, #397, #398)
+
+The CLI finds its Claude Code session through a capture file keyed by the `claude` process's pid (`~/.tidegap/sessions/claude-<pid>.json`). The same identity problem as above, on the CLI side:
+
+- **A reused pid finds an old record.** A capture of an ended `claude` whose pid the kernel gave to a new one named the old session. `readCapture` (`packages/cli/src/session/capture.ts`) now ignores a capture written before its process started (`written_at` against the start time, both in whole seconds, so a file of the start second stays).
+- **`ps -o lstart=` prints in the user's locale.** Its date text is not parseable in every locale. `psStartTime` runs `ps` with `LC_ALL=C`. A DST fall-back hour parses to the earlier instant, so it keeps a capture and never drops a fresh one.
+- **Unknown is not stale.** A failed `ps`, a busybox `ps` without `lstart` or an unreadable date returns undefined, and the capture is kept. Treating "could not read the start" as "older than the process" would drop the right session on any system without `lstart`.
+- **The environment wins over the file.** Claude Code sets `CLAUDE_CODE_SESSION_ID` for Bash tool and hook subprocesses and updates it on `/clear`, so it is read first (`packages/cli/src/handoff/session.ts`). The capture is the fallback. When the two disagree, the delivery check says `unsure` (`a-success-line-needs-the-receiving-side.md`).
+- **Cost.** One `ps -o lstart=` took 3.2 ms median, 4.4 ms p90. The MCP server caches the start time per pid, so a tool call after the first reads one small file.
+- **Tests pass the lookup in.** `readCapture` takes the start-time lookup as a parameter. A test that passes a made-up pid to the real `ps` is a flake (`../developer-experience/deterministic-process-kill-tests.md`, "Tests that read the host").
 
 ## Open follow-ups
 

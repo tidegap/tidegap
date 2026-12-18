@@ -1,9 +1,9 @@
 ---
 title: "A session notice is claimed once per finish, printed before the claim, and claimed only inside a deadline counted from the process start"
 date: 2026-11-01
-last_updated: 2026-11-11
+last_updated: 2026-12-17
 category: best-practices
-module: packages/core-ts/src/storage/sqlite.ts (listSessionNotices, claimNotice), packages/cli/src/commands/queue-watch.ts (runQueueNotices, runQueueWait), packages/cli/src/commands/tick.ts (isDefaultLedger), packages/claude-code-plugin/hooks/session-notice.sh
+module: packages/core-ts/src/storage/sqlite.ts (listSessionNotices, claimNotice), packages/cli/src/commands/queue-watch.ts (runQueueNotices, runQueueWait), packages/cli/src/commands/tick.ts (isDefaultLedger), packages/claude-code-plugin/hooks/session-notice.sh, packages/cli/src/handoff/delivery-lock.ts (takeDeliveryLock, sweepDeliveryLocks)
 problem_type: best_practice
 component: tooling
 severity: medium
@@ -11,7 +11,8 @@ applies_when:
   - "Changing how a Claude Code session hears that its queued task finished (prompt hook, queue wait, a wake)"
   - "Recording that some reader saw a task outcome, when the same task id can finish more than once"
   - "A hook command does work after it prints, under the hook's timeout"
-tags: [session-notices, claude-code, hooks, userpromptsubmit, at-least-once, insert-if-absent, deadline, retry, queue-wait]
+  - "Two carriers of the same hook (a plugin and a settings entry) can run for one event"
+tags: [session-notices, claude-code, hooks, userpromptsubmit, at-least-once, insert-if-absent, deadline, retry, queue-wait, delivery-lock, two-carriers, stale-lock, lock-sweep]
 ---
 
 # Session notices: claim once per finish, print first, claim inside the deadline
@@ -28,6 +29,18 @@ Batch 29 PR A (#209) tells a Claude Code session, on its next prompt, which task
 - **Count the hook deadline from the process start, and check it before each claim.** Claude Code drops the output of a hook that runs past its `timeout` (10 s here). `queue notices --hook` stops at 5 s (`NOTICE_HOOK_DEADLINE_MS`). The first version counted from the start of the function, so Node's own start-up time was not counted, and it checked the deadline only before the print. Claims could then commit after the hook was killed, so the session never saw the text that the ledger said it saw. Now the CLI passes `performance.timeOrigin` as `startedAt`, and the claim loop checks the deadline before each claim. Past the deadline before the print, it prints nothing. After the print, it claims no more and keeps the marker, so the next prompt delivers the rest. Tests: `packages/cli/test/handoff-notices.test.ts`, the three "notices --hook ... deadline" cases.
 - **Send the CLI only what it needs.** The hook script reads `session_id` from the hook input and pipes `{"session_id":"<checked id>"}` to the CLI. A prompt over the 256 KiB read cap otherwise reached the CLI as cut-off JSON, and that prompt got no notice (#209 review, P3).
 - **A notice that lists more than fits claims only what it listed.** The block stays under 9,000 characters (the hook limit is 10,000) and counts the rest ("- and N more: ...", `packages/cli/src/handoff/notices.ts`). Only the listed tasks are claimed (#210).
+
+## Two carriers of one event (#398)
+
+Since the delivery only mode, Tidegap's hooks can come from the plugin and from the user's settings (`tidegap delivery on`). Claude Code runs every matching hook of an event in parallel and keeps a plugin's copy apart from a settings copy, so with both on, two prompt hooks (or two waiters) start for one session. The claim was already once-only. That was not enough: each carrier prints before it claims, so both printed.
+
+- **The lock decides who prints; the claim stays once-only.** `takeDeliveryLock` (`packages/cli/src/handoff/delivery-lock.ts`) takes `<sessions>/delivery/<session_id>.lock` from the read of the session's rows to the last claim. The prompt hook tries once and, without the lock, prints nothing and exits 0: it adds no wait to the prompt path. The waiter looks again at its next poll.
+- **A stale rule by age alone lets a second holder in while the first still works.** The lock is stale when its pid is gone (a killed holder frees it at once) or after 10 s on the monotonic clock, the prompt hook's timeout. The first waiter held the lock across its stderr write and one claim and one mark-read per notice, and each ledger call may wait 5 s on a busy ledger. Two such calls passed 10 s, and a prompt hook could take the lock from a live waiter and print the same notice (#398 review, F8). The waiter now touches the lock before each ledger call, so no step between two touches can pass the stale age. Rule: when a lock has a stale age, the holder renews it more often than its slowest single step, not once per run.
+- **Dead holders leave files.** A killed holder's lock is taken over at the session's next delivery, but a session that never delivers again keeps its file. The tick sweeps lock files older than 1 h through `tryFileLock`, so a live holder keeps its file (F9).
+- **No lock folder is no reason to drop a notice.** When the folder cannot be made, delivery goes on unlocked; a double print is possible only then.
+- **Left, named:** a waiter killed between its claim and its exit 2 loses the notice. A fix needs a two-phase claim (pending, confirmed by the hook) or a re-offer by the prompt hook, a core change with a Python twin.
+
+Tests: `packages/cli/test/handoff-delivery-lock.test.ts` (a second run during the first prints and claims nothing; the waiter touches the lock before each ledger call; the sweep keeps a live holder's file) and `handoff-delivery-lock-process.test.ts` with real processes.
 
 ## Why This Matters
 

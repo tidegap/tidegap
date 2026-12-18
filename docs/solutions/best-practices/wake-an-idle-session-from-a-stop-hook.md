@@ -1,7 +1,7 @@
 ---
 title: "Wake an idle Claude Code session from a background Stop hook: keep the marker while a task is pending, claim only after the hook has the text, prove it in a real session"
 date: 2026-11-01
-last_updated: 2026-12-03
+last_updated: 2026-12-17
 category: best-practices
 module: packages/cli/src/handoff/waiter.ts (runWakeWaiter), packages/cli/src/handoff/notices.ts (wakeSweep), packages/core-ts/src/handoff.ts (sessionHasWaitWork, removeWakeMarkerUnlessPending), packages/core-ts/src/jobs.ts (recordJobNotice), packages/claude-code-plugin/hooks/session-wake.sh, packages/claude-code-plugin/hooks/hooks.json
 problem_type: best_practice
@@ -45,7 +45,7 @@ A job bound to a session (`jobs add --wake failures|match=<pattern>`, `schedule_
 - **The occurrence carries a flag, never `origin`.** Each run of a bound job gets the session on its row and `jobWake: {on, session}` in its body; `origin` is the claude-code adapter's fork input, and a job run never forks. `runFields` includes `jobWake`, so a pending run made before a rebind is never adopted.
 - **The pattern runs bounded.** Flag `m`, the first 64 KiB of the text, inside `vm.runInContext` with a 50 ms timeout. A timeout (or a stored pattern that no longer compiles) counts as matched, with one tick log line: a broken pattern wakes once rather than missing an alert. Add and edit refuse a pattern that does not compile, is over 200 characters, or matches the empty string.
 - **The active bound job is something to wait for.** Between a run's finish and the sweep's decision the waiter sees no notice and no open wake task; without that term it would remove the marker and exit. `restoreWakeMarkers` writes back the marker of a session with an active bound job at the job's `wake.boundAt` (not `updatedAt`, which every run moves), so the 7-day rule still ends the marker of a session that never stops again. The same holds for the `since` count (`sessionHasWaitWork`): a job run counts only through its job's `wake.boundAt`, never its own `enqueuedAt`. Each run is a fresh row, so the first version (#271 review) saw a run newer than every marker refresh and a bound job's marker never expired. A timestamp that decides an expiry must be one the thing it guards does not renew.
-- **Say when the wake is not armed.** `queue add --json` has `wake` (asked for) and `wake_armed` (false when the marker write failed; the text output says `wake: not armed`). Docs-drift K21 keeps the documented key list equal to `QUEUE_ADD_JSON_KEYS`.
+- **Say when the wake is not armed.** `queue add --json` has `wake` (asked for) and `wake_armed` (false when the marker write failed; the text output says `wake: not armed`). Docs-drift K21 keeps the documented key list equal to `QUEUE_ADD_JSON_KEYS`. Since #397 a written marker is not enough for `wake: on`: the session's own hooks must have left a capture (`a-success-line-needs-the-receiving-side.md`).
 - **Pass only the notice through.** `session-wake.sh` keeps stderr from the first `Tidegap: ` line, so a Node warning (the `node:sqlite` warning on Node 22) is not part of the wake text. An exit 2 without a notice line exits 0. `scripts/plugin-hooks.test.mjs` exempts this one `asyncRewake` entry from the trailing `exit 0` rule of the other hooks and pins its own: one entry, on `Stop`, the timeout equal to `WAKE_HOOK_TIMEOUT_S` in `waiter.ts` and under 2,147,483 s, no `exit 0`.
 
 ## Proving it in a real session

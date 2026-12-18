@@ -1,6 +1,7 @@
 ---
 title: How to refresh pnpm dependencies here without pnpm update -r side effects or an open override range
 date: 2026-09-27
+last_updated: 2026-12-17
 category: tooling-decisions
 module: dependency management
 problem_type: tooling_decision
@@ -9,7 +10,8 @@ severity: medium
 applies_when:
   - "Bumping dependency versions or pnpm.overrides ranges in this repo's root package.json or pnpm-lock.yaml"
   - "Deciding whether a Dependabot PR already covers a security advisory"
-tags: [pnpm, overrides, lockfile, dependabot, semver]
+  - "An override targets an auto-installed peer, or must cross a major of a transitive package"
+tags: [pnpm, overrides, lockfile, dependabot, semver, peer-dependency, esm-only, require-esm, engines, npm-overrides]
 ---
 
 # How to refresh pnpm dependencies here without pnpm update -r side effects or an open override range
@@ -36,6 +38,18 @@ Both were fixed by narrowing the target to a caret range pinned at the patched f
 **Check the advisory's floor version, not what a grouped Dependabot PR proposes.**
 
 Dependabot's grouped npm PR (#33) bundled `next` `16.2.11` -> `16.3.0` along with nine unrelated bumps. The advisory this refresh closed needed `next >= 16.3.3` (`next@16.3.6` landed in this PR's `apps/web`). A grouped PR is optimizing for "moves the version forward," not "clears the specific advisory" — always confirm the advisory's stated floor (`npm view <pkg> versions` / the advisory page) before treating a Dependabot PR as sufficient, and reject or supersede a grouped PR that stops short of it.
+
+## Overrides that pnpm does not apply by itself (#400)
+
+The security pass of PR #400 closed four advisories with overrides and found three gaps in the rules above.
+
+**An override on an auto-installed peer changes the spec text, not the resolved version.** `vite` is a peer of `vitest` that pnpm installs by itself. Raising the override to `"vite@<8.1.7": "^8.1.7"` rewrote the peer spec in the lockfile and left `vite@8.1.6` resolved. What worked: remove the `vite@8.1.6` package and snapshot blocks from the lockfile, install with the override set to the exact `8.1.7` (a caret would take the newest 8.x), then set it back to `^8.1.7` and install again. Check the result: only the intended keys move, and `pnpm install --lockfile-only` leaves no diff.
+
+**A caret range cannot help when the fix exists only in a new major.** `css-what` had no patched 6.x; the fix is in 8.1.0, two majors up (`"css-what@<8.1.0": "^8.1.0"`). Such an override is safe only when every consumer is found and run. `pnpm why css-what -r` found one chain, all dev-only in the private extension: `addons-linter` → `cheerio` → `cheerio-select` / `css-select`, each already at its latest version. The extension's test, build and lint ran, plus a `cheerio` selector smoke on the lowest Node in use. A consumer you did not run is a consumer you did not check.
+
+**An ESM-only major under a CommonJS parent raises the Node floor of whoever runs it.** `css-what` 8 is ESM-only and `addons-linter` loads it with `require`. That works only through `require(esm)`, Node 20.19+ or 22.12+; on 20.18 the lint fails with `ERR_REQUIRE_ESM`. The floor belongs in the `engines` of the package that runs the chain (`apps/extension/package.json`: `>=20.19.0`). The work notes said that file already had an `engines` field; it had none, and the review found it by reading the file. Read the manifest before you reason about the field in it. The root `package.json` and the docs still say 20.18.1 for development while `vite` 8 needs 20.19: a named follow-up, not part of a security PR.
+
+**A package outside the workspace needs its own override.** The release tools folder has its own npm lockfile, and `clawhub` pins `semver` exactly, so `npm update semver` did nothing. An npm `overrides` entry with the exact patched version fixed it; check it from a scratch copy with an isolated `HOME` and npm cache (`npm ci --ignore-scripts`, `npm ls semver`, `npm audit`).
 
 ## Why This Matters
 
