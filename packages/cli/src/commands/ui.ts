@@ -262,7 +262,7 @@ export async function startUi(
 }
 
 export async function runUi(opts: UiCommandOptions = {}): Promise<number> {
-  // On before ui.json and the line: a stop that follows either one at once closes the server and exits 0.
+  // Listen first: a stop right after ui.json or the link line exits 0.
   const stopped = new Promise<void>((resolve) => {
     const stop = () => resolve();
     process.once("SIGINT", stop);
