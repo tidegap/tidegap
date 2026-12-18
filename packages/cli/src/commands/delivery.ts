@@ -14,7 +14,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 
@@ -393,11 +393,13 @@ interface Refusal {
   code: "settings_unreadable" | "settings_changed" | "settings_read_only" | "settings_not_written" | "scripts_not_copied";
   text: string;
   fix: string;
+  /** `Tidegap cannot switch delivery on`: printed before `text`; `--json` keeps `text` as it is. */
+  lead?: string;
 }
 
-function refuse(opts: DeliveryOptions, refusal: Refusal): DeliveryCommandResult {
+function refuse(opts: DeliveryOptions, { lead, ...refusal }: Refusal): DeliveryCommandResult {
   if (opts.json) return { exitCode: 1, out: JSON.stringify({ ok: false, error: refusal }, null, 2) };
-  return { exitCode: 1, err: `${refusal.text}. Nothing was written.\nTo fix it, ${refusal.fix}.` };
+  return { exitCode: 1, err: `${lead ? `${lead}: ` : ""}${refusal.text}. Nothing was written.\nTo fix it, ${refusal.fix}.` };
 }
 
 function unreadable(read: ClaudeSettingsRead, reason: string, home: string, what: string): Refusal {
@@ -405,17 +407,29 @@ function unreadable(read: ClaudeSettingsRead, reason: string, home: string, what
 }
 
 /** A refusal for an error `commitClaudeSettings` threw. */
-function writeFailed(read: ClaudeSettingsRead, err: unknown, home: string): Refusal {
+function writeFailed(read: ClaudeSettingsRead, err: unknown, home: string, what: string): Refusal {
   const code = (err as NodeJS.ErrnoException).code ?? "error";
   const shown = shownSettingsPath(read.path, home);
+  const lead = `Tidegap cannot ${what}`;
   if ((code === "EACCES" || code === "EPERM") && read.raw !== undefined) {
-    return { code: "settings_read_only", text: `${shown} is read-only, or its folder is`, fix: `make it writable (chmod u+w ${read.path}), then run the command again` };
+    return { code: "settings_read_only", text: `${shown} is read-only, or its folder is`, fix: `make it writable (chmod u+w ${read.path}), then run the command again`, lead };
   }
-  return { code: "settings_not_written", text: `${shown} could not be written (${code})`, fix: "check the file and its folder, then run the command again" };
+  return { code: "settings_not_written", text: `${shown} could not be written (${code})`, fix: "check the file and its folder, then run the command again", lead };
 }
 
-function changed(read: ClaudeSettingsRead, home: string): Refusal {
-  return { code: "settings_changed", text: `${shownSettingsPath(read.path, home)} changed while Tidegap was updating it`, fix: "run the command again" };
+function changed(read: ClaudeSettingsRead, home: string, what: string): Refusal {
+  return { code: "settings_changed", text: `${shownSettingsPath(read.path, home)} changed while Tidegap was updating it`, fix: "run the command again", lead: `Tidegap cannot ${what}` };
+}
+
+/** The backup sits beside the real file (links resolved), so a home reached through a link counts as home too. */
+function shownBackup(backup: string, home: string): string {
+  const shown = shownSettingsPath(backup, home);
+  if (shown !== backup) return shown;
+  try {
+    return shownSettingsPath(backup, realpathSync(home));
+  } catch {
+    return backup;
+  }
 }
 
 /** True when every copy in `dir` equals the shipped script and the manifest names `version`. */
@@ -471,11 +485,11 @@ function readEditable(opts: DeliveryOptions, r: Resolved, what: string): { read:
 }
 
 /** Writes `next`; the backup path, or the refusal to print. */
-function writeSettings(opts: DeliveryOptions, r: Resolved, read: ClaudeSettingsRead, next: Record<string, unknown>): { backup?: string } | DeliveryCommandResult {
+function writeSettings(opts: DeliveryOptions, r: Resolved, read: ClaudeSettingsRead, next: Record<string, unknown>, what: string): { backup?: string } | DeliveryCommandResult {
   try {
-    return commitClaudeSettings(read, next) ?? refuse(opts, changed(read, r.home));
+    return commitClaudeSettings(read, next) ?? refuse(opts, changed(read, r.home, what));
   } catch (err) {
-    return refuse(opts, writeFailed(read, err, r.home));
+    return refuse(opts, writeFailed(read, err, r.home, what));
   }
 }
 
@@ -511,7 +525,7 @@ export function runDeliveryOn(opts: DeliveryOptions = {}): DeliveryCommandResult
       }
     }
     if (plan.next) {
-      const written = writeSettings(opts, r, read, plan.next);
+      const written = writeSettings(opts, r, read, plan.next, "switch delivery on");
       if (refused(written)) {
         if (madeDir) removeCopies(r.hooksDir);
         return written;
@@ -543,7 +557,7 @@ export function runDeliveryOn(opts: DeliveryOptions = {}): DeliveryCommandResult
   lines.push(dry ? "Delivery on, dry run: nothing was written." : plan.next || copy ? "Delivery: on" : "Delivery: on (nothing changed)");
   lines.push(`Settings: ${shown}${created ? ` (${dry ? "would be created" : "created"})` : ""}: ${changes || `the ${DELIVERY_HANDLERS.length} Tidegap hooks are already there`}`);
   if (reprinted) lines.push(layoutLine(dry));
-  if (backup) lines.push(`Backup:   ${shownSettingsPath(backup, r.home)}`);
+  if (backup) lines.push(`Backup:   ${shownBackup(backup, r.home)}`);
   lines.push(`Scripts:  ${hooksShown}: ${copy ? `${dry ? "would copy" : "copied"} (version ${r.version})` : `current (version ${r.version})`}`);
   if (after && after.state !== "on") lines.push(`Note:     ${after.reason_text}; to fix it, ${after.fix}`);
   if (after?.plugin_on) lines.push(PLUGIN_LINE);
@@ -568,7 +582,7 @@ export function runDeliveryOff(opts: DeliveryOptions = {}): DeliveryCommandResul
   let notRemoved: string | undefined;
   if (!dry) {
     if (plan.next) {
-      const written = writeSettings(opts, r, edit.read, plan.next);
+      const written = writeSettings(opts, r, edit.read, plan.next, "switch delivery off");
       if (refused(written)) return written;
       backup = written.backup;
     }
@@ -596,7 +610,7 @@ export function runDeliveryOff(opts: DeliveryOptions = {}): DeliveryCommandResul
   const left = emptied ? `; the file ${dry ? "would then hold" : "now holds"} only {}` : "";
   lines.push(`Settings: ${shown}: ${plan.removed ? settingsChange(plan, { add: "", replace: "", remove: dry ? "would remove" : "removed" }) + left : "no Tidegap hooks"}`);
   if (reprinted) lines.push(layoutLine(dry));
-  if (backup) lines.push(`Backup:   ${shownSettingsPath(backup, r.home)}`);
+  if (backup) lines.push(`Backup:   ${shownBackup(backup, r.home)}`);
   const scripts = notRemoved ? `could not be removed (${notRemoved}); they run nothing now, remove them by hand` : copies ? (dry ? "would remove" : "removed") : "none";
   lines.push(`Scripts:  ${hooksShown}: ${scripts}`);
   if (!dry && plan.next) lines.push(OPEN_SESSIONS);
