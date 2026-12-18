@@ -55,9 +55,8 @@ jobs:
       # root `pnpm test`, never in CI — gate them here (Node 22 and 24).
       - if: matrix.node != '20'
         run: pnpm --filter "@vitalini/tidegap" test
-      # The @ebb-ai/* 0.17.1 shims run against the built @tidegap/* packages.
-      # The @vitalini/ebb ClawHub pointer needs no build.
-      - run: node --test compat/test/shims.test.mjs compat/test/clawhub-shim.test.mjs scripts/check-versions.test.mjs scripts/check-hygiene.test.mjs scripts/plugin-hooks.test.mjs scripts/cron-guard-diff.test.mjs scripts/qa/env.test.mjs scripts/qa/docs-drift-jobs.test.mjs scripts/qa/docs-drift-channels.test.mjs scripts/qa/docs-drift-plugin.test.mjs scripts/qa/docs-drift-receipts.test.mjs scripts/test/tmp-leak-guard.test.mjs
+      # The scripts tests run in the scripts-tests and cron-guard jobs below,
+      # in parallel with this one, on the same three Node versions.
       # Regenerate the brand SVGs and snippets (needs opentype.js, so it runs
       # here, not in the dependency-free data-ssot job) and fail on any diff.
       # This proves the committed outputs come from the generator and font.
@@ -81,14 +80,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}
       - run: pnpm --filter "@tidegap/web" test
       - run: node scripts/test/tmp-leak-guard.mjs check "$RUNNER_TEMP/tmp-leak-guard.json"
-      # Perf budgets (scripts/perf): load-independent counts only (modules,
-      # programs, SQL statements and rows, reply and tarball bytes), so one
-      # counting run is enough and wall times are never enforced. It reuses
-      # this leg's build; after the leak check, because its seeded ledgers are
-      # cached in the temp dir on purpose.
-      - name: perf budgets
-        if: matrix.node == '24'
-        run: node --test scripts/perf/perf.test.mjs && pnpm perf --check --runs 1
+      # The perf budgets run in their own job (perf-budgets below).
       # The Python core's cross-core ledger tests need the built TS core, which
       # only this job has; the python job skips them.
       - name: cross-core ledger tests (python + built TS core)
@@ -100,6 +92,77 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/core-py-venv"
           "$RUNNER_TEMP/core-py-venv/bin/pip" install -q -e . "pytest>=8" "pytest-asyncio>=0.24"
           "$RUNNER_TEMP/core-py-venv/bin/python" -m pytest -q tests/test_change_count.py
+
+  # The scripts tests, split out of build-test so they run in parallel with it,
+  # on the same three Node versions. The shims and plugin-hook tests run the
+  # built core, CLI and MCP packages, so this job builds them.
+  scripts-tests:
+    name: scripts tests (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ["20", "22", "24"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      # As in build-test: a fresh native rebuild, then core, CLI, MCP.
+      - run: pnpm --filter "@tidegap/core" rebuild better-sqlite3
+      - run: pnpm --filter "@tidegap/core" build
+      - run: pnpm --filter "@tidegap/cli" build
+      - run: pnpm --filter "@tidegap/mcp" build
+      - run: node scripts/test/tmp-leak-guard.mjs snapshot "$RUNNER_TEMP/tmp-leak-guard.json"
+      # The @ebb-ai/* 0.17.1 shims run against the built @tidegap/* packages.
+      # The @vitalini/ebb ClawHub pointer needs no build.
+      - run: node --test compat/test/shims.test.mjs compat/test/clawhub-shim.test.mjs scripts/check-versions.test.mjs scripts/check-hygiene.test.mjs scripts/plugin-hooks.test.mjs scripts/qa/env.test.mjs scripts/qa/docs-drift-jobs.test.mjs scripts/qa/docs-drift-channels.test.mjs scripts/qa/docs-drift-plugin.test.mjs scripts/qa/docs-drift-receipts.test.mjs scripts/test/tmp-leak-guard.test.mjs
+      - run: node scripts/test/tmp-leak-guard.mjs check "$RUNNER_TEMP/tmp-leak-guard.json"
+
+  # The cron-guard differential (about 8 minutes: every shell with every awk
+  # the runner image has) is the longest scripts test file, so it runs alone.
+  # It imports Node built-ins only and runs the shell hook, so no install.
+  cron-guard:
+    name: cron guard differential (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ["20", "22", "24"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node scripts/test/tmp-leak-guard.mjs snapshot "$RUNNER_TEMP/tmp-leak-guard.json"
+      - run: node --test scripts/cron-guard-diff.test.mjs
+      - run: node scripts/test/tmp-leak-guard.mjs check "$RUNNER_TEMP/tmp-leak-guard.json"
+
+  # Perf budgets (scripts/perf): load-independent counts only (modules,
+  # programs, SQL statements and rows, reply and tarball bytes), so one
+  # counting run is enough and wall times are never enforced. Node 24 only.
+  # It builds every package it packs or runs (core, CLI, MCP, OpenClaw
+  # plugin); no leak check, because its seeded ledgers are cached in the temp
+  # dir on purpose.
+  perf-budgets:
+    name: perf budgets (node 24)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@tidegap/core" rebuild better-sqlite3
+      - run: pnpm --filter "@tidegap/core" build
+      - run: pnpm --filter "@tidegap/cli" build
+      - run: pnpm --filter "@tidegap/mcp" build
+      - run: pnpm --filter "@vitalini/tidegap" build
+      - name: perf budgets
+        run: node --test scripts/perf/perf.test.mjs && pnpm perf --check --runs 1
 
   # Time-zone coverage: the main job runs in UTC only, which hides local-time
   # bugs. Half-hour (+05:30) and far-ahead (+14:00) offsets catch floors and
