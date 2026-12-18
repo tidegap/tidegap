@@ -14,7 +14,7 @@ import { after, before, test } from "node:test";
 import { createQaEnv } from "../qa/env.mjs";
 import { createShims, programMetrics, readShimLog } from "./probes/path-shims.mjs";
 import { checkBudgets, compare, isNodeTraceMetric, isWallMetric } from "./report.mjs";
-import { passLine, readTrace, resolveTarget, selectWorkloads, topSelfTime } from "./run.mjs";
+import { byteLines, passLine, readTrace, resolveTarget, selectWorkloads, topSelfTime } from "./run.mjs";
 import { sampleTrace, traceDiff } from "./workloads.mjs";
 import { SEED_HOME, freshLedger, ledgerSummary, seedInto, stableDetails, stableReceipt, templateRows } from "./seed.mjs";
 
@@ -171,6 +171,18 @@ test("--offline leaves out the workloads that need the network; without it they 
   assert.deepEqual(online.selected.map((x) => x.w.id), ["install-unpacked-cli", "cli-version"]);
   assert.equal(passLine(false, ["install-unpacked-cli"]), "PASS (skipped: install-unpacked-cli)");
   assert.equal(passLine(false), "PASS");
+});
+
+test("after PASS, --check prints the measured value of each byte budget, and nothing for counts, equals and n/a", () => {
+  const results = [
+    { id: "pack-cli", ledger: "-", metrics: { tarballBytes: 952000, files: 104 } },
+    { id: "cli-plan", ledger: "-", metrics: { moduleBytes: null } },
+  ];
+  const files = [
+    { area: "packages", budgets: [{ workload: "pack-cli", ledger: "-", metric: "tarballBytes", max: 971974 }, { workload: "pack-cli", ledger: "-", metric: "files", equals: 104 }] },
+    { area: "cli-start", budgets: [{ workload: "cli-plan", ledger: "-", metric: "moduleBytes", max: 997358 }] },
+  ];
+  assert.deepEqual(byteLines(results, files), ["  packages/pack-cli@- tarballBytes 952000 (max 971974)"]);
 });
 
 test("--target takes the product paths and the version from another tree", () => {
