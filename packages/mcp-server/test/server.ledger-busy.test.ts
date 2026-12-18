@@ -1,0 +1,156 @@
+/**
+ * The ledger is the truth: a schedule_task whose ledger write fails (another
+ * process holds the write lock past the busy timeout) leaves nothing in the
+ * server's memory, and cancel_all counts only the rows this call cancelled.
+ */
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { LAST_TICK_META_KEY, mockGridFeed, Scheduler, TaskStore, writeTickRunners } from "@tidegap/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEbbServer, ledgerReadiness } from "../src/server.js";
+
+type TextResult = { content: Array<{ type: string; text: string }>; isError?: boolean };
+interface RawDb {
+  exec(sql: string): void;
+  close(): void;
+}
+
+const requireFn = createRequire(import.meta.url);
+const H = 3_600_000;
+let dir: string;
+let dbPath: string;
+const closers: Array<() => Promise<void> | void> = [];
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "tidegap-mcp-busy-"));
+  dbPath = join(dir, "queue.db");
+});
+afterEach(async () => {
+  while (closers.length) await closers.pop()!();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/**
+ * A second connection to the ledger, as another process would hold it, with
+ * TaskStore's backend order: node:sqlite, else better-sqlite3 (CI's Node 20),
+ * resolved from the core package that depends on it.
+ */
+function openRawDb(path: string): RawDb {
+  try {
+    const { DatabaseSync } = requireFn("node:sqlite") as { DatabaseSync: new (p: string) => RawDb };
+    return new DatabaseSync(path);
+  } catch {
+    const Database = createRequire(import.meta.resolve("@tidegap/core"))("better-sqlite3") as new (p: string) => RawDb;
+    return new Database(path);
+  }
+}
+
+/** The server over a scheduler whose ledger waits 50 ms for a lock (the seam for the 5 s busy timeout). */
+async function connect() {
+  const scheduler = new Scheduler({
+    actor: "agent:mcp",
+    feed: mockGridFeed(),
+    store: new TaskStore({ dbPath, busyTimeoutMs: 50 }),
+  });
+  const built = createEbbServer({
+    feed: mockGridFeed(),
+    dbPath,
+    scheduler,
+    usage: { cachePath: join(dir, "usage.json"), configPath: join(dir, "config"), env: {} },
+  });
+  const client = new Client({ name: "busy-test", version: "0.0.0" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([built.server.connect(a), client.connect(b)]);
+  closers.push(async () => {
+    await client.close();
+    scheduler.shutdown();
+  });
+  const call = async (name: string, args: Record<string, unknown>) =>
+    (await client.callTool({ name, arguments: args })) as TextResult;
+  return { scheduler, call };
+}
+
+const text = (r: TextResult) => r.content.map((c) => c.text).join("\n");
+const schedule = { prompt: "summarise the week", region: "GB" };
+
+describe("schedule_task on a locked ledger", () => {
+  it("answers not queued and leaves nothing in memory; the retry queues it once", async () => {
+    // A fresh tick that has no anthropic runner: readiness counts the pending anthropic tasks.
+    const meta = new TaskStore({ dbPath });
+    const now = new Date();
+    meta.setMeta(LAST_TICK_META_KEY, now.toISOString());
+    writeTickRunners(meta, { at: now.toISOString(), providers: ["openai"], claude_lookup: "done" });
+    closers.push(() => meta.close());
+    const { scheduler, call } = await connect();
+    const readinessBefore = ledgerReadiness(scheduler, meta, now);
+
+    const raw = openRawDb(dbPath);
+    raw.exec("BEGIN IMMEDIATE");
+    let rejected: TextResult;
+    try {
+      rejected = await call("schedule_task", { ...schedule, deadline: new Date(Date.now() + 6 * H).toISOString() });
+    } finally {
+      raw.exec("ROLLBACK");
+      raw.close();
+    }
+    expect(scheduler.listTasks()).toEqual([]);
+    expect(text(await call("check_queue_status", { all: true }))).not.toMatch(/t-[0-9a-f-]{36}/);
+    expect(ledgerReadiness(scheduler, meta, now)).toEqual(readinessBefore);
+    expect(text(await call("cancel_all", {}))).toBe("Cancelled 0 of 0 queued or scheduled tasks.");
+    expect(rejected.isError).toBe(true);
+    expect(text(rejected)).toMatch(/^schedule_task rejected: the task was not queued: the ledger is busy/);
+    expect(text(rejected)).toContain("Try again");
+
+    const ok = await call("schedule_task", { ...schedule, deadline: new Date(Date.now() + 6 * H).toISOString() });
+    expect(ok.isError, text(ok)).toBeFalsy();
+    const id = /task_id: (\S+)/.exec(text(ok))![1]!;
+    expect(scheduler.listPersistedTasks().map((t) => t.taskId)).toEqual([id]);
+    expect(scheduler.listTasks().map((t) => t.taskId)).toEqual([id]);
+  });
+
+  it("a dispatch=false placeholder rejected on a locked ledger leaves nothing in memory", async () => {
+    const { scheduler, call } = await connect();
+    const raw = openRawDb(dbPath);
+    raw.exec("BEGIN IMMEDIATE");
+    let rejected: TextResult;
+    try {
+      rejected = await call("schedule_task", {
+        ...schedule,
+        dispatch: false,
+        deadline: new Date(Date.now() + 6 * H).toISOString(),
+      });
+    } finally {
+      raw.exec("ROLLBACK");
+      raw.close();
+    }
+    expect(scheduler.listTasks()).toEqual([]);
+    expect(text(await call("cancel_all", {}))).toBe("Cancelled 0 of 0 queued or scheduled tasks.");
+    expect(rejected.isError).toBe(true);
+    expect(text(rejected)).toMatch(/^schedule_task rejected: the task was not queued: the ledger is busy/);
+  });
+});
+
+describe("cancel_all", () => {
+  it("does not count a row another process cancelled first", async () => {
+    const { scheduler, call } = await connect();
+    const r = await call("schedule_task", { ...schedule, deadline: new Date(Date.now() + 6 * H).toISOString() });
+    const id = /task_id: (\S+)/.exec(text(r))![1]!;
+    // Another process cancels the row right after cancel_all listed it.
+    const other = new Scheduler({ actor: "cli", feed: mockGridFeed(), store: new TaskStore({ dbPath }) });
+    closers.push(() => other.shutdown());
+    const list = scheduler.listPersistedTasks.bind(scheduler);
+    vi.spyOn(scheduler, "listPersistedTasks").mockImplementationOnce((filter) => {
+      const rows = list(filter);
+      other.cancelTask(id);
+      return rows;
+    });
+    expect(text(await call("cancel_all", {}))).toBe(
+      `Cancelled 0 of 1 queued or scheduled tasks.\n\nErrors:\n  ${id}: it is cancelled now, not by this call`,
+    );
+  });
+});
