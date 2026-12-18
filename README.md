@@ -775,8 +775,8 @@ Python package from the clone (editable):
 pip install -e "packages/core-py[anthropic,openai,signing]"
 ```
 
-Requirements: Node 20.18.1+, pnpm 9+. Python 3.11+ if working on the Python
-package.
+Requirements: Node 20.19+ or 22.12+ (the test runner needs it), pnpm 9+. Python 3.11+
+if working on the Python package.
 
 ---
 

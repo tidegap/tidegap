@@ -28,7 +28,7 @@ pnpm build
 pnpm test     # 18/18 should pass
 ```
 
-Requirements: Node 20+, pnpm 9+.
+Requirements: Node 20.19+ or 22.12+ (the test runner needs it), pnpm 9+.
 
 `pnpm preflight` (see step 4 below) also runs `ruff check` and `pytest`
 against `packages/core-py`, which needs its own virtualenv — pnpm does
