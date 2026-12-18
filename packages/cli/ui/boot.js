@@ -21,8 +21,8 @@ if (token) {
   history.replaceState(null, "", routeHash(parseRoute(`#/${view}`)));
   void start(root, token);
 } else {
-  // A refused token leaves the address bar too.
-  if (raw) history.replaceState(null, "", "#/agenda");
+  // A refused or empty token leaves the address bar too.
+  if (raw !== null) history.replaceState(null, "", "#/agenda");
   const channel = appChannel(window);
   channel.expired();
   expiredPage(root, { inApp: channel.inApp });
