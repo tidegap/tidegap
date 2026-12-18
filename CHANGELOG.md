@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Dev and release tooling dependencies updated** for five Dependabot alerts: `vite` 8.1.6 → 8.1.7 (pnpm override `vite@<8.1.7`; GHSA-p4f5-76q4-ffq7), `css-what` 6.2.2 → 8.1.0 (pnpm override `css-what@<8.1.0`; GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4, GHSA-9j36-46c5-8qff) and `semver` 7.8.5 → 7.8.6 in the pinned ClawHub CLI of the release tools (npm override; GHSA-rfgr-cjwv-66j6). `vite` is a peer of `vitest`, `css-what` comes in through the extension's `addons-linter`, and `semver` only through the release workflow: none of them ships in a published package. The private extension package now states Node 20.19.0 or later, which css-what 8 needs.
 - **A browser extension token no longer reads a command job's text**: `GET /api/jobs`, a job, its writes and `GET /api/tasks/<id>` give an extension caller a `command` job's or task's command line, LLM step prompt and working folder as `null` (the runner and the output stay). The page and the Mac app get them as before.
+- **Secret hints show less of a short secret**: a stored channel secret or Telegram bot token shows at most a quarter of its characters (4 at most), and none under 12 characters.
 
 ### Added
 

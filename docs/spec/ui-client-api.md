@@ -534,7 +534,7 @@ The reply to a task, Settings → Grid region, Settings → Run limits, Settings
 | Field | Meaning |
 |---|---|
 | `state` | `not_configured`, `token_saved`, `pairing`, `paired` or `error` |
-| `token_hint` | last 4 characters of the saved token |
+| `token_hint` | the saved token's last characters: at most 4 and at most a quarter of it; absent for a token under 12 characters (from the release after 0.32.0; before, always the last 4) |
 | `bot_username` | the bot's username from `getMe` (cached 10 minutes) |
 | `profile_set` | `true` when the bot's short description, description and command menu were set (`setMyShortDescription`, `setMyDescription`, `setMyCommands`, from `HELP_TEXT`); tried on token save and on Connect, best effort |
 | `profile_error` | one sentence when the last profile attempt failed; never blocks saving or pairing |
