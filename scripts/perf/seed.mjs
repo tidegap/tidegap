@@ -28,7 +28,7 @@ const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite");
 
 /** Bump when the seed's rows change, so cached ledgers are rebuilt. */
-export const SEED_VERSION = 2;
+export const SEED_VERSION = 3;
 export const CACHE_DIR = join(tmpdir(), "tidegap-perf-cache");
 export const CACHE_MAX_AGE_MS = 50 * 60_000;
 export const JOBS = 50;
@@ -134,6 +134,18 @@ export function stableReceipt(json) {
   return JSON.stringify(r);
 }
 
+/**
+ * The template's event details with the machine's values (the sleep counter,
+ * the tick's process id) set to fixed ones, so `rowBytes` is the same on
+ * every machine and every seeding.
+ */
+export function stableDetails(json) {
+  const d = JSON.parse(json);
+  if (d?.sleep && typeof d.sleep === "object") d.sleep = { boot_at: 1_797_000_000_000, slept_ms: 1000 };
+  if (d?.tick && typeof d.tick === "object" && "pid" in d.tick) d.tick.pid = 1000;
+  return JSON.stringify(d);
+}
+
 const inserts = new WeakMap();
 function insertRow(db, table, row) {
   const cols = Object.keys(row);
@@ -152,14 +164,16 @@ export function seedInto(path, tpl, size, { jobs = false, anchor = Date.now() } 
   const at = (ms) => new Date(anchor + ms).toISOString();
   const min = 60_000;
   const hour = 60 * min;
-  const scrub = (v) => (typeof v === "string" ? tpl.homes.reduce((s, h) => s.split(h).join(SEED_HOME), v) : v);
+  // Longest home first: a home under a link (/var -> /private/var on a Mac) is a suffix of its real path.
+  const homes = [...tpl.homes].sort((x, y) => y.length - x.length);
+  const scrub = (v) => (typeof v === "string" ? homes.reduce((s, h) => s.split(h).join(SEED_HOME), v) : v);
   const base = Object.fromEntries(Object.entries(tpl.task).map(([k, v]) => [k, scrub(v)]));
   if (base.receipt_json) base.receipt_json = stableReceipt(base.receipt_json);
   const result = JSON.parse(base.result_json);
   result.text = RESULT_TEXT;
   if (result.raw && typeof result.raw.result === "string") result.raw.result = RESULT_TEXT;
   const resultJson = JSON.stringify(result);
-  const events = tpl.events.map((e) => ({ ...e, details: scrub(e.details) }));
+  const events = tpl.events.map((e) => ({ ...e, details: typeof e.details === "string" ? stableDetails(scrub(e.details)) : e.details }));
   while (events.length < 4) events.push(events[events.length - 1]);
   const jobIds = Array.from({ length: jobs ? JOBS : 0 }, (_, j) => `perf-job-${String(j + 1).padStart(2, "0")}`);
 
