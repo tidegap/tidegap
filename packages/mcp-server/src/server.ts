@@ -157,6 +157,7 @@ import {
   readCapture,
   resumeSettings,
   wakeNotArmedLine,
+  type NoHooks,
   type SessionFs,
 } from "@tidegap/cli/session";
 import { fetchGridSource, formatForecast, formatGridSourceLine, formatRecommendation, routingBlockPayload } from "@tidegap/cli/forecast";
@@ -1153,7 +1154,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
               ...(notBefore ? { notBefore } : {}),
               ...identity,
             });
-            // The marker lets the plugin's Stop hook start its waiter in this same turn.
+            // The marker lets Tidegap's Stop hook start its waiter in this same turn.
             const wakeLine = handoff.wake && origin.sessionId ? wakeMarkerLine(origin.sessionId) : "";
             const gridSource = await fetchGridSource(feed, record.region);
             const resume = resumeCommand(record);
@@ -1285,6 +1286,12 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
           if (task.status === "completed" || task.status === "failed") {
             scheduler.markTaskRead(task.taskId);
           }
+          // A wake task of this session without Tidegap's hooks: say what queue add said, not the stored rule.
+          let noHooks: NoHooks | undefined;
+          if (task.originSessionId && taskWorkShape(task).wake) {
+            const caller = resolveOrigin(undefined, origins);
+            if (caller.sessionId === task.originSessionId && caller.hooks && caller.hooks !== "on") noHooks = caller.hooks;
+          }
           return {
             content: [
               {
@@ -1293,6 +1300,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
                   children: knownChildren(scheduler, task.taskId),
                   events: scheduler.listTaskEvents(task.taskId, { limit: MCP_TASK_EVENTS }),
                   limits: scheduler.taskRunLimits(fresh() ?? task),
+                  noHooks,
                 }),
               },
             ],
@@ -1602,7 +1610,7 @@ const MCP_TASK_EVENTS = 5;
 export function formatTask(
   task: TaskRecord<unknown> | undefined,
   quota: QuotaResetConfig = {},
-  related: { children?: readonly string[]; events?: readonly TaskEvent[]; limits?: TaskRunLimitsView } = {},
+  related: { children?: readonly string[]; events?: readonly TaskEvent[]; limits?: TaskRunLimitsView; noHooks?: NoHooks } = {},
 ): string {
   if (!task) return "";
   const lines = [`task_id: ${task.taskId}`];
@@ -1645,7 +1653,9 @@ export function formatTask(
     lines.push(`result_file: ${stripControlChars(resultFileText(latestResultFile(related.events)))}`);
   }
   const wake = wakeShapeText(shape);
-  if (wake) lines.push(`wake: ${wake}`);
+  if (wake && related.noHooks) {
+    lines.push(shape.wakeRule ? jobWakeNotArmedLine(related.noHooks) : wakeNotArmedLine(related.noHooks, task.taskId));
+  } else if (wake) lines.push(`wake: ${wake}`);
   const ifNow = related.limits?.from === "dispatch" ? "" : ", if it ran now";
   const limits = related.limits ? runLimitsText(related.limits.limits) : undefined;
   if (limits) lines.push(`time_limits: ${limits}${ifNow}`);
@@ -1878,11 +1888,11 @@ if (isDirectRun()) {
   });
 }
 
-/** Why a wake cannot fire on this server's ledger, or undefined: the plugin's Stop hook reads only the default one. */
+/** Why a wake cannot fire on this server's ledger, or undefined: Tidegap's Stop hook reads only the default one. */
 function wakeLedgerError(dbPath: string | undefined, param: string): string | undefined {
   if (dbPath && isDefaultLedger(dbPath)) return undefined;
   return (
-    `${param} needs the default ledger (${defaultLedgerShown()}): the plugin's Stop hook reads only that one, ` +
+    `${param} needs the default ledger (${defaultLedgerShown()}): Tidegap's Stop hook reads only that one, ` +
     (dbPath === undefined
       ? `and this server keeps its tasks in memory (it could not create its data folder); drop ${param}`
       : `so the wake could never fire; unset TIDEGAP_DB_PATH or drop ${param}`)

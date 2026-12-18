@@ -93,6 +93,7 @@ import { currentRegion } from "../region.js";
 import { tryFileLock, type FileLock } from "../atomic-file.js";
 import { installLogStamps, removeLogStamps } from "../log-stamp.js";
 import { sweepDeliveryLocks } from "../handoff/delivery-lock.js";
+import { refreshDeliveryScripts } from "../delivery/scripts.js";
 import { noticeSweep, wakeSweep } from "../handoff/notices.js";
 import { resultFileSweep } from "../handoff/results.js";
 import { rotateOwnLog } from "../logs/rotate.js";
@@ -559,6 +560,9 @@ function recordTickEvidence(dbPath: string, snapshot: TickRunnersSnapshot, by: T
  *   not told about yet (`handoff/notices.ts`), and the wake markers with
  *   nothing left to wait for; only for the default ledger, whose markers
  *   they are;
+ * - the delivery scripts `tidegap delivery on` copied (`delivery/scripts.ts`),
+ *   replaced when they came from another CLI version; also only for the
+ *   default ledger, so a tick on a test ledger never writes the home;
  * - the attachment store: a run's files go 30 days after their folder was
  *   last written; at most once an hour, so a folder goes up to an hour late.
  *
@@ -593,6 +597,8 @@ function sweepHousekeeping(dbPath: string, eiaNoticeDay?: string | null): void {
         wakeSweep(undefined);
       }
       sweepDeliveryLocks();
+      // The copies `tidegap delivery on` made follow this CLI's version.
+      refreshDeliveryScripts();
     }
     sweepAttachmentStore(dbPath, store);
   } finally {

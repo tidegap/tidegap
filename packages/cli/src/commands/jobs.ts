@@ -328,7 +328,7 @@ function folderPath(dir: string): string {
 /**
  * The wake binding `--wake` asks for, or undefined without the flag. A rule
  * other than `never` needs the Claude Code session the CLI runs in, and the
- * default ledger: the plugin's Stop hook reads only that one.
+ * default ledger: Tidegap's Stop hook reads only that one.
  */
 function wakeFlag(f: JobFlags): { wake?: JobWakeInput; hooks?: HookDelivery } {
   if (f.wake === undefined) return {};
@@ -343,7 +343,7 @@ function wakeFlag(f: JobFlags): { wake?: JobWakeInput; hooks?: HookDelivery } {
   const session = currentSession(f.sessionSources);
   if (!session) return usage("--wake needs a Claude Code session: it wakes the session that set it");
   if (f.db !== undefined && !isDefaultLedger(f.db)) {
-    return usage(`--wake needs the default ledger (${defaultLedgerShown()}): the plugin's Stop hook reads only that one, so the wake could never fire; drop --db or --wake`);
+    return usage(`--wake needs the default ledger (${defaultLedgerShown()}): Tidegap's Stop hook reads only that one, so the wake could never fire; drop --db or --wake`);
   }
   return { wake: { ...rule, sessionId: session.sessionId, agent: session.origin.agent }, hooks: session.hooks };
 }
@@ -410,8 +410,9 @@ function missingLines(v: View): string[] {
 /**
  * A job as text. `language` is the notice language setting; a job with a
  * summarize step names it, or the job title's language when unset.
+ * `notArmed` follows the wake rule, which then names its session without promising a wake.
  */
-export function renderJob(v: View, language?: NoticeLanguage): string {
+export function renderJob(v: View, language?: NoticeLanguage, notArmed?: string): string {
   const caps = v.caps as Record<string, number>;
   const lines = [
     `${v.job_id}  ${safe(String(v.title))}  (${v.status})`,
@@ -445,7 +446,8 @@ export function renderJob(v: View, language?: NoticeLanguage): string {
   if (typeof ends?.runs_left === "number" && v.status !== "ended") lines.push(`runs left: ${ends.runs_left}`);
   if (v.status === "ended") lines.push(`ended: ${v.ended_at} (${jobEndText(v.end_reason as JobEndReason, ends?.until ?? undefined)})`);
   const wake = v.wake as { on: string; pattern: string | null; session_id: string } | null;
-  if (wake) lines.push(`wake: ${wakeText(wake)}`);
+  if (wake && notArmed) lines.push(`wake rule: ${wakeRuleText(wake)}`, notArmed);
+  else if (wake) lines.push(`wake: wakes ${wakeRuleText(wake)}`);
   if (v.status === "paused") lines.push(`paused: ${safe(String(v.pause_reason ?? "manual"))}`);
   else if ((v.consecutive_failures as number) > 0) lines.push(`failed runs in a row: ${v.consecutive_failures}`);
   lines.push(...missingLines(v));
@@ -453,9 +455,9 @@ export function renderJob(v: View, language?: NoticeLanguage): string {
 }
 
 /** `wakes session 5e55a0b1… on a match of "^ALERT"`, or `… on a failure`. */
-function wakeText(wake: { on: string; pattern: string | null; session_id: string }): string {
+function wakeRuleText(wake: { on: string; pattern: string | null; session_id: string }): string {
   const what = wake.on === "match" ? `on a match of ${JSON.stringify(safe(wake.pattern ?? ""))}` : "on a failure";
-  return `wakes session ${safe(wake.session_id).slice(0, 8)}… ${what}`;
+  return `session ${safe(wake.session_id).slice(0, 8)}… ${what}`;
 }
 
 function cadenceLabel(v: View): string {
@@ -511,7 +513,7 @@ export async function runJobsShow(jobId: string, opts: JobsOptions = {}): Promis
 /**
  * A written job as text or JSON. `armed` is {@link armWake}'s answer after
  * an add or edit: JSON gets `wake_armed`, and the text says when the marker
- * could not be written. `hooks` says whether the plugin's hooks ran in the
+ * could not be written. `hooks` says whether Tidegap's hooks ran in the
  * session `--wake` bound: without them JSON gets `wake_armed: false` and
  * that line in `wake_note` (null otherwise; present with `wake_armed`), and
  * the text says so. `unboundFrom` is the session an edit
@@ -537,8 +539,8 @@ function written(
     };
     return JSON.stringify(out, null, 2);
   }
-  const notArmed = noHooks ? [noHooks] : armed ? [`wake: not armed (${safe(armed)}); the notice comes with the session's next prompt`] : [];
-  return [head, renderJob(view, loadNoticeLanguage(opts.config).language), ...notArmed].join("\n");
+  const notArmed = noHooks ?? (armed ? `wake: not armed (${safe(armed)}); the notice comes with the session's next prompt` : undefined);
+  return [head, renderJob(view, loadNoticeLanguage(opts.config).language, notArmed)].join("\n");
 }
 
 /** `tidegap jobs add`: create a job from flags and `--file`; prints it with its first run. */

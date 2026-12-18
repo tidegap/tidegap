@@ -1070,13 +1070,62 @@ await step("S39.3", "queue add --wake without the plugin's hooks says not armed 
   expect(add.code === 0, `queue add --wake exit ${add.code}: ${add.stderr.trim()}`);
   const id = add.stdout.split("\n")[0].trim();
   expect(
-    add.stdout.includes(`wake: not armed in this session (the Tidegap plugin's hooks left no record of this Claude Code session); to get the result, run tidegap queue wait ${id} in the background`) && !/^wake: on /m.test(add.stdout),
+    add.stdout.includes(`wake: not armed in this session (Tidegap's hooks left no record of this Claude Code session); to get the result now, run tidegap queue wait ${id} in the background; for notices and wakes in later sessions, run tidegap delivery on`) && !/^wake: on /m.test(add.stdout),
     `queue add output: ${add.stdout.slice(0, 400)}`,
   );
   expect(existsSync(marker), "no wake marker after queue add --wake");
   const cancel = cli(["queue", "cancel", id]);
   expect(cancel.code === 0, `queue cancel exit ${cancel.code}: ${cancel.stderr.trim()}`);
   expect(!existsSync(marker), "the wake marker is still there after queue cancel");
+});
+
+// S40: delivery only mode. `tidegap delivery on` writes the sandbox's Claude settings (CLAUDE_CONFIG_DIR inside the QA
+// home, never the real one); the copied notice script prints a finished task's notice; `delivery off` restores the file.
+await step("S40.1", "delivery on in a sandbox CLAUDE_CONFIG_DIR, the copied session-notice.sh prints the notice of a finished --wake task, delivery off restores the file byte for byte", () => {
+  const config = join(home, "s40-claude");
+  expect(config.startsWith(`${home}/`) && home.includes("tidegap-qa"), `CLAUDE_CONFIG_DIR ${config} is not inside the QA home`);
+  const settings = join(config, "settings.json");
+  const hooksDir = join(home, ".tidegap", "hooks");
+  mkdirSync(config, { recursive: true });
+  // Four spaces, no final newline and a user's own Stop hook: `off` must give these bytes back.
+  writeFileSync(settings, JSON.stringify({ model: "opus", hooks: { Stop: [{ hooks: [{ type: "command", command: "echo mine" }] }] } }, null, 4));
+  const before = readFileSync(settings);
+  const env = { CLAUDE_CONFIG_DIR: config };
+  const on = cli(["delivery", "on"], { env });
+  s.log(`$ tidegap delivery on → exit ${on.code}\n  | ${(on.stdout + on.stderr).trim().replace(/\n/g, "\n  | ")}`);
+  expect(on.code === 0, `delivery on exit ${on.code}: ${on.stderr.trim()}`);
+  expect(on.stdout.includes("Settings: ~/s40-claude/settings.json: added SessionStart, SessionEnd, Stop, UserPromptSubmit"), `on: ${on.stdout.slice(0, 400)}`);
+  expect(on.stdout.includes("after /clear or a restart"), "on does not name /clear or a restart");
+  const hooks = JSON.parse(readFileSync(settings, "utf8")).hooks;
+  expect(hooks.Stop.length === 2 && hooks.Stop[0].hooks[0].command === "echo mine", `the user's Stop hook moved: ${JSON.stringify(hooks.Stop)}`);
+  const notice = join(hooksDir, "session-notice.sh");
+  expect(existsSync(notice) && hooks.UserPromptSubmit[0].hooks[0].command === `sh '${notice}'; exit 0`, `UserPromptSubmit: ${JSON.stringify(hooks.UserPromptSubmit)}`);
+  const report = JSON.parse(cli(["delivery", "--json"], { env }).stdout);
+  expect(report.settings.tidegap_hooks === 4 && report.scripts.state === "current", `report: ${JSON.stringify(report).slice(0, 300)}`);
+  expect(cli(["delivery", "on"], { env }).stdout.startsWith("Delivery: on (nothing changed)"), "a second delivery on changed something");
+
+  const SID = "qa000040-aaaa-4000-8000-0000000000a1";
+  const add = cliHooked(SID, ["queue", "add", "--runner", "command", "--cwd", S29_WORK, "--by", "10m", "--wake", "--title", "qa s40 delivery", "echo delivered"]);
+  expect(add.code === 0, `queue add --wake exit ${add.code}: ${add.stderr.trim()}`);
+  const id = add.stdout.split("\n")[0].trim();
+  expect(cli(["queue", "run-now", id]).code === 0, "run-now failed");
+  expect(cli(["tick", "--once", "--no-notify"]).code === 0, "tick failed");
+  const bin = join(home, "s40-bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "tidegap"), `#!/bin/sh\nexec "${process.execPath}" "${CLI}" "$@"\n`);
+  chmodSync(join(bin, "tidegap"), 0o755);
+  // The command exactly as Claude Code would run it from the settings file.
+  const input = JSON.stringify({ session_id: SID, hook_event_name: "UserPromptSubmit", prompt: "status?" });
+  const ran = spawnSync("/bin/sh", ["-c", hooks.UserPromptSubmit[0].hooks[0].command], { input, encoding: "utf8", env: { ...s.env, ...env, PATH: `${bin}:${s.env.PATH}` }, cwd: home });
+  s.log(`$ copied session-notice.sh → exit ${ran.status}\n  | ${(ran.stdout ?? "").trim().replace(/\n/g, "\n  | ")}`);
+  expect(ran.status === 0, `hook exit ${ran.status}`);
+  expect(ran.stdout.includes(`- ${id} completed "qa s40 delivery"`), `notice: ${ran.stdout.slice(0, 300)}`);
+
+  const off = cli(["delivery", "off"], { env });
+  s.log(`$ tidegap delivery off → exit ${off.code}\n  | ${off.stdout.trim().replace(/\n/g, "\n  | ")}`);
+  expect(off.code === 0, `delivery off exit ${off.code}: ${off.stderr.trim()}`);
+  expect(readFileSync(settings).equals(before), "delivery off did not restore the settings file byte for byte");
+  expect(!existsSync(hooksDir), "delivery off left the script copies");
 });
 
 await mcp?.close().catch(() => {});

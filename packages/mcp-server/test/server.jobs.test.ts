@@ -429,17 +429,25 @@ describe("schedule_task with a job repeat and a wake (KTD8)", () => {
   });
 
   it("a job wake without the plugin's hooks binds the job, but the reply says not armed and names queue list", async () => {
-    const { call } = await connect({ dbPath: ledger(), noHooks: true });
+    const { call, scheduler } = await connect({ dbPath: ledger(), noHooks: true });
     const r = await call("schedule_task", { prompt: "check the deploy", repeat: "daily", wake_session: true });
     expect(r.isError).toBeFalsy();
     expect(text(r)).not.toContain("wakes this session");
-    expect(text(r)).toContain(
-      "wake: not armed in this session (the Tidegap plugin's hooks left no record of this Claude Code session); the wake needs the plugin's hooks in this session; read the runs with tidegap queue list\n",
-    );
+    const line =
+      "wake: not armed in this session (Tidegap's hooks left no record of this Claude Code session); read the runs with tidegap queue list; for notices and wakes in later sessions, run tidegap delivery on";
+    expect(text(r)).toContain(`${line}\n`);
     expect(existsSync(marker())).toBe(true);
-    const hooked = await (await connect({ dbPath: ledger() })).call("schedule_task", { prompt: "check", repeat: "daily", wake_session: true });
+    // check_queue_status of the job's run says the same, not the stored rule.
+    const runId = getJob(scheduler, jobIdOf(r)!)!.pendingTaskId!;
+    expect(text(await call("check_queue_status", { task_id: runId })).split("\n").filter((l) => l.startsWith("wake:"))).toEqual([line]);
+    const withHooks = await connect({ dbPath: ledger() });
+    const hooked = await withHooks.call("schedule_task", { prompt: "check", repeat: "daily", wake_session: true });
     expect(text(hooked)).not.toContain("not armed");
     expect(text(hooked)).toContain("wake: on a failure (wakes this session on a run that failed after its retries)\n");
+    const hookedRun = getJob(withHooks.scheduler, jobIdOf(hooked)!)!.pendingTaskId!;
+    const shown = text(await withHooks.call("check_queue_status", { task_id: hookedRun }));
+    expect(shown).toContain("wake: failures (wakes its idle session only if the run fails after its retries)");
+    expect(`${text(hooked)}${shown}`).not.toContain("tidegap delivery on");
   });
 
   it("cancel_task of a wake task and cancel_task series=true of a bound job remove the marker; on another ledger nothing is removed", async () => {

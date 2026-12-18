@@ -4,7 +4,8 @@
 # tidegap_cli_found  returns 0 when a CLI is found, else 1.
 # tidegap_cli ARGS   runs that CLI with ARGS, passing stdin, stdout, stderr
 #                    and the exit code through; 127 when none is found.
-# tidegap_cli_missing_line  prints the one line for no CLI found.
+# tidegap_cli_missing_line [delivery]  prints the one line for no CLI found;
+#                    `delivery` names only the notices and wakes.
 # tidegap_cli_old_line MIN  prints the one update line and returns 0 when the
 #                    found CLI reports a version older than MIN (x.y.z);
 #                    returns 1 when it is not older, 2 when its version
@@ -74,7 +75,10 @@ tidegap_cli() {
 
 tidegap_cli_missing_line() {
   _runtime=${TIDEGAP_RUNTIME_DIR:-'~/.tidegap/runtime'}
-  printf 'Tidegap: no tidegap CLI found (not on this session'"'"'s PATH, and no runtime at %s with a node to run it), so the /tidegap commands, task notices and wakes are off. Install it (npm install -g @tidegap/cli) or add the folders of tidegap and node to the PATH that starts claude.\n' "$_runtime"
+  # `delivery`: the line of the delivery only mode, which has no /tidegap commands.
+  _off='the /tidegap commands, task notices and wakes are off'
+  [ "${1:-}" = delivery ] && _off='task notices and wakes (tidegap delivery) are off'
+  printf 'Tidegap: no tidegap CLI found (not on this session'"'"'s PATH, and no runtime at %s with a node to run it), so %s. Install it (npm install -g @tidegap/cli) or add the folders of tidegap and node to the PATH that starts claude.\n' "$_runtime" "$_off"
 }
 
 # 0 when version $1 is older than $2, both x.y.z.

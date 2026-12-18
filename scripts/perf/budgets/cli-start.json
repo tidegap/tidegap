@@ -1,6 +1,6 @@
 {
   "area": "cli-start",
-  "note": "Modules and bytes loaded per CLI start, rows the session-start unread read returns (65 of them are the schema reads at the ledger's open), and node starts per plugin wrapper call. Module and row counts are exact; byte maximums carry 3 % over the measured value.",
+  "note": "Modules and bytes loaded per CLI start, rows the session-start unread read returns (65 of them are the schema reads at the ledger's open), and node starts per plugin wrapper call. Module and row counts are exact; byte maximums carry 3 % over the measured value. Raised by the delivery only mode, part 2 (PR #399): `tidegap delivery on | off` and its report (the settings edit, the refusals, the managed-settings read), the script copy and its tick refresh, and the `Delivery:` line of `status` are in the program's bundle (moduleBytes 946,249 -> measured 967,900 on this Mac, the measured value).",
   "baseline": "0.29.1",
   "budgets": [
     {
@@ -25,7 +25,7 @@
       "workload": "cli-plan",
       "ledger": "-",
       "metric": "moduleBytes",
-      "max": 946249
+      "max": 967900
     },
     {
       "workload": "cli-grid",
@@ -37,7 +37,7 @@
       "workload": "cli-grid",
       "ledger": "-",
       "metric": "moduleBytes",
-      "max": 946249
+      "max": 967900
     },
     {
       "workload": "cli-usage",
@@ -49,7 +49,7 @@
       "workload": "cli-usage",
       "ledger": "-",
       "metric": "moduleBytes",
-      "max": 946249
+      "max": 967900
     },
     {
       "workload": "cli-status",
@@ -61,7 +61,7 @@
       "workload": "cli-status",
       "ledger": "1k",
       "metric": "moduleBytes",
-      "max": 946249
+      "max": 967900
     },
     {
       "workload": "queue-show",
@@ -73,7 +73,7 @@
       "workload": "queue-show",
       "ledger": "1k",
       "metric": "moduleBytes",
-      "max": 946249
+      "max": 967900
     },
     {
       "workload": "hook-unread",
@@ -85,7 +85,7 @@
       "workload": "hook-unread",
       "ledger": "1k",
       "metric": "moduleBytes",
-      "max": 946249
+      "max": 967900
     },
     {
       "workload": "hook-unread",
@@ -115,7 +115,7 @@
       "workload": "hook-notices",
       "ledger": "1k",
       "metric": "moduleBytes",
-      "max": 946249
+      "max": 967900
     },
     {
       "workload": "wrapper",

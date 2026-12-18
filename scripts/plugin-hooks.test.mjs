@@ -1316,6 +1316,8 @@ const DELIVERY_HOOKS = [
   ["notice", NOTICE, [], () => noticeInput()],
   ["wake", WAKE, [], () => stopInput()],
   ["capture start", CAPTURE, ["start"], () => captureInput("SessionStart")],
+  // The delivery only mode's SessionStart call (KTD7): with a CLI found it starts nothing more than the plugin's.
+  ["capture start delivery", CAPTURE, ["start", "delivery"], () => captureInput("SessionStart")],
   ["capture end", CAPTURE, ["end"], () => captureInput("SessionEnd")],
 ];
 
@@ -1359,7 +1361,7 @@ test("AE3: with no marker the four delivery hooks exit 0 with empty stdout and s
       const r = box.run(script, args, input());
       assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], name);
       // The capture's own work happened: start wrote the file, end removed it.
-      if (name === "capture start") assert.match(readFileSync(box.captureFile, "utf8"), new RegExp(`"session_id":"${SID}"`));
+      if (name.startsWith("capture start")) assert.match(readFileSync(box.captureFile, "utf8"), new RegExp(`"session_id":"${SID}"`));
       if (name === "capture end") assert.equal(existsSync(box.captureFile), false);
     }
     assert.deepEqual(box.calls(), []);
@@ -1381,6 +1383,7 @@ test("AE3: the programs each delivery hook starts besides sh with no marker, by 
       notice: ["head", "sed", "tr"],
       wake: ["head", "sed", "tr"],
       "capture start": ["cat", "chmod", "chmod", "date", "id", "mkdir", "mv", "ps", "sed", "sed", "tr", "tr"],
+      "capture start delivery": ["cat", "chmod", "chmod", "date", "id", "mkdir", "mv", "ps", "sed", "sed", "tr", "tr"],
       "capture end": ["cat", "id", "ps", "rm", "sed", "sed", "tr", "tr"],
     });
     assert.deepEqual(box.calls(), []);
@@ -1405,6 +1408,110 @@ test("AE3: each delivery hook with no marker finishes inside the budget (median 
       assert.ok(median(times) - median(spawns) < 100, `${name}: ${ms(times)} ms; spawn cost ${ms(spawns)} ms`);
     }
     assert.deepEqual(box.calls(), []);
+  } finally {
+    box.dispose();
+  }
+});
+
+// ── AE5: the no-CLI line of the delivery only mode (session-capture.sh start delivery) ──
+// The mode has no session-start.sh: its SessionStart handler is the capture with one more argument (KTD7).
+
+const NO_CLI_DELIVERY_LINE =
+  "Tidegap: no tidegap CLI found (not on this session's PATH, and no runtime at ~/.tidegap/runtime with a node to run it), so task notices and wakes (tidegap delivery) are off. Install it (npm install -g @tidegap/cli) or add the folders of tidegap and node to the PATH that starts claude.";
+
+/** finderSandbox with no CLI and a `ps` stub naming the test's process a `claude` of this user; `run` passes arguments. */
+function noCliCaptureSandbox() {
+  const box = finderSandbox();
+  const bin = join(box.root, "bin");
+  writeFileSync(join(bin, "ps"), `#!/bin/sh\necho '${process.getuid()} 1 /opt/claude/bin/claude'\n`);
+  chmodSync(join(bin, "ps"), 0o755);
+  const run = (script, args, input, env = {}) => {
+    const r = spawnSync("/bin/sh", [script, ...args], { input, encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, HOME: box.home, ...env } });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  const captureFile = join(box.home, ".tidegap", "sessions", `claude-${process.pid}.json`);
+  return { ...box, run, captureFile };
+}
+
+test("AE5: with the delivery argument and no CLI, a new session gets one JSON systemMessage naming the install command; resume, clear and compact get nothing", () => {
+  const box = noCliCaptureSandbox();
+  try {
+    for (const source of ["startup", undefined]) {
+      rmSync(box.captureFile, { force: true });
+      const r = box.run(CAPTURE, ["start", "delivery"], startInput(source));
+      assert.deepEqual([r.code, r.stderr], [0, ""], String(source));
+      assert.equal(r.stdout, `${JSON.stringify({ systemMessage: NO_CLI_DELIVERY_LINE })}\n`, String(source));
+      assert.deepEqual(Object.keys(JSON.parse(r.stdout)), ["systemMessage"]);
+      // The capture still happens.
+      assert.match(readFileSync(box.captureFile, "utf8"), new RegExp(`"session_id":"${SID}"`), String(source));
+    }
+    for (const source of ["resume", "clear", "compact"]) {
+      const r = box.run(CAPTURE, ["start", "delivery"], startInput(source));
+      assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], source);
+    }
+    // The argument means nothing to `end`.
+    const r = box.run(CAPTURE, ["end", "delivery"], captureInput("SessionEnd"));
+    assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
+    assert.equal(existsSync(box.captureFile), false);
+  } finally {
+    box.dispose();
+  }
+});
+
+test("AE5: without the argument the capture script's output and exit are unchanged: nothing, exit 0, the file written", () => {
+  const box = noCliCaptureSandbox();
+  try {
+    for (const source of ["startup", undefined, "resume", "clear", "compact"]) {
+      rmSync(box.captureFile, { force: true });
+      const r = box.run(CAPTURE, ["start"], startInput(source));
+      assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], String(source));
+      assert.equal(existsSync(box.captureFile), true, String(source));
+    }
+    // Another second argument is not the delivery one.
+    assert.deepEqual(box.run(CAPTURE, ["start", "plugin"], startInput("startup")).stdout, "");
+  } finally {
+    box.dispose();
+  }
+});
+
+test("AE5: a found CLI, or a capture copy without find-cli.sh beside it, prints nothing with the delivery argument", () => {
+  const box = noCliCaptureSandbox();
+  try {
+    box.stub("tidegap");
+    assert.deepEqual(Object.values(box.run(CAPTURE, ["start", "delivery"], startInput("startup"))), [0, "", ""]);
+    assert.deepEqual(box.calls(), []);
+    rmSync(join(box.root, "bin", "tidegap"));
+    const lone = join(box.root, "lone");
+    mkdirSync(lone);
+    copyFileSync(CAPTURE, join(lone, "session-capture.sh"));
+    const r = box.run(join(lone, "session-capture.sh"), ["start", "delivery"], startInput("startup"));
+    assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
+    assert.equal(existsSync(box.captureFile), true);
+  } finally {
+    box.dispose();
+  }
+});
+
+test("AE5: copies in another folder (the mode's ~/.tidegap/hooks) find their finder; a runtime folder with quotes stays valid JSON", () => {
+  const box = noCliCaptureSandbox();
+  try {
+    const hooks = join(box.home, ".tidegap", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    for (const name of ["session-capture.sh", "find-cli.sh"]) copyFileSync(join(PLUGIN, "hooks", name), join(hooks, name));
+    const odd = '/tmp/a "quoted" \\ runtime';
+    const r = box.run(join(hooks, "session-capture.sh"), ["start", "delivery"], startInput("startup"), { TIDEGAP_RUNTIME_DIR: odd });
+    assert.deepEqual([r.code, r.stderr], [0, ""]);
+    assert.equal(r.stdout.split("\n").length, 2);
+    assert.equal(JSON.parse(r.stdout).systemMessage, NO_CLI_DELIVERY_LINE.replace("~/.tidegap/runtime", odd));
+  } finally {
+    box.dispose();
+  }
+});
+
+test("the plugin's no-CLI line is unchanged by the delivery line beside it", () => {
+  const box = finderSandbox();
+  try {
+    assert.equal(box.run(START, startInput("startup")).stdout, `${NO_CLI_LINE}\n`);
   } finally {
     box.dispose();
   }
