@@ -2472,13 +2472,10 @@ class Scheduler:
         if opts.task_id is not None:
             if not isinstance(opts.task_id, str) or len(opts.task_id) == 0:
                 raise ValueError("Invalid task_id: must be a non-empty string")
-            # Check both the in-memory map and the durable store: a fresh
-            # process re-using an old id must not silently overwrite a
-            # persisted (possibly completed + signed) ledger row.
-            duplicate = opts.task_id in self._tasks
-            if not duplicate and self._store is not None and self._connected:
-                duplicate = await self._store.load(opts.task_id) is not None
-            if duplicate:
+            # A persisted row with this id (possibly completed + signed) is
+            # refused by the insert-once below, with the same error, so a
+            # given id costs no extra ledger read.
+            if opts.task_id in self._tasks:
                 raise ValueError(f"Task id {opts.task_id!r} is already in the queue")
         task_id = opts.task_id if opts.task_id is not None else f"t-{uuid.uuid4()}"
         region = opts.region if opts.region is not None else self._default_region
@@ -2494,8 +2491,8 @@ class Scheduler:
             title=_derive_title(spec.prompt, spec.redact_in_receipt),
             deadline_kind="absolute",
         )
-        # Insert once (the TS ``insertIfAbsent``): another process that
-        # enqueued the same id since the check above keeps its row. Ledger
+        # Insert once (the TS ``insertIfAbsent``): a row with this id, from an
+        # earlier run or another process, keeps its row. Ledger
         # first: an insert that fails (a busy ledger) leaves nothing in memory.
         if (
             self._store is not None

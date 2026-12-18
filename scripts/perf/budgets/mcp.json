@@ -25,7 +25,7 @@
       "workload": "mcp-schedule",
       "ledger": "20k",
       "metric": "scheduleStatements",
-      "max": 13
+      "max": 12
     },
     {
       "workload": "mcp-schedule",

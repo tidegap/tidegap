@@ -1189,7 +1189,8 @@ describe("queue cancel --series on a job's run and --all, reschedule --deadline,
     onTestFinished(() => spy.mockRestore());
     const res = await runQueueCancelAll({ db, feed });
     expect(res.rendered).toBe("Cancelled 1 of 2 queued or scheduled tasks.");
-    expect(res.refusals).toEqual(["taken: it is cancelled now, not by this call"]);
+    expect(res.alreadyCancelled).toEqual(["taken: it is cancelled now, not by this call"]);
+    expect(res.refusals).toEqual([]);
   });
 
   it("--all removes the wake marker of a session whose only wake task it cancelled", async () => {

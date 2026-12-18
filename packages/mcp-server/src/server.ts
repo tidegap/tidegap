@@ -1238,17 +1238,11 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
             ],
           };
         } catch (err) {
-          const msg =
-            isLedgerBusy(err) && !scheduler.loadPersistedTask(newTaskId)
-              ? LEDGER_BUSY_NOT_QUEUED
-              : err instanceof Error
-                ? err.message
-                : String(err);
           return {
             content: [
               {
                 type: "text",
-                text: `schedule_task rejected: ${msg}`,
+                text: `schedule_task rejected: ${scheduleRefusal(err, () => scheduler.loadPersistedTask(newTaskId))}`,
               },
             ],
             isError: true,
@@ -1907,8 +1901,25 @@ function isLedgerBusy(err: unknown): boolean {
   return e?.errcode === 5 || (typeof e?.code === "string" && e.code.startsWith("SQLITE_BUSY"));
 }
 
-const LEDGER_BUSY_NOT_QUEUED =
-  "the task was not queued: the ledger is busy (another process held its write lock too long). Try again.";
+const LEDGER_BUSY = "the ledger is busy (another process held its write lock too long)";
+
+/**
+ * Why `schedule_task` was refused. On a busy ledger the ledger decides the
+ * words: no row means not queued; a row (a later write of the same call
+ * failed) is named, so the caller does not schedule it twice.
+ */
+function scheduleRefusal(err: unknown, persisted: () => TaskRecord<unknown> | undefined): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (!isLedgerBusy(err)) return msg;
+  let row: TaskRecord<unknown> | undefined;
+  try {
+    row = persisted();
+  } catch {
+    return msg;
+  }
+  if (!row) return `the task was not queued: ${LEDGER_BUSY}. Try again.`;
+  return `${LEDGER_BUSY} after the task was written: task_id ${row.taskId} is ${row.status} in the ledger. Check it with check_queue_status before you schedule it again.`;
+}
 
 /** The `cancel_all` line of a row this call did not cancel, as `tidegap queue cancel --all` prints it. */
 function notCancelledReason(rec: TaskRecord<unknown>): string {
