@@ -198,7 +198,9 @@ describe("routing", () => {
     const port = await freePort();
     for (const args of [["ui", "--no-open", "--port", String(port)], ["ui", "--port", String(port), "--no-open", "--db", join(home, "q.db"), "--region", "DE"]]) {
       const d = startDaemon([join(pkg, "dist", "index.js"), ...args], envFor(homeFor("entry")));
-      await d.waitFor(/tidegap ui: http/);
+      const [, url] = await d.waitFor(/tidegap ui: (http:\/\/[^#\s]+)/);
+      // The server prints its line before it adds its SIGTERM listener: one answer proves the listener is on.
+      await (await fetch(url!)).arrayBuffer();
       expect(await d.stop()).toEqual({ code: 0, signal: null });
       expect(withoutSqliteWarning(d.err())).toBe("");
     }
