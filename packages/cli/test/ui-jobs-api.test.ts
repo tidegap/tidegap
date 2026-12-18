@@ -512,6 +512,7 @@ describe("an extension token gets only the listed fields of a job or a task (#37
       "/api/jobs?states=1",
       `/api/jobs/${id}`,
       `/api/jobs/${id}?states=1`,
+      `/api/jobs/${id}?kind=page&caller=macos&full=1&fields=command`,
       `/api/jobs/${id}/history`,
       "/api/summary?since=2000-01-01T00:00:00.000Z",
       "/api/tasks?states=1",
