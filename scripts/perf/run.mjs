@@ -12,8 +12,9 @@
 // --runs     timed runs per workload (default 7; 1 with --check)
 // --out      the result file (default perf-results/<time>.json)
 // --compare  print before → after against a result file (a baseline)
-// --check    run what the budget files name and print PASS, or one line per
-//            failed budget and the result path; exit 1 on a failure
+// --check    run what the budget files name and print PASS and the measured
+//            value of each byte budget, or one line per failed budget and the
+//            result path; exit 1 on a failure
 // --process-only  with --check: leave out the Node trace budgets (modules,
 //            SQL), for a daemon in another language that writes no trace
 // --schema   drop every index that fixtures/schema-<v>.sql does not create
@@ -410,7 +411,7 @@ export async function main(argv = process.argv.slice(2)) {
         const failed = new Set(failures.map((f) => /^[^/]+\/(\S+@\S+) /.exec(f)?.[1]).filter(Boolean));
         for (const r of results) if (failed.has(`${r.id}@${r.ledger}`)) for (const n of r.notes ?? []) console.log(`  ${r.id}@${r.ledger}: ${n}`);
         exitCode = 1;
-      } else console.log(passLine(args.processOnly, skipped));
+      } else console.log([passLine(args.processOnly, skipped), ...byteLines(results, checked)].join("\n"));
     } else {
       console.log(table(results));
       if (args.compare) {
@@ -545,6 +546,16 @@ export function freePort() {
 export function passLine(processOnly, skipped = []) {
   const parts = [processOnly ? "process-level budgets only" : "", skipped.length ? `skipped: ${skipped.join(", ")}` : ""].filter(Boolean);
   return parts.length ? `PASS (${parts.join("; ")})` : "PASS";
+}
+
+/** After PASS, the measured value of each byte budget: a byte budget is set from CI's value, and CI keeps only this log. */
+export function byteLines(results, budgetFiles) {
+  const got = new Map(results.map((r) => [`${r.id}@${r.ledger}`, r.metrics]));
+  return budgetFiles.flatMap(({ area, budgets }) =>
+    budgets
+      .filter((b) => b.metric.endsWith("Bytes") && "max" in b && got.get(`${b.workload}@${b.ledger}`)?.[b.metric] != null)
+      .map((b) => `  ${area}/${b.workload}@${b.ledger} ${b.metric} ${got.get(`${b.workload}@${b.ledger}`)[b.metric]} (max ${b.max})`),
+  );
 }
 
 /**

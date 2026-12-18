@@ -14,7 +14,7 @@
     "url": "https://github.com/tidegap/tidegap/issues"
   },
   "engines": {
-    "node": ">=20.18.1",
+    "node": "^20.19.0 || >=22.12.0",
     "pnpm": ">=9.0.0"
   },
   "packageManager": "pnpm@9.15.0",

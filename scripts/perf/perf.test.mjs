@@ -7,16 +7,18 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 
 import { createQaEnv } from "../qa/env.mjs";
 import { createShims, programMetrics, readShimLog } from "./probes/path-shims.mjs";
 import { checkBudgets, compare, isNodeTraceMetric, isWallMetric } from "./report.mjs";
-import { passLine, readTrace, resolveTarget, selectWorkloads, topSelfTime } from "./run.mjs";
+import { byteLines, passLine, readTrace, resolveTarget, selectWorkloads, topSelfTime } from "./run.mjs";
 import { sampleTrace, traceDiff } from "./workloads.mjs";
-import { freshLedger, ledgerSummary, seedInto, stableReceipt, templateRows } from "./seed.mjs";
+import { SEED_HOME, freshLedger, ledgerSummary, seedInto, stableDetails, stableReceipt, templateRows } from "./seed.mjs";
 
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(here, "../..");
 const CLI = join(ROOT, "packages/cli/dist/index.js");
@@ -45,6 +47,16 @@ test("seeding twice with the same arguments gives the same counts and content ha
   assert.equal(summaries[0].unread, 36);
   assert.equal(summaries[0].jobs, 50);
   for (const k of ["tasks", "statuses", "unread", "jobs", "events", "contentHash"]) assert.deepEqual(summaries[1][k], summaries[0][k], k);
+  // A home under a link (/var -> /private/var on a Mac): the template holds the real path, and its link path is a suffix of it.
+  const linked = join(work, "seed-linked.db");
+  freshLedger(ctx, linked);
+  seedInto(linked, { ...tpl, homes: ["/var/h", "/private/var/h"], task: { ...tpl.task, origin_cwd: "/private/var/h/work" } }, 400, { jobs: true, anchor });
+  const db = new DatabaseSync(linked, { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare("SELECT DISTINCT origin_cwd FROM tasks WHERE job_id IS NULL").all().map((r) => r.origin_cwd), [`${SEED_HOME}/work`]);
+  } finally {
+    db.close();
+  }
 });
 
 test("the preload counts exactly 3 statements and 2 returned rows for a scripted 3-statement run", () => {
@@ -161,6 +173,18 @@ test("--offline leaves out the workloads that need the network; without it they 
   assert.equal(passLine(false), "PASS");
 });
 
+test("after PASS, --check prints the measured value of each byte budget, and nothing for counts, equals and n/a", () => {
+  const results = [
+    { id: "pack-cli", ledger: "-", metrics: { tarballBytes: 952000, files: 104 } },
+    { id: "cli-plan", ledger: "-", metrics: { moduleBytes: null } },
+  ];
+  const files = [
+    { area: "packages", budgets: [{ workload: "pack-cli", ledger: "-", metric: "tarballBytes", max: 971974 }, { workload: "pack-cli", ledger: "-", metric: "files", equals: 104 }] },
+    { area: "cli-start", budgets: [{ workload: "cli-plan", ledger: "-", metric: "moduleBytes", max: 997358 }] },
+  ];
+  assert.deepEqual(byteLines(results, files), ["  packages/pack-cli@- tarballBytes 952000 (max 971974)"]);
+});
+
 test("--target takes the product paths and the version from another tree", () => {
   const tree = join(work, "target-tree");
   mkdirSync(join(tree, "packages/cli/dist"), { recursive: true });
@@ -213,6 +237,13 @@ test("the seeded receipt carries no value that follows the seeding time: two tem
   const b = { ...a, durationMs: 120, estimatedCarbonGCo2: 0.8, deltaPct: -50, intensityGCo2PerKwh: 477, models: [{ model: "m", carbonGCo2: 0.2 }] };
   assert.equal(stableReceipt(JSON.stringify(a)), stableReceipt(JSON.stringify(b)));
   assert.equal("durationMs" in JSON.parse(stableReceipt(JSON.stringify({ signature: "x" }))), false);
+});
+
+test("the seeded dispatched event carries no value of the machine: two sleep counters and process ids give details of the same bytes", () => {
+  const a = { cwd: "/home/perf/work", sleep: { boot_at: 1797006109830, slept_ms: 8678088.20979172 }, tick: { id: "t", pid: 50034, started_at: "x" } };
+  const b = { ...a, sleep: { boot_at: 1797000000001, slept_ms: 12.5 }, tick: { ...a.tick, pid: 812 } };
+  assert.equal(stableDetails(JSON.stringify(a)), stableDetails(JSON.stringify(b)));
+  assert.equal(stableDetails('{"provider":"claude-code"}'), '{"provider":"claude-code"}');
 });
 
 test("the preload keeps what child_process calls return: promisify(execFile) still resolves { stdout, stderr }", () => {

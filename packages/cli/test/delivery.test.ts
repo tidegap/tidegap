@@ -135,6 +135,18 @@ describe("tidegap delivery on and off", () => {
     expect(bytes().equals(before)).toBe(true);
   });
 
+  it.skipIf(process.platform === "win32")("Backup: is shown in the short form of Settings: when the home is reached through a link", () => {
+    write('{\n  "model": "opus"\n}\n');
+    const linked = join(tmp, "linked-home");
+    symlinkSync(home, linked);
+    const viaLink = opts({ home: linked, settingsPath: join(linked, ".claude", "settings.json"), hooksDir: join(linked, ".tidegap", "hooks") });
+    for (const run of [runDeliveryOn, runDeliveryOff]) {
+      const res = run(viaLink);
+      expect(res.out).toContain("Settings: ~/.claude/settings.json: ");
+      expect(res.out).toMatch(/^Backup: {3}~\/\.claude\/settings\.json\.tidegap\.bak$/m);
+    }
+  });
+
   it("on twice changes nothing the second time and says so", () => {
     write(`${JSON.stringify(USER_HOOKS, null, 2)}\n`);
     runDeliveryOn(opts());
@@ -382,10 +394,16 @@ describe("a settings file the settings module refuses is never forced", () => {
     chmodSync(settingsPath, 0o444);
     const res = runDeliveryOn(opts());
     expect(res.exitCode).toBe(1);
-    expect(res.err).toContain("~/.claude/settings.json is read-only, or its folder is. Nothing was written.");
+    expect(res.err).toMatch(/^Tidegap cannot switch delivery on: ~\/\.claude\/settings\.json is read-only, or its folder is\. Nothing was written\.\n/);
     expect(res.err).toContain(`To fix it, make it writable (chmod u+w ${settingsPath})`);
     expect(readFileSync(settingsPath, "utf8")).toBe("{}\n");
     expect(existsSync(hooksDir)).toBe(false);
+    // --json keeps the text without the lead-in.
+    expect(JSON.parse(runDeliveryOn(opts({ json: true })).out!).error).toEqual({
+      code: "settings_read_only",
+      text: "~/.claude/settings.json is read-only, or its folder is",
+      fix: `make it writable (chmod u+w ${settingsPath}), then run the command again`,
+    });
     chmodSync(settingsPath, 0o644);
   });
 
@@ -398,7 +416,7 @@ describe("a settings file the settings module refuses is never forced", () => {
     };
     const res = runDeliveryOn(opts());
     expect(res.exitCode).toBe(1);
-    expect(res.err).toBe("~/.claude/settings.json changed while Tidegap was updating it. Nothing was written.\nTo fix it, run the command again.");
+    expect(res.err).toBe("Tidegap cannot switch delivery on: ~/.claude/settings.json changed while Tidegap was updating it. Nothing was written.\nTo fix it, run the command again.");
     expect(readFileSync(settingsPath, "utf8")).toBe('{"model": "theirs"}\n');
     expect(existsSync(hooksDir)).toBe(false);
     const json = JSON.parse(runDeliveryOn(opts({ json: true })).out!);
