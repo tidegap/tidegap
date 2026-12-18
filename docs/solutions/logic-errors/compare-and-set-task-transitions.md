@@ -1,7 +1,7 @@
 ---
 title: Task writes from several processes are compare-and-set, timing-guarded after an await, and series successors are insert-once
 date: 2026-10-15
-last_updated: 2026-11-24
+last_updated: 2026-12-18
 category: logic-errors
 module: packages/core-ts/src/storage/sqlite.ts, packages/core-ts/src/scheduler.ts, packages/core-ts/src/jobs.ts, packages/core-py/src/tidegap/scheduler.py (transition_if, _write_if), packages/cli/src/channels/channel-setup.ts (recordTest), packages/cli/src/channels/emit.ts (notReadyEvent, setMetaIf, sendJobs, undoUnsent, countsAsSentWhenMaybeDelivered), packages/core-ts/src/channels/telegram.ts (TelegramError.maybeDelivered), packages/cli/src/channels/http.ts (DeliveryError.maybeDelivered), packages/cli/src/channels/smtp.ts (handedOver)
 problem_type: logic_error
@@ -18,7 +18,7 @@ applies_when:
   - "Adding a Python scheduler action that reads a row and then writes it"
   - "Two processes (the tick and the channel listener) must send one alert once, from a shared meta value"
   - "A channel send fails with a time limit, and an undo would clear the event's sent mark"
-tags: [sqlite, compare-and-set, transitionIf, insertIfAbsent, race, ui-api, dispatcher, failHeldRuns, forced-stop, batch, check-then-write, external-id, double-billing, core-py, stale-cache, stranded-poll, setMetaIf, send-once, undo, maybe-delivered, telegram, http-channels, timeout, at-least-once]
+tags: [sqlite, compare-and-set, transitionIf, insertIfAbsent, race, ui-api, dispatcher, failHeldRuns, forced-stop, batch, check-then-write, external-id, double-billing, core-py, stale-cache, stranded-poll, setMetaIf, send-once, undo, maybe-delivered, telegram, http-channels, timeout, at-least-once, ledger-first, busy-ledger, cancelIfPending]
 ---
 
 # Compare-and-set task transitions
@@ -124,6 +124,15 @@ The Telegram client ends a call after 30 s (`TELEGRAM_CALL_TIMEOUT_MS`, `package
 - Tests: `packages/cli/test/channels-serve.test.ts`, "a not-running alert Telegram took but did not answer in time is not sent again and still starts the backoff; one 'running again' follows" and "a 'running again' Telegram took but did not answer in time…" (each failed before the fix with two sends); `packages/cli/test/tick-digest.test.ts`, "a job notice whose Telegram send timed out is sent again on the next run…" (fails if every event kind counts such a send as sent); `packages/core-ts/test/channels-telegram.test.ts`, "only a call Telegram may have done is maybe-delivered…". HTTP channels, once per kind: `channels-serve.test.ts`, "a not-running alert <kind> took but did not answer in time is not sent again; one 'running again' follows" (each failed before the fix with two requests); `tick-digest.test.ts`, "a job notice whose <kind> send timed out after the request went out is sent again on the next run"; `channel-http.test.ts`, "only a time limit after the request went out is maybeDelivered…". Email: `channels-serve.test.ts`, "a not-running alert the mail server took but did not answer in time is not sent again; one 'running again' follows" (failed before the fix with two mails); `tick-digest.test.ts`, "a job notice whose email send timed out after the message went to the server is sent again on the next run"; `smtp.test.ts`, "only a time limit after the message went to the server is maybeDelivered…", against the fake SMTP server's `hold` option.
 
 For a new event kind, choose its side of the rule: an alert that only informs and has its own recovery message may count a maybe-delivered send as sent; a notice whose loss would hide a failure is sent again.
+
+## Ledger first, memory from the ledger's answer (#351, pending in PR #407)
+
+PR #407 is open when this is written; the names below are from its branch.
+
+- **Memory before the ledger left a task that did not exist.** `schedule_task` put the new task into the scheduler's memory, then wrote the ledger. When another process held the write lock past the busy timeout, the insert failed and the task stayed in memory as queued: the queue listed it, `cancel_all` named it on every call and readiness counted it. A rollback of memory on error is one more path to get wrong. The fix is the order: `Scheduler.enqueue` and `enqueueProviderCall` (and the Python twin) write the ledger first and change memory only after it accepts the row. A refused write leaves nothing behind.
+- **A busy error is not "not queued" until the ledger says so.** `schedule_task` picks the task id itself, so after a busy-ledger error it reads that id back; only when the ledger has no row does the answer say the task was not queued.
+- **"Cancelled by this call" comes from the write's own changed-row answer.** `cancel_all` read the row after its cancel and counted any `cancelled` status, so a row another process cancelled first was counted as its own. `Scheduler.cancelIfPending` returns `cancelled: true` only when this call's compare-and-set changed the row. A test with a second connection that cancels first holds it.
+- Test without a real wait: a second connection holds `BEGIN IMMEDIATE` and the store gets a 50 ms busy timeout.
 
 ## Related
 

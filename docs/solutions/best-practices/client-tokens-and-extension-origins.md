@@ -6,12 +6,12 @@ module: packages/cli/src/ui (server.ts, clients.ts), docs/spec/ui-client-api.md
 problem_type: best_practice
 component: tooling
 severity: high
-last_updated: 2026-10-27
+last_updated: 2026-12-18
 applies_when:
   - "A browser extension or native app must call a loopback HTTP server"
   - "Matching URL paths for an access rule in a hand-written router"
   - "A native client opens the page on a given view, or shows a count next to a filtered list"
-tags: [loopback, client-tokens, extension-origin, path-normalisation, auth-bypass, jobs, no-body, pagination, one-shot-request, badge]
+tags: [loopback, client-tokens, extension-origin, path-normalisation, auth-bypass, jobs, no-body, pagination, one-shot-request, badge, allow-list, default-deny, second-review]
 ---
 
 # Client tokens and extension origins
@@ -64,3 +64,10 @@ Two lessons:
 - **A count and a filtered list must agree in words.** The extension badge counts the summary's `active` tasks, job runs included; the popup list hides job runs. With only job runs queued, the badge showed a number over "No tasks queued". `emptyText(active, listed)` (`apps/extension/src/popup/model.js`) now says "No other tasks queued." when `active` is larger than the listed rows. No API change was needed.
 - **A "open the page on this view" request is an event, not state.** The Mac app kept the last view request (a job form) in its model, so a page window that was closed and created again opened that form again. Now each request carries an id; the page window reports the id after it sets the hash (or when the load fails), and `AppModel.viewApplied(id)` drops only that request, so a newer one keeps waiting. The model also drops it when the connection goes away. A recreated window opens the Agenda. The one-shot path has no automated test (no app test target).
 - **Read the run status a client acts on from every in-flight state.** `Job.isRunning` in TidegapKit counted only `running`, so Run now stayed visible for a Batch run (`submitted`). It counts both now; the menu line reads "in a provider batch, by HH:MM" from the run's deadline, and "running since HH:MM" from `next_run.started_at`, with "running now" for a server without the key.
+
+## Update 2026-12-18 (PR #404): a less trusted caller gets an allow-list, never a cut
+
+- **A deny-list leaked.** The first fix for the extension token set the fields it named (command, prompt, folder) to `null` and sent the rest of the full object. The review found error lines, run output, secret names, a session id and the pause reason text still in the body. Every field added later would have gone out too. The fix is default-deny: `EXTENSION_FIELDS` and `picked()` in `packages/cli/src/ui/jobs-api.ts` list what the extension may read, and a field nobody listed is not sent. A task's detail for the extension is its list row; an unknown failure cause is a fixed sentence. Check every released client version against the list before you cut: it must read only listed fields.
+- **The caller kind comes from the token.** Another signal (the request origin) can only lower it, never raise it. No query or header changes it; a test sends the raising parameters and expects the cut answer.
+- **A second, independent reader found one more door.** After the allow-list, a second review followed every route an extension token can reach and found that the Retry confirmation of a failed command task still carried the command and the folder (also on main). Its states now go through the same list (`EXTENSION_FIELDS.task_action_states`). When the fix is a list of allowed fields, review the routes, not the list: a door is a route that builds its body from a helper outside the list.
+
