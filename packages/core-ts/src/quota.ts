@@ -317,10 +317,10 @@ const PLAN_COVER_MS = 24 * 3_600_000;
  * or a series successor), no estimate yet, and is not pinned to an exact
  * time (`scheduledFor === notBefore`). Each one inside the horizon goes
  * through `Scheduler.rescheduleIfPending` (compare-and-set). A provider-call
- * row still `queued` (a busy ledger refused its window write and its fail)
- * is planned as a fresh enqueue plans it (`Scheduler.planStranded`), and a
- * closure task whose fail a busy ledger refused is failed again. Never
- * throws; returns one message per re-planned row and per failure.
+ * row still `queued` well after its enqueue (a busy ledger refused its
+ * window write and its fail) is planned as a fresh enqueue plans it
+ * (`Scheduler.planStranded`). Never throws; returns one message per
+ * re-planned row and per failure.
  */
 export async function replanSweep(
   scheduler: Scheduler,
@@ -336,14 +336,13 @@ export async function replanSweep(
   for (const task of rows) {
     if (task.status !== "queued" || task.bodyJson === undefined) continue;
     try {
-      if (!(await scheduler.planStranded(task.taskId))) continue;
+      if (!(await scheduler.planStranded(task.taskId, now))) continue;
       const fresh = scheduler.getTask(task.taskId);
       messages.push(fresh?.status === "failed" ? `failed ${task.taskId}: ${fresh.error}` : `planned ${task.taskId} for ${fresh?.scheduledFor}`);
     } catch (err) {
       messages.push(`replan sweep: could not plan ${task.taskId}: ${errMessage(err)}`);
     }
   }
-  for (const taskId of scheduler.failRefusedClosures()) messages.push(`failed ${taskId}: its fail was refused earlier`);
   const unplanned = rows.filter(
     (t) =>
       t.status === "scheduled" &&

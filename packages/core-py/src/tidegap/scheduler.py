@@ -911,6 +911,15 @@ _UNFINISHED_STATUSES: Final = ("queued", "scheduled", "submitted", "running")
 # ``packages/core-ts/test/fixtures/stranded-batch-polls.json`` holds it.
 _STRANDED_POLL_GRACE: Final = timedelta(minutes=5)
 
+# A provider-call row still ``queued`` this long after its enqueue is
+# stranded: its own process waits at most one busy timeout per write and one
+# forecast fetch (10 s per source). The TS ``STRANDED_QUEUED_GRACE_MS``.
+_STRANDED_QUEUED_GRACE: Final = timedelta(minutes=2)
+
+# A closure task's fail that a busy ledger refused is tried again after this
+# many seconds (the TS ``REFUSED_FAIL_RETRY_MS``).
+_REFUSED_FAIL_RETRY_S: Final = 30.0
+
 # The timing columns a write computed after an await also compares with the
 # read taken before it (TS ``TIMING_GUARD_COLUMNS``): during a forecast fetch
 # another process can run the task now or pin it while the status stays.
@@ -1536,6 +1545,18 @@ class _TaskStore:
         conn = self._require()
         async with conn.execute(
             "SELECT * FROM tasks ORDER BY enqueued_at ASC"
+        ) as cur:
+            cur.row_factory = aiosqlite.Row  # type: ignore[assignment]
+            rows = await cur.fetchall()
+        return [_row_to_record(row) for row in rows]
+
+    async def list_by_statuses(self, statuses: Sequence[str]) -> list[TaskRecord]:
+        """Return all records whose ``status`` is one of ``statuses``, in one read."""
+        conn = self._require()
+        marks = ", ".join("?" for _ in statuses)
+        async with conn.execute(
+            f"SELECT * FROM tasks WHERE status IN ({marks}) ORDER BY enqueued_at ASC",
+            tuple(statuses),
         ) as cur:
             cur.row_factory = aiosqlite.Row  # type: ignore[assignment]
             rows = await cur.fetchall()
@@ -2415,7 +2436,41 @@ class Scheduler:
         except asyncio.CancelledError:
             raise
         except Exception as err:
-            await self._fail(task_id, err)
+            await self._fail_closure(task_id, err)
+
+    async def _fail_closure(self, task_id: str, err: Exception) -> None:
+        """Fail a closure task and never raise (the TS ``failClosure``). Only
+        this process holds the closure, so a fail a busy ledger refused is
+        tried again after :data:`_REFUSED_FAIL_RETRY_S` until the ledger
+        takes it; any other refusal rejects the awaiter."""
+        warned = False
+        while True:
+            try:
+                await self._fail(task_id, err)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as fail_err:
+                if not _is_ledger_busy(fail_err):
+                    _log.warning(
+                        "[tidegap/scheduler] task %s: could not record its failure: %s",
+                        task_id,
+                        fail_err,
+                    )
+                    self._bodies.pop(task_id, None)
+                    resolver = self._resolvers.pop(task_id, None)
+                    if resolver is not None:
+                        resolver.reject(err)
+                    return
+                if not warned:
+                    _log.warning(
+                        "[tidegap/scheduler] task %s: could not record its failure: %s; "
+                        "trying again",
+                        task_id,
+                        fail_err,
+                    )
+                    warned = True
+            await asyncio.sleep(_REFUSED_FAIL_RETRY_S)
 
     def get_task(self, task_id: str) -> TaskRecord | None:
         """Snapshot the current state of one task (in-memory only)."""
@@ -2600,9 +2655,14 @@ class Scheduler:
         batch_submitted = 0
         batch_polled = 0
         submitted_this_tick: set[str] = set()
-        node_held = await self._held_for_node(adapters)
+        # One read of the pending rows: the stranded ones are planned first,
+        # so the holds below see the windows they get.
+        pending = await self._read_pending_rows()
+        await self._plan_stranded([r for r in pending if r.status == "queued"])
+        node_held = await self._held_for_node(
+            adapters, [r for r in pending if r.status == "scheduled"]
+        )
         held = node_held | await self._held_by_not_before(node_held)
-        await self._plan_stranded(held)
 
         # ---- (1) Batch-submit sweep, BEFORE the due sweep ----
         # A batch-eligible task's deferral mechanism IS the Batch API: the
@@ -2948,7 +3008,26 @@ class Scheduler:
             )
         return held
 
-    async def _held_ts_only_rows(self, adapters: Mapping[str, Any]) -> set[str]:
+    async def _read_pending_rows(self) -> list[TaskRecord]:
+        """The ledger's ``queued`` and ``scheduled`` rows, in one read; none
+        when the ledger is unset or unreadable (the holds then use memory)."""
+        if self._store is None or not self._connected:
+            return []
+        try:
+            return await self._store.list_by_statuses(_PENDING_STATUSES)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            _log.warning(
+                "[tidegap/scheduler] tick: could not read pending rows: %s; "
+                "no stranded row planned this round",
+                err,
+            )
+            return []
+
+    def _held_ts_only_rows(
+        self, adapters: Mapping[str, Any], ledger_scheduled: list[TaskRecord]
+    ) -> set[str]:
         """Scheduled rows only the TS dispatchers run, with no adapter here.
 
         A ``command`` row is the shell step of a TS command job; a
@@ -2958,25 +3037,18 @@ class Scheduler:
         missing adapter.
         """
         rows = [r for r in self._tasks.values() if r.status == "scheduled"]
-        if self._store is not None and self._connected:
-            try:
-                rows += await self._store.list_by_status("scheduled")
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                # Unreadable ledger: the due sweep fails the same way and
-                # skips the round; hold what memory knows.
-                pass
-        return _ts_only_ids(rows, adapters)
+        return _ts_only_ids(rows + ledger_scheduled, adapters)
 
-    async def _held_for_node(self, adapters: Mapping[str, Any]) -> set[str]:
+    async def _held_for_node(
+        self, adapters: Mapping[str, Any], ledger_scheduled: list[TaskRecord]
+    ) -> set[str]:
         """Rows only the Node daemon runs, held from every sweep this tick.
 
         Every pending job run, whatever its provider and ``adapters``, and
         every scheduled ``command`` or ``claude-code`` row with no adapter
         here. If the job rows cannot be read, the claims still refuse them.
         """
-        held = await self._held_ts_only_rows(adapters)
+        held = self._held_ts_only_rows(adapters, ledger_scheduled)
         if self._store is not None and self._connected:
             try:
                 held |= await self._store.pending_job_row_ids()
@@ -2990,28 +3062,19 @@ class Scheduler:
                 )
         return held
 
-    async def _plan_stranded(self, held: set[str]) -> None:
+    async def _plan_stranded(self, rows: list[TaskRecord]) -> None:
         """Plan each provider-call row the ledger holds ``queued`` (the TS
         ``replanSweep`` rule, ``planStranded``): a busy ledger refused its
         window write and its fail, and the due sweep takes no row without a
-        window. Same path as a fresh enqueue; a plan error other than a busy
-        ledger fails the row. Held rows stay as they are. Never raises."""
-        if self._store is None or not self._connected:
-            return
-        try:
-            rows = await self._store.list_by_status("queued")
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:
-            _log.warning(
-                "[tidegap/scheduler] tick: could not read queued rows: %s; "
-                "no stranded row planned this round",
-                err,
-            )
-            return
+        window. A row enqueued less than :data:`_STRANDED_QUEUED_GRACE` ago
+        is left alone: its own process may still be planning it. Same path
+        as a fresh enqueue; a plan error other than a busy ledger fails the
+        row while it is still ``queued``. Never raises."""
+        cutoff = _now_utc() - _STRANDED_QUEUED_GRACE
         for row in rows:
             deadline = _parse_iso(row.deadline) if row.deadline else None
-            if not row.body_json or deadline is None or row.task_id in held:
+            enqueued = _parse_iso(row.enqueued_at)
+            if not row.body_json or deadline is None or enqueued is None or enqueued > cutoff:
                 continue
             cached = self._tasks.setdefault(row.task_id, row)
             _copy_fields(cached, row)
@@ -3021,7 +3084,7 @@ class Scheduler:
                 except Exception as err:
                     if _is_ledger_busy(err):
                         raise
-                    await self._fail(row.task_id, err, only_if_pending=True)
+                    await self._fail(row.task_id, err, expected=("queued",))
             except asyncio.CancelledError:
                 raise
             except Exception as err:
@@ -3441,26 +3504,28 @@ class Scheduler:
             except (asyncio.CancelledError, Exception):
                 pass
 
-        # Reset to "queued" before re-scoring so a transient
+        record.deadline = _iso_utc(deadline)
+        if record.body_json:
+            # Provider-call task: re-pick a window but do NOT spin up an
+            # in-process timer. Driven by tick(). One compare-and-set write
+            # with the window, as the TS ``updateDeadline``: an interim
+            # ``queued`` row reads as stranded to another process's sweep.
+            if not await self._schedule_provider_call(task_id, deadline):
+                raise refused(record.status)
+            return self._tasks[task_id]
+
+        # Closure task: reset to "queued" before re-scoring so a transient
         # observer sees a coherent state transition. Compare-and-set on the
         # pending statuses: a row another process claimed or finished since
         # our read is refused, not moved back to the queue.
         record.status = "queued"
         record.scheduled_for = None
-        record.deadline = _iso_utc(deadline)
         if not await self._write_if(record, _PENDING_STATUSES):
             # The timer above is gone: a closure's awaiter is settled here.
             self._reject_missed_closure(task_id, record)
             raise refused(record.status)
-
-        if record.body_json:
-            # Provider-call task: re-pick a window but do NOT spin up an
-            # in-process timer. Driven by tick().
-            if not await self._schedule_provider_call(task_id, deadline):
-                raise refused(record.status)
-        else:
-            # Closure task: re-arm the in-process schedule loop.
-            self._spawn_schedule(asyncio.get_running_loop(), task_id, deadline)
+        # Re-arm the in-process schedule loop.
+        self._spawn_schedule(asyncio.get_running_loop(), task_id, deadline)
         return self._tasks[task_id]
 
     async def retry_task(
@@ -3516,8 +3581,10 @@ class Scheduler:
                 f"retry_task: task {task_id!r} runs {what}, which only the tidegap tick "
                 f"runs; queue it again there with: tidegap queue retry {task_id}"
             )
-        # Clear failure metadata before re-running.
-        record.status = "queued"
+        # Clear failure metadata before re-running. Due now, as the TS
+        # ``retryWrite``: a ``queued`` row reads as stranded to a sweep.
+        record.status = "scheduled"
+        record.scheduled_for = _iso_utc(_now_utc())
         record.error = None
         record.completed_at = None
         record.receipt = None
@@ -3659,12 +3726,16 @@ class Scheduler:
         await self._dispatch(task_id, target, candidate)
 
     async def _fail(
-        self, task_id: str, err: Exception, *, only_if_pending: bool = False
+        self,
+        task_id: str,
+        err: Exception,
+        *,
+        expected: tuple[str, ...] = _UNFINISHED_STATUSES,
     ) -> bool:
-        """Fail a task: compare-and-set on the unfinished statuses, or with
-        ``only_if_pending`` on ``queued`` / ``scheduled`` only (the TS
-        ``failTask``). Never overwrites a row another process finished,
-        cancelled or claimed meanwhile; returns whether it wrote."""
+        """Fail a task: compare-and-set on ``expected``, the unfinished
+        statuses by default (the TS ``failTask``). Never overwrites a row
+        another process finished, cancelled, claimed or planned meanwhile;
+        returns whether it wrote."""
         record = self._tasks.get(task_id)
         if record is None:
             return False
@@ -3676,7 +3747,6 @@ class Scheduler:
         record.status = "failed"
         record.completed_at = _iso_utc(_now_utc())
         record.error = str(err)
-        expected = _PENDING_STATUSES if only_if_pending else _UNFINISHED_STATUSES
         try:
             written = await self._write_if(record, expected)
         except Exception:
@@ -4077,7 +4147,7 @@ class Scheduler:
                     return await self._fail(
                         task_id,
                         CarbonBudgetExceededError(cheapest_g, budget_g),
-                        only_if_pending=True,
+                        expected=_PENDING_STATUSES,
                     )
             # No usable window — schedule for "now" so the next tick runs it.
             # Route (if a candidate list was supplied) against the current-hour

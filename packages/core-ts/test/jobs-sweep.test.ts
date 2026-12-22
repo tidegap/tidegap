@@ -666,6 +666,8 @@ describe("job sweep and actions under races (follow-ups U1)", () => {
       return row;
     };
     const edited = await updateJob(h.s, j.jobId, { template: { ...PROMPT_JOB.template, prompt: "check the new inbox" } });
+    // The race ran: the hook put the plain read back.
+    expect(h.store.get).toBe(get);
     expect(h.store.get(`${j.jobId}~2`)!.status).toBe("cancelled");
     expect(live(h.store, j.jobId).map((t) => t.taskId)).toEqual([`${j.jobId}~3`]);
     expect(edited).toMatchObject({ pendingTaskId: `${j.jobId}~3`, nextSeq: 4 });
