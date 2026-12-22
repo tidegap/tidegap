@@ -552,7 +552,7 @@ describe("Tidegap OpenClaw plugin — cancel_all counts only its own cancels", (
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  it("does not count a task another process cancelled first, and names a task a tick claimed meanwhile as an error", async () => {
+  it("does not count a task another process cancelled first or a task a tick claimed meanwhile, and names both", async () => {
     const ids: string[] = [];
     for (const prompt of ["ok", "taken", "claimed"]) {
       const res = (await tool("schedule_task").execute({ prompt, deadline: deadlineISO(), region: "GB" }, { dbPath })) as {
@@ -591,7 +591,15 @@ describe("Tidegap OpenClaw plugin — cancel_all counts only its own cancels", (
       cancelled: number;
       errors: Array<{ task_id: string; error: string }>;
     };
-    expect(res).toEqual({ matched: 3, cancelled: 1, errors: [{ task_id: claimed, error: "it is running now, not cancelled" }] });
+    expect(raced).toEqual(new Set([taken, claimed]));
+    expect(res).toEqual({
+      matched: 3,
+      cancelled: 1,
+      errors: [
+        { task_id: taken, error: "it is cancelled now, not by this call" },
+        { task_id: claimed, error: "it is running now, not cancelled" },
+      ],
+    });
     spy.mockRestore();
     const store = new TaskStore({ dbPath });
     try {

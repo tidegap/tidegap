@@ -1246,10 +1246,13 @@ export default defineToolPlugin({
           try {
             // Only a row still pending: one a tick claimed meanwhile runs to its end.
             const { record: rec, cancelled: changed } = scheduler.cancelIfPending(t.taskId);
-            // A row another process cancelled first is neither counted nor an error.
+            // A row another process cancelled first is not counted; it is named, as MCP `cancel_all` names it.
             if (changed) cancelled++;
-            else if (rec.status !== "cancelled") {
-              errors.push({ task_id: t.taskId, error: `it is ${rec.status} now, not cancelled` });
+            else {
+              errors.push({
+                task_id: t.taskId,
+                error: rec.status === "cancelled" ? "it is cancelled now, not by this call" : `it is ${rec.status} now, not cancelled`,
+              });
             }
           } catch (err) {
             errors.push({
