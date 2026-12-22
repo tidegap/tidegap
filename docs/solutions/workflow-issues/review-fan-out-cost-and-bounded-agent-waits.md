@@ -1,7 +1,7 @@
 ---
 title: "A review pass costs per reviewer, not per finding: cap the reviewers and pick them by risk; a wait in an agent brief needs a bound and a fallback"
 date: 2026-10-30
-last_updated: 2026-11-01
+last_updated: 2026-12-22
 category: workflow-issues
 module: development workflow (ce-code-review passes, implementation agent briefs)
 problem_type: workflow_issue
@@ -13,6 +13,7 @@ applies_when:
   - "Writing an agent brief that asks the agent to wait for machine load, CI or another agent before it runs tests"
   - "Writing a brief for an agent that merges a PR"
   - "Running a batch one agent at a time"
+  - "A background agent has sent no completion notice long after its usual run time"
 tags: [code-review, subagents, token-cost, parallel-batch, agent-briefs, machine-load, bounded-wait, merge-brief, single-stream]
 ---
 
@@ -32,6 +33,8 @@ Batch 25 ran three PRs in parallel (#194, #195, #196), each with one review pass
 - **Batches 27 to 29 confirm the rate.** Seven review passes (#203, #207, #209 to #213) used one to three reviewers each. One reviewer cost 151k to 162k tokens (#212, #207), two cost 328k to 480k (#213, #209, #203, #211), three cost 611k (#210). Both P1 findings (#209 piped output, #210 protected folders) came from passes whose two or three reviewers each took one area of the diff (for #210: security, scheduler and runners, surface and docs).
 
 **A wait in a brief needs a bound and a fallback.** An implementation agent was told to wait for the machine load to drop before it ran tests. It started a load monitor with no bound and ended its turn, so it returned to the orchestrator before the tests ran. A brief that asks an agent to wait states the bound and what to do after it: for example, wait at most 10 minutes for the load to fall below the threshold, then run the test files one at a time whatever the load is.
+
+**A silent agent may have ended without a notice.** A background agent that stops on an error outside its task, such as an account or sign-in error, can end without the completion notice the orchestrator waits for. An orchestrator once waited for hours on such an agent. When an agent is silent well past its usual run time, check the evidence it leaves outside itself: the time of the last commit on its branch and the state of its PR. A branch with no new commit and a PR with no change mean the agent has stopped; dispatch the rest of the unit again with a changed brief instead of waiting.
 
 **A merge brief names the delegation.** A dispatched agent can carry standing rules of its own, from instructions outside the repo, for example that only the owner merges. In batches 27 to 29 a merge agent on the smallest model stopped at such a rule and merged nothing, which was the right call for that agent. A brief that asks an agent to merge states who delegated the merge and under which conditions: the review pass is done, CI is green, no blocker is open, and publishes or releases are not included. A brief without that costs a dispatch and a retry.
 
