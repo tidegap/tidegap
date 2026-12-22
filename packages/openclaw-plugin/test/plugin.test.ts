@@ -2058,8 +2058,8 @@ describe("Tidegap OpenClaw plugin — the sweep reads only what it can act on", 
     const list = vi.spyOn(TaskStore.prototype, "list");
     const result = await runDispatchTick({ dbPath, deliveryStorePath }, { anthropic: recorder([]) });
     expect(result.results).toEqual([]);
-    const scheduled = list.mock.calls.flatMap(([f], i) => (f?.status === "scheduled" ? [list.mock.results[i]!.value as unknown[]] : []));
-    // The plugin's no-adapter read, the re-plan sweep and the due sweep; no Batch-step read; no row returned.
+    const scheduled = list.mock.calls.flatMap(([f], i) => (f?.status === "scheduled" || f?.unplanned ? [list.mock.results[i]!.value as unknown[]] : []));
+    // The plugin's no-adapter read, the re-plan sweep (queued and scheduled) and the due sweep; no Batch-step read; no row returned.
     expect(scheduled).toHaveLength(3);
     expect(scheduled.flat()).toEqual([]);
   });
