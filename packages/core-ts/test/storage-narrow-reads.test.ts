@@ -433,9 +433,11 @@ describe("the tick's narrowed reads keep every row the JavaScript acts on", () =
     try {
       // `replanSweep`'s JavaScript filter.
       const plans = (t: ReturnType<TaskStore["list"]>[number]) =>
-        t.status === "scheduled" && t.bodyJson !== undefined && t.notBefore !== undefined && t.estimatedCarbonGCo2 === undefined && t.scheduledFor !== t.notBefore && t.deadline !== undefined;
-      const full = s.list({ status: "scheduled" }).filter(plans).map((r) => r.taskId);
-      const narrow = s.list({ status: "scheduled", unplanned: true });
+        t.bodyJson !== undefined &&
+        (t.status === "queued" ||
+          (t.status === "scheduled" && t.notBefore !== undefined && t.estimatedCarbonGCo2 === undefined && t.scheduledFor !== t.notBefore && t.deadline !== undefined));
+      const full = s.list({ status: ["queued", "scheduled"] }).filter(plans).map((r) => r.taskId);
+      const narrow = s.list({ status: ["queued", "scheduled"], unplanned: true });
       expect(narrow.filter(plans).map((r) => r.taskId)).toEqual(full);
       expect(narrow.map((r) => r.taskId)).toEqual(full);
       expect(full.length).toBeGreaterThan(10);
@@ -522,7 +524,7 @@ describe("the tick's narrowed reads keep every row the JavaScript acts on", () =
     const filters: TaskListFilter[] = [
       { status: "scheduled", scheduledBy: "2026-11-01T09:07:30.000Z" },
       { status: "scheduled", deadlineAfter: "2026-11-02T09:07:30.000Z" },
-      { status: "scheduled", unplanned: true },
+      { status: ["queued", "scheduled"], unplanned: true },
       { status: ["queued", "scheduled", "running", "submitted"], mayWake: true },
       { status: ["queued", "scheduled", "running", "submitted"], mayWake: true, originSessionId: "sess-a" },
       { status: "scheduled", providerNotIn: ["anthropic", "openai"] },

@@ -587,7 +587,7 @@ export type {
   ProviderAdapter,
   RunDetails,
 } from "./providers/index.js";
-export { COMPLETED_SINCE_SLACK_MS, SESSION_NOTICE_MAX_AGE_MS, SESSION_NOTICES_SINCE_META_KEY, TaskStore } from "./storage/sqlite.js";
+export { COMPLETED_SINCE_SLACK_MS, isLedgerBusy, SESSION_NOTICE_MAX_AGE_MS, SESSION_NOTICES_SINCE_META_KEY, TaskStore } from "./storage/sqlite.js";
 export { BOUNDED_LIST_FINISHED, boundedTaskList, type BoundedTaskList } from "./bounded-list.js";
 export {
   PROGRESS_BUSY_MS,

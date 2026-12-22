@@ -82,7 +82,7 @@ import {
   signReceipt,
   type SigningKeyPair,
 } from "./sign.js";
-import { COMPLETED_SINCE_SLACK_MS, TaskStore, type TaskListFilter } from "./storage/sqlite.js";
+import { COMPLETED_SINCE_SLACK_MS, isLedgerBusy, TaskStore, type TaskListFilter } from "./storage/sqlite.js";
 import {
   PROGRESS_BUSY_MS,
   createProgressRecorder,
@@ -795,9 +795,7 @@ export class Scheduler {
     // Fire-and-forget, but never unhandled: a rejecting grid feed (or any
     // scheduling error) must fail the task — rejecting the defer() promise
     // — instead of crashing the process with an unhandledRejection.
-    this.schedule(taskId, deadline).catch((err) => {
-      this.failTask(taskId, err instanceof Error ? err : new Error(String(err)));
-    });
+    this.schedule(taskId, deadline).catch((err) => this.failClosure(taskId, err));
     return record;
   }
 
@@ -2608,9 +2606,7 @@ export class Scheduler {
       if (safeWait < wait) {
         // Re-entry after a capped hop. Errors route to failTask so a
         // transient feed failure never becomes an unhandledRejection.
-        this.schedule(taskId, deadline).catch((err) => {
-          this.failTask(taskId, err instanceof Error ? err : new Error(String(err)));
-        });
+        this.schedule(taskId, deadline).catch((err) => this.failClosure(taskId, err));
       } else {
         this.dispatchSafe(taskId, new Date(candidate.datetime), candidate);
       }
@@ -2625,9 +2621,61 @@ export class Scheduler {
     ranAt: Date,
     forecastEntry: GridForecastEntry | undefined,
   ): void {
-    this.dispatch(taskId, ranAt, forecastEntry).catch((err) => {
-      this.failTask(taskId, err instanceof Error ? err : new Error(String(err)));
-    });
+    this.dispatch(taskId, ranAt, forecastEntry).catch((err) => this.failClosure(taskId, err));
+  }
+
+  /**
+   * The `.catch` of a closure task's fire-and-forget step: fail the task,
+   * and never throw. Only this process holds the closure, so a fail a busy
+   * ledger refused is tried again here after {@link REFUSED_FAIL_RETRY_MS}
+   * until the ledger takes it; any other refusal rejects the awaiter.
+   */
+  private failClosure(taskId: string, err: unknown, retry = false): void {
+    const error = err instanceof Error ? err : new Error(String(err));
+    try {
+      this.failTask(taskId, error);
+    } catch (failErr) {
+      if (!isLedgerBusy(failErr)) {
+        // eslint-disable-next-line no-console
+        console.warn(`[tidegap/scheduler] task ${taskId}: could not record its failure: ${describeErr(failErr)}`);
+        this.resolvers.get(taskId)?.reject(error);
+        this.bodies.delete(taskId);
+        this.resolvers.delete(taskId);
+        return;
+      }
+      if (!retry) {
+        // eslint-disable-next-line no-console
+        console.warn(`[tidegap/scheduler] task ${taskId}: could not record its failure: ${describeErr(failErr)}; trying again`);
+      }
+      this.clearPendingTimer(taskId);
+      const timer = setTimeout(() => {
+        this.pendingTimers.delete(taskId);
+        this.failClosure(taskId, error, true);
+      }, REFUSED_FAIL_RETRY_MS);
+      this.pendingTimers.set(taskId, timer);
+    }
+  }
+
+  /**
+   * Plan a provider-call row the ledger holds `queued` with no window
+   * (`replanSweep`): a busy ledger refused its window write and its fail,
+   * and no tick takes such a row. A row enqueued less than
+   * {@link STRANDED_QUEUED_GRACE_MS} before `now` is left alone: its own
+   * process may still be planning it. Same path as a fresh enqueue. A plan
+   * error other than a busy ledger fails the row while it is still `queued`
+   * (never a row another process planned meanwhile); a busy ledger throws,
+   * and the next sweep tries again. Returns whether this call wrote the row.
+   */
+  async planStranded(taskId: string, now: Date = new Date()): Promise<boolean> {
+    const record = this.refreshTask(taskId);
+    if (!record?.bodyJson || record.status !== "queued" || !record.deadline) return false;
+    if (!(Date.parse(record.enqueuedAt) <= now.getTime() - STRANDED_QUEUED_GRACE_MS)) return false;
+    try {
+      return await this.scheduleProviderCall(taskId, new Date(record.deadline));
+    } catch (err) {
+      if (isLedgerBusy(err)) throw err;
+      return this.failTask(taskId, err instanceof Error ? err : new Error(String(err)), ["queued"]);
+    }
   }
 
   /**
@@ -2642,7 +2690,7 @@ export class Scheduler {
     this.resolvers.delete(taskId);
   }
 
-  private failTask(taskId: string, err: Error, onlyIfPending = false): boolean {
+  private failTask(taskId: string, err: Error, expected: readonly TaskStatus[] = UNFINISHED_STATUSES): boolean {
     const record = this.tasks.get(taskId);
     if (!record) return false;
     // Never overwrite a terminal state (a completed = billed dispatch, or
@@ -2662,7 +2710,7 @@ export class Scheduler {
     };
     // Compare-and-set: never overwrite a row another process finished or
     // cancelled meanwhile.
-    if (!this.writeIf(record, next, onlyIfPending ? PENDING_STATUSES : UNFINISHED_STATUSES)) {
+    if (!this.writeIf(record, next, expected)) {
       this.rejectMissedClosure(taskId, record);
       return false;
     }
@@ -2898,7 +2946,7 @@ export class Scheduler {
         );
         const cheapestG = intensityToGrams(cheapest.carbonIntensityGCo2PerKwh, specModel);
         if (cheapestG > budgetG) {
-          return this.failTask(taskId, new CarbonBudgetExceededError(cheapestG, budgetG), true);
+          return this.failTask(taskId, new CarbonBudgetExceededError(cheapestG, budgetG), PENDING_STATUSES);
         }
       }
       // No usable window — schedule for `now` (or the pinned start) so the
@@ -3939,6 +3987,15 @@ const DAY_MS = 24 * HOUR_MS;
  * `test/fixtures/stranded-batch-polls.json` holds it for both cores.
  */
 export const STRANDED_POLL_GRACE_MS = 5 * MINUTE_MS;
+/**
+ * A provider-call row still `queued` this long after `enqueuedAt` is
+ * stranded (`Scheduler.planStranded`): its own process wrote its window or
+ * its fail well before, as an enqueue waits at most one busy timeout per
+ * write and one forecast fetch (each feed source times out within 10 s).
+ */
+export const STRANDED_QUEUED_GRACE_MS = 2 * MINUTE_MS;
+/** A closure task's fail a busy ledger refused is tried again after this. */
+export const REFUSED_FAIL_RETRY_MS = 30_000;
 /** Minimum span between an earliest start and the deadline. */
 const NOT_BEFORE_SPAN_MS = 2 * HOUR_MS;
 /** A deferred task never moves past `enqueuedAt` plus this. */

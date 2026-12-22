@@ -34,7 +34,7 @@ from tidegap.providers.base import (
     DispatchResult,
     ProviderAdapter,
 )
-from tidegap.scheduler import _PENDING_STATUSES, _UNFINISHED_STATUSES, _TaskStore
+from tidegap.scheduler import _PENDING_STATUSES, _UNFINISHED_STATUSES, _is_ledger_busy, _TaskStore
 from tidegap.types import (
     CarbonReceipt,
     DeferOptions,
@@ -177,6 +177,7 @@ def test_the_status_sets_match_the_shared_fixture() -> None:
         "result": ["running"],
         "retry": ["running"],
         "fail_while_planning": FIXTURE["pending"],
+        "fail_stranded": ["queued"],
         "fail": FIXTURE["unfinished"],
     }
     assert {spec["python"] for spec in ACTIONS.values()} == {
@@ -817,3 +818,178 @@ async def test_a_fail_the_ledger_refused_leaves_the_cached_task_as_the_ledger_ho
         monkeypatch.undo()
         cached = s.get_task(TASK)
         assert cached is not None and (cached.status, cached.error) == ("scheduled", None)
+
+
+async def _stranded_row(s: Scheduler, monkeypatch: pytest.MonkeyPatch, deadline: timedelta) -> None:
+    """A provider-call row the ledger holds ``queued`` with no time: its
+    window write and its fail were refused by a busy ledger."""
+    assert s._store is not None
+
+    async def busy(*args: Any, **kwargs: Any) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(s._store, "transition_if", busy)
+    spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(deadline), task_id=TASK))
+    monkeypatch.undo()
+
+
+def _after_grace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tick's clock once a stranded row is past the grace its own process may still need."""
+    later = datetime.now(UTC) + timedelta(minutes=3)
+    monkeypatch.setattr("tidegap.scheduler._now_utc", lambda: later)
+
+
+async def test_the_tick_plans_a_queued_row_a_busy_ledger_left_with_no_time_and_runs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The TS ``replanSweep`` rule: the tick plans the row as a fresh enqueue
+    does, and a window in the current hour runs in the same tick."""
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        await _stranded_row(s, monkeypatch, timedelta(minutes=30))
+        _after_grace(monkeypatch)
+        adapter = RecordingAdapter()
+        await s.tick({"anthropic": adapter})
+        row = await s.load_persisted_task(TASK)
+    assert adapter.calls == ["hi"]
+    assert row is not None and row.status == "completed" and row.scheduled_for is not None
+
+
+async def test_the_tick_leaves_a_queued_row_its_own_process_may_still_be_planning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        await _stranded_row(s, monkeypatch, timedelta(minutes=30))
+        adapter = RecordingAdapter()
+        await s.tick({"anthropic": adapter})
+        row = await s.load_persisted_task(TASK)
+    assert adapter.calls == []
+    assert row is not None and (row.status, row.scheduled_for) == ("queued", None)
+
+
+async def test_the_tick_holds_a_stranded_row_it_planned_whose_not_before_is_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holds are read after the plan: the row is ``scheduled`` by then."""
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        await _stranded_row(s, monkeypatch, timedelta(minutes=30))
+        with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(
+                "UPDATE tasks SET not_before = ? WHERE task_id = ?",
+                (_iso(timedelta(hours=1)), TASK),
+            )
+        _after_grace(monkeypatch)
+        adapter = RecordingAdapter()
+        await s.tick({"anthropic": adapter})
+        row = await s.load_persisted_task(TASK)
+    assert adapter.calls == []
+    assert row is not None and row.status == "scheduled" and row.scheduled_for is not None
+
+
+async def test_the_tick_fails_a_stranded_row_whose_plan_fails_for_a_reason_other_than_a_busy_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        await _stranded_row(s, monkeypatch, timedelta(hours=3))
+        _after_grace(monkeypatch)
+
+        async def broken(*args: Any, **kwargs: Any) -> bool:
+            raise RuntimeError("no plan")
+
+        monkeypatch.setattr(s, "_schedule_provider_call", broken)
+        await s.tick({"anthropic": RecordingAdapter()})
+        row = await s.load_persisted_task(TASK)
+    assert row is not None and (row.status, row.error) == ("failed", "no plan")
+
+
+async def test_the_tick_does_not_fail_a_stranded_row_another_process_planned_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        await _stranded_row(s, monkeypatch, timedelta(hours=3))
+        _after_grace(monkeypatch)
+
+        async def planned_elsewhere(*args: Any, **kwargs: Any) -> bool:
+            # The enqueuing process writes its window; this plan then fails.
+            with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute(
+                    "UPDATE tasks SET status = 'scheduled', scheduled_for = ? WHERE task_id = ?",
+                    (_iso(timedelta(hours=1)), TASK),
+                )
+            raise RuntimeError("no plan")
+
+        monkeypatch.setattr(s, "_schedule_provider_call", planned_elsewhere)
+        await s.tick({"anthropic": RecordingAdapter()})
+        row = await s.load_persisted_task(TASK)
+    assert row is not None and (row.status, row.error) == ("scheduled", None)
+
+
+async def test_a_closure_whose_fail_a_busy_ledger_refused_fails_once_the_ledger_takes_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The TS ``failClosure`` rule: no sweep runs in a library process, so
+    the scheduler tries the fail again; the awaiter gets the original error."""
+    db = tmp_path / "queue.db"
+    monkeypatch.setattr("tidegap.scheduler._REFUSED_FAIL_RETRY_S", 0.0)
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        assert s._store is not None
+
+        async def broken(task_id: str, deadline: datetime) -> None:
+            await asyncio.gather(*s._background)
+            raise RuntimeError("no plan")
+
+        monkeypatch.setattr(s, "_schedule", broken)
+        write = s._store.transition_if
+        refused: list[int] = []
+
+        async def busy_twice(*args: Any, **kwargs: Any) -> bool:
+            if len(refused) < 2:
+                refused.append(1)
+                raise sqlite3.OperationalError("database is locked")
+            return await write(*args, **kwargs)
+
+        monkeypatch.setattr(s._store, "transition_if", busy_twice)
+        awaiter = s.defer(lambda: 1, DeferOptions(deadline=_iso(timedelta(hours=3)), task_id=TASK))
+        with pytest.raises(RuntimeError, match="no plan"):
+            await asyncio.wait_for(awaiter, timeout=5)
+        row = await s.load_persisted_task(TASK)
+    assert refused == [1, 1]
+    assert row is not None and (row.status, row.error) == ("failed", "no plan")
+
+
+def test_a_busy_ledger_is_told_by_its_extended_error_code() -> None:
+    snapshot = sqlite3.OperationalError("snapshot conflict")
+    snapshot.sqlite_errorcode = 517  # SQLITE_BUSY_SNAPSHOT
+    locked = sqlite3.OperationalError("database table is locked")
+    locked.sqlite_errorcode = sqlite3.SQLITE_LOCKED
+    assert _is_ledger_busy(snapshot)
+    assert not _is_ledger_busy(locked)
+    assert not _is_ledger_busy(RuntimeError("database is locked"))
+
+
+async def test_the_tick_does_not_plan_a_row_that_already_has_a_window_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+        await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=40)), task_id=TASK))
+        before = await s.load_persisted_task(TASK)
+        planned: list[str] = []
+        plan = s._schedule_provider_call
+
+        async def counting(task_id: str, deadline: datetime) -> bool:
+            planned.append(task_id)
+            return await plan(task_id, deadline)
+
+        monkeypatch.setattr(s, "_schedule_provider_call", counting)
+        await s.tick({"anthropic": RecordingAdapter()})
+        after = await s.load_persisted_task(TASK)
+    assert planned == []
+    assert after == before

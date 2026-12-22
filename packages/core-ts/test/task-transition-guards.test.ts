@@ -12,9 +12,9 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { mockGridFeed, Scheduler, TaskStore } from "../src/index.js";
+import { mockGridFeed, replanSweep, Scheduler, TaskStore } from "../src/index.js";
 import type { CarbonReceipt, GridFeed, ProviderAdapter, RoutingDecision, TaskRecord, TaskStatus } from "../src/index.js";
-import { PENDING_STATUSES, UNFINISHED_STATUSES } from "../src/scheduler.js";
+import { PENDING_STATUSES, REFUSED_FAIL_RETRY_MS, STRANDED_QUEUED_GRACE_MS, UNFINISHED_STATUSES } from "../src/scheduler.js";
 
 interface DispatchRace {
   call: "succeeds" | "fails" | "submit" | "poll" | "routed_fallback";
@@ -266,6 +266,7 @@ describe("compare-and-set: the write sets match the shared fixture", () => {
       result: ["running"],
       retry: ["running"],
       fail_while_planning: fixture.pending,
+      fail_stranded: ["queued"],
       fail: fixture.unfinished,
     });
   });
@@ -476,6 +477,211 @@ describe("writes on a busy ledger", () => {
       const stored = s.loadPersistedTask(TASK)!;
       expect([stored.status, stored.scheduledFor]).toEqual(["queued", undefined]);
     } finally {
+      s.shutdown();
+    }
+  });
+
+  /** A provider-call row the ledger holds `queued` with no time: its window write and its fail were refused. */
+  async function strandedRow(s: Scheduler, locking: { lock: boolean }): Promise<void> {
+    locking.lock = true;
+    await expect(
+      s.enqueueProviderCall(
+        { type: "provider_call", provider: "anthropic", model: "m", prompt: "hi" },
+        { taskId: TASK, deadline: new Date(NOW + 3 * HOUR) },
+      ),
+    ).rejects.toThrow();
+    locking.lock = false;
+  }
+
+  /** The sweep's clock once a stranded row is past the grace its own process may still need. */
+  const afterGrace = (): Date => new Date(Date.now() + STRANDED_QUEUED_GRACE_MS);
+
+  function lockingFeed(locking: { lock: boolean }, fetched: string[] = []): GridFeed & { release(): void } {
+    let raw: ReturnType<typeof openRawDb> | undefined;
+    return {
+      source: "mock",
+      async fetchForecast(region, hours) {
+        fetched.push(region);
+        if (locking.lock) {
+          // Another process takes the write lock while the forecast loads.
+          raw = openRawDb(dbPath);
+          raw.exec("BEGIN IMMEDIATE");
+        }
+        return feed.fetchForecast(region, hours);
+      },
+      release() {
+        raw?.exec("ROLLBACK");
+        raw?.close();
+        raw = undefined;
+      },
+    };
+  }
+
+  it("replanSweep plans a queued row a busy ledger left with no time, and the tick runs it", async () => {
+    const locking = { lock: false };
+    const lf = lockingFeed(locking);
+    const s = new Scheduler({ store: new TaskStore({ dbPath, busyTimeoutMs: 50 }), signing: false, feed: lf });
+    try {
+      try {
+        await strandedRow(s, locking);
+      } finally {
+        lf.release();
+      }
+      expect(s.loadPersistedTask(TASK)!.scheduledFor).toBeUndefined();
+      await replanSweep(s, afterGrace());
+      const planned = s.loadPersistedTask(TASK)!;
+      expect([planned.status, planned.scheduledFor]).toEqual(["scheduled", hour(11)]);
+      await vi.advanceTimersByTimeAsync(HOUR);
+      const { adapter, calls } = recordingAdapter();
+      await s.tick({ anthropic: adapter });
+      expect(calls).toEqual(["hi"]);
+      expect(s.loadPersistedTask(TASK)!.status).toBe("completed");
+    } finally {
+      s.shutdown();
+    }
+  });
+
+  it("replanSweep fails a stranded row whose plan fails for a reason other than a busy ledger", async () => {
+    const locking = { lock: false };
+    const lf = lockingFeed(locking);
+    let down = false;
+    const flaky: GridFeed = {
+      source: "mock",
+      async fetchForecast(region, hours) {
+        if (down) throw new Error("feed down");
+        return lf.fetchForecast(region, hours);
+      },
+    };
+    const s = new Scheduler({ store: new TaskStore({ dbPath, busyTimeoutMs: 50 }), signing: false, feed: flaky });
+    try {
+      try {
+        await strandedRow(s, locking);
+      } finally {
+        lf.release();
+      }
+      down = true;
+      const messages = await replanSweep(s, afterGrace());
+      const stored = s.loadPersistedTask(TASK)!;
+      expect([stored.status, stored.error]).toEqual(["failed", "feed down"]);
+      expect(messages.join("\n")).toContain(TASK);
+    } finally {
+      s.shutdown();
+    }
+  });
+
+  it("replanSweep leaves a queued row its own process may still be planning", async () => {
+    const locking = { lock: false };
+    const fetched: string[] = [];
+    const lf = lockingFeed(locking, fetched);
+    const s = new Scheduler({ store: new TaskStore({ dbPath, busyTimeoutMs: 50 }), signing: false, feed: lf });
+    try {
+      try {
+        await strandedRow(s, locking);
+      } finally {
+        lf.release();
+      }
+      const before = s.loadPersistedTask(TASK)!;
+      expect(await replanSweep(s, new Date(Date.now() + STRANDED_QUEUED_GRACE_MS - 1))).toEqual([]);
+      expect(fetched).toHaveLength(1);
+      expect(s.loadPersistedTask(TASK)).toEqual(before);
+    } finally {
+      s.shutdown();
+    }
+  });
+
+  it("replanSweep does not fail a stranded row another process planned while the forecast loaded", async () => {
+    const locking = { lock: false };
+    const lf = lockingFeed(locking);
+    let race = false;
+    const racing: GridFeed = {
+      source: "mock",
+      async fetchForecast(region, hours) {
+        if (race) {
+          // The enqueuing process writes its window; this sweep's forecast then fails.
+          const raw = openRawDb(dbPath);
+          try {
+            raw.exec(`UPDATE tasks SET status = 'scheduled', scheduled_for = '${hour(11)}' WHERE task_id = '${TASK}'`);
+          } finally {
+            raw.close();
+          }
+          throw new Error("feed down");
+        }
+        return lf.fetchForecast(region, hours);
+      },
+    };
+    const s = new Scheduler({ store: new TaskStore({ dbPath, busyTimeoutMs: 50 }), signing: false, feed: racing });
+    try {
+      try {
+        await strandedRow(s, locking);
+      } finally {
+        lf.release();
+      }
+      race = true;
+      await replanSweep(s, afterGrace());
+      const stored = s.loadPersistedTask(TASK)!;
+      expect([stored.status, stored.scheduledFor, stored.error]).toEqual(["scheduled", hour(11), undefined]);
+    } finally {
+      s.shutdown();
+    }
+  });
+
+  it("replanSweep does not plan a row that already has a window again", async () => {
+    const fetched: string[] = [];
+    const lf = lockingFeed({ lock: false }, fetched);
+    const s = new Scheduler({ store: new TaskStore({ dbPath }), signing: false, feed: lf });
+    try {
+      await s.enqueueProviderCall(
+        { type: "provider_call", provider: "anthropic", model: "m", prompt: "hi" },
+        { taskId: TASK, deadline: new Date(NOW + 3 * HOUR) },
+      );
+      const before = s.loadPersistedTask(TASK)!;
+      expect(fetched).toHaveLength(1);
+      await replanSweep(s, new Date());
+      expect(fetched).toHaveLength(1);
+      expect(s.loadPersistedTask(TASK)).toEqual(before);
+    } finally {
+      s.shutdown();
+    }
+  });
+
+  it("a closure whose fail a busy ledger refused raises no unhandled rejection and fails once the ledger takes the write", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    let raw: ReturnType<typeof openRawDb> | undefined;
+    const failing: GridFeed = {
+      source: "mock",
+      async fetchForecast() {
+        // Another process holds the write lock when the fail is written.
+        raw = openRawDb(dbPath);
+        raw.exec("BEGIN IMMEDIATE");
+        throw new Error("feed down");
+      },
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = new Scheduler({ store: new TaskStore({ dbPath, busyTimeoutMs: 50 }), signing: false, feed: failing });
+    try {
+      let outcome = "waiting";
+      void s.defer(() => 1, { deadline: new Date(NOW + 3 * HOUR) }).then(
+        () => (outcome = "resolved"),
+        (err: Error) => (outcome = err.message),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      // A rejection is reported after the microtask queue drains.
+      await new Promise((resolve) => setImmediate(resolve));
+      raw?.exec("ROLLBACK");
+      raw?.close();
+      expect(unhandled).toEqual([]);
+      expect(outcome).toBe("waiting");
+      const [rec] = s.listTasks();
+      expect(rec!.status).toBe("queued");
+      // No sweep runs in this process (an MCP server, a library user): the scheduler tries the fail again.
+      await vi.advanceTimersByTimeAsync(REFUSED_FAIL_RETRY_MS);
+      expect(s.loadPersistedTask(rec!.taskId)!.status).toBe("failed");
+      expect(outcome).toBe("feed down");
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      warn.mockRestore();
       s.shutdown();
     }
   });

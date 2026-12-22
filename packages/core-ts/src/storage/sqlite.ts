@@ -534,8 +534,9 @@ export interface TaskListFilter {
   deadlineAfter?: string;
   /**
    * Rows the re-plan sweep may plan: the column half of its JavaScript
-   * filter, exactly (`body_json`, `not_before` and `deadline` set, no
-   * `estimated_carbon_g`, `scheduled_for` not equal to `not_before`).
+   * filter, exactly (`body_json` set, and either `queued` or `not_before`
+   * and `deadline` set, no `estimated_carbon_g`, `scheduled_for` not equal
+   * to `not_before`).
    */
   unplanned?: boolean;
   /**
@@ -585,6 +586,19 @@ export const SESSION_NOTICE_MAX_AGE_MS = 7 * 86_400_000;
  * form or was written by a clock stepped back.
  */
 export const COMPLETED_SINCE_SLACK_MS = 86_400_000;
+
+/**
+ * True when SQLite refused a write because another process held the ledger's
+ * write lock past the busy timeout (node:sqlite errcode 5 or an extended
+ * SQLITE_BUSY_* code, better-sqlite3 `SQLITE_BUSY*`).
+ */
+export function isLedgerBusy(err: unknown): boolean {
+  const e = err as { errcode?: unknown; code?: unknown } | null;
+  return (
+    (typeof e?.errcode === "number" && (e.errcode & 0xff) === 5) ||
+    (typeof e?.code === "string" && e.code.startsWith("SQLITE_BUSY"))
+  );
+}
 
 /**
  * The job sweep's decision on one run of a bound job (`session_notice`
@@ -1979,7 +1993,7 @@ function listWhere(filter: TaskListFilter | undefined): { clause: string; params
   }
   if (filter?.unplanned) {
     where.push(
-      `body_json IS NOT NULL AND not_before IS NOT NULL AND deadline IS NOT NULL AND estimated_carbon_g IS NULL AND scheduled_for IS NOT not_before`,
+      `body_json IS NOT NULL AND (status = 'queued' OR (not_before IS NOT NULL AND deadline IS NOT NULL AND estimated_carbon_g IS NULL AND scheduled_for IS NOT not_before))`,
     );
   }
   return { clause: where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "", params };

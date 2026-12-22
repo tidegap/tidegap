@@ -647,6 +647,32 @@ describe("job sweep and actions under races (follow-ups U1)", () => {
     expect(edited).toMatchObject({ pendingTaskId: `${j.jobId}~3`, nextSeq: 4 });
   });
 
+  it("an edit after a crash left a stale orphan another process cancels first does not adopt it; the new row takes the next free sequence", async () => {
+    const j = await job(h.s);
+    h.s.cancelTask(`${j.jobId}~1`);
+    await crashOrphan(j.jobId, `${j.jobId}~2`, T0, T0 + DAY, "run");
+    const get = h.store.get.bind(h.store);
+    h.store.get = (id) => {
+      const row = get(id);
+      if (id === `${j.jobId}~2`) {
+        h.store.get = get;
+        const other = new Scheduler({ dbPath: h.dbPath, feed: mockGridFeed(), signing: false });
+        try {
+          other.cancelTask(id);
+        } finally {
+          other.shutdown();
+        }
+      }
+      return row;
+    };
+    const edited = await updateJob(h.s, j.jobId, { template: { ...PROMPT_JOB.template, prompt: "check the new inbox" } });
+    // The race ran: the hook put the plain read back.
+    expect(h.store.get).toBe(get);
+    expect(h.store.get(`${j.jobId}~2`)!.status).toBe("cancelled");
+    expect(live(h.store, j.jobId).map((t) => t.taskId)).toEqual([`${j.jobId}~3`]);
+    expect(edited).toMatchObject({ pendingTaskId: `${j.jobId}~3`, nextSeq: 4 });
+  });
+
   it("an edit after a crash left a stale retry orphan makes a regular row of the new template; the failure is not counted", async () => {
     const j = await job(h.s, { deadline: new Date(T0 + 5 * H) });
     h.s.runNow(`${j.jobId}~1`);
