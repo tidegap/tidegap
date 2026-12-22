@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { formatTaskEvent, SESSION_NOTICES_SINCE_META_KEY, TaskStore } from "../src/index.js";
+import { formatTaskEvent, isLedgerBusy, SESSION_NOTICES_SINCE_META_KEY, TaskStore } from "../src/index.js";
 import type { TaskRecord, TaskStatus } from "../src/index.js";
 
 interface RawDb {
@@ -68,7 +68,7 @@ describe("session notices in the ledger", () => {
   let dbPath: string;
   const open: TaskStore[] = [];
 
-  function store(opts: { busyTimeoutMs?: number } = {}): TaskStore {
+  function store(opts: { busyTimeoutMs?: number; walAutocheckpoint?: boolean } = {}): TaskStore {
     const s = new TaskStore({ dbPath, ...opts });
     open.push(s);
     return s;
@@ -261,6 +261,150 @@ describe("session notices in the ledger", () => {
       raw.exec("ROLLBACK");
       raw.close();
     }
+  });
+
+  describe("claimDelivery", () => {
+    const notified = (s: TaskStore, id: string) => s.listTaskEvents(id).filter((e) => e.kind === "notified");
+    const readAt = (s: TaskStore, id: string) => s.get(id)?.readAt;
+    const deliver = (s: TaskStore, deciding: string[], rest: string[] = []) =>
+      s.claimDelivery({ sessionId: S1, via: "rewake", actor: "agent:claude-code", deciding, rest, now: NOW });
+
+    function seed(s: TaskStore): void {
+      s.setMeta(SESSION_NOTICES_SINCE_META_KEY, SINCE);
+      s.upsert(row("t-wake", "completed", { completedAt: "2026-10-30T09:00:00.000Z" }));
+      s.upsert(row("t-also", "failed", { completedAt: "2026-10-30T09:30:00.000Z" }));
+    }
+
+    it("claims the deciding and the other tasks, marks them read, and reports nothing left", () => {
+      const s = store();
+      seed(s);
+      s.upsert(row("t-other-session", "completed", { session: S2, completedAt: "2026-10-30T10:00:00.000Z" }));
+      expect(deliver(s, ["t-wake"], ["t-also"])).toEqual({ won: true, claimed: ["t-wake", "t-also"], left: false });
+      expect(notified(s, "t-wake")[0]!.details).toEqual({ via: "rewake", session_id: S1, completed_at: "2026-10-30T09:00:00.000Z" });
+      expect(notified(s, "t-wake")[0]!.actor).toBe("agent:claude-code");
+      expect(notified(s, "t-also")).toHaveLength(1);
+      expect(readAt(s, "t-wake")).toBe(NOW.toISOString());
+      expect(readAt(s, "t-also")).toBe(NOW.toISOString());
+      // Another session's notice is not "left" for this one.
+      expect(ids(s)).toEqual(["t-other-session"]);
+    });
+
+    it("a deciding claim taken elsewhere writes no claim and no read mark at all", () => {
+      const s = store();
+      seed(s);
+      expect(store().claimNotice("t-wake", { via: "prompt", session_id: S1 }, "agent:claude-code")).toBe(true);
+      expect(deliver(s, ["t-wake"], ["t-also"])).toEqual({ won: false, claimed: [], left: true });
+      expect(notified(s, "t-wake")).toHaveLength(1);
+      expect(notified(s, "t-also")).toEqual([]);
+      expect(readAt(s, "t-wake")).toBeUndefined();
+      expect(readAt(s, "t-also")).toBeUndefined();
+    });
+
+    it("without a deciding set every listed task decides, and a lost one is not marked read", () => {
+      const s = store();
+      seed(s);
+      expect(store().claimNotice("t-wake", { via: "rewake", session_id: S1 }, "agent:claude-code")).toBe(true);
+      expect(s.claimDelivery({ sessionId: S1, via: "prompt", deciding: [], rest: ["t-wake", "t-also"], now: NOW })).toEqual({
+        won: true,
+        claimed: ["t-also"],
+        left: false,
+      });
+      expect(readAt(s, "t-wake")).toBeUndefined();
+      expect(readAt(s, "t-also")).toBe(NOW.toISOString());
+      expect(s.claimDelivery({ sessionId: S1, via: "prompt", rest: ["t-wake", "t-also"], now: NOW })).toEqual({
+        won: false,
+        claimed: [],
+        left: true,
+      });
+    });
+
+    it("a retried task that finished again is claimed again", () => {
+      const s = store();
+      seed(s);
+      expect(deliver(s, ["t-wake"]).won).toBe(true);
+      s.upsert(row("t-wake", "scheduled"));
+      s.upsert(row("t-wake", "completed", { completedAt: "2026-10-30T11:00:00.000Z" }));
+      expect(deliver(s, ["t-wake"]).claimed).toEqual(["t-wake"]);
+      expect(notified(s, "t-wake").map((e) => e.details.completed_at)).toEqual(["2026-10-30T09:00:00.000Z", "2026-10-30T11:00:00.000Z"]);
+    });
+
+    it("a failure after the first claim rolls every claim back", () => {
+      const s = store();
+      seed(s);
+      const raw = openRawDb(dbPath);
+      raw.exec(`CREATE TRIGGER test_read_at_boom BEFORE UPDATE OF read_at ON tasks BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+      raw.close();
+      expect(() => deliver(s, ["t-wake"], ["t-also"])).toThrow(/boom/);
+      expect(notified(s, "t-wake")).toEqual([]);
+      expect(notified(s, "t-also")).toEqual([]);
+      expect(ids(s, S1)).toEqual(["t-wake", "t-also"]);
+    });
+
+    it("a write lock held past the busy timeout throws a busy error and writes nothing", () => {
+      seed(store());
+      const raw = openRawDb(dbPath);
+      raw.exec("BEGIN IMMEDIATE");
+      let err: unknown;
+      try {
+        deliver(store({ busyTimeoutMs: 50 }), ["t-wake"], ["t-also"]);
+      } catch (e) {
+        err = e;
+      } finally {
+        raw.exec("ROLLBACK");
+        raw.close();
+      }
+      expect(isLedgerBusy(err)).toBe(true);
+      const s = store();
+      expect(notified(s, "t-wake")).toEqual([]);
+      expect(readAt(s, "t-wake")).toBeUndefined();
+    });
+
+    it("left is true when another notice of the session is still due", () => {
+      const s = store();
+      seed(s);
+      s.upsert(row("t-later", "completed", { completedAt: "2026-10-30T10:00:00.000Z" }));
+      expect(deliver(s, ["t-wake"], ["t-also"])).toEqual({ won: true, claimed: ["t-wake", "t-also"], left: true });
+      expect(ids(s, S1)).toEqual(["t-later"]);
+    });
+
+    it("one deciding claim of two is enough; the lost deciding task and a rest task claimed elsewhere are not marked read", () => {
+      const s = store();
+      seed(s);
+      s.upsert(row("t-wake2", "completed", { completedAt: "2026-10-30T10:00:00.000Z" }));
+      expect(store().claimNotice("t-wake2", { via: "prompt", session_id: S1 }, "agent:claude-code")).toBe(true);
+      expect(store().claimNotice("t-also", { via: "prompt", session_id: S1 }, "agent:claude-code")).toBe(true);
+      expect(deliver(s, ["t-wake", "t-wake2"], ["t-also"])).toEqual({ won: true, claimed: ["t-wake"], left: false });
+      expect(readAt(s, "t-wake")).toBe(NOW.toISOString());
+      expect(readAt(s, "t-wake2")).toBeUndefined();
+      expect(readAt(s, "t-also")).toBeUndefined();
+      expect(notified(s, "t-wake2")).toHaveLength(1);
+    });
+
+    it("an id in both sets is claimed once, as a deciding one", () => {
+      const s = store();
+      seed(s);
+      expect(deliver(s, ["t-wake"], ["t-wake", "t-also", "t-also"])).toEqual({ won: true, claimed: ["t-wake", "t-also"], left: false });
+      expect(notified(s, "t-wake")).toHaveLength(1);
+      expect(notified(s, "t-also")).toHaveLength(1);
+    });
+
+    it("an empty call and an id that does not exist win nothing and write nothing", () => {
+      const s = store();
+      seed(s);
+      expect(deliver(s, [], [])).toEqual({ won: false, claimed: [], left: true });
+      expect(deliver(s, ["t-missing"], ["t-also"])).toEqual({ won: false, claimed: [], left: true });
+      expect(s.listTaskEvents("t-missing")).toEqual([]);
+      expect(notified(s, "t-also")).toEqual([]);
+      expect(ids(s, S1)).toEqual(["t-wake", "t-also"]);
+    });
+  });
+
+  it("walAutocheckpoint: false turns off the auto-checkpoint of that connection only", () => {
+    const pragma = (s: TaskStore) => Object.values(TaskStore.handleOf(s).prepare("PRAGMA wal_autocheckpoint").get() as object)[0];
+    const off = store({ walAutocheckpoint: false });
+    const usual = store();
+    expect(pragma(off)).toBe(0);
+    expect(pragma(usual)).toBe(1000);
   });
 
   it("busyTimeoutMs bounds how long a write waits for another writer", () => {
