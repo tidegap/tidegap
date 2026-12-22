@@ -1781,6 +1781,17 @@ class _TaskStore:
             return False
 
 
+def _is_ledger_busy(err: BaseException) -> bool:
+    """True when SQLite refused a write because another process held the
+    ledger's write lock past the busy timeout (the TS ``isLedgerBusy``)."""
+    if not isinstance(err, sqlite3.OperationalError):
+        return False
+    code = getattr(err, "sqlite_errorcode", None)
+    if isinstance(code, int):
+        return code & 0xFF == sqlite3.SQLITE_BUSY
+    return "database is locked" in str(err)
+
+
 def _copy_fields(target: TaskRecord, source: TaskRecord) -> None:
     """Overwrite ``target`` in place with ``source``'s fields, so every
     holder of the cached object sees the change."""
@@ -2591,6 +2602,7 @@ class Scheduler:
         submitted_this_tick: set[str] = set()
         node_held = await self._held_for_node(adapters)
         held = node_held | await self._held_by_not_before(node_held)
+        await self._plan_stranded(held)
 
         # ---- (1) Batch-submit sweep, BEFORE the due sweep ----
         # A batch-eligible task's deferral mechanism IS the Batch API: the
@@ -2977,6 +2989,47 @@ class Scheduler:
                     err,
                 )
         return held
+
+    async def _plan_stranded(self, held: set[str]) -> None:
+        """Plan each provider-call row the ledger holds ``queued`` (the TS
+        ``replanSweep`` rule, ``planStranded``): a busy ledger refused its
+        window write and its fail, and the due sweep takes no row without a
+        window. Same path as a fresh enqueue; a plan error other than a busy
+        ledger fails the row. Held rows stay as they are. Never raises."""
+        if self._store is None or not self._connected:
+            return
+        try:
+            rows = await self._store.list_by_status("queued")
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            _log.warning(
+                "[tidegap/scheduler] tick: could not read queued rows: %s; "
+                "no stranded row planned this round",
+                err,
+            )
+            return
+        for row in rows:
+            deadline = _parse_iso(row.deadline) if row.deadline else None
+            if not row.body_json or deadline is None or row.task_id in held:
+                continue
+            cached = self._tasks.setdefault(row.task_id, row)
+            _copy_fields(cached, row)
+            try:
+                try:
+                    await self._schedule_provider_call(row.task_id, deadline)
+                except Exception as err:
+                    if _is_ledger_busy(err):
+                        raise
+                    await self._fail(row.task_id, err, only_if_pending=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                _log.warning(
+                    "[tidegap/scheduler] tick: could not plan %s: %s; skipping this round",
+                    row.task_id,
+                    err,
+                )
 
     async def _free_stranded_polls(self) -> None:
         """The head of the Batch-poll sweep (batch 27 KTD9, the TS

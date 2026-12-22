@@ -817,3 +817,71 @@ async def test_a_fail_the_ledger_refused_leaves_the_cached_task_as_the_ledger_ho
         monkeypatch.undo()
         cached = s.get_task(TASK)
         assert cached is not None and (cached.status, cached.error) == ("scheduled", None)
+
+
+async def _stranded_row(s: Scheduler, monkeypatch: pytest.MonkeyPatch, deadline: timedelta) -> None:
+    """A provider-call row the ledger holds ``queued`` with no time: its
+    window write and its fail were refused by a busy ledger."""
+    assert s._store is not None
+
+    async def busy(*args: Any, **kwargs: Any) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(s._store, "transition_if", busy)
+    spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(deadline), task_id=TASK))
+    monkeypatch.undo()
+
+
+async def test_the_tick_plans_a_queued_row_a_busy_ledger_left_with_no_time_and_runs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The TS ``replanSweep`` rule: the tick plans the row as a fresh enqueue
+    does, and a window in the current hour runs in the same tick."""
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        await _stranded_row(s, monkeypatch, timedelta(minutes=30))
+        adapter = RecordingAdapter()
+        await s.tick({"anthropic": adapter})
+        row = await s.load_persisted_task(TASK)
+    assert adapter.calls == ["hi"]
+    assert row is not None and row.status == "completed" and row.scheduled_for is not None
+
+
+async def test_the_tick_fails_a_stranded_row_whose_plan_fails_for_a_reason_other_than_a_busy_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        await _stranded_row(s, monkeypatch, timedelta(hours=3))
+
+        async def broken(*args: Any, **kwargs: Any) -> bool:
+            raise RuntimeError("no plan")
+
+        monkeypatch.setattr(s, "_schedule_provider_call", broken)
+        await s.tick({"anthropic": RecordingAdapter()})
+        row = await s.load_persisted_task(TASK)
+    assert row is not None and (row.status, row.error) == ("failed", "no plan")
+
+
+async def test_the_tick_does_not_plan_a_row_that_already_has_a_window_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+        await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=40)), task_id=TASK))
+        before = await s.load_persisted_task(TASK)
+        planned: list[str] = []
+        plan = s._schedule_provider_call
+
+        async def counting(task_id: str, deadline: datetime) -> bool:
+            planned.append(task_id)
+            return await plan(task_id, deadline)
+
+        monkeypatch.setattr(s, "_schedule_provider_call", counting)
+        await s.tick({"anthropic": RecordingAdapter()})
+        after = await s.load_persisted_task(TASK)
+    assert planned == []
+    assert after == before

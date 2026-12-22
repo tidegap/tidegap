@@ -82,7 +82,7 @@ import {
   signReceipt,
   type SigningKeyPair,
 } from "./sign.js";
-import { COMPLETED_SINCE_SLACK_MS, TaskStore, type TaskListFilter } from "./storage/sqlite.js";
+import { COMPLETED_SINCE_SLACK_MS, isLedgerBusy, TaskStore, type TaskListFilter } from "./storage/sqlite.js";
 import {
   PROGRESS_BUSY_MS,
   createProgressRecorder,
@@ -375,6 +375,8 @@ export class Scheduler {
     { resolve: (v: unknown) => void; reject: (e: unknown) => void }
   >();
   private readonly bodies = new Map<string, DeferrableTask<unknown>>();
+  /** Closure tasks whose fail a busy ledger refused, with their error; `replanSweep` fails them again. */
+  private readonly refusedFails = new Map<string, Error>();
   /** Rows a tick moved to `running` whose dispatch has not settled (KTD12), and what each is doing. */
   private readonly held = new Map<string, { record: TaskRecord<unknown>; phase: HeldPhase }>();
   /** Failed attempts per task without a ledger, where no `attempt_failed` event is stored to count. */
@@ -795,9 +797,7 @@ export class Scheduler {
     // Fire-and-forget, but never unhandled: a rejecting grid feed (or any
     // scheduling error) must fail the task — rejecting the defer() promise
     // — instead of crashing the process with an unhandledRejection.
-    this.schedule(taskId, deadline).catch((err) => {
-      this.failTask(taskId, err instanceof Error ? err : new Error(String(err)));
-    });
+    this.schedule(taskId, deadline).catch((err) => this.failClosure(taskId, err));
     return record;
   }
 
@@ -2608,9 +2608,7 @@ export class Scheduler {
       if (safeWait < wait) {
         // Re-entry after a capped hop. Errors route to failTask so a
         // transient feed failure never becomes an unhandledRejection.
-        this.schedule(taskId, deadline).catch((err) => {
-          this.failTask(taskId, err instanceof Error ? err : new Error(String(err)));
-        });
+        this.schedule(taskId, deadline).catch((err) => this.failClosure(taskId, err));
       } else {
         this.dispatchSafe(taskId, new Date(candidate.datetime), candidate);
       }
@@ -2625,9 +2623,59 @@ export class Scheduler {
     ranAt: Date,
     forecastEntry: GridForecastEntry | undefined,
   ): void {
-    this.dispatch(taskId, ranAt, forecastEntry).catch((err) => {
-      this.failTask(taskId, err instanceof Error ? err : new Error(String(err)));
-    });
+    this.dispatch(taskId, ranAt, forecastEntry).catch((err) => this.failClosure(taskId, err));
+  }
+
+  /**
+   * The `.catch` of a closure task's fire-and-forget step: fail the task,
+   * and never throw. A fail the ledger refused (busy) is logged and kept for
+   * `replanSweep`, which fails the task again.
+   */
+  private failClosure(taskId: string, err: unknown): void {
+    const error = err instanceof Error ? err : new Error(String(err));
+    try {
+      this.failTask(taskId, error);
+    } catch (failErr) {
+      this.refusedFails.set(taskId, error);
+      // eslint-disable-next-line no-console
+      console.warn(`[tidegap/scheduler] task ${taskId}: could not record its failure: ${describeErr(failErr)}; replanSweep fails it later`);
+    }
+  }
+
+  /**
+   * Fail again each closure task whose fail a busy ledger refused
+   * (`replanSweep`). Returns the ids written; a task the ledger still
+   * refuses stays for the next sweep.
+   */
+  failRefusedClosures(): string[] {
+    const failed: string[] = [];
+    for (const [taskId, err] of this.refusedFails) {
+      try {
+        if (this.failTask(taskId, err)) failed.push(taskId);
+        this.refusedFails.delete(taskId);
+      } catch {
+        // Still busy: the next sweep tries again.
+      }
+    }
+    return failed;
+  }
+
+  /**
+   * Plan a provider-call row the ledger holds `queued`: a busy ledger
+   * refused its window write and its fail, and no tick takes a row with
+   * no window (`replanSweep`). Same path as a fresh enqueue. A plan error
+   * other than a busy ledger fails the row; a busy ledger throws, and the
+   * next sweep tries again. Returns whether this call wrote the row.
+   */
+  async planStranded(taskId: string): Promise<boolean> {
+    const record = this.refreshTask(taskId);
+    if (!record?.bodyJson || record.status !== "queued" || !record.deadline) return false;
+    try {
+      return await this.scheduleProviderCall(taskId, new Date(record.deadline));
+    } catch (err) {
+      if (isLedgerBusy(err)) throw err;
+      return this.failTask(taskId, err instanceof Error ? err : new Error(String(err)), true);
+    }
   }
 
   /**
