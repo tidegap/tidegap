@@ -1,7 +1,7 @@
 ---
 title: Task writes from several processes are compare-and-set, timing-guarded after an await, and series successors are insert-once
 date: 2026-10-15
-last_updated: 2026-12-18
+last_updated: 2026-12-22
 category: logic-errors
 module: packages/core-ts/src/storage/sqlite.ts, packages/core-ts/src/scheduler.ts, packages/core-ts/src/jobs.ts, packages/core-py/src/tidegap/scheduler.py (transition_if, _write_if), packages/cli/src/channels/channel-setup.ts (recordTest), packages/cli/src/channels/emit.ts (notReadyEvent, setMetaIf, sendJobs, undoUnsent, countsAsSentWhenMaybeDelivered), packages/core-ts/src/channels/telegram.ts (TelegramError.maybeDelivered), packages/cli/src/channels/http.ts (DeliveryError.maybeDelivered), packages/cli/src/channels/smtp.ts (handedOver)
 problem_type: logic_error
@@ -18,7 +18,9 @@ applies_when:
   - "Adding a Python scheduler action that reads a row and then writes it"
   - "Two processes (the tick and the channel listener) must send one alert once, from a shared meta value"
   - "A channel send fails with a time limit, and an undo would clear the event's sent mark"
-tags: [sqlite, compare-and-set, transitionIf, insertIfAbsent, race, ui-api, dispatcher, failHeldRuns, forced-stop, batch, check-then-write, external-id, double-billing, core-py, stale-cache, stranded-poll, setMetaIf, send-once, undo, maybe-delivered, telegram, http-channels, timeout, at-least-once, ledger-first, busy-ledger, cancelIfPending]
+  - "A sweep or repair pass adopts rows that look abandoned by another process"
+  - "A retry is deferred to the next sweep or loop turn"
+tags: [sqlite, compare-and-set, transitionIf, insertIfAbsent, race, ui-api, dispatcher, failHeldRuns, forced-stop, batch, check-then-write, external-id, double-billing, core-py, stale-cache, stranded-poll, setMetaIf, send-once, undo, maybe-delivered, telegram, http-channels, timeout, at-least-once, ledger-first, busy-ledger, cancelIfPending, stranded-queued, enqueued-at, orphan-adoption, in-process-retry]
 ---
 
 # Compare-and-set task transitions
@@ -132,6 +134,12 @@ For a new event kind, choose its side of the rule: an alert that only informs an
 - **"Cancelled by this call" comes from the write's own changed-row answer.** `cancel_all` read the row after its cancel and counted any `cancelled` status, so a row another process cancelled first was counted as its own. `Scheduler.cancelIfPending` returns `cancelled: true` only when this call's compare-and-set changed the row. A test with a second connection that cancels first holds it.
 - **A write that throws must not leave its change in the cached copy.** The window write of a new provider call changes the cached record before it persists; when that write and the fail after it both throw, the cached copy is dropped and the next read takes the ledger's row. The Python `_fail` puts the cached fields back on a throw, as `_cancel_once` does. A cancel that finds the row already over also rejects a `defer()` awaiter, as the timer would have.
 - Test without a real wait: a second connection holds `BEGIN IMMEDIATE` and the store gets a 50 ms busy timeout.
+
+## Repairing what a busy ledger left behind (PR #409)
+
+- **A repair pass adopts an orphan only on a fact in the ledger that proves its owner is gone.** A busy ledger can refuse both the window write and the fail of a new provider call, so the row stays `queued` with no time and no tick takes it. `replanSweep` now plans such a row (`Scheduler.planStranded`, Python `_plan_stranded`). The first version took every such row. A row that another process inserted a moment ago and is still planning (insert, forecast fetch, window write) looks the same. The rule that tells them apart is the row's age in the ledger: the sweep leaves a row whose `enqueuedAt` is less than `STRANDED_QUEUED_GRACE_MS` (2 minutes, `packages/core-ts/src/scheduler.ts`) old. A timer or a sleep in the sweep cannot tell them apart, because the sweep cannot see the other process. The fail of a stranded row is compare-and-set on `queued` only, so a row another process planned meanwhile is never failed. Tests: "replanSweep leaves a queued row its own process may still be planning" and "replanSweep does not fail a stranded row another process planned while the forecast loaded" (`packages/core-ts/test/task-transition-guards.test.ts`), and the Python twins in `packages/core-py/tests/test_task_transitions.py`.
+- **A retry that waits for the next loop turn works only in a process that has the loop.** A closure task whose fail a busy ledger refused was kept for the next `replanSweep`. The MCP server (`schedule_task dispatch=false`) and a library `defer` never run the sweep, so the row stayed non-final and its awaiter pending for ever. The fix retries the fail in process every `REFUSED_FAIL_RETRY_MS` (30 s) on the task's own timer slot (`failClosure`; Python `_REFUSED_FAIL_RETRY_S`). Before you choose where a retry lives, name every process that can hit the failure and check that each one runs the code that retries.
+- **One return value, two meanings: "changed by me" for a count, "in that state now" for an idempotent check.** `cancel_all` counts by the write's changed-row answer (section above). The same change was asked for `cancelOccurrence` in `packages/core-ts/src/jobs.ts`. Its callers ask "is this occurrence cancelled now": a row another process cancelled first never runs either, so the job sweep must not adopt it. The changed-row answer would have reported that row as not cancelled. The guard test "an edit after a crash left a stale orphan another process cancels first does not adopt it" (`packages/core-ts/test/jobs-sweep.test.ts`) fails with that change, and the function keeps its status answer. Before you switch a return value to "by this call", read what each caller does with it.
 
 ## Related
 
