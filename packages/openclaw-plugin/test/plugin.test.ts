@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { carbonBudgetConfigPath, mockGridFeed, Scheduler, TaskStore } from "@tidegap/core";
 
@@ -535,6 +535,69 @@ describe("Tidegap OpenClaw plugin — tool execution", () => {
       expect(row.notBefore).toBeUndefined();
     } finally {
       after.close();
+    }
+  });
+});
+
+describe("Tidegap OpenClaw plugin — cancel_all counts only its own cancels", () => {
+  let tmp: string;
+  let dbPath: string;
+
+  beforeAll(() => {
+    tmp = mkdtempSync(join(tmpdir(), "tidegap-plugin-cancel-all-"));
+    dbPath = join(tmp, "queue.db");
+  });
+
+  afterAll(() => {
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("does not count a task another process cancelled first, and names a task a tick claimed meanwhile as an error", async () => {
+    const ids: string[] = [];
+    for (const prompt of ["ok", "taken", "claimed"]) {
+      const res = (await tool("schedule_task").execute({ prompt, deadline: deadlineISO(), region: "GB" }, { dbPath })) as {
+        task_id: string;
+      };
+      ids.push(res.task_id);
+    }
+    const [ok, taken, claimed] = ids as [string, string, string];
+    const get = TaskStore.prototype.get;
+    const raced = new Set<string>();
+    // Another process acts on the row between cancel_all's list and its cancel.
+    const spy = vi.spyOn(TaskStore.prototype, "get").mockImplementation(function (this: TaskStore, id: string) {
+      if ((id === taken || id === claimed) && !raced.has(id)) {
+        raced.add(id);
+        if (id === taken) {
+          const other = new Scheduler({ dbPath, feed: mockGridFeed(), signing: false });
+          try {
+            other.cancelTask(id);
+          } finally {
+            other.shutdown();
+          }
+        } else {
+          const store = new TaskStore({ dbPath });
+          try {
+            store.upsert({ ...store.get(id)!, status: "running" });
+          } finally {
+            store.close();
+          }
+        }
+      }
+      return get.call(this, id);
+    });
+    onTestFinished(() => spy.mockRestore());
+    const res = (await tool("cancel_all").execute({}, { dbPath })) as {
+      matched: number;
+      cancelled: number;
+      errors: Array<{ task_id: string; error: string }>;
+    };
+    expect(res).toEqual({ matched: 3, cancelled: 1, errors: [{ task_id: claimed, error: "it is running now, not cancelled" }] });
+    spy.mockRestore();
+    const store = new TaskStore({ dbPath });
+    try {
+      expect([ok, taken, claimed].map((id) => store.get(id)?.status)).toEqual(["cancelled", "cancelled", "running"]);
+    } finally {
+      store.close();
     }
   });
 });

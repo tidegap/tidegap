@@ -1244,8 +1244,13 @@ export default defineToolPlugin({
         const errors: Array<{ task_id: string; error: string }> = [];
         for (const t of targets) {
           try {
-            scheduler.cancelTask(t.taskId);
-            cancelled++;
+            // Only a row still pending: one a tick claimed meanwhile runs to its end.
+            const { record: rec, cancelled: changed } = scheduler.cancelIfPending(t.taskId);
+            // A row another process cancelled first is neither counted nor an error.
+            if (changed) cancelled++;
+            else if (rec.status !== "cancelled") {
+              errors.push({ task_id: t.taskId, error: `it is ${rec.status} now, not cancelled` });
+            }
           } catch (err) {
             errors.push({
               task_id: t.taskId,
