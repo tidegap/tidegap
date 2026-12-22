@@ -45,7 +45,7 @@ function openRawDb(path: string): RawDb {
     const { DatabaseSync } = requireFn("node:sqlite") as { DatabaseSync: new (p: string) => RawDb };
     return new DatabaseSync(path);
   } catch {
-    const Database = createRequire(import.meta.resolve("@tidegap/core"))("better-sqlite3") as new (p: string) => RawDb;
+    const Database = createRequire(requireFn.resolve("@tidegap/core/package.json"))("better-sqlite3") as new (p: string) => RawDb;
     return new Database(path);
   }
 }

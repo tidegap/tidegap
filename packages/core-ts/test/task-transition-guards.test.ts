@@ -368,10 +368,17 @@ describe("compare-and-set: enqueueProviderCall inserts once", () => {
   });
 });
 
-describe("cancelTask on a busy ledger", () => {
+describe("writes on a busy ledger", () => {
   // A fixed instant with the clean hour ahead: the closure gets a timer.
   const NOW = Date.parse("2026-11-02T10:07:30.000Z");
   const hour = (h: number): string => new Date(Date.UTC(2026, 10, 2, h)).toISOString();
+  const feed: GridFeed = {
+    source: "mock",
+    async fetchForecast(region) {
+      const entry = (h: number, g: number) => ({ datetime: hour(h), carbonIntensityGCo2PerKwh: g, band: "average" as const });
+      return { region, source: "mock", generatedAt: new Date().toISOString(), entries: [entry(10, 900), entry(11, 50), entry(12, 900)] };
+    },
+  };
   let dir: string;
   let dbPath: string;
   beforeEach(() => {
@@ -395,13 +402,6 @@ describe("cancelTask on a busy ledger", () => {
   }
 
   it("a cancel the ledger refused leaves the closure task's timer armed", async () => {
-    const feed: GridFeed = {
-      source: "mock",
-      async fetchForecast(region) {
-        const entry = (h: number, g: number) => ({ datetime: hour(h), carbonIntensityGCo2PerKwh: g, band: "average" as const });
-        return { region, source: "mock", generatedAt: new Date().toISOString(), entries: [entry(10, 900), entry(11, 50), entry(12, 900)] };
-      },
-    };
     const s = new Scheduler({ store: new TaskStore({ dbPath, busyTimeoutMs: 50 }), signing: false, feed });
     try {
       const ran: number[] = [];
@@ -419,6 +419,62 @@ describe("cancelTask on a busy ledger", () => {
       // The ledger still says scheduled, so the task runs at its window.
       await vi.advanceTimersByTimeAsync(HOUR);
       expect(ran).toEqual([1]);
+    } finally {
+      s.shutdown();
+    }
+  });
+
+  it("a cancel of a row another process cancelled ends the closure's wait", async () => {
+    const s = new Scheduler({ store: new TaskStore({ dbPath }), signing: false, feed });
+    try {
+      const ran: number[] = [];
+      let outcome = "waiting";
+      void s.defer(() => ran.push(1), { deadline: new Date(NOW + 3 * HOUR) }).then(
+        () => (outcome = "resolved"),
+        (err: Error) => (outcome = err.message),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const [rec] = s.listTasks();
+      const raw = openRawDb(dbPath);
+      raw.exec(`UPDATE tasks SET status = 'cancelled' WHERE task_id = '${rec!.taskId}'`);
+      raw.close();
+      expect(s.cancelIfPending(rec!.taskId).cancelled).toBe(false);
+      await vi.advanceTimersByTimeAsync(HOUR);
+      expect(outcome).toBe(`task ${rec!.taskId} cancelled`);
+      expect(ran).toEqual([]);
+    } finally {
+      s.shutdown();
+    }
+  });
+
+  it("a window write and a fail the ledger refused leave no task in memory", async () => {
+    let raw: ReturnType<typeof openRawDb> | undefined;
+    const locking: GridFeed = {
+      source: "mock",
+      async fetchForecast(region, hours) {
+        // Another process takes the write lock while the forecast loads.
+        raw = openRawDb(dbPath);
+        raw.exec("BEGIN IMMEDIATE");
+        return feed.fetchForecast(region, hours);
+      },
+    };
+    const s = new Scheduler({ store: new TaskStore({ dbPath, busyTimeoutMs: 50 }), signing: false, feed: locking });
+    try {
+      await expect(
+        s.enqueueProviderCall(
+          { type: "provider_call", provider: "anthropic", model: "m", prompt: "hi" },
+          { taskId: TASK, deadline: new Date(NOW + 3 * HOUR) },
+        ),
+      ).rejects.toThrow();
+      // Memory holds no window the ledger never got; the next read takes the row.
+      expect(s.listTasks()).toEqual([]);
+    } finally {
+      raw?.exec("ROLLBACK");
+      raw?.close();
+    }
+    try {
+      const stored = s.loadPersistedTask(TASK)!;
+      expect([stored.status, stored.scheduledFor]).toEqual(["queued", undefined]);
     } finally {
       s.shutdown();
     }

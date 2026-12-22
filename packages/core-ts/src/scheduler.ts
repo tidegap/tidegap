@@ -971,7 +971,14 @@ export class Scheduler {
     } catch (err) {
       // A scheduling failure after the queued-row upsert must not strand
       // a permanently-"queued" row in the ledger.
-      this.failTask(taskId, err instanceof Error ? err : new Error(String(err)));
+      try {
+        this.failTask(taskId, err instanceof Error ? err : new Error(String(err)));
+      } catch (failErr) {
+        // The ledger refused the fail too (busy): the cached copy may hold
+        // a window the ledger never got, so the next read takes the row.
+        this.tasks.delete(taskId);
+        throw failErr;
+      }
       throw err;
     }
     return record;
@@ -1637,8 +1644,10 @@ export class Scheduler {
         throw new TaskActionError(`cancelTask: task ${JSON.stringify(taskId)} not found`);
       }
       if (TERMINAL.has(record.status)) {
-        // The ledger says it is over (another process may have cancelled it).
+        // The ledger says it is over (another process may have cancelled
+        // it): no timer runs it, and a defer() awaiter hears the status.
         this.clearPendingTimer(taskId);
+        this.rejectMissedClosure(taskId, record);
         // "Stop series" from a finished occurrence ends the series at its
         // live occurrence, so a later run does not roll it on.
         if (opts.series && record.seriesId) {

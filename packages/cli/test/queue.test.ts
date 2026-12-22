@@ -1186,11 +1186,19 @@ describe("queue cancel --series on a job's run and --all, reschedule --deadline,
       }
       return original.call(this, taskId, opts);
     });
-    onTestFinished(() => spy.mockRestore());
-    const res = await runQueueCancelAll({ db, feed });
-    expect(res.rendered).toBe("Cancelled 1 of 2 queued or scheduled tasks.");
-    expect(res.alreadyCancelled).toEqual(["taken: it is cancelled now, not by this call"]);
-    expect(res.refusals).toEqual([]);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => {
+      spy.mockRestore();
+      log.mockRestore();
+      err.mockRestore();
+      process.exitCode = undefined;
+    });
+    await buildProgram().parseAsync(["node", "tidegap", "queue", "cancel", "--all", "--db", db]);
+    // The line goes to stderr, but a cancel by another process is no refusal.
+    expect(process.exitCode).toBeUndefined();
+    expect(err.mock.calls.flat()).toEqual(["taken: it is cancelled now, not by this call"]);
+    expect(log.mock.calls.flat().join("\n")).toMatch(/^Cancelled 1 of 2 queued or scheduled tasks\.$/m);
   });
 
   it("--all removes the wake marker of a session whose only wake task it cancelled", async () => {

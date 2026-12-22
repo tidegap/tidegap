@@ -1894,11 +1894,15 @@ if (isDirectRun()) {
 
 /**
  * True when SQLite refused a write because another process held the ledger's
- * write lock past the busy timeout (node:sqlite errcode 5, better-sqlite3 `SQLITE_BUSY`).
+ * write lock past the busy timeout (node:sqlite errcode 5 or an extended
+ * SQLITE_BUSY_* code, better-sqlite3 `SQLITE_BUSY*`).
  */
 function isLedgerBusy(err: unknown): boolean {
   const e = err as { errcode?: unknown; code?: unknown } | null;
-  return e?.errcode === 5 || (typeof e?.code === "string" && e.code.startsWith("SQLITE_BUSY"));
+  return (
+    (typeof e?.errcode === "number" && (e.errcode & 0xff) === 5) ||
+    (typeof e?.code === "string" && e.code.startsWith("SQLITE_BUSY"))
+  );
 }
 
 const LEDGER_BUSY = "the ledger is busy (another process held its write lock too long)";

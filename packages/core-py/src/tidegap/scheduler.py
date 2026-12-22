@@ -2512,7 +2512,13 @@ class Scheduler:
         except Exception as err:
             # A scheduling failure after the queued-row upsert must not
             # strand a permanently-"queued" row in the ledger (§1.5).
-            await self._fail(task_id, err)
+            try:
+                await self._fail(task_id, err)
+            except Exception:
+                # The ledger refused the fail too (busy): the cached copy
+                # may hold a window the ledger never got.
+                self._tasks.pop(task_id, None)
+                raise
             raise
         return self._tasks[task_id]
 
@@ -3613,11 +3619,18 @@ class Scheduler:
         # or an explicit cancellation) with "failed".
         if record.status in _TERMINAL_EVENT_KINDS:
             return False
+        unwritten = replace(record)
         record.status = "failed"
         record.completed_at = _iso_utc(_now_utc())
         record.error = str(err)
         expected = _PENDING_STATUSES if only_if_pending else _UNFINISHED_STATUSES
-        if not await self._write_if(record, expected):
+        try:
+            written = await self._write_if(record, expected)
+        except Exception:
+            # A busy ledger: the cached copy keeps what the ledger holds.
+            _copy_fields(record, unwritten)
+            raise
+        if not written:
             self._reject_missed_closure(task_id, record)
             return False
         resolver = self._resolvers.pop(task_id, None)

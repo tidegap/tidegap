@@ -775,3 +775,45 @@ async def test_enqueue_provider_call_on_a_busy_ledger_leaves_nothing_in_memory(
         assert s.get_task(TASK) is None
         assert s.list_tasks() == []
         assert await s.load_persisted_task(TASK) is None
+
+
+async def test_enqueue_provider_call_whose_window_and_fail_writes_are_refused_leaves_nothing_in_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is inserted, then the ledger stays busy: the window write and
+    the fail both throw, and memory holds no window the ledger never got."""
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        assert s._store is not None
+
+        async def busy(*args: Any, **kwargs: Any) -> bool:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(s._store, "transition_if", busy)
+        spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=3)), task_id=TASK))
+        monkeypatch.undo()
+        assert s.list_tasks() == []
+        row = await s.load_persisted_task(TASK)
+    assert row is not None and (row.status, row.scheduled_for) == ("queued", None)
+
+
+async def test_a_fail_the_ledger_refused_leaves_the_cached_task_as_the_ledger_holds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        assert s._store is not None
+        spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+        await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=3)), task_id=TASK))
+
+        async def busy(*args: Any, **kwargs: Any) -> bool:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(s._store, "transition_if", busy)
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            await s._fail(TASK, RuntimeError("boom"))
+        monkeypatch.undo()
+        cached = s.get_task(TASK)
+        assert cached is not None and (cached.status, cached.error) == ("scheduled", None)
