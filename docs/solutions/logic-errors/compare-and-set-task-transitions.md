@@ -125,11 +125,9 @@ The Telegram client ends a call after 30 s (`TELEGRAM_CALL_TIMEOUT_MS`, `package
 
 For a new event kind, choose its side of the rule: an alert that only informs and has its own recovery message may count a maybe-delivered send as sent; a notice whose loss would hide a failure is sent again.
 
-## Ledger first, memory from the ledger's answer (#351, pending in PR #407)
+## Ledger first, memory from the ledger's answer (#351, PR #407)
 
-PR #407 is open when this is written; the names below are from its branch.
-
-- **Memory before the ledger left a task that did not exist.** `schedule_task` put the new task into the scheduler's memory, then wrote the ledger. When another process held the write lock past the busy timeout, the insert failed and the task stayed in memory as queued: the queue listed it, `cancel_all` named it on every call and readiness counted it. A rollback of memory on error is one more path to get wrong. The fix is the order: `Scheduler.enqueue` and `enqueueProviderCall` (and the Python twin) write the ledger first and change memory only after it accepts the row. A refused write leaves nothing behind.
+- **Memory before the ledger left a task that did not exist.** `schedule_task` put the new task into the scheduler's memory, then wrote the ledger. When another process held the write lock past the busy timeout, the insert failed and the task stayed in memory as queued: the queue listed it, `cancel_all` named it on every call and readiness counted it. A rollback of memory on error is one more path to get wrong. The fix is the order: `Scheduler.enqueue` and `enqueueProviderCall` (and the Python `enqueue_provider_call`) write the ledger first and change memory only after it accepts the row. A refused write leaves nothing behind.
 - **A busy error is not "not queued" until the ledger says so.** `schedule_task` picks the task id itself, so after a busy-ledger error it reads that id back; only when the ledger has no row does the answer say the task was not queued.
 - **"Cancelled by this call" comes from the write's own changed-row answer.** `cancel_all` read the row after its cancel and counted any `cancelled` status, so a row another process cancelled first was counted as its own. `Scheduler.cancelIfPending` returns `cancelled: true` only when this call's compare-and-set changed the row. A test with a second connection that cancels first holds it.
 - Test without a real wait: a second connection holds `BEGIN IMMEDIATE` and the store gets a 50 ms busy timeout.
