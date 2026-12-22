@@ -2472,13 +2472,10 @@ class Scheduler:
         if opts.task_id is not None:
             if not isinstance(opts.task_id, str) or len(opts.task_id) == 0:
                 raise ValueError("Invalid task_id: must be a non-empty string")
-            # Check both the in-memory map and the durable store: a fresh
-            # process re-using an old id must not silently overwrite a
-            # persisted (possibly completed + signed) ledger row.
-            duplicate = opts.task_id in self._tasks
-            if not duplicate and self._store is not None and self._connected:
-                duplicate = await self._store.load(opts.task_id) is not None
-            if duplicate:
+            # A persisted row with this id (possibly completed + signed) is
+            # refused by the insert-once below, with the same error, so a
+            # given id costs no extra ledger read.
+            if opts.task_id in self._tasks:
                 raise ValueError(f"Task id {opts.task_id!r} is already in the queue")
         task_id = opts.task_id if opts.task_id is not None else f"t-{uuid.uuid4()}"
         region = opts.region if opts.region is not None else self._default_region
@@ -2494,16 +2491,16 @@ class Scheduler:
             title=_derive_title(spec.prompt, spec.redact_in_receipt),
             deadline_kind="absolute",
         )
-        self._tasks[task_id] = record
-        # Insert once (the TS ``insertIfAbsent``): another process that
-        # enqueued the same id since the check above keeps its row.
+        # Insert once (the TS ``insertIfAbsent``): a row with this id, from an
+        # earlier run or another process, keeps its row. Ledger
+        # first: an insert that fails (a busy ledger) leaves nothing in memory.
         if (
             self._store is not None
             and self._connected
             and not await self._store.insert_if_absent(record)
         ):
-            del self._tasks[task_id]
             raise ValueError(f"Task id {task_id!r} is already in the queue")
+        self._tasks[task_id] = record
 
         # Pick a carbon window and update status to "scheduled" but do
         # NOT register an in-process timer: provider-call tasks are
@@ -2515,7 +2512,13 @@ class Scheduler:
         except Exception as err:
             # A scheduling failure after the queued-row upsert must not
             # strand a permanently-"queued" row in the ledger (§1.5).
-            await self._fail(task_id, err)
+            try:
+                await self._fail(task_id, err)
+            except Exception:
+                # The ledger refused the fail too (busy): the cached copy
+                # may hold a window the ledger never got.
+                self._tasks.pop(task_id, None)
+                raise
             raise
         return self._tasks[task_id]
 
@@ -3616,11 +3619,18 @@ class Scheduler:
         # or an explicit cancellation) with "failed".
         if record.status in _TERMINAL_EVENT_KINDS:
             return False
+        unwritten = replace(record)
         record.status = "failed"
         record.completed_at = _iso_utc(_now_utc())
         record.error = str(err)
         expected = _PENDING_STATUSES if only_if_pending else _UNFINISHED_STATUSES
-        if not await self._write_if(record, expected):
+        try:
+            written = await self._write_if(record, expected)
+        except Exception:
+            # A busy ledger: the cached copy keeps what the ledger holds.
+            _copy_fields(record, unwritten)
+            raise
+        if not written:
             self._reject_missed_closure(task_id, record)
             return False
         resolver = self._resolvers.pop(task_id, None)

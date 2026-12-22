@@ -594,11 +594,15 @@ describe("readiness line and cancel_all read only pending rows, answers unchange
 
   const races: Array<{ name: string; moves: Record<string, TaskStatus>; lines: string[] }> = [
     { name: "claims", moves: { "m-0001": "running", "m-0007": "running" }, lines: ["  m-0001: it is running now, not cancelled", "  m-0007: it is running now, not cancelled"] },
-    // A row another process finished is reported; one it cancelled counts as cancelled, as in 0.31.0.
-    { name: "completes or cancels", moves: { "m-0001": "completed", "m-0007": "cancelled" }, lines: ["  m-0001: it is completed now, not cancelled"] },
+    // A row another process finished or cancelled first is reported, never counted as cancelled by this call.
+    {
+      name: "completes or cancels",
+      moves: { "m-0001": "completed", "m-0007": "cancelled" },
+      lines: ["  m-0001: it is completed now, not cancelled", "  m-0007: it is cancelled now, not by this call"],
+    },
   ];
   for (const race of races) {
-    it(`cancel_all: a task another process ${race.name} after the read gets the 0.31.0 reply, never a second cancel`, async () => {
+    it(`cancel_all: a task another process ${race.name} after the read is reported, never cancelled a second time`, async () => {
       const a = tmp();
       const b = tmp();
       seedMixed(a.dbPath, 70);
@@ -606,26 +610,28 @@ describe("readiness line and cancel_all read only pending rows, answers unchange
       const before = await connect(a.dbPath, a.configPath);
       const after = await connect(b.dbPath, b.configPath);
       // An older writer moves m-0001 (scheduled) and m-0007 (queued) between the read and the first cancel.
-      const hook = (side: { scheduler: Scheduler }, dbPath: string) => {
-        const original = side.scheduler.cancelTask.bind(side.scheduler);
+      const hook = (scheduler: Scheduler, method: "cancelTask" | "cancelIfPending", dbPath: string) => {
+        const original = scheduler[method].bind(scheduler) as (...args: unknown[]) => unknown;
         let moved = false;
-        side.scheduler.cancelTask = ((id: string, opts?: Parameters<Scheduler["cancelTask"]>[1]) => {
+        (scheduler as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => {
           if (!moved) {
             moved = true;
             const other = new TaskStore({ dbPath });
             for (const [taskId, status] of Object.entries(race.moves)) other.upsert({ ...other.get(taskId)!, status });
             other.close();
           }
-          return original(id, opts);
-        }) as Scheduler["cancelTask"];
+          return original(...args);
+        };
       };
-      hook(before, a.dbPath);
-      hook(after, b.dbPath);
+      hook(before.scheduler, "cancelTask", a.dbPath);
+      hook(after.scheduler, "cancelIfPending", b.dbPath);
       const expected = cancelAllBefore(before.scheduler);
       const reply = text(await after.call("cancel_all", {}));
-      expect(reply).toBe(expected);
-      for (const line of race.lines) expect(reply).toContain(line);
-      expect(reply.split("\n").filter((l) => l.startsWith("  "))).toHaveLength(race.lines.length);
+      // The 0.31.0 count less the rows another process cancelled first: 0.31.0 counted them as its own.
+      const cancelledFirst = Object.values(race.moves).filter((st) => st === "cancelled").length;
+      const count = Number(/^Cancelled (\d+)/.exec(expected)![1]) - cancelledFirst;
+      expect(reply.split("\n")[0]).toBe(expected.split("\n")[0]!.replace(/^Cancelled \d+/, `Cancelled ${count}`));
+      expect(reply.split("\n").filter((l) => l.startsWith("  ")).sort()).toEqual([...race.lines].sort());
       const store = new TaskStore({ dbPath: b.dbPath });
       try {
         for (const [taskId, status] of Object.entries(race.moves)) {

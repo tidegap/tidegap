@@ -735,17 +735,17 @@ async def test_update_deadline_refuses_when_another_process_runs_the_task_now_me
 async def test_enqueue_provider_call_never_overwrites_a_row_another_process_inserted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another process inserts the same id between the duplicate check and
-    the insert: its row stays, and this enqueue is refused."""
+    """A row with the same id from another process stays, and this enqueue
+    is refused by the insert-once, with no ledger read first."""
     db = tmp_path / "queue.db"
     async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
         assert s._store is not None
         _insert(db, TASK, "running")
 
-        async def not_there_yet(task_id: str) -> TaskRecord | None:
-            return None
+        async def no_read(task_id: str) -> TaskRecord | None:
+            raise AssertionError("the duplicate check read the ledger")
 
-        monkeypatch.setattr(s._store, "load", not_there_yet)
+        monkeypatch.setattr(s._store, "load", no_read)
         spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
         with pytest.raises(ValueError, match="already in the queue"):
             await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=3)), task_id=TASK))
@@ -753,3 +753,67 @@ async def test_enqueue_provider_call_never_overwrites_a_row_another_process_inse
         row = await s.load_persisted_task(TASK)
         assert s.get_task(TASK) is None
     assert row is not None and row.status == "running"
+
+
+async def test_enqueue_provider_call_on_a_busy_ledger_leaves_nothing_in_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The insert fails (another process holds the write lock past the busy
+    timeout): the error reaches the caller and no task stays in memory."""
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        assert s._store is not None
+
+        async def busy(record: TaskRecord) -> bool:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(s._store, "insert_if_absent", busy)
+        spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=3)), task_id=TASK))
+        monkeypatch.undo()
+        assert s.get_task(TASK) is None
+        assert s.list_tasks() == []
+        assert await s.load_persisted_task(TASK) is None
+
+
+async def test_enqueue_provider_call_whose_window_and_fail_writes_are_refused_leaves_nothing_in_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is inserted, then the ledger stays busy: the window write and
+    the fail both throw, and memory holds no window the ledger never got."""
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        assert s._store is not None
+
+        async def busy(*args: Any, **kwargs: Any) -> bool:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(s._store, "transition_if", busy)
+        spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=3)), task_id=TASK))
+        monkeypatch.undo()
+        assert s.list_tasks() == []
+        row = await s.load_persisted_task(TASK)
+    assert row is not None and (row.status, row.scheduled_for) == ("queued", None)
+
+
+async def test_a_fail_the_ledger_refused_leaves_the_cached_task_as_the_ledger_holds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        assert s._store is not None
+        spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+        await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=3)), task_id=TASK))
+
+        async def busy(*args: Any, **kwargs: Any) -> bool:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(s._store, "transition_if", busy)
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            await s._fail(TASK, RuntimeError("boom"))
+        monkeypatch.undo()
+        cached = s.get_task(TASK)
+        assert cached is not None and (cached.status, cached.error) == ("scheduled", None)

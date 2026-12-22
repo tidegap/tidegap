@@ -26,6 +26,7 @@
  * real handlers over an in-memory transport.
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -939,6 +940,8 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
           retries?: number;
           retry_delay?: string;
         };
+        // Chosen here so a failed call can ask the ledger whether the task exists.
+        const newTaskId = `t-${randomUUID()}`;
         try {
           const llmTimeoutMs = llmTimeoutArg(parsed.llm_timeout);
           const ownCaps = {
@@ -1148,6 +1151,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
               ...(Object.keys(ownCaps).length > 0 ? { caps: ownCaps } : {}),
             };
             const record = await scheduler.enqueueProviderCall(spec, {
+              taskId: newTaskId,
               deadline,
               region,
               carbonBudgetG: parsed.carbon_budget_g,
@@ -1209,6 +1213,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
               note: "closure placeholder — dispatch=true on schedule_task to persist a real provider_call",
             }),
             {
+              taskId: newTaskId,
               deadline,
               region,
               carbonBudgetG: parsed.carbon_budget_g,
@@ -1233,12 +1238,11 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
             ],
           };
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
           return {
             content: [
               {
                 type: "text",
-                text: `schedule_task rejected: ${msg}`,
+                text: `schedule_task rejected: ${scheduleRefusal(err, () => scheduler.loadPersistedTask(newTaskId))}`,
               },
             ],
             isError: true,
@@ -1527,9 +1531,9 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
         for (const t of targets) {
           try {
             // Only a row still pending: one a tick claimed meanwhile runs to its end.
-            const rec = scheduler.cancelTask(t.taskId, { expectedStatus: ["queued", "scheduled"] });
-            if (rec.status !== "cancelled") {
-              errors.push(`${t.taskId}: it is ${rec.status} now, not cancelled`);
+            const { record: rec, cancelled: changed } = scheduler.cancelIfPending(t.taskId);
+            if (!changed) {
+              errors.push(`${t.taskId}: ${notCancelledReason(rec)}`);
               continue;
             }
             cancelled++;
@@ -1886,6 +1890,44 @@ if (isDirectRun()) {
     console.error("[tidegap-mcp] fatal:", err);
     process.exit(1);
   });
+}
+
+/**
+ * True when SQLite refused a write because another process held the ledger's
+ * write lock past the busy timeout (node:sqlite errcode 5 or an extended
+ * SQLITE_BUSY_* code, better-sqlite3 `SQLITE_BUSY*`).
+ */
+function isLedgerBusy(err: unknown): boolean {
+  const e = err as { errcode?: unknown; code?: unknown } | null;
+  return (
+    (typeof e?.errcode === "number" && (e.errcode & 0xff) === 5) ||
+    (typeof e?.code === "string" && e.code.startsWith("SQLITE_BUSY"))
+  );
+}
+
+const LEDGER_BUSY = "the ledger is busy (another process held its write lock too long)";
+
+/**
+ * Why `schedule_task` was refused. On a busy ledger the ledger decides the
+ * words: no row means not queued; a row (a later write of the same call
+ * failed) is named, so the caller does not schedule it twice.
+ */
+function scheduleRefusal(err: unknown, persisted: () => TaskRecord<unknown> | undefined): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (!isLedgerBusy(err)) return msg;
+  let row: TaskRecord<unknown> | undefined;
+  try {
+    row = persisted();
+  } catch {
+    return msg;
+  }
+  if (!row) return `the task was not queued: ${LEDGER_BUSY}. Try again.`;
+  return `${LEDGER_BUSY} after the task was written: task_id ${row.taskId} is ${row.status} in the ledger. Check it with check_queue_status before you schedule it again.`;
+}
+
+/** The `cancel_all` line of a row this call did not cancel, as `tidegap queue cancel --all` prints it. */
+function notCancelledReason(rec: TaskRecord<unknown>): string {
+  return rec.status === "cancelled" ? "it is cancelled now, not by this call" : `it is ${rec.status} now, not cancelled`;
 }
 
 /** Why a wake cannot fire on this server's ledger, or undefined: Tidegap's Stop hook reads only the default one. */

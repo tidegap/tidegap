@@ -525,7 +525,7 @@ export function buildProgram(): Command {
         if (opts.series) return usage("--series goes with a task id");
         return write(async () => {
           const res = await runQueueCancelAll({ db: opts.db, status: opts.status });
-          for (const line of res.refusals) {
+          for (const line of [...res.alreadyCancelled, ...res.refusals]) {
             // eslint-disable-next-line no-console
             console.error(line);
           }

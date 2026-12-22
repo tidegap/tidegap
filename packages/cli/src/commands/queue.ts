@@ -831,6 +831,8 @@ export interface QueueCancelAllResult {
   rendered: string;
   /** One `<id>: <reason>` line per task the core refused to cancel. */
   refusals: string[];
+  /** One `<id>: ...` line per task another process cancelled first: not counted, and not a refusal. */
+  alreadyCancelled: string[];
 }
 
 /**
@@ -851,14 +853,18 @@ export async function runQueueCancelAll(
   try {
     const targets = scheduler.listPersistedTasks({ status: status === undefined ? CANCEL_ALL_STATUSES : (status as TaskStatus) });
     const refusals: string[] = [];
+    const alreadyCancelled: string[] = [];
     const sessions = new Set<string | undefined>();
     let cancelled = 0;
     for (const t of targets) {
       try {
         // Only a row still pending: one a tick claimed meanwhile runs to its end.
-        const rec = scheduler.cancelTask(t.taskId, { expectedStatus: CANCEL_ALL_STATUSES });
-        if (rec.status !== "cancelled") {
-          refusals.push(`${safe(t.taskId)}: it is ${rec.status} now, not cancelled`);
+        const { record: rec, cancelled: changed } = scheduler.cancelIfPending(t.taskId);
+        if (!changed) {
+          // A row another process cancelled first is not counted by this call,
+          // and is no refusal: it is cancelled, as a plain cancel of it says.
+          if (rec.status === "cancelled") alreadyCancelled.push(`${safe(t.taskId)}: it is cancelled now, not by this call`);
+          else refusals.push(`${safe(t.taskId)}: it is ${rec.status} now, not cancelled`);
           continue;
         }
         cancelled++;
@@ -868,7 +874,7 @@ export async function runQueueCancelAll(
       }
     }
     for (const session of sessions) releaseWakeMarker(scheduler.ledger(), dbPath, session);
-    return { rendered: `Cancelled ${cancelled} of ${targets.length} ${status ?? "queued or scheduled"} tasks.`, refusals };
+    return { rendered: `Cancelled ${cancelled} of ${targets.length} ${status ?? "queued or scheduled"} tasks.`, refusals, alreadyCancelled };
   } finally {
     scheduler.shutdown();
   }
