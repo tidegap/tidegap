@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-23
+
 ### Security
 
 - **Dev and release tooling dependencies updated** for five Dependabot alerts: `vite` 8.1.6 → 8.1.7 (pnpm override `vite@<8.1.7`; GHSA-p4f5-76q4-ffq7), `css-what` 6.2.2 → 8.1.0 (pnpm override `css-what@<8.1.0`; GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4, GHSA-9j36-46c5-8qff) and `semver` 7.8.5 → 7.8.6 in the pinned ClawHub CLI of the release tools (npm override; GHSA-rfgr-cjwv-66j6). `vite` is a peer of `vitest`, `css-what` comes in through the extension's `addons-linter`, and `semver` only through the release workflow: none of them ships in a published package. The private extension package now states Node 20.19.0 or later, which css-what 8 needs.
@@ -2346,7 +2348,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/tidegap/tidegap/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/tidegap/tidegap/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/tidegap/tidegap/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/tidegap/tidegap/compare/v0.29.1...v0.30.0
