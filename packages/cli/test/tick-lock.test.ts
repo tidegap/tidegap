@@ -15,10 +15,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { mockGridFeed, Scheduler, TaskStore } from "@tidegap/core";
+import { mockGridFeed, ownStartedAt, Scheduler, TaskStore } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { ownStartedAt, processStartedAt, runTickOnce, START_TIME_TOLERANCE_MS, TICK_BUSY_MESSAGE } from "../src/commands/tick.js";
+import { processStartedAt, runTickOnce, START_TIME_TOLERANCE_MS, TICK_BUSY_MESSAGE } from "../src/commands/tick.js";
 import type { ProbeExec } from "../src/platform/probe.js";
 
 const entry = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");

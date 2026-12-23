@@ -1,0 +1,98 @@
+{
+  "description": "The owner fact of a closure row, the same in the Node core and the Python core (core-leftovers plan, KTD3, KTD4, KTD5). A closure task (Node enqueue/defer, MCP schedule_task dispatch=false, Python enqueue/defer) has no body in the ledger, so only the process that queued it can run it. Its `created` event holds `owner`: the pid and the start time of that process, nothing else. A row with a body never holds it. `fact`: the key and the shape the writers produce; `started_at` matches `started_at_pattern` (UTC, whole seconds, as `ps -o lstart=` read with TZ=UTC gives it). `rules`: how a reader (a tick) decides, in order; the first rule that applies decides. `decisions`: what a reader does with a body-less pending or running row. `owner` is the fact in the `created` event (`null`: no fact, an older runtime or a Python process that could not read its start time). `process` is what the reader sees for that pid: `exists` (a signal 0 reaches a process with the pid, or answers that it may not: EPERM), `same_user` (that process is this user's) and `ps_started_at` (its start time from `ps`; `null` when `ps` cannot read it); `own: true` means the pid is the reader's own process, and `own_started_at` is the reader's own start time from its own helper (Node `ownStartedAt`, Python `_own_process`). `platform` (when present) is the reader's platform the case holds for. `outcome`: `keep` leaves the row as it is; `fail` fails it as interrupted. The start times compare within `start_time_tolerance_ms`. A ledger shared between machines or pid namespaces (a container with a mounted ledger) is not supported: a pid means nothing there. Read by packages/core-ts/test/closure-owner.test.ts and packages/core-py/tests/test_closure_owner.py (the writers); the readers' tests read `decisions`.",
+  "fact": {
+    "event": "created",
+    "key": "owner",
+    "fields": ["pid", "started_at"],
+    "started_at_pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.000Z$",
+    "example": { "pid": 4242, "started_at": "2026-12-23T10:00:00.000Z" }
+  },
+  "start_time_tolerance_ms": 5000,
+  "stored_start_time_platforms": ["darwin"],
+  "rules": [
+    "No fact, or a malformed one (a pid that is not an integer above 0, a started_at that does not parse): keep. Never signal such a pid: 0 and -1 address process groups.",
+    "The pid is the reader's own: compare started_at with the reader's own start time from its own helper, not from ps. Earlier by more than the tolerance: an earlier process had this pid, fail. Else this process wrote it (it may have dropped its scheduler): keep.",
+    "A signal 0 answers that no process has the pid (ESRCH): the owner is gone, fail. pid 1 is an ordinary owner (a container's main process).",
+    "Otherwise a process has the pid, also when the signal answers EPERM (another user's process: a `sudo` run can own a row of this ledger). Compare its ps start time with started_at.",
+    "ps cannot read the start time: keep (it never proves the owner gone).",
+    "ps start time not later than started_at plus the tolerance: keep. An earlier ps start time is the owner itself: ps gives the fork time, and a wrapper may exec the runtime later in the same pid.",
+    "ps start time later than started_at plus the tolerance: on a platform in stored_start_time_platforms (ps reads a start time the kernel stored at fork), the pid was reused, fail. Elsewhere keep: Linux ps adds the process age to a boot time that moves with the wall clock (a VM resumed after the host slept, an NTP step), so a live owner can read as started later."
+  ],
+  "decisions": [
+    {
+      "case": "fact_absent",
+      "owner": null,
+      "process": null,
+      "outcome": "keep"
+    },
+    {
+      "case": "malformed_fact",
+      "owner": { "pid": -1, "started_at": "2026-12-23T10:00:00.000Z" },
+      "process": null,
+      "outcome": "keep"
+    },
+    {
+      "case": "alive",
+      "owner": { "pid": 4242, "started_at": "2026-12-23T10:00:00.000Z" },
+      "process": { "exists": true, "same_user": true, "ps_started_at": "2026-12-23T10:00:01.000Z" },
+      "outcome": "keep"
+    },
+    {
+      "case": "started_before_record",
+      "owner": { "pid": 4242, "started_at": "2026-12-23T10:00:30.000Z" },
+      "process": { "exists": true, "same_user": true, "ps_started_at": "2026-12-23T10:00:00.000Z" },
+      "outcome": "keep"
+    },
+    {
+      "case": "gone",
+      "owner": { "pid": 4242, "started_at": "2026-12-23T10:00:00.000Z" },
+      "process": { "exists": false, "same_user": false, "ps_started_at": null },
+      "outcome": "fail"
+    },
+    {
+      "case": "another_users_process",
+      "owner": { "pid": 4242, "started_at": "2026-12-23T10:00:00.000Z" },
+      "process": { "exists": true, "same_user": false, "ps_started_at": "2026-12-23T10:00:00.000Z" },
+      "outcome": "keep"
+    },
+    {
+      "case": "another_users_process_pid_reused",
+      "platform": "darwin",
+      "owner": { "pid": 4242, "started_at": "2026-12-23T10:00:00.000Z" },
+      "process": { "exists": true, "same_user": false, "ps_started_at": "2026-12-23T10:00:10.000Z" },
+      "outcome": "fail"
+    },
+    {
+      "case": "pid_reused",
+      "platform": "darwin",
+      "owner": { "pid": 4242, "started_at": "2026-12-23T10:00:00.000Z" },
+      "process": { "exists": true, "same_user": true, "ps_started_at": "2026-12-23T10:00:10.000Z" },
+      "outcome": "fail"
+    },
+    {
+      "case": "started_later_clock_moves",
+      "platform": "linux",
+      "owner": { "pid": 4242, "started_at": "2026-12-23T10:00:00.000Z" },
+      "process": { "exists": true, "same_user": true, "ps_started_at": "2026-12-23T11:00:00.000Z" },
+      "outcome": "keep"
+    },
+    {
+      "case": "start_time_unknown",
+      "owner": { "pid": 4242, "started_at": "2026-12-23T10:00:00.000Z" },
+      "process": { "exists": true, "same_user": true, "ps_started_at": null },
+      "outcome": "keep"
+    },
+    {
+      "case": "own_process",
+      "owner": { "pid": 4242, "started_at": "2026-12-23T10:00:00.000Z" },
+      "process": { "own": true, "own_started_at": "2026-12-23T10:00:00.000Z", "exists": true, "same_user": true, "ps_started_at": "2026-12-23T09:59:58.000Z" },
+      "outcome": "keep"
+    },
+    {
+      "case": "own_pid_earlier_process",
+      "owner": { "pid": 4242, "started_at": "2026-12-23T10:00:00.000Z" },
+      "process": { "own": true, "own_started_at": "2026-12-23T11:00:00.000Z", "exists": true, "same_user": true, "ps_started_at": "2026-12-23T11:00:00.000Z" },
+      "outcome": "fail"
+    }
+  ]
+}

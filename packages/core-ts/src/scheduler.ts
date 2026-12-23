@@ -88,6 +88,7 @@ import {
   createProgressRecorder,
   eventDetails,
   impliedEventKind,
+  ownProcess,
   type ProgressRecorder,
   type TaskEvent,
   type TaskEventActor,
@@ -789,7 +790,12 @@ export class Scheduler {
       ...identityFields(taskId, opts, opts.title !== undefined ? deriveTitle(opts.title) : undefined),
     };
     // Ledger first: a write that fails (a busy ledger) leaves nothing in memory.
-    this.store?.upsert(record, this.eventFor(undefined, record, { kind: "created", actor: opts.actor }));
+    // The row has no body, so only this process can run it: its `created`
+    // event names this process as the owner.
+    this.store?.upsert(
+      record,
+      this.eventFor(undefined, record, { kind: "created", actor: opts.actor, details: { owner: ownProcess() } }),
+    );
     this.tasks.set(taskId, record);
     this.bodies.set(taskId, task as DeferrableTask<unknown>);
     // Fire-and-forget, but never unhandled: a rejecting grid feed (or any

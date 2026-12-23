@@ -33,6 +33,7 @@ import {
   OpenAIAdapter,
   osChannel,
   osNotifyCommand,
+  ownProcess,
   parseKeyValues,
   prepareTick,
   regionDataSource,
@@ -711,23 +712,10 @@ export function tickProcessRunning(tick: TickDetails, exec: ProbeExec = defaultE
   return Math.abs(Date.parse(startedAt) - recorded) <= START_TIME_TOLERANCE_MS;
 }
 
-/**
- * This process's start time in the form {@link processStartedAt} reads it
- * from `ps` (UTC, whole seconds), without a child process: the wall clock
- * Node read when this process started (`performance.timeOrigin`). Not the
- * clock minus `process.uptime()`: the uptime clock stops while the machine
- * sleeps, so after a sleep that start time would be late by the sleep, and
- * another tick would take this live tick's rows for a dead one's. It lands
- * within {@link START_TIME_TOLERANCE_MS} of what `ps` reports for this pid.
- */
-export function ownStartedAt(originMs: number = performance.timeOrigin): string {
-  return new Date(Math.floor(originMs / 1000) * 1000).toISOString();
-}
-
 /** The details of a locked tick of this process: a new id, the pid and the process start time. */
 function lockedTick(exec: ProbeExec | undefined): LockedTick {
   return {
-    tick: { id: randomUUID(), pid: process.pid, started_at: ownStartedAt() },
+    tick: { id: randomUUID(), ...ownProcess() },
     isRunning: (tick) => tickProcessRunning(tick, exec),
   };
 }

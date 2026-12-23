@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { LAST_TICK_META_KEY, LIMIT_RESET_HINT_META_KEY, mockGridFeed, TaskStore, writeTickRunners } from "@tidegap/core";
+import { LAST_TICK_META_KEY, LIMIT_RESET_HINT_META_KEY, mockGridFeed, ownProcess, TaskStore, writeTickRunners } from "@tidegap/core";
 import { writeUsageCache } from "@tidegap/cli/usage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEbbServer } from "../src/server.js";
@@ -218,6 +218,24 @@ describe("schedule_task not_before", () => {
     });
     expect(r.isError).toBe(true);
     expect(text(r)).toMatch(/not_before needs a persisted task/);
+  });
+
+  it("a dispatch=false row records this server's process as its owner", async () => {
+    const { call } = await connect();
+    const r = await call("schedule_task", {
+      prompt: "closure",
+      deadline: new Date(Date.now() + 4 * H).toISOString(),
+      dispatch: false,
+      region: "GB",
+    });
+    expect(r.isError, text(r)).toBeFalsy();
+    const store = new TaskStore({ dbPath });
+    try {
+      const created = store.listTaskEvents(taskId(r)).find((e) => e.kind === "created");
+      expect(created?.details.owner).toEqual(ownProcess());
+    } finally {
+      store.close();
+    }
   });
 
   it("refuses a past not_before", async () => {

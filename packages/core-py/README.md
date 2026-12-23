@@ -311,13 +311,18 @@ logger.
 ### Task events
 
 This package writes to the same `task_events` table as the Node core:
+`created` when `enqueue` or `defer` writes a closure task's row,
 `dispatched` when its tick claims a row, `attempt_failed` when a run fails
 and will run again, and `completed`, `failed` or `cancelled` on a terminal
 write. Their details hold `provider` and `model`, except on `cancelled`, as
 in the Node core, and, on `failed`, the first line of the error. The `dispatched` event of a
 run also holds `limits`: its LLM time limit in seconds (or `none`) and where
-that value came from, in the Node core's shape. It writes no other kind:
-no `created`, `rescheduled`, `postponed`, `expedited`, `deferred`,
+that value came from, in the Node core's shape. The `created` event of a
+closure task holds its `deadline` and `owner`: the pid and start time of the
+process that queued it, which alone can run it (read once from `ps`; no
+owner when `ps` cannot give it). The Node core's closure rows hold the same
+`owner`. It writes no other kind:
+no `created` for a provider call, no `rescheduled`, `postponed`, `expedited`, `deferred`,
 `replied`, `notified` or `result_file` event, and no `planned_mode`,
 `profile`, `tools` or `cwd`. The Node core writes those, and it runs every
 `claude-code` and `command` row that no adapter here serves (see above).

@@ -551,7 +551,7 @@ async def test_a_closure_another_process_cancelled_before_its_window_never_runs(
         row = await s.load_persisted_task(TASK)
     assert ran == []
     assert row is not None and row.status == "cancelled"
-    assert _events(db, TASK) == ["cancelled"]
+    assert _events(db, TASK) == ["created", "cancelled"]
 
 
 async def test_a_budget_failure_after_the_forecast_leaves_a_row_another_process_claimed(
@@ -718,7 +718,7 @@ async def test_update_deadline_on_a_closure_another_process_cancelled_rejects_it
             await asyncio.wait_for(awaiter, timeout=5)
         assert TASK not in s._bodies
     assert ran == []
-    assert _events(db, TASK) == ["cancelled"]
+    assert _events(db, TASK) == ["created", "cancelled"]
 
 
 async def test_update_deadline_refuses_when_another_process_runs_the_task_now_meanwhile(

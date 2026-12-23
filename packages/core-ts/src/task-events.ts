@@ -383,3 +383,39 @@ export function createProgressRecorder(
     },
   };
 }
+
+/*
+ * The process that owns a row: its pid and its start time. A closure task
+ * (`enqueue`, `defer`) has no body in the ledger, so only the process that
+ * queued it can run it; its `created` event names that process, so a later
+ * tick can tell whether it still runs. A locked tick's `dispatched` event
+ * names its process the same way (`TickDetails`).
+ */
+
+/** The `owner` details of a closure row's `created` event. A pid and a time only. */
+export interface ProcessOwner {
+  pid: number;
+  /** ISO-8601, UTC, whole seconds: the form `ps -o lstart=` gives in UTC. */
+  started_at: string;
+}
+
+/**
+ * This process's start time in the form `ps -o lstart=` gives it in UTC
+ * (whole seconds), without a child process: the wall clock Node read when
+ * this process started (`performance.timeOrigin`), a constant. Not the clock
+ * minus `process.uptime()`: the uptime clock stops while the machine sleeps,
+ * so after a sleep that start time would be late by the sleep, and a reader
+ * would take this live process for a dead one. It lands within the readers'
+ * 5 s tolerance (`START_TIME_TOLERANCE_MS`) of what `ps` reports for this pid,
+ * or later: `ps` gives the fork time, so a wrapper that ran in this pid before
+ * it exec'd node reads earlier, and the readers keep a row whose owner `ps`
+ * reads as started earlier (`test/fixtures/closure-owner.json`, `rules`).
+ */
+export function ownStartedAt(originMs: number = performance.timeOrigin): string {
+  return new Date(Math.floor(originMs / 1000) * 1000).toISOString();
+}
+
+/** This process as the owner of the closure rows it queues. */
+export function ownProcess(): ProcessOwner {
+  return { pid: process.pid, started_at: ownStartedAt() };
+}
