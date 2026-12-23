@@ -1,7 +1,7 @@
 ---
 title: Deterministic tests for killing a process group and for async races
 date: 2026-10-17
-last_updated: 2026-12-22
+last_updated: 2026-12-23
 category: developer-experience
 module: packages/cli/test (claude-code-adapter.test.ts, jobs-runner.test.ts, jobs-tick.test.ts, channel-setup.test.ts, fixtures/fake-sink.ts), apps/macos/TidegapKit/Tests/TidegapKitTests/ServerLauncherTests.swift
 problem_type: developer_experience
@@ -9,6 +9,7 @@ component: testing
 severity: low
 applies_when:
   - "A test starts a child and checks that a timeout kills it and its children"
+  - "A test or a tick makes a synchronous child call (spawnSync, execSync), or a CI job hangs with no log"
   - "A CI test passes locally and fails on a slow runner"
   - "A test sends SIGTERM or SIGINT to a tick, stops the daemon, or forces its exit (a second stop signal)"
   - "A race test needs one async step to end after another (a Connect or a Remove while a send is open)"
@@ -118,3 +119,9 @@ Three CI failures in two PRs came from a test that read the machine it ran on. E
 ## A kill test that also passes on the old code (#412)
 
 - **It proves the order, not the change.** #412 moved every claim and read mark of a delivery into one transaction just before the exit. Its four kill tests (`packages/cli/test/handoff-claim-process.test.ts`) hold a raw `BEGIN IMMEDIATE`, wait for the child's text on the pipe, and SIGKILL the child by its recorded pid while its claim waits. The review found that with one task each they would also pass on the code before #412: that code printed first too, and its first claim waited on the same lock. The proof of the change is elsewhere: `handoff-wake.test.ts` checks with a Proxy that the waiter calls no store method after `claimDelivery` returns, the core tests check that a lost deciding claim rolls back, and a mutation (the prompt hook claims before it prints) fails the prompt hook's kill test. Rule: for each new test, name what makes it fail, and check that the reverted fix is on that list, not only a mutation. A kill test that fails on the old code needs a delivery of two tasks, where the old code committed the first claim before it blocked.
+
+## A synchronous wait is outside the test runner's timeout (#416, #417)
+
+- **The per-test timeout cannot stop `spawnSync`.** Vitest's timeout fires on the event loop, and a synchronous child call blocks that loop. A `spawnSync` with no `timeout` in a test that waits on a child that never ends holds the worker until the CI job ends. One `build + test (node 20)` job of #416 ran to GitHub's 6-hour limit and kept no log. The review found no definite cause, only unbounded synchronous calls in the new tests: `exitedPid()` and the `ps -p 1` probe in `packages/core-ts/test/closure-dead-owner.test.ts`, `psStartedAt` in `closure-owner.test.ts`, and a child polling loop in `packages/cli/test/tick-lock.test.ts`. Each now has a 10 s bound (`timeout: 10_000`, or the child exits on its own) and fails with a clear text. Rule: every `spawnSync`, `execSync` and child loop in a test gets its own `timeout`.
+- **A per-call timeout is not a budget.** The tick's `ps` read has a 5 s limit (`PROBE_TIMEOUT_MS` in `packages/cli/src/platform/probe.ts`), but a tick reads one `ps` per live owner pid. N slow reads of 5 s could outlive `TICK_LOCK_STALE_MS` (60 s); the timer that touches the lock cannot fire during `spawnSync`, so a second tick would take the lock. The reads of one tick now share 10 s (`OWNER_PS_BUDGET_MS` in `ownerProbe`, `packages/core-ts/src/scheduler.ts`; Python `_OWNER_PS_BUDGET_S`); an owner not read in that time is "unknown" and its row stays. When a loop makes synchronous calls, bound the loop's total, not only each call.
+- **CI jobs get `timeout-minutes`.** #417 set one on every job of `ci.yml`, `extension.yml` and `codeql.yml`, at about 3 times the longest of 20 runs, so a hang fails in minutes and keeps its log. On `macos.yml` the limit sits on the steps, not the job: a macOS job that waits for a runner is cancelled by GitHub after about 15 minutes with no step run (it happened with and without a job limit). That cancel is a capacity note, not a test failure; re-run once, and read the job's step list (0 steps) before you look at the code. A step limit never counts the wait for a runner.

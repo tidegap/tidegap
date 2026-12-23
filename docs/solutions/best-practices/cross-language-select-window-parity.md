@@ -1,7 +1,7 @@
 ---
 title: TS and Python selectWindow share one JSON fixture, and snippets pin rng because the clean band is a random pick
 date: 2026-10-15
-last_updated: 2026-12-04
+last_updated: 2026-12-23
 category: best-practices
 module: packages/core-ts/test/fixtures/select-window-vectors.json, packages/core-ts/src/redact.ts (DEFAULT_REDACTION_PATTERNS), packages/core-py/src/tidegap/scheduler.py (_DEFAULT_REDACTION_PATTERNS)
 problem_type: best_practice
@@ -13,6 +13,7 @@ applies_when:
   - "Sorting or breaking a tie by a string in both cores"
   - "Writing or changing a regex that both cores hold, such as a default redaction pattern"
   - "Applying a user-supplied regex (redactInReceipt) in both cores, or copying a pattern list into another package"
+  - "One core reads a row, a body or a setting that the other core wrote"
 tags: [parity, fixtures, select-window, rng, vitest, pytest, regex, redaction, unicode, word-boundary, custom-patterns, open-ended-length, openclaw]
 ---
 
@@ -55,3 +56,11 @@ Rule: a pattern both cores hold spells out the class it means (`[0-9]`, `[A-Za-z
 - **Node is the reference for a user's `redactInReceipt` pattern.** The same text compiled differently: Python matched non-ASCII digits for `\d` and applied an inline `(?i)` that Node rejects. Both cores now skip a pattern that opens a `(?` group other than `(?:`, `(?=`, `(?!`, a lookbehind or a named group (`opensUnsupportedGroup` in `packages/core-ts/src/redact.ts`). `(?i:...)` is skipped too, because only Node 24 and later accept it and the result must not depend on the Node version. Python compiles with `re.ASCII`, gives `\s` the JS space set back, and rewrites what `re` spells another way: a named group to `(?P<name>`, a `\k<name>` reference, `[]`, `[^]` (`_compile_custom_pattern` in `packages/core-py/src/tidegap/scheduler.py`). What `re` still cannot compile (a variable-width lookbehind, a JS identity escape such as `\a`) Python skips and Node applies. Rewrite toward Node; where that is impossible, skip, and say so in the docstring.
 - **The custom cases live in the shared fixture too.** `redaction-vectors.json` has a `custom` array (`patterns`, `input`, `output`) read by both suites; the first rows failed in Python on main (7 of 10) before the fix.
 - **A pattern list copied into another package drifts.** The OpenClaw plugin kept its own notification list with the old fixed-length patterns; #319 replaced it with the core's `redactPrompt`. Import the core function; never copy the list.
+
+## Inputs written by each twin, not only by the reference (#419)
+
+- **The reference twin was wrong.** The shared fixtures were written from Node's point of view: each case was a row as Node writes it, read by both cores. Nobody ran a body that the Python package wrote through Node. Python writes snake_case body keys (`prefer_batch`, `max_tokens`, `system_prompt`, `output_path`, `redact_in_receipt`, `route_weights`); Node read only the camelCase names, so a task the Python package queued and the Node daemon ran lost its Batch opt-out and its token limit. That is a money path (P1). Rule: a shared fixture holds inputs written by each twin. `batch_candidates` and `body_keys` in `packages/core-ts/test/fixtures/task-transition-guards.json` now have rows in both forms, read by both suites.
+- **One normalising read per twin, and every reader goes through it.** Node has `parseBody` (`packages/core-ts/src/types.ts`, the key map `PYTHON_BODY_KEYS`), Python has `normalize_body` (`packages/core-py/src/tidegap/types.py`, `_NODE_BODY_KEYS`). A fix in one reader leaves the others wrong: the review of #419 found the reply path (`replyToTask`) dropping the parent's opt-out, and the second round found the page's task title filtering the redaction list before `redactPrompt`, so the title showed what the receipt hid. Grep every read of the keys before you call the change done.
+- **When two names of a key disagree, write the rule once, and make it the one that spends less and shows less.** A `null` value is not given; the snake name wins; a `false` opt-out in either name keeps the task off Batch; both redaction lists apply. Both twins hold the same rule and the fixture has a case for each.
+- **Build the object with `Object.fromEntries`.** Assigning parsed keys onto a plain object lets a `__proto__` key set the prototype, so `{"__proto__": {"preferBatch": false}}` changed Node's settings and not Python's. `Object.fromEntries` keeps it a plain key.
+- **A setting of the wrong type falls back to the safe default, never to "off".** Node read a string redaction value as a list of one-letter patterns and `false` as no redaction, which turned off the default patterns that catch API keys. `redactPrompt` (`packages/core-ts/src/redact.ts`) and `_redact_prompt` now treat a value that is not a list of strings as not given, so the defaults apply.
