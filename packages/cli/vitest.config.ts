@@ -7,7 +7,7 @@ import { configDefaults, defineConfig } from "vitest/config";
  * measure. Other packages' tests (`pnpm test` at the root) may still run
  * beside them.
  */
-const ALONE = ["test/handoff-wake-process.test.ts", "test/handoff-delivery-lock-process.test.ts"];
+const ALONE = ["test/handoff-wake-process.test.ts", "test/handoff-delivery-lock-process.test.ts", "test/handoff-claim-process.test.ts"];
 
 /** The time-zone CI jobs set this: the ALONE files format no local time. */
 const skipAlone = process.env.TIDEGAP_TEST_SKIP_ALONE === "1";

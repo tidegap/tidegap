@@ -10,7 +10,8 @@
  * (`sh -c 'sh <hook-script>; exit $?'`). It writes the pid of the process it
  * started to `<out-dir>/hook.pid` and, when that process ends,
  * `{code, signal, stderr}` to `<out-dir>/hook.exit` (both written under a
- * temporary name, then renamed). It lives on after the hook ends, like
+ * temporary name, then renamed). The hook's stderr is also passed on to
+ * this process's stderr as it arrives. It lives on after the hook ends, like
  * Claude Code, until a signal ends it.
  */
 
@@ -43,6 +44,8 @@ let stderr = "";
 hook.stderr.setEncoding("utf8");
 hook.stderr.on("data", (chunk) => {
   stderr += chunk;
+  // Passed on as it comes, so a test can act the moment the hook writes.
+  process.stderr.write(chunk);
 });
 hook.on("close", (code, signal) => writeAtomic("hook.exit", JSON.stringify({ code, signal, stderr })));
 hook.stdin.end(input);
