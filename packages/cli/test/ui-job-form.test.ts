@@ -541,6 +541,24 @@ describe("leaving and saving", () => {
     expect(refused).toEqual([["Save job", "title is required"]]);
     expect(buttonNamed(root, "Save job")).toBeTruthy();
   });
+
+  it("a create whose job stayed in the ledger opens that job with the server's sentence, so Save is not pressed twice", async () => {
+    const sentence = "the ledger is busy (another process held its write lock too long) after the job was written: job job-left is in the ledger and its first run is job-left~1.";
+    const { root, refused, toasts, saves } = mount(newAnswer(), {
+      save: () => {
+        throw new ApiError(409, sentence, { code: "job_left_in_ledger", body: { error: sentence, code: "job_left_in_ledger", job_id: "job-left", task_id: "job-left~1" } });
+      },
+    });
+    await settle();
+    type(control(root, "title"), "Inbox");
+    type(control(root, "prompt"), "Read my mail.");
+    buttonNamed(root, "Save job").click();
+    await settle();
+    expect(saves).toHaveLength(1);
+    expect(refused).toEqual([]);
+    expect(toasts).toEqual([{ text: sentence, tone: "error" }]);
+    expect(win.location.hash).toBe("#/jobs/job/job-left");
+  });
 });
 
 describe("a form that could not load", () => {

@@ -77,6 +77,7 @@ import {
   checkRequestedRegion,
   commandJobRefusal,
   createJob,
+  JobLeftInLedgerError,
   endJobOfTask,
   isJobRepeat,
   jobParamsRefusal,
@@ -355,6 +356,11 @@ function defaultRegionFor(config: PluginConfig): RegionResolution {
     configured: { value: config.defaultRegion, source: "config" },
     setting: readRegionSetting(),
   });
+}
+
+/** The MCP's answer for a job the ledger holds although its create failed, with the same tools: it names the job and invites no retry. */
+function jobLeftRefusal(err: JobLeftInLedgerError): string {
+  return err.answer("check_queue_status (or tidegap jobs)", err.taskId ? `cancel_task series=true on ${err.taskId}` : `tidegap jobs remove ${err.jobId}`);
 }
 
 function getQueueRuntime(config: PluginConfig): QueueRuntime {
@@ -845,26 +851,33 @@ export default defineToolPlugin({
         }
 
         if (jobRepeat) {
-          const job = await createJob(
-            scheduler,
-            scheduleJobInput({
-              prompt: params.prompt,
-              repeat: jobRepeat,
-              everyHours: params.every_hours,
-              days: params.days,
-              window: params.window,
-              timeZone: params.time_zone,
-              deadline: params.deadline,
-              until: params.until,
-              count: params.count,
-              provider,
-              model,
-              tools: "none",
-              ...ownCaps,
-              host: "openclaw",
-            }),
-            { actor: "openclaw" },
-          );
+          let job: Awaited<ReturnType<typeof createJob>>;
+          try {
+            job = await createJob(
+              scheduler,
+              scheduleJobInput({
+                prompt: params.prompt,
+                repeat: jobRepeat,
+                everyHours: params.every_hours,
+                days: params.days,
+                window: params.window,
+                timeZone: params.time_zone,
+                deadline: params.deadline,
+                until: params.until,
+                count: params.count,
+                provider,
+                model,
+                tools: "none",
+                ...ownCaps,
+                host: "openclaw",
+              }),
+              { actor: "openclaw" },
+            );
+          } catch (err) {
+            // The job stayed in the ledger: name it, as the MCP does, so nobody schedules it twice.
+            if (err instanceof JobLeftInLedgerError) throw new Error(`schedule_task rejected: ${jobLeftRefusal(err)}`);
+            throw err;
+          }
           const view = jobToolView(scheduler, job);
           const first = view.nextTaskId ? scheduler.loadPersistedTask(view.nextTaskId) : undefined;
           const gridSource = getGridFeed(config).source;

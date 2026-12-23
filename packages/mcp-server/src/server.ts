@@ -112,6 +112,7 @@ import {
   writeWakeMarker,
   isDefaultLedger,
   isLedgerBusy,
+  JobLeftInLedgerError,
   defaultLedgerShown,
   type CanonicalToolDef,
   type ToolAnnotations,
@@ -943,6 +944,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
         };
         // Chosen here so a failed call can ask the ledger whether the task exists.
         const newTaskId = `t-${randomUUID()}`;
+        let persistedId: string | undefined = newTaskId;
         try {
           const llmTimeoutMs = llmTimeoutArg(parsed.llm_timeout);
           const ownCaps = {
@@ -980,7 +982,11 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
           // the real enqueue would refuse.
           const toolsError = parsed.tools !== undefined ? claudeCodeToolsError(parsed.tools) : undefined;
           if (toolsError) throw new Error(toolsError);
-          if (jobRepeat) return await scheduleJob(parsed, jobRepeat, ownCaps);
+          if (jobRepeat) {
+            // A job path writes no task under newTaskId: a refusal names the job it left, or nothing.
+            persistedId = undefined;
+            return await scheduleJob(parsed, jobRepeat, ownCaps);
+          }
           // Resolve the deadline. A quota_reset task gets the next reset
           // minus margin from ~/.tidegap/config; `tidegap tick` re-resolves it if
           // that reset passes before the task runs.
@@ -1243,7 +1249,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
             content: [
               {
                 type: "text",
-                text: `schedule_task rejected: ${scheduleRefusal(err, () => scheduler.loadPersistedTask(newTaskId))}`,
+                text: `schedule_task rejected: ${scheduleRefusal(err, () => (persistedId ? scheduler.loadPersistedTask(persistedId) : undefined))}`,
               },
             ],
             isError: true,
@@ -1898,9 +1904,11 @@ const LEDGER_BUSY = "the ledger is busy (another process held its write lock too
 /**
  * Why `schedule_task` was refused. On a busy ledger the ledger decides the
  * words: no row means not queued; a row (a later write of the same call
- * failed) is named, so the caller does not schedule it twice.
+ * failed) is named, so the caller does not schedule it twice. A job whose
+ * create failed and whose undo the ledger refused is named the same way.
  */
 function scheduleRefusal(err: unknown, persisted: () => TaskRecord<unknown> | undefined): string {
+  if (err instanceof JobLeftInLedgerError) return jobLeftRefusal(err);
   const msg = err instanceof Error ? err.message : String(err);
   if (!isLedgerBusy(err)) return msg;
   let row: TaskRecord<unknown> | undefined;
@@ -1911,6 +1919,11 @@ function scheduleRefusal(err: unknown, persisted: () => TaskRecord<unknown> | un
   }
   if (!row) return `the task was not queued: ${LEDGER_BUSY}. Try again.`;
   return `${LEDGER_BUSY} after the task was written: task_id ${row.taskId} is ${row.status} in the ledger. Check it with check_queue_status before you schedule it again.`;
+}
+
+/** The answer for a job the ledger holds although its create failed: it names the job and invites no retry. */
+function jobLeftRefusal(err: JobLeftInLedgerError): string {
+  return err.answer("check_queue_status (or tidegap jobs)", err.taskId ? `cancel_task series=true on ${err.taskId}` : `tidegap jobs remove ${err.jobId}`);
 }
 
 /** The `cancel_all` line of a row this call did not cancel, as `tidegap queue cancel --all` prints it. */

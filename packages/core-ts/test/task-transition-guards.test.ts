@@ -22,6 +22,15 @@ interface DispatchRace {
   after: TaskStatus;
 }
 
+interface TimingRace {
+  write: string;
+  read: TaskStatus;
+  other_writer: TaskStatus;
+  moves: string[];
+  outcome: "refused";
+  unraced: TaskStatus;
+}
+
 interface Fixture {
   statuses: TaskStatus[];
   pending: TaskStatus[];
@@ -29,6 +38,7 @@ interface Fixture {
   actions: Record<string, { node: string; python: string; accepts: TaskStatus[] }>;
   writes: Record<string, { what: string; accepts: TaskStatus[] }>;
   dispatch_races: DispatchRace[];
+  timing_races: TimingRace[];
 }
 
 const fixture = JSON.parse(
@@ -269,6 +279,141 @@ describe("compare-and-set: the write sets match the shared fixture", () => {
       fail_stranded: ["queued"],
       fail: fixture.unfinished,
     });
+  });
+});
+
+describe("compare-and-set: a budget fail keeps the timing guard (shared fixture)", () => {
+  let dir: string;
+  let dbPath: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-guards-"));
+    dbPath = join(dir, "queue.sqlite");
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const BUDGET_ERROR = "No window inside the deadline keeps the task under";
+
+  /** Where the other process moves each timing column the fixture names. */
+  const MOVED: Record<string, ["notBefore" | "scheduledFor" | "deadline", number]> = {
+    not_before: ["notBefore", 24 * HOUR],
+    scheduled_for: ["scheduledFor", 25 * HOUR],
+    deadline: ["deadline", 30 * HOUR],
+  };
+
+  /** The other process's write: the row `other_writer` with the `moves` columns a day on. */
+  function moveTiming(other: TaskStore, race: TimingRace): TaskRecord<unknown> {
+    const moved: TaskRecord<unknown> = { ...other.get(TASK)!, status: race.other_writer };
+    for (const column of race.moves) {
+      const [key, delta] = MOVED[column]!;
+      moved[key] = iso(delta);
+    }
+    expect(other.transitionIf(moved, [race.read])).toBe(true);
+    return other.get(TASK)!;
+  }
+
+  /** A feed that runs `hook` once inside its first forecast fetch. */
+  function hookedFeed(hook?: () => void): GridFeed {
+    const inner = mockGridFeed();
+    return {
+      source: "mock",
+      async fetchForecast(region, hours) {
+        const run = hook;
+        hook = undefined;
+        run?.();
+        return inner.fetchForecast(region, hours);
+      },
+    };
+  }
+
+  for (const race of fixture.timing_races) {
+    const name = `${race.write}: a stranded ${race.read} budget row`;
+
+    it(`${name} that another process moved to ${race.other_writer} during the forecast keeps that write`, async () => {
+      expect(race.outcome).toBe("refused");
+      const store = new TaskStore({ dbPath });
+      const other = new TaskStore({ dbPath });
+      let theirs: TaskRecord<unknown> | undefined;
+      const s = new Scheduler({ dbPath, feed: hookedFeed(() => (theirs = moveTiming(other, race))), signing: false });
+      try {
+        store.upsert({ ...row(race.read), scheduledFor: undefined, carbonBudgetG: 0.000001 });
+        await replanSweep(s, new Date());
+        const after = store.get(TASK)!;
+        expect(after).toEqual(theirs);
+        expect(after.error).toBeUndefined();
+        expect(store.listTaskEvents(TASK).map((e) => e.kind)).not.toContain("failed");
+        // Memory follows the ledger's answer.
+        expect(s.getTask(TASK)?.status).toBe(race.other_writer);
+      } finally {
+        store.close();
+        other.close();
+        s.shutdown();
+      }
+    });
+
+    it(`${name} that no one moved ends ${race.unraced} once`, async () => {
+      const store = new TaskStore({ dbPath });
+      const s = new Scheduler({ dbPath, feed: hookedFeed(), signing: false });
+      try {
+        store.upsert({ ...row(race.read), scheduledFor: undefined, carbonBudgetG: 0.000001 });
+        await replanSweep(s, new Date());
+        const after = store.get(TASK)!;
+        expect(after.status).toBe(race.unraced);
+        expect(after.error).toContain(BUDGET_ERROR);
+        expect(store.listTaskEvents(TASK).filter((e) => e.kind === "failed")).toHaveLength(1);
+      } finally {
+        store.close();
+        s.shutdown();
+      }
+    });
+  }
+
+  it("a reschedule whose budget fail meets another process's timing write keeps that write", async () => {
+    const store = new TaskStore({ dbPath });
+    const other = new TaskStore({ dbPath });
+    const race = fixture.timing_races[0]!;
+    let theirs: TaskRecord<unknown> | undefined;
+    const s = new Scheduler({
+      dbPath,
+      feed: hookedFeed(() => (theirs = moveTiming(other, { ...race, read: "scheduled" }))),
+      signing: false,
+    });
+    try {
+      store.upsert({ ...row("scheduled"), carbonBudgetG: 0.000001 });
+      expect(await s.rescheduleIfPending(TASK, new Date(Date.now() + 5 * HOUR))).toBe(false);
+      const after = store.get(TASK)!;
+      expect(after).toEqual(theirs);
+      expect(store.listTaskEvents(TASK).map((e) => e.kind)).not.toContain("failed");
+    } finally {
+      store.close();
+      other.close();
+      s.shutdown();
+    }
+  });
+
+  it("an enqueue whose plan throws after another process ran the row keeps that run (fail_stranded: queued only)", async () => {
+    const other = new TaskStore({ dbPath });
+    const s = new Scheduler({
+      dbPath,
+      signing: false,
+      feed: {
+        source: "mock",
+        async fetchForecast() {
+          expect(other.transitionIf({ ...other.get(TASK)!, status: "running" }, ["queued"])).toBe(true);
+          throw new Error("forecast down");
+        },
+      },
+    });
+    try {
+      const spec = { type: "provider_call", provider: "anthropic", model: "m", prompt: "hi" } as const;
+      await expect(s.enqueueProviderCall(spec, { taskId: TASK, deadline: iso(3 * HOUR) })).rejects.toThrow("forecast down");
+      expect(other.get(TASK)!.status).toBe("running");
+      expect(other.listTaskEvents(TASK).map((e) => e.kind)).not.toContain("failed");
+    } finally {
+      other.close();
+      s.shutdown();
+    }
   });
 });
 

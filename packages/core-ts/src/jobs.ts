@@ -57,7 +57,7 @@ import {
   type ResolvedRunLimits,
 } from "./run-limits.js";
 import { canonicalize } from "./sign.js";
-import type { TaskStore } from "./storage/sqlite.js";
+import { isLedgerBusy, type TaskStore } from "./storage/sqlite.js";
 import { systemTimeZone, zoneTimeLabel } from "./zone-time.js";
 import {
   DEFAULT_JOB_CAPS,
@@ -91,6 +91,44 @@ export class JobActionError extends Error {
   ) {
     super(message);
     this.name = "JobActionError";
+  }
+}
+
+/**
+ * A create that failed after its job row was written, and whose undo the
+ * ledger refused too: the job is in the ledger and runs. It names the job
+ * and its first run so the caller does not create it twice. It keeps the
+ * cause's SQLite code, so `isLedgerBusy` reads it as the cause.
+ */
+export class JobLeftInLedgerError extends Error {
+  readonly errcode?: unknown;
+  readonly code?: unknown;
+  constructor(
+    readonly jobId: string,
+    /** The job's first run, when the ledger holds one. */
+    readonly taskId: string | undefined,
+    cause: unknown,
+  ) {
+    const why = cause instanceof Error ? cause.message : String(cause);
+    super(`job ${jobId} is in the ledger (${taskId ? `first run ${taskId}` : "no run written yet"}), but its create failed: ${why}`, { cause });
+    this.name = "JobLeftInLedgerError";
+    const c = cause as { errcode?: unknown; code?: unknown } | null;
+    if (c?.errcode !== undefined) this.errcode = c.errcode;
+    if (c?.code !== undefined) this.code = c.code;
+  }
+
+  /**
+   * The one answer every create surface gives (the MCP, OpenClaw, `tidegap
+   * jobs add`, the page): the job is in the ledger, its id, its first run or
+   * "not written yet", and the surface's own words to check it and end it.
+   * It invites no retry. `hideCause` leaves out a cause other than a busy
+   * ledger, for a caller that never shows a raw error (the page's API).
+   */
+  answer(check: string, end: string, hideCause = false): string {
+    const cause = this.cause instanceof Error ? this.cause.message : String(this.cause);
+    const why = isLedgerBusy(this) ? "the ledger is busy (another process held its write lock too long)" : hideCause ? "the create failed" : `the create failed (${cause})`;
+    const run = this.taskId ? `its first run is ${this.taskId}` : "its first run is not written yet (the next tick writes it)";
+    return `${why} after the job was written: job ${this.jobId} is in the ledger and ${run}. Check it with ${check} before you schedule it again; end it with ${end}.`;
   }
 }
 
@@ -1366,7 +1404,11 @@ export function validateJobInput(input: JobInput, now: Date, opts: JobActionOpti
   return { job, firstDeadline };
 }
 
-/** Create a job and its first occurrence. Throws {@link JobActionError} on bad input. */
+/**
+ * Create a job and its first occurrence. Throws {@link JobActionError} on bad
+ * input, and {@link JobLeftInLedgerError} when a later write failed and the
+ * job could not be removed again.
+ */
 export async function createJob(scheduler: Scheduler, input: JobInput, opts: JobActionOptions = {}): Promise<JobRecord> {
   const store = ledgerOf(scheduler);
   const now = new Date();
@@ -1379,16 +1421,22 @@ export async function createJob(scheduler: Scheduler, input: JobInput, opts: Job
   } catch (err) {
     // All or nothing (follow-ups KTD3): a create that reports failure
     // leaves no job and no occurrence behind, so a retry makes one job.
-    abandonJob(scheduler, store, job.jobId, opts.actor);
-    throw err;
+    // When the ledger refuses the undo too, the error names the job (#407).
+    if (abandonJob(scheduler, store, job.jobId, opts.actor)) throw err;
+    throw new JobLeftInLedgerError(job.jobId, firstRunId(store, job.jobId), err);
   }
   return store.getJob(job.jobId)!;
 }
 
-/** Undo a create whose first sweep threw: mark the job removed, cancel its pending rows. Best effort. */
-function abandonJob(scheduler: Scheduler, store: TaskStore, jobId: string, actor?: string): void {
+/**
+ * Undo a create whose first sweep threw: mark the job removed, cancel its
+ * pending rows. Returns whether the job is surely gone (its removal landed).
+ */
+function abandonJob(scheduler: Scheduler, store: TaskStore, jobId: string, actor?: string): boolean {
+  let removed = false;
   try {
     writeJob(store, jobId, (job) => ({ ...job, status: "removed", pendingTaskId: undefined }));
+    removed = true;
   } catch {
     // The rows below are still cancelled; a later sweep skips a removed job.
   }
@@ -1396,6 +1444,16 @@ function abandonJob(scheduler: Scheduler, store: TaskStore, jobId: string, actor
     for (const t of store.list({ jobId, status: PENDING_STATUSES })) cancelOccurrence(scheduler, t.taskId, jobId, "removed", actor);
   } catch {
     // Same ledger error as the sweep's: the sweep cancels these rows of a removed job.
+  }
+  return removed;
+}
+
+/** The id of the job's first run as the ledger holds it, if a read finds one. */
+function firstRunId(store: TaskStore, jobId: string): string | undefined {
+  try {
+    return store.list({ jobId })[0]?.taskId;
+  } catch {
+    return undefined;
   }
 }
 

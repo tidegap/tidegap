@@ -968,9 +968,10 @@ export class Scheduler {
       await this.scheduleProviderCall(taskId, deadline);
     } catch (err) {
       // A scheduling failure after the queued-row upsert must not strand
-      // a permanently-"queued" row in the ledger.
+      // a permanently-"queued" row in the ledger. Queued only: a row
+      // another process ran or moved during the forecast keeps that write.
       try {
-        this.failTask(taskId, err instanceof Error ? err : new Error(String(err)));
+        this.failTask(taskId, err instanceof Error ? err : new Error(String(err)), ["queued"]);
       } catch (failErr) {
         // The ledger refused the fail too (busy): the cached copy may hold
         // a window the ledger never got, so the next read takes the row.
@@ -1444,8 +1445,9 @@ export class Scheduler {
 
   /**
    * Compare-and-set write: store `next` only while the row's status is in
-   * `expected`; on success copy it onto the cached record. On a miss the
-   * cache is reloaded from the ledger and false is returned. Without a
+   * `expected` (and, with `unchangedSince`, its timing columns are the ones
+   * that row holds); on success copy it onto the cached record. On a miss
+   * the cache is reloaded from the ledger and false is returned. Without a
    * store the write always succeeds.
    */
   private writeIf(
@@ -1453,8 +1455,9 @@ export class Scheduler {
     next: TaskRecord<unknown>,
     expected: readonly TaskStatus[],
     event?: TaskEventInput,
+    unchangedSince?: TaskRecord<unknown>,
   ): boolean {
-    if (this.store && !this.store.transitionIf(next, expected, undefined, this.eventFor(record, next, event))) {
+    if (this.store && !this.store.transitionIf(next, expected, unchangedSince, this.eventFor(record, next, event))) {
       const current = this.store.get(record.taskId);
       if (current) Object.assign(record, current);
       return false;
@@ -2690,7 +2693,17 @@ export class Scheduler {
     this.resolvers.delete(taskId);
   }
 
-  private failTask(taskId: string, err: Error, expected: readonly TaskStatus[] = UNFINISHED_STATUSES): boolean {
+  /**
+   * Fail a task with a compare-and-set on `expected` and, with
+   * `unchangedSince` (the row read before a forecast await), on its timing:
+   * a row another process moved meanwhile keeps that write.
+   */
+  private failTask(
+    taskId: string,
+    err: Error,
+    expected: readonly TaskStatus[] = UNFINISHED_STATUSES,
+    unchangedSince?: TaskRecord<unknown>,
+  ): boolean {
     const record = this.tasks.get(taskId);
     if (!record) return false;
     // Never overwrite a terminal state (a completed = billed dispatch, or
@@ -2708,9 +2721,9 @@ export class Scheduler {
       completedAt: new Date().toISOString(),
       error: err.message,
     };
-    // Compare-and-set: never overwrite a row another process finished or
-    // cancelled meanwhile.
-    if (!this.writeIf(record, next, expected)) {
+    // Compare-and-set: never overwrite a row another process finished,
+    // cancelled or moved meanwhile.
+    if (!this.writeIf(record, next, expected, undefined, unchangedSince)) {
       this.rejectMissedClosure(taskId, record);
       return false;
     }
@@ -2946,7 +2959,7 @@ export class Scheduler {
         );
         const cheapestG = intensityToGrams(cheapest.carbonIntensityGCo2PerKwh, specModel);
         if (cheapestG > budgetG) {
-          return this.failTask(taskId, new CarbonBudgetExceededError(cheapestG, budgetG), PENDING_STATUSES);
+          return this.failTask(taskId, new CarbonBudgetExceededError(cheapestG, budgetG), PENDING_STATUSES, before);
         }
       }
       // No usable window — schedule for `now` (or the pinned start) so the

@@ -3,11 +3,18 @@
  * history, plus the scheduler touch points for command occurrences.
  */
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import {
   createJob,
+  isLedgerBusy,
   JOB_INTERRUPTED_ERROR,
+  JobLeftInLedgerError,
   jobHistory,
   jobLastRun,
   listJobs,
@@ -20,10 +27,11 @@ import {
   Scheduler,
   sweepJobs,
   taskActions,
+  TaskStore,
   updateJob,
   zoneTimeLabel,
 } from "../src/index.js";
-import type { ProviderAdapter } from "../src/index.js";
+import type { GridFeed, ProviderAdapter } from "../src/index.js";
 import { DAY, H, MIN, harness, job, live, llm, PROMPT_JOB, T0, at, type Harness } from "./jobs-harness.js";
 
 const COMMAND_JOB = {
@@ -669,5 +677,95 @@ describe("last run (jobs show)", () => {
     const before = h.store.getJob(j.jobId)!;
     expect(h.store.updateJobIf({ ...before, lastTaskId: `${j.jobId}~2`, revision: before.revision + 1 }, before.revision)).toBe(true);
     expect(jobLastRun(h.store, h.store.getJob(j.jobId)!)!.taskId).toBe(`${j.jobId}~1`);
+  });
+});
+
+describe("a create on a locked ledger (another process holds the write lock)", () => {
+  let dir: string;
+  let dbPath: string;
+  let store: TaskStore;
+  let s: Scheduler;
+  let raw: { exec(sql: string): void; close(): void } | undefined;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-jobs-busy-"));
+    dbPath = join(dir, "queue.db");
+  });
+  afterEach(() => {
+    unlock();
+    s?.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A second connection with TaskStore's backend order: node:sqlite, else better-sqlite3 (CI's Node 20). */
+  function lock(): void {
+    const req = createRequire(import.meta.url);
+    try {
+      raw = new (req("node:sqlite").DatabaseSync)(dbPath);
+    } catch {
+      raw = new (req("better-sqlite3"))(dbPath);
+    }
+    raw!.exec("BEGIN IMMEDIATE");
+  }
+  function unlock(): void {
+    raw?.exec("ROLLBACK");
+    raw?.close();
+    raw = undefined;
+  }
+  /** A scheduler whose ledger waits 50 ms for a lock; `onForecast` runs at the first forecast fetch. */
+  function open(onForecast?: () => void): void {
+    const inner = mockGridFeed();
+    let hook = onForecast;
+    const feed: GridFeed = {
+      source: "mock",
+      async fetchForecast(region, hours) {
+        const run = hook;
+        hook = undefined;
+        run?.();
+        return inner.fetchForecast(region, hours);
+      },
+    };
+    store = new TaskStore({ dbPath, busyTimeoutMs: 50 });
+    s = new Scheduler({ store, feed, signing: false, defaultRegion: "DE" });
+  }
+  const create = () => createJob(s, PROMPT_JOB, { actor: "cli" });
+
+  it("a lock taken during the first forecast fetch throws JobLeftInLedgerError with the job and its first run", async () => {
+    open(lock);
+    const err = await create().catch((e: unknown) => e);
+    unlock();
+    const [left] = listJobs(s);
+    expect(left?.status).toBe("active");
+    const [run] = store.list({ jobId: left!.jobId });
+    expect(err).toBeInstanceOf(JobLeftInLedgerError);
+    expect(err).toMatchObject({ jobId: left!.jobId, taskId: run!.taskId });
+    expect(isLedgerBusy(err)).toBe(true);
+    expect(isLedgerBusy((err as Error).cause)).toBe(true);
+    expect((err as Error).message).toBe(`job ${left!.jobId} is in the ledger (first run ${run!.taskId}), but its create failed: ${((err as Error).cause as Error).message}`);
+  });
+
+  it("a lock taken before the job insert throws the plain busy error and leaves no job", async () => {
+    open();
+    lock();
+    const err = await create().catch((e: unknown) => e);
+    unlock();
+    expect(err).not.toBeInstanceOf(JobLeftInLedgerError);
+    expect(isLedgerBusy(err)).toBe(true);
+    expect(listJobs(s, { includeRemoved: true })).toEqual([]);
+  });
+
+  it("a lock released before the clean-up removes the job, cancels its run and throws the plain busy error", async () => {
+    open(lock);
+    const write = store.updateJobIf.bind(store);
+    vi.spyOn(store, "updateJobIf").mockImplementation((j, revision) => {
+      if (j.status === "removed") unlock();
+      return write(j, revision);
+    });
+    const err = await create().catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(JobLeftInLedgerError);
+    expect(isLedgerBusy(err)).toBe(true);
+    expect(listJobs(s)).toEqual([]);
+    const [removed] = listJobs(s, { includeRemoved: true });
+    expect(removed?.status).toBe("removed");
+    expect(store.list({ jobId: removed!.jobId }).map((t) => t.status)).toEqual(["cancelled"]);
   });
 });

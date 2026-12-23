@@ -218,6 +218,8 @@ A failed run whose retry is planned sends no message: the retry's result does, a
 
 A job rejects per-task options such as `region`, `carbon_budget_g` and `candidates`. End a job with `tidegap jobs remove <job-id>`, or in an MCP host with `cancel_task` and `series: true`.
 
+A create can fail when another process holds the ledger's write lock too long. Tidegap then removes the job it wrote. When the ledger refuses that removal too, the job stays and runs, and the answer says so: `the ledger is busy (another process held its write lock too long) after the job was written: job job-3f9a1c2e is in the ledger and its first run is job-3f9a1c2e~1.` Do not create the job again. Check it (`check_queue_status`, `tidegap jobs show <job-id>`, or the Jobs page), and end it if you do not want it. `tidegap jobs add` exits 1 with this line; the page opens the job and shows the line; the page's API answers 409 `job_left_in_ledger` with `job_id`. Any other refusal of a create means no job stayed; then try again.
+
 The older `repeat: quota_reset` (with `deadline_kind: quota_reset`) still starts a series that follows the quota reset. It is not a job.
 
 To make your agent choose Tidegap instead of cron, open the **Agent rules** tab in the [install box](/#install) on the home page, or run `tidegap jobs snippet --host claude|opencode|codex|cursor|gemini`. Add `--cli` for an agent that runs shell commands: its block uses the `tidegap` CLI, not the MCP server. The Claude Code plugin also asks before a command that edits the crontab, loads a launchd job or enables a systemd user unit, and hints at `/tidegap:defer` when a prompt asks for recurring work.

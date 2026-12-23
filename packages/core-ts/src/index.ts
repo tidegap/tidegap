@@ -529,6 +529,7 @@ export {
   SUMMARIZE_GUARD_LINE,
   JOB_SECRET_NAME,
   JobActionError,
+  JobLeftInLedgerError,
   JOB_FINAL_FAILURES_META_KEY,
   isExtraRunId,
   jobFinalFailureIds,
