@@ -1093,3 +1093,219 @@ async def test_the_tick_does_not_plan_a_row_that_already_has_a_window_again(
         after = await s.load_persisted_task(TASK)
     assert planned == []
     assert after == before
+
+
+@pytest.mark.parametrize(("place", "reads"), [("held", 0), ("plan", 3), ("claim", 1)])
+async def test_the_tick_reads_a_row_once_more_only_to_plan_it(
+    tmp_path: Path, place: str, reads: int
+) -> None:
+    """Up to the first commit (the plan's or the claim's write), the reload
+    costs one read where the tick plans a row (load, timing, the write's
+    status check) and none where it claims one (the claim's own read
+    replaces the body read); a held row costs no read."""
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        assert s._store is not None and s._store._conn is not None
+        _insert(db, TASK, "queued" if place == "plan" else "scheduled")
+        with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+            scheduled_for = {"held": _iso(timedelta(hours=2)), "plan": None}.get(place, _iso(timedelta(minutes=-1)))
+            conn.execute("UPDATE tasks SET scheduled_for = ? WHERE task_id = ?", (scheduled_for, TASK))
+        statements: list[str] = []
+        await s._store._conn.set_trace_callback(statements.append)
+        await s.tick({"anthropic": RecordingAdapter()})
+        await s._store._conn.set_trace_callback(None)
+    first_write = next((i for i, q in enumerate(statements) if q == "COMMIT"), len(statements))
+    row_reads = [
+        q for q in statements[:first_write] if q.startswith("SELECT") and f"'{TASK}'" in q
+    ]
+    assert len(row_reads) == reads, row_reads
+
+
+FIRST = "tt:first"
+
+
+def _reload_race_rows(db: Path, race: dict[str, Any]) -> None:
+    """The raced row and a row the tick takes before it, both ``read``. A
+    ``plan`` row is stranded (no time, past the sweep's grace); a
+    ``batch_claim`` row has a deadline over a day out."""
+    hours = 48 if race["place"] == "batch_claim" else 3
+    for task_id, minutes in ((FIRST, -20), (TASK, -10)):
+        _insert(db, task_id, race["read"], deadline_hours=hours)
+        with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(
+                "UPDATE tasks SET enqueued_at = ? WHERE task_id = ?",
+                (_iso(timedelta(minutes=minutes)), task_id),
+            )
+            if race["place"] == "plan":
+                conn.execute("UPDATE tasks SET scheduled_for = NULL WHERE task_id = ?", (task_id,))
+
+
+def _move_raced_row(db: Path, race: dict[str, Any]) -> dict[str, Any]:
+    """Another process writes ``other_writer`` on the raced row and moves the
+    ``moves`` columns a day on (``to_hours``: that many hours from now),
+    through its own connection."""
+    sets = "".join(f", {col} = ?" for col in race["moves"])
+    to_hours = race.get("to_hours", {})
+    moved = [
+        _iso(timedelta(hours=to_hours[c]) if c in to_hours else _MOVED[c]) for c in race["moves"]
+    ]
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        cur = conn.execute(
+            f"UPDATE tasks SET status = ?{sets} WHERE task_id = ? AND status = ?",
+            (race["other_writer"], *moved, TASK, race["read"]),
+        )
+        assert cur.rowcount == 1
+    return _row_columns(db)
+
+
+class MovingAdapter(ProviderAdapter):
+    """A Batch-capable adapter whose first call (sync or submit) runs ``hook``:
+    another process writes while this tick runs the row before the raced one."""
+
+    name = "anthropic"
+
+    def __init__(self, hook: Callable[[], None] | None = None) -> None:
+        self._hook = hook
+        self.calls = 0
+        self.submits = 0
+
+    def _first(self) -> None:
+        hook, self._hook = self._hook, None
+        if hook is not None:
+            hook()
+
+    async def dispatch(
+        self, model: str, prompt: str, options: DispatchOptions | None = None
+    ) -> DispatchResult:
+        self.calls += 1
+        self._first()
+        return DispatchResult(
+            text="ours", model=model, provider=self.name, input_tokens=3, output_tokens=2
+        )
+
+    async def dispatch_batch(
+        self, model: str, prompts: list[str], options: DispatchOptions | None = None
+    ) -> BatchHandle:
+        self.submits += 1
+        self._first()
+        return BatchHandle(
+            batch_id=f"batch-{self.submits}", provider=self.name, model=model, prompt_count=len(prompts)
+        )
+
+    async def retrieve_batch(self, batch_id: str) -> BatchRetrieveResult:
+        return BatchRetrieveResult(status="in_progress", results=[])
+
+
+@pytest.mark.parametrize(
+    "race",
+    FIXTURE["reload_races"],
+    ids=lambda r: f"{r['place']}-{r['read']}-to-{r['other_writer']}-{'-'.join(r['moves']) or 'status'}",
+)
+async def test_the_tick_reloads_a_row_another_process_moved_before_it_plans_or_runs_it(
+    tmp_path: Path, race: dict[str, Any]
+) -> None:
+    """The TS ``planStranded`` (``refreshTask``) and the tick's claim
+    (``reloadClaimed``, ``isDue``, ``releaseClaim``): a row another process
+    moved after the tick read it keeps that write, and is not run early."""
+    db = tmp_path / "queue.db"
+    theirs: dict[str, Any] = {}
+
+    def move() -> None:
+        theirs.update(_move_raced_row(db, race))
+
+    async def move_async() -> None:
+        move()
+
+    plan = race["place"] == "plan"
+    adapter = MovingAdapter(None if plan else move)
+    feed: GridFeed = HookedFeed(move_async) if plan else mock_grid_feed()
+    async with Scheduler(feed=feed, db_path=str(db)) as s:
+        _reload_race_rows(db, race)
+        await s.tick({"anthropic": adapter})
+        cached = s._tasks.get(TASK)
+    assert theirs, "the other process never wrote"
+    after = _row_columns(db)
+    events = _events(db, TASK)
+    if race["after"] == "theirs":
+        assert after == theirs
+        assert events == [], events
+        # Memory follows the ledger's answer: the status and the timing.
+        assert cached is None or (cached.status, cached.scheduled_for, cached.deadline) == (
+            theirs["status"],
+            theirs["scheduled_for"],
+            theirs["deadline"],
+        )
+        if not plan:
+            # Only the first row ran or went to the Batch API.
+            assert (adapter.calls, adapter.submits) == ((0, 1) if race["place"] == "batch_claim" else (1, 0))
+    else:
+        assert after["status"] == race["after"]
+        assert {c: after[c] for c in race["moves"]} == {c: theirs[c] for c in race["moves"]}
+        # The raced row runs through the sync call; a Batch first row was submitted.
+        batch = race["place"] == "batch_claim"
+        assert (adapter.calls, adapter.submits) == ((1, 1) if batch else (2, 0))
+
+
+async def test_run_now_marks_the_row_before_it_claims_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tick in another process that takes the row between the run-now
+    write and the claim sees the run-now marker, so it never sends the row
+    to the Batch API."""
+    db = tmp_path / "queue.db"
+    seen: list[str | None] = []
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        _insert(db, TASK, "scheduled", deadline_hours=48)
+        claim = s._claim_for_dispatch
+
+        async def look_then_claim(record: Any, **kwargs: Any) -> bool:
+            seen.append(_row_columns(db)["intensity_source"])
+            return await claim(record, **kwargs)
+
+        monkeypatch.setattr(s, "_claim_for_dispatch", look_then_claim)
+        done = await s.expedite_task(TASK, {"anthropic": RecordingAdapter()})
+    assert seen == ["expedited"]
+    assert done.intensity_source == "expedited"
+
+
+def _batch_candidate_row(db: Path, case: dict[str, Any]) -> None:
+    """One ``scheduled`` provider-call row, due a minute ago, shaped by a
+    ``batch_candidates`` case."""
+    _insert(db, TASK, "scheduled")
+    hours = case.get("deadline_hours", 48)
+    offset = case.get("not_before_minutes")
+    body = json.loads(BODY)
+    if "prefer_batch" in case:
+        # The camelCase key both cores read.
+        del body["prefer_batch"]
+        body["preferBatch"] = case["prefer_batch"]
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE tasks SET deadline = ?, intensity_source = ?, body_json = ?, "
+            "not_before = CASE WHEN ? THEN scheduled_for ELSE ? END WHERE task_id = ?",
+            (
+                None if hours is None else _iso(timedelta(hours=hours)),
+                case.get("intensity_source"),
+                json.dumps(body),
+                offset == "scheduled_for",
+                None if offset in (None, "scheduled_for") else _iso(timedelta(minutes=offset)),
+                TASK,
+            ),
+        )
+
+
+@pytest.mark.parametrize("case", FIXTURE["batch_candidates"], ids=lambda c: c["name"])
+async def test_the_tick_sends_to_the_batch_api_only_the_rows_the_node_tick_sends(
+    tmp_path: Path, case: dict[str, Any]
+) -> None:
+    """The TS ``isBatchCandidate``: a run-now row, a pinned row, a row held
+    by ``not_before``, a short or missing deadline and an opt-out never go
+    to the Batch API."""
+    db = tmp_path / "queue.db"
+    adapter = MovingAdapter()
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        _batch_candidate_row(db, case)
+        await s.tick({"anthropic": adapter})
+    assert adapter.submits == (1 if case["batch"] else 0)
+    if "source_after" in case:
+        assert _row_columns(db)["intensity_source"] == case["source_after"]

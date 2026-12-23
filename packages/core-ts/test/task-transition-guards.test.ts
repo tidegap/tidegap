@@ -31,6 +31,25 @@ interface TimingRace {
   unraced: TaskStatus;
 }
 
+interface ReloadRace {
+  place: "plan" | "claim" | "batch_claim";
+  read: TaskStatus;
+  other_writer: TaskStatus;
+  moves: string[];
+  to_hours?: Record<string, number>;
+  after: "theirs" | TaskStatus;
+}
+
+interface BatchCandidate {
+  name: string;
+  intensity_source?: "scored" | "expedited";
+  not_before_minutes?: number | "scheduled_for";
+  deadline_hours?: number | null;
+  prefer_batch?: boolean;
+  batch: boolean;
+  source_after?: "scored" | "expedited";
+}
+
 interface Fixture {
   statuses: TaskStatus[];
   pending: TaskStatus[];
@@ -39,6 +58,8 @@ interface Fixture {
   writes: Record<string, { what: string; accepts: TaskStatus[] }>;
   dispatch_races: DispatchRace[];
   timing_races: TimingRace[];
+  reload_races: ReloadRace[];
+  batch_candidates: BatchCandidate[];
 }
 
 const fixture = JSON.parse(
@@ -265,6 +286,157 @@ describe("compare-and-set: a dispatch result never overwrites another process wr
   }
 });
 
+describe("a tick reloads a row another process moved before it plans or runs it (shared fixture)", () => {
+  let dir: string;
+  let dbPath: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-guards-"));
+    dbPath = join(dir, "queue.sqlite");
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const FIRST = "tt:first";
+
+  /** The raced row and a row the tick takes before it, both `read`. */
+  function rows(store: TaskStore, race: ReloadRace): void {
+    const deadline = race.place === "batch_claim" ? 48 * HOUR : 3 * HOUR;
+    for (const [taskId, minutes] of [[FIRST, -20], [TASK, -10]] as const) {
+      const base = { ...row(race.read, deadline), taskId, enqueuedAt: iso(minutes * MINUTE) };
+      store.upsert(race.place === "plan" ? { ...base, scheduledFor: undefined } : base);
+    }
+  }
+
+  /** A Batch-capable adapter whose first call (sync or submit) runs `hook`. */
+  function movingAdapter(hook?: () => void): { adapter: ProviderAdapter; calls: number[] } {
+    const calls = [0, 0];
+    const first = (): void => {
+      const run = hook;
+      hook = undefined;
+      run?.();
+    };
+    const adapter: ProviderAdapter = {
+      provider: "anthropic",
+      ready: true,
+      async dispatch(model) {
+        calls[0]!++;
+        first();
+        return { text: "ours", model, provider: "anthropic", raw: null };
+      },
+      async dispatchBatch(_model, prompts) {
+        calls[1]!++;
+        first();
+        return { batchId: `batch-${calls[1]}`, provider: "anthropic", size: prompts.length };
+      },
+      async retrieveBatch() {
+        return { status: "in_progress" };
+      },
+    };
+    return { adapter, calls };
+  }
+
+  for (const race of fixture.reload_races) {
+    const moves = race.moves.join(", ") || "no column";
+    it(`${race.place}: a ${race.read} row moved to ${race.other_writer} (${moves}) ends ${race.after}`, async () => {
+      const store = new TaskStore({ dbPath });
+      const other = new TaskStore({ dbPath });
+      let theirs: TaskRecord<unknown> | undefined;
+      const move = (): void => {
+        const moved: TaskRecord<unknown> = { ...other.get(TASK)!, status: race.other_writer };
+        for (const column of race.moves) {
+          const [key, delta] = MOVED[column]!;
+          const hours = race.to_hours?.[column];
+          moved[key] = iso(hours === undefined ? delta : hours * HOUR);
+        }
+        expect(other.transitionIf(moved, [race.read])).toBe(true);
+        theirs = other.get(TASK)!;
+      };
+      const plan = race.place === "plan";
+      const { adapter, calls } = movingAdapter(plan ? undefined : move);
+      const s = new Scheduler({ dbPath, feed: hookedFeed(plan ? move : undefined), signing: false });
+      try {
+        rows(store, race);
+        if (plan) await replanSweep(s, new Date());
+        else await s.tick({ anthropic: adapter });
+        expect(theirs).toBeDefined();
+        const after = store.get(TASK)!;
+        if (race.after === "theirs") {
+          expect(after).toEqual(theirs);
+          expect(store.listTaskEvents(TASK)).toEqual([]);
+          // A refused claim leaves the Node cache as the tick listed it, so
+          // the cached status is checked only where the other writer kept it.
+          if (race.other_writer === "scheduled") expect(s.getTask(TASK)?.status ?? race.other_writer).toBe(race.other_writer);
+          // Only the first row ran or went to the Batch API.
+          if (!plan) expect(calls).toEqual(race.place === "batch_claim" ? [0, 1] : [1, 0]);
+        } else {
+          expect(after.status).toBe(race.after);
+          for (const column of race.moves) {
+            const key = MOVED[column]![0];
+            expect(after[key]).toBe(theirs![key]);
+          }
+          // The raced row runs through the sync call; a Batch first row was submitted.
+          expect(calls).toEqual(race.place === "batch_claim" ? [1, 1] : [2, 0]);
+        }
+      } finally {
+        store.close();
+        other.close();
+        s.shutdown();
+      }
+    });
+  }
+});
+
+describe("the tick sends to the Batch API only a row isBatchCandidate takes (shared fixture)", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-batch-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  for (const c of fixture.batch_candidates) {
+    it(`${c.name}: ${c.batch ? "submitted" : "not submitted"}`, async () => {
+      const dbPath = join(dir, "queue.sqlite");
+      const store = new TaskStore({ dbPath });
+      const s = new Scheduler({ dbPath, feed: mockGridFeed(), signing: false });
+      try {
+        const base = row("scheduled", 48 * HOUR);
+        const body = JSON.parse(base.bodyJson!) as Record<string, unknown>;
+        if (c.prefer_batch !== undefined) body.preferBatch = c.prefer_batch;
+        const offset = c.not_before_minutes;
+        store.upsert({
+          ...base,
+          bodyJson: JSON.stringify(body),
+          deadline: c.deadline_hours === null ? undefined : iso((c.deadline_hours ?? 48) * HOUR),
+          ...(c.intensity_source ? { intensitySource: c.intensity_source } : {}),
+          ...(offset === undefined ? {} : { notBefore: offset === "scheduled_for" ? base.scheduledFor : iso(offset * MINUTE) }),
+        });
+        let submits = 0;
+        const { adapter } = recordingAdapter();
+        await s.tick({
+          anthropic: {
+            ...adapter,
+            async dispatchBatch(_model, prompts) {
+              submits++;
+              return { batchId: "batch-1", provider: "anthropic", size: prompts.length };
+            },
+            async retrieveBatch() {
+              return { status: "in_progress" };
+            },
+          },
+        });
+        expect(submits).toBe(c.batch ? 1 : 0);
+        if (c.source_after) expect(store.get(TASK)?.intensitySource).toBe(c.source_after);
+      } finally {
+        store.close();
+        s.shutdown();
+      }
+    });
+  }
+});
+
 describe("compare-and-set: the write sets match the shared fixture", () => {
   it("the pending and unfinished sets are the fixture's, and each write lists one of them", () => {
     expect([...PENDING_STATUSES]).toEqual(fixture.pending);
@@ -282,6 +454,27 @@ describe("compare-and-set: the write sets match the shared fixture", () => {
   });
 });
 
+/** Where the other process moves each timing column the fixture names. */
+const MOVED: Record<string, ["notBefore" | "scheduledFor" | "deadline", number]> = {
+  not_before: ["notBefore", 24 * HOUR],
+  scheduled_for: ["scheduledFor", 25 * HOUR],
+  deadline: ["deadline", 30 * HOUR],
+};
+
+/** A feed that runs `hook` once inside its first forecast fetch. */
+function hookedFeed(hook?: () => void): GridFeed {
+  const inner = mockGridFeed();
+  return {
+    source: "mock",
+    async fetchForecast(region, hours) {
+      const run = hook;
+      hook = undefined;
+      run?.();
+      return inner.fetchForecast(region, hours);
+    },
+  };
+}
+
 describe("compare-and-set: a budget fail keeps the timing guard (shared fixture)", () => {
   let dir: string;
   let dbPath: string;
@@ -295,13 +488,6 @@ describe("compare-and-set: a budget fail keeps the timing guard (shared fixture)
 
   const BUDGET_ERROR = "No window inside the deadline keeps the task under";
 
-  /** Where the other process moves each timing column the fixture names. */
-  const MOVED: Record<string, ["notBefore" | "scheduledFor" | "deadline", number]> = {
-    not_before: ["notBefore", 24 * HOUR],
-    scheduled_for: ["scheduledFor", 25 * HOUR],
-    deadline: ["deadline", 30 * HOUR],
-  };
-
   /** The other process's write: the row `other_writer` with the `moves` columns a day on. */
   function moveTiming(other: TaskStore, race: TimingRace): TaskRecord<unknown> {
     const moved: TaskRecord<unknown> = { ...other.get(TASK)!, status: race.other_writer };
@@ -311,20 +497,6 @@ describe("compare-and-set: a budget fail keeps the timing guard (shared fixture)
     }
     expect(other.transitionIf(moved, [race.read])).toBe(true);
     return other.get(TASK)!;
-  }
-
-  /** A feed that runs `hook` once inside its first forecast fetch. */
-  function hookedFeed(hook?: () => void): GridFeed {
-    const inner = mockGridFeed();
-    return {
-      source: "mock",
-      async fetchForecast(region, hours) {
-        const run = hook;
-        hook = undefined;
-        run?.();
-        return inner.fetchForecast(region, hours);
-      },
-    };
   }
 
   for (const race of fixture.timing_races) {

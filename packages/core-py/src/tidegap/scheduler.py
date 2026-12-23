@@ -1806,12 +1806,7 @@ class _TaskStore:
             if "no such column" in str(err):
                 return set()
             raise
-        held: set[str] = set()
-        for task_id, raw in rows:
-            when = _parse_iso(raw) if isinstance(raw, str) else None
-            if when is not None and when > now:
-                held.add(task_id)
-        return held
+        return {task_id for task_id, raw in rows if isinstance(raw, str) and _pinned_after(raw, now)}
 
     async def running_batch_rows(self) -> list[TaskRecord]:
         """Plain ``running`` rows that have a batch id: the rows the stranded
@@ -1879,6 +1874,8 @@ class _TaskStore:
         task_id: str,
         *,
         limits: Callable[[str | None], dict[str, Any]] | None = None,
+        ready: Callable[[TaskRecord, str | None], bool] | None = None,
+        into: TaskRecord | None = None,
     ) -> bool:
         """Atomically claim a scheduled task for dispatch.
 
@@ -1890,25 +1887,34 @@ class _TaskStore:
         one after the tick read its held set. ``limits`` maps the claimed
         row's body to the ``limits`` details of its ``dispatched`` event (a
         synchronous run; a Batch submit records none).
+
+        The row is read inside the claim's write transaction (the TS tick's
+        ``reloadClaimed``). ``ready`` gets that row and its stored
+        ``not_before``; when it says no (the row was postponed or moved since
+        the caller read it), nothing is written. The row read is copied into
+        ``into`` (on a win as ``running``), so the cache holds what the
+        ledger holds and no later write puts the caller's stale timing back.
         """
         conn = self._require()
         async with self._lock:
             await _begin_immediate(conn)
             try:
-                cur = await conn.execute(
-                    "UPDATE tasks SET status = 'running' "
-                    "WHERE task_id = ? AND status = 'scheduled' AND job_id IS NULL",
-                    (task_id,),
-                )
-                rowcount = cur.rowcount
-                await cur.close()
-                if rowcount == 1:
+                async with conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)) as sel:
+                    sel.row_factory = aiosqlite.Row  # type: ignore[assignment]
+                    row = await sel.fetchone()
+                fresh = _row_to_record(row) if row is not None else None
+                rowcount = 0
+                if fresh is not None and (ready is None or ready(fresh, row["not_before"])):
+                    cur = await conn.execute(
+                        "UPDATE tasks SET status = 'running' "
+                        "WHERE task_id = ? AND status = 'scheduled' AND job_id IS NULL",
+                        (task_id,),
+                    )
+                    rowcount = cur.rowcount
+                    await cur.close()
+                if fresh is not None and rowcount == 1:
                     # The claim is the dispatch: record it in the same commit.
-                    async with conn.execute(
-                        "SELECT body_json FROM tasks WHERE task_id = ?", (task_id,)
-                    ) as sel:
-                        body = await sel.fetchone()
-                    body_json = body[0] if body else None
+                    body_json = fresh.body_json
                     details = _event_details("dispatched", body_json, None)
                     if limits is not None:
                         details["limits"] = limits(body_json)
@@ -1917,7 +1923,12 @@ class _TaskStore:
             except BaseException:
                 await conn.rollback()
                 raise
-        return rowcount == 1
+        won = fresh is not None and rowcount == 1
+        if into is not None and fresh is not None:
+            if won:
+                fresh.status = "running"
+            _copy_fields(into, fresh)
+        return won
 
     async def claim_submitted(self, task_id: str) -> bool:
         """Atomically claim a submitted task for batch polling.
@@ -2895,12 +2906,21 @@ class Scheduler:
         # whole point is to submit early and let the provider place the
         # run. Carbon scoring does not apply to batch-routed tasks (the
         # provider owns the hour); cost does (50% off). See §0.1.
+        def ready_for_batch(fresh: TaskRecord, not_before: str | None) -> bool:
+            return _is_batch_candidate(fresh, adapters, _now_utc(), not_before)
+
         for record in await self._collect_batch_submit_candidates(adapters):
             if record.task_id in held:
                 continue
             if self._store is not None and self._connected:
+                # The claim reads the row afresh and refuses it unless it still
+                # goes to the Batch API now (the TS `reloadClaimed` and
+                # `isBatchCandidate`): a row moved since the list keeps that
+                # write. One the sync path now takes is left to the due sweep.
                 try:
-                    won = await self._store.claim_scheduled(record.task_id)
+                    won = await self._store.claim_scheduled(
+                        record.task_id, ready=ready_for_batch, into=record
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception as err:
@@ -2913,7 +2933,6 @@ class Scheduler:
                     continue
                 if not won:
                     continue
-                record.status = "running"
                 self._tasks[record.task_id] = record
             else:
                 if record.status != "scheduled":
@@ -2976,8 +2995,11 @@ class Scheduler:
             # multi-process contention) is skipped — it stays
             # "scheduled" and a later tick retries. It must never abort
             # the whole tick.
+            # The claim reads the row afresh and refuses it unless it is still
+            # due (the TS `reloadClaimed` and `isDue`): a row postponed since
+            # the list is not run early, and keeps that write.
             try:
-                won = await self._claim_for_dispatch(record)
+                won = await self._claim_for_dispatch(record, ready=_due_now)
             except asyncio.CancelledError:
                 raise
             except Exception as err:
@@ -3369,16 +3391,31 @@ class Scheduler:
         window. A row enqueued less than :data:`_STRANDED_QUEUED_GRACE` ago
         is left alone: its own process may still be planning it. Same path
         as a fresh enqueue; a plan error other than a busy ledger fails the
-        row while it is still ``queued``. Never raises."""
+        row while it is still ``queued``. Each row is read again right before
+        its plan (the TS ``refreshTask``) and planned only while still
+        ``queued``: the forecasts of earlier rows are awaited after the sweep
+        read, and a row another process moved meanwhile keeps that write.
+        Never raises."""
         cutoff = _now_utc() - _STRANDED_QUEUED_GRACE
-        for row in rows:
+
+        def stranded(row: TaskRecord) -> datetime | None:
             deadline = _parse_iso(row.deadline) if row.deadline else None
             enqueued = _parse_iso(row.enqueued_at)
-            if not row.body_json or deadline is None or enqueued is None or enqueued > cutoff:
+            if not row.body_json or enqueued is None or enqueued > cutoff:
+                return None
+            return deadline
+
+        for row in rows:
+            if self._store is None or stranded(row) is None:
                 continue
-            cached = self._tasks.setdefault(row.task_id, row)
-            _copy_fields(cached, row)
             try:
+                fresh = await self._store.load(row.task_id)
+                if fresh is None:
+                    continue
+                _copy_fields(self._tasks.setdefault(row.task_id, fresh), fresh)
+                deadline = stranded(fresh) if fresh.status == "queued" else None
+                if deadline is None:
+                    continue
                 try:
                     await self._schedule_provider_call(row.task_id, deadline)
                 except Exception as err:
@@ -3532,32 +3569,8 @@ class Scheduler:
         seen: set[str] = set()
 
         def consider(record: TaskRecord) -> None:
-            if record.task_id in seen:
-                return
-            if record.status != "scheduled":
-                return
-            if not record.body_json:
-                return
-            if not record.deadline:
-                return  # legacy row → sync path
-            deadline_dt = _parse_iso(record.deadline)
-            if deadline_dt is None or (deadline_dt - now) <= timedelta(hours=24):
-                return
-            try:
-                raw = json.loads(record.body_json)
-            except (TypeError, ValueError):
-                return  # corrupt → sync due-sweep fails it with a clear error
-            if not isinstance(raw, dict) or raw.get("type") != "provider_call":
-                return
-            if raw.get("prefer_batch", raw.get("preferBatch", True)) is False:
-                return
-            provider = raw.get("provider")
-            if provider not in ("anthropic", "openai"):
-                return
-            adapter = adapters.get(provider)
-            if adapter is None:
-                return
-            if not _has_batch_support(adapter):
+            # The cached row has no ``not_before``: the claim reads it.
+            if record.task_id in seen or not _is_batch_candidate(record, adapters, now, None):
                 return
             seen.add(record.task_id)
             out.append(record)
@@ -3753,9 +3766,12 @@ class Scheduler:
         # tick semantics line up, then atomically claim. Both writes are
         # compare-and-set: if a concurrent process (e.g. the cron tick)
         # claimed or finished the row since our read, do NOT dispatch a
-        # second (double-billed) provider call.
+        # second (double-billed) provider call. The run-now marker goes in
+        # the first write, so a tick that takes the row between the two
+        # runs it through the sync call, never the Batch API (TS ``runNow``).
         record.scheduled_for = _iso_utc(_now_utc())
         record.status = "scheduled"
+        record.intensity_source = "expedited"
         if not await self._write_if(record, _PENDING_STATUSES) or not (
             await self._claim_for_dispatch(record)
         ):
@@ -4345,25 +4361,28 @@ class Scheduler:
             return {}
         return run_limits_details(resolve_task_run_limits(spec, self._settings()))
 
-    async def _claim_for_dispatch(self, record: TaskRecord) -> bool:
+    async def _claim_for_dispatch(
+        self,
+        record: TaskRecord,
+        *,
+        ready: Callable[[TaskRecord, str | None], bool] | None = None,
+    ) -> bool:
         """Atomic row-level claim: scheduled → running. Wins exactly once.
 
         When SQLite-backed, defer to the store's
         :meth:`_TaskStore.claim_scheduled` which uses a single
         ``UPDATE ... WHERE status = 'scheduled'`` and reports its
-        ``rowcount``. When in-memory only, falls back to a status check
-        guarded by the asyncio cooperative scheduler.
+        ``rowcount``; ``ready`` checks the row it reads in the same
+        transaction, and that row, won or not, is copied into ``record``
+        (the cache then holds what the ledger holds). When in-memory only,
+        falls back to a status check guarded by the asyncio cooperative
+        scheduler.
         """
         if self._store is not None and self._connected:
-            won = await self._store.claim_scheduled(record.task_id, limits=self._limits_details)
-            if won:
-                record.status = "running"
-                self._tasks[record.task_id] = record
-            else:
-                # Refresh in-memory to whatever the DB now reflects.
-                persisted = await self._store.load(record.task_id)
-                if persisted is not None:
-                    self._tasks[record.task_id] = persisted
+            won = await self._store.claim_scheduled(
+                record.task_id, limits=self._limits_details, ready=ready, into=record
+            )
+            self._tasks[record.task_id] = record
             return won
         # In-memory only: cooperative-scheduling check is sufficient.
         current = self._tasks.get(record.task_id)
@@ -4768,10 +4787,10 @@ class Scheduler:
                 "receipt falls back to the schedule-time estimate",
                 err,
             )
-        source = (
-            intensity_source_override
-            if intensity_source_override is not None
-            else "scored"
+        # A run-now row keeps its ``expedited`` marker on the completed
+        # record, as on the Node tick.
+        source = intensity_source_override or (
+            "expedited" if record.intensity_source == "expedited" else "scored"
         )
         # Re-estimate energy with the real token counts the provider
         # reported so the receipt reflects this specific call rather than
@@ -5329,6 +5348,57 @@ class Scheduler:
                 spec.output_path, task_id, record.result, receipt
             )
         return TickResultEntry(task_id=task_id, status="completed")
+
+
+def _is_batch_candidate(
+    record: TaskRecord,
+    adapters: Mapping[str, ProviderAdapter | None],
+    now: datetime,
+    not_before: str | None,
+) -> bool:
+    """The TS ``isBatchCandidate``: a ``scheduled`` provider-call row the
+    Batch API takes: ``prefer_batch`` is not False, an adapter with a real
+    ``dispatch_batch`` exists, its ``deadline`` is over 24 h after ``now``,
+    the user did not run it now (``expedited``), and its stored
+    ``not_before`` is neither ahead nor a pin to its exact time. A legacy
+    row with no deadline and a corrupt body go to the sync due sweep."""
+    if record.status != "scheduled" or not record.body_json or not record.deadline:
+        return False
+    deadline_dt = _parse_iso(record.deadline)
+    if deadline_dt is None or (deadline_dt - now) <= timedelta(hours=24):
+        return False
+    if record.intensity_source == "expedited":
+        return False
+    if not_before and (_pinned_after(not_before, now) or not_before == record.scheduled_for):
+        return False
+    try:
+        raw = json.loads(record.body_json)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(raw, dict) or raw.get("type") != "provider_call":
+        return False
+    if raw.get("prefer_batch", raw.get("preferBatch", True)) is False:
+        return False
+    provider = raw.get("provider")
+    if provider not in ("anthropic", "openai"):
+        return False
+    adapter = adapters.get(provider)
+    return adapter is not None and _has_batch_support(adapter)
+
+
+def _pinned_after(not_before: str | None, now: datetime) -> bool:
+    """True when a stored ``not_before`` (a TS "Later", a usage-limit
+    deferral, a pinned day) is after ``now``: the tick holds the row."""
+    when = _parse_iso(not_before) if not_before else None
+    return when is not None and when > now
+
+
+def _due_now(record: TaskRecord, not_before: str | None) -> bool:
+    """The TS ``isDue`` on a row read inside its claim: its time has come and
+    its ``not_before``, if any, has passed."""
+    now = _now_utc()
+    target = _parse_iso(record.scheduled_for) if record.scheduled_for else None
+    return target is not None and target <= now and not _pinned_after(not_before, now)
 
 
 def _has_batch_support(adapter: Any) -> bool:
