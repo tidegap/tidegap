@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **A browser extension token cannot read the spend detail of `/api/usage`**: `?spend=1` names the project folders and session ids of the Claude Code and Codex logs, so an extension caller gets 403 for it, as for `/api/status`, and no log is read. Without `spend` it gets the limits as before; the page and the Mac app keep the spend detail.
+
 ## [0.33.0] — 2026-12-23
 
 ### Security

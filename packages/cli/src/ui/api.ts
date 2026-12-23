@@ -1082,10 +1082,12 @@ function needsYouFields(
   };
 }
 
-/** `GET /api/usage[?spend=1]`: the `usage/v1` document; spend only on request. */
+/** `GET /api/usage[?spend=1]`: the `usage/v1` document; spend only on request, never for the extension. */
 async function usage(ctx: ApiContext, params: URLSearchParams): Promise<ApiResponse> {
   if (!ctx.usage) return error(404, "not found");
   const spend = params.get("spend") === "1" || params.get("spend") === "true";
+  // Spend names the project folders and session ids of the Claude Code and Codex logs; the extension reads only the line.
+  if (spend && ctx.caller === "extension") return error(403, "forbidden");
   try {
     return { status: 200, body: await ctx.usage({ spend, summary: false }) };
   } catch {

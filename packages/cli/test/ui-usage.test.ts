@@ -144,9 +144,97 @@ describe("usage over the ui API", () => {
   it("?spend=1 adds claude_spend from the logs", async () => {
     seedCache(72);
     await start();
-    const doc = JSON.parse((await call("/api/usage?spend=1", clientToken)).body);
+    const doc = JSON.parse((await call("/api/usage?spend=1", TOKEN)).body);
     expect(spendCalls).toBe(1);
     expect(doc.claude_spend).toMatchObject({ window: { basis: "five_hour" }, note: "API list-price estimate, not billed" });
+  });
+
+  describe("spend is closed for the extension", () => {
+    const EXT_ORIGIN = "chrome-extension://abcdefghijklmnop";
+    // A fixed document from a stub reader: no log is scanned, and the page body must be this JSON, byte for byte.
+    const doc = (spend: boolean) => ({
+      schema: "usage/v1",
+      generated_at: "2026-01-05T10:00:00.000Z",
+      claude: { status: "ok", stale: false, scoped: [] },
+      ...(spend ? { claude_spend: { sessions: [{ session_id: "s-1", project: "proj-a" }] } } : {}),
+      codex: { status: "ok", ...(spend ? { sessions: [{ session_id: "c-1" }] } : {}) },
+      line: "",
+    });
+    let reads: boolean[];
+    let mac: string;
+
+    beforeEach(async () => {
+      reads = [];
+      mac = new ClientRegistry(dir).add({ name: "Mac", kind: "macos" }).token;
+      ui = await startUiServer({
+        token: TOKEN,
+        dbPath: join(dir, "queue.db"),
+        assetDir: UI_DIR,
+        stateDir: dir,
+        feed: mockGridFeed(),
+        defaultRegion: "FR",
+        quota: () => ({}),
+        daemonStatus: () => "unknown",
+        usage: async (opts) => {
+          reads.push(opts.spend);
+          return doc(opts.spend) as never;
+        },
+      });
+    });
+
+    it("an extension token with spend: 403 like /api/status, and the usage reader is not called", async () => {
+      for (const path of ["/api/usage?spend=1", "/api/usage?spend=true"]) {
+        for (const origin of [EXT_ORIGIN, undefined]) {
+          const res = await call(path, clientToken, origin);
+          expect(res.status).toBe(403);
+          expect(JSON.parse(res.body)).toEqual(JSON.parse((await call("/api/status", clientToken, origin)).body));
+        }
+      }
+      // A macos token from an extension origin is an extension caller too.
+      expect((await call("/api/usage?spend=1", mac, EXT_ORIGIN)).status).toBe(403);
+      expect(reads).toEqual([]);
+    });
+
+    it("the page token from an extension origin: refused, as for /api/status", async () => {
+      const res = await call("/api/usage?spend=1", TOKEN, EXT_ORIGIN);
+      expect(res.status).toBe(403);
+      expect(res.body).toBe((await call("/api/status", TOKEN, EXT_ORIGIN)).body);
+      expect(reads).toEqual([]);
+    });
+
+    it("an extension token without spend: the document without spend fields", async () => {
+      const res = await call("/api/usage", clientToken, EXT_ORIGIN);
+      expect(res.status).toBe(200);
+      expect(res.body).toBe(JSON.stringify(doc(false)));
+      expect(reads).toEqual([false]);
+    });
+
+    it("no other spelling of the request gets the spend detail with an extension token", async () => {
+      // A forged page origin or none, a repeated parameter, an encoded name, empty and trailing segments: still refused.
+      for (const path of ["/api/usage?spend=1&spend=0", "/api/usage?%73pend=1", "/api//usage/?spend=true"]) {
+        for (const origin of [`http://127.0.0.1:${ui.port}`, undefined]) {
+          expect((await call(path, clientToken, origin)).status, `${path} ${origin ?? "no origin"}`).toBe(403);
+        }
+      }
+      // Any other value asks the reader without spend; HEAD and OPTIONS are not GET; a token in the query is no token.
+      for (const path of ["/api/usage?spend=TRUE", "/api/usage?spend=yes", "/api/usage?spend=0&spend=1"]) {
+        expect((await call(path, clientToken)).body, path).toBe(JSON.stringify(doc(false)));
+      }
+      for (const method of ["HEAD", "OPTIONS"]) expect((await call("/api/usage?spend=1", clientToken, undefined, method)).status).toBe(405);
+      expect((await call(`/api/usage?spend=1&token=${clientToken}`, null)).status).toBe(401);
+      expect((await call("/api/USAGE?spend=1", clientToken)).status).toBe(404);
+      expect(reads).toEqual([false, false, false]);
+    });
+
+    it("the page token and a macos token keep spend; the page body is the reader's document, unchanged", async () => {
+      for (const token of [TOKEN, mac]) {
+        const res = await call("/api/usage?spend=1", token);
+        expect(res.status).toBe(200);
+        expect(res.body).toBe(JSON.stringify(doc(true)));
+      }
+      expect((await call("/api/usage", TOKEN)).body).toBe(JSON.stringify(doc(false)));
+      expect(reads).toEqual([true, true, false]);
+    });
   });
 
   it("/api/summary carries limits from a fresh cache", async () => {

@@ -33,13 +33,14 @@ Every `/api/*` request, the event stream included, sends `Authorization: Bearer 
 
 | `Origin` header | page token | client token | no or bad token |
 |---|---|---|---|
-| absent | all routes | all routes except the page-only and agent-facing ones (403); the page-and-Mac-app ones with a `macos` client token only (403 for an `extension` one) | 401 |
-| `http://<loopback>:<this port>` | all routes | all routes except the page-only and agent-facing ones (403); the page-and-Mac-app ones with a `macos` client token only | 401 |
-| `chrome-extension://`, `moz-extension://`, `safari-web-extension://` + an id of letters, digits and `-` | 403 | `/api/*` except the page-only, agent-facing and page-and-Mac-app ones (403) | 401 |
+| absent | all routes | all routes except the page-only and agent-facing ones (403); the page-and-Mac-app and not-for-extension ones with a `macos` client token only (403 for an `extension` one) | 401 |
+| `http://<loopback>:<this port>` | all routes | all routes except the page-only and agent-facing ones (403); the page-and-Mac-app and not-for-extension ones with a `macos` client token only (403 for an `extension` one) | 401 |
+| `chrome-extension://`, `moz-extension://`, `safari-web-extension://` + an id of letters, digits and `-` | 403 | `/api/*` except the page-only, agent-facing, page-and-Mac-app and not-for-extension ones (403) | 401 |
 | anything else, `null` included | 403 | 403 | 403 |
 
 - Page-only: `/api/clients*`. Agent-facing: `POST /api/tasks`. A client token never creates a task (owner rule: only agents create tasks).
 - Page and Mac app: `/api/integrations*`, `/api/settings*`, `/api/usage/statusline` (Connect Claude Code), `/api/service*` ("Start it with the Mac"), `POST /api/tasks/<id>/reply`, `GET /api/tasks/<id>/attachments/<n>`, and job authoring: `POST /api/jobs`, `POST /api/jobs/<id>/update`, `POST /api/jobs/<id>/remove`, `POST /api/jobs/preview`, `GET /api/jobs/secrets` (owner decision D1, 2026-10-19: the Mac app may continue a finished task; the extension may not). The page token, or a client token of kind `macos`, and never from an extension origin, whatever the token. The rule checks the origin, so a `macos` token pasted into an extension still gets 403.
+- Not for an extension: `/api/status` and `POST /api/dispatcher/start` (their answers name local paths), and `GET /api/usage` with `spend=1` or `spend=true` (project folders and session ids). They answer 403 `{"error": "forbidden"}` to an `extension` client token from any origin and to a `macos` client token from an extension origin (the page token from an extension origin gets 403 `{"error": "forbidden origin"}` on every route). The page token and a `macos` client token from no or a loopback origin keep them.
 - `<loopback>` is `127.0.0.1`, `localhost` or `[::1]`. The `Host` header must name one of them, with no port or this server's port; anything else gets 403.
 - An extension origin with a path, a port or an empty id is "anything else".
 - An extension origin gets 403 on every static file (`/`, `/app.js`, …).
@@ -155,7 +156,7 @@ When `limits` has a reset, the `after_limit_reset` item of `later_options` (belo
 
 ### `GET /api/usage[?spend=1]`
 
-The `usage/v1` document: the same as `tidegap usage --json` and MCP `tidegap_usage`. Page or client token. `POST` gets 405.
+The `usage/v1` document: the same as `tidegap usage --json` and MCP `tidegap_usage`. Page or client token; `?spend=1` the page token or a `macos` client token only: an `extension` client token, or a `macos` one from an extension origin, gets 403 `{"error": "forbidden"}` for it (from the release after 0.33.0), as for `/api/status`, and no log is read (see "Not for an extension" above). Without `spend` the extension gets the document as before. `POST` gets 405.
 
 ```json
 {
