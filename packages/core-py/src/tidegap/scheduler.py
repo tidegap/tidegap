@@ -2907,8 +2907,7 @@ class Scheduler:
         # run. Carbon scoring does not apply to batch-routed tasks (the
         # provider owns the hour); cost does (50% off). See §0.1.
         def ready_for_batch(fresh: TaskRecord, not_before: str | None) -> bool:
-            now = _now_utc()
-            return not _pinned_after(not_before, now) and _is_batch_candidate(fresh, adapters, now)
+            return _is_batch_candidate(fresh, adapters, _now_utc(), not_before)
 
         for record in await self._collect_batch_submit_candidates(adapters):
             if record.task_id in held:
@@ -3570,7 +3569,8 @@ class Scheduler:
         seen: set[str] = set()
 
         def consider(record: TaskRecord) -> None:
-            if record.task_id in seen or not _is_batch_candidate(record, adapters, now):
+            # The cached row has no ``not_before``: the claim reads it.
+            if record.task_id in seen or not _is_batch_candidate(record, adapters, now, None):
                 return
             seen.add(record.task_id)
             out.append(record)
@@ -3766,9 +3766,12 @@ class Scheduler:
         # tick semantics line up, then atomically claim. Both writes are
         # compare-and-set: if a concurrent process (e.g. the cron tick)
         # claimed or finished the row since our read, do NOT dispatch a
-        # second (double-billed) provider call.
+        # second (double-billed) provider call. The run-now marker goes in
+        # the first write, so a tick that takes the row between the two
+        # runs it through the sync call, never the Batch API (TS ``runNow``).
         record.scheduled_for = _iso_utc(_now_utc())
         record.status = "scheduled"
+        record.intensity_source = "expedited"
         if not await self._write_if(record, _PENDING_STATUSES) or not (
             await self._claim_for_dispatch(record)
         ):
@@ -4784,10 +4787,10 @@ class Scheduler:
                 "receipt falls back to the schedule-time estimate",
                 err,
             )
-        source = (
-            intensity_source_override
-            if intensity_source_override is not None
-            else "scored"
+        # A run-now row keeps its ``expedited`` marker on the completed
+        # record, as on the Node tick.
+        source = intensity_source_override or (
+            "expedited" if record.intensity_source == "expedited" else "scored"
         )
         # Re-estimate energy with the real token counts the provider
         # reported so the receipt reflects this specific call rather than
@@ -5348,16 +5351,25 @@ class Scheduler:
 
 
 def _is_batch_candidate(
-    record: TaskRecord, adapters: Mapping[str, ProviderAdapter | None], now: datetime
+    record: TaskRecord,
+    adapters: Mapping[str, ProviderAdapter | None],
+    now: datetime,
+    not_before: str | None,
 ) -> bool:
-    """A ``scheduled`` provider-call row the Batch API takes: ``prefer_batch``
-    is not False, an adapter with a real ``dispatch_batch`` exists, and its
-    ``deadline`` is over 24 h after ``now``. A legacy row with no deadline
-    and a corrupt body go to the sync due sweep."""
+    """The TS ``isBatchCandidate``: a ``scheduled`` provider-call row the
+    Batch API takes: ``prefer_batch`` is not False, an adapter with a real
+    ``dispatch_batch`` exists, its ``deadline`` is over 24 h after ``now``,
+    the user did not run it now (``expedited``), and its stored
+    ``not_before`` is neither ahead nor a pin to its exact time. A legacy
+    row with no deadline and a corrupt body go to the sync due sweep."""
     if record.status != "scheduled" or not record.body_json or not record.deadline:
         return False
     deadline_dt = _parse_iso(record.deadline)
     if deadline_dt is None or (deadline_dt - now) <= timedelta(hours=24):
+        return False
+    if record.intensity_source == "expedited":
+        return False
+    if not_before and (_pinned_after(not_before, now) or not_before == record.scheduled_for):
         return False
     try:
         raw = json.loads(record.body_json)

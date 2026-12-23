@@ -380,7 +380,9 @@ class CarbonReceipt:
 The `TaskRecord` also carries `intensity_source`: `"scored"` if the
 receipt used the forecast entry the scheduler chose against,
 `"current"` if we had to fall back to a freshly-fetched current-hour
-intensity at dispatch time.
+intensity at dispatch time, `"expedited"` for a task run now
+(`expedite_task`, or a run now written by the Node side), which never
+goes to a Batch API.
 
 The receipt's `estimated_carbon_g_co2` is computed via
 `estimate_energy_kwh(model=..., input_tokens=..., output_tokens=...)

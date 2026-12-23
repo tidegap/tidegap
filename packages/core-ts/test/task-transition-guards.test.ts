@@ -36,7 +36,18 @@ interface ReloadRace {
   read: TaskStatus;
   other_writer: TaskStatus;
   moves: string[];
+  to_hours?: Record<string, number>;
   after: "theirs" | TaskStatus;
+}
+
+interface BatchCandidate {
+  name: string;
+  intensity_source?: "scored" | "expedited";
+  not_before_minutes?: number | "scheduled_for";
+  deadline_hours?: number | null;
+  prefer_batch?: boolean;
+  batch: boolean;
+  source_after?: "scored" | "expedited";
 }
 
 interface Fixture {
@@ -48,6 +59,7 @@ interface Fixture {
   dispatch_races: DispatchRace[];
   timing_races: TimingRace[];
   reload_races: ReloadRace[];
+  batch_candidates: BatchCandidate[];
 }
 
 const fixture = JSON.parse(
@@ -334,7 +346,8 @@ describe("a tick reloads a row another process moved before it plans or runs it 
         const moved: TaskRecord<unknown> = { ...other.get(TASK)!, status: race.other_writer };
         for (const column of race.moves) {
           const [key, delta] = MOVED[column]!;
-          moved[key] = iso(delta);
+          const hours = race.to_hours?.[column];
+          moved[key] = iso(hours === undefined ? delta : hours * HOUR);
         }
         expect(other.transitionIf(moved, [race.read])).toBe(true);
         theirs = other.get(TASK)!;
@@ -351,7 +364,9 @@ describe("a tick reloads a row another process moved before it plans or runs it 
         if (race.after === "theirs") {
           expect(after).toEqual(theirs);
           expect(store.listTaskEvents(TASK)).toEqual([]);
-          expect(s.getTask(TASK)?.status ?? race.other_writer).toBe(race.other_writer);
+          // A refused claim leaves the Node cache as the tick listed it, so
+          // the cached status is checked only where the other writer kept it.
+          if (race.other_writer === "scheduled") expect(s.getTask(TASK)?.status ?? race.other_writer).toBe(race.other_writer);
           // Only the first row ran or went to the Batch API.
           if (!plan) expect(calls).toEqual(race.place === "batch_claim" ? [0, 1] : [1, 0]);
         } else {
@@ -360,11 +375,62 @@ describe("a tick reloads a row another process moved before it plans or runs it 
             const key = MOVED[column]![0];
             expect(after[key]).toBe(theirs![key]);
           }
-          expect(calls).toEqual([2, 0]);
+          // The raced row runs through the sync call; a Batch first row was submitted.
+          expect(calls).toEqual(race.place === "batch_claim" ? [1, 1] : [2, 0]);
         }
       } finally {
         store.close();
         other.close();
+        s.shutdown();
+      }
+    });
+  }
+});
+
+describe("the tick sends to the Batch API only a row isBatchCandidate takes (shared fixture)", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-batch-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  for (const c of fixture.batch_candidates) {
+    it(`${c.name}: ${c.batch ? "submitted" : "not submitted"}`, async () => {
+      const dbPath = join(dir, "queue.sqlite");
+      const store = new TaskStore({ dbPath });
+      const s = new Scheduler({ dbPath, feed: mockGridFeed(), signing: false });
+      try {
+        const base = row("scheduled", 48 * HOUR);
+        const body = JSON.parse(base.bodyJson!) as Record<string, unknown>;
+        if (c.prefer_batch !== undefined) body.preferBatch = c.prefer_batch;
+        const offset = c.not_before_minutes;
+        store.upsert({
+          ...base,
+          bodyJson: JSON.stringify(body),
+          deadline: c.deadline_hours === null ? undefined : iso((c.deadline_hours ?? 48) * HOUR),
+          ...(c.intensity_source ? { intensitySource: c.intensity_source } : {}),
+          ...(offset === undefined ? {} : { notBefore: offset === "scheduled_for" ? base.scheduledFor : iso(offset * MINUTE) }),
+        });
+        let submits = 0;
+        const { adapter } = recordingAdapter();
+        await s.tick({
+          anthropic: {
+            ...adapter,
+            async dispatchBatch(_model, prompts) {
+              submits++;
+              return { batchId: "batch-1", provider: "anthropic", size: prompts.length };
+            },
+            async retrieveBatch() {
+              return { status: "in_progress" };
+            },
+          },
+        });
+        expect(submits).toBe(c.batch ? 1 : 0);
+        if (c.source_after) expect(store.get(TASK)?.intensitySource).toBe(c.source_after);
+      } finally {
+        store.close();
         s.shutdown();
       }
     });
