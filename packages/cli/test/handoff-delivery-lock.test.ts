@@ -272,7 +272,7 @@ describe("the wake path (queue notices --wait --rewake)", () => {
     expect(existsSync(lockFile())).toBe(false);
   });
 
-  it("the waiter touches the lock before each ledger call, so a slow write or a busy ledger never makes it stale", async () => {
+  it("the waiter touches the lock after the write and before its one claim transaction, so a slow write or a busy ledger never makes it stale", async () => {
     const s = seed(task("t-w", "completed", { wake: true }), task("t-x", "completed"));
     writeWakeMarker(S, join(sessions, "wake"));
     const stamp = () => Number(readFileSync(lockFile(), "utf8").split(" ")[1]);
@@ -289,9 +289,10 @@ describe("the wake path (queue notices --wait --rewake)", () => {
         return true;
       },
       openStore: (dbPath) => {
-        const st = new TaskStore({ dbPath }); // the waiter closes it
-        const claim = st.claimNotice.bind(st);
-        st.claimNotice = (...args: Parameters<TaskStore["claimNotice"]>) => {
+        const st = new TaskStore({ dbPath });
+        open.push(st); // a waiter that woke leaves its store open for the exit
+        const claim = st.claimDelivery.bind(st);
+        st.claimDelivery = (...args: Parameters<TaskStore["claimDelivery"]>) => {
           atClaim.push(stamp());
           spin(5);
           return claim(...args);
@@ -300,9 +301,8 @@ describe("the wake path (queue notices --wait --rewake)", () => {
       },
     });
     expect(await w.run).toMatchObject({ exitCode: 2, outcome: "woke" });
-    expect(atClaim).toHaveLength(2);
+    expect(atClaim).toHaveLength(1);
     expect(atClaim[0]).toBeGreaterThan(written);
-    expect(atClaim[1]).toBeGreaterThan(atClaim[0]!);
     expect(notified(s, "t-x")).toHaveLength(1);
   });
 

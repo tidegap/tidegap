@@ -329,8 +329,12 @@ export async function runQueueWait(taskId: string, opts: QueueWaitOptions = {}):
     if (!(await printed(rendered))) return { exitCode: WAIT_EXIT.usage, rendered };
     if (opts.markRead !== false) {
       try {
-        if (record.originSessionId) store.claimNotice(taskId, { via: "wait", session_id: record.originSessionId }, "cli");
-        store.markRead(taskId);
+        // The claim and the read mark in one write. Claimed already (a notice
+        // carried it): the outcome still printed, and only the read mark is left to set.
+        const claim = record.originSessionId
+          ? store.claimDelivery({ sessionId: record.originSessionId, via: "wait", actor: "cli", rest: [taskId], now: now() })
+          : undefined;
+        if (!claim?.won) store.markRead(taskId, now());
       } catch (err) {
         stderr(`queue wait: could not record that the outcome was read: ${stripControlChars((err as Error).message)}`);
       }
@@ -352,6 +356,8 @@ export async function runQueueWait(taskId: string, opts: QueueWaitOptions = {}):
 export const NOTICE_HOOK_DEADLINE_MS = 5_000;
 /** How long `queue notices --hook` waits for a busy ledger. */
 const NOTICE_HOOK_BUSY_MS = 1_000;
+/** The stderr line of a plain `queue notices` while another process delivers the session's notice. */
+export const NOTICES_BUSY_LINE = "queue notices: another delivery of this session's notice is running; run it again in a moment";
 
 export interface QueueNoticesOptions {
   db?: string;
@@ -363,8 +369,13 @@ export interface QueueNoticesOptions {
   hookInput?: string;
   /** Print without claiming or marking read (any session). */
   peek?: boolean;
-  /** Where the notice goes; default stdout. Called before anything is claimed. */
-  print?: (text: string) => void;
+  /**
+   * Where the notice goes; default stdout. Awaited before anything is
+   * claimed: the claim waits until the text reached the pipe.
+   */
+  print?: (text: string) => void | Promise<void>;
+  /** Where the line about another running delivery goes (plain mode); default stderr. */
+  stderr?: (line: string) => void;
   /** When the deadline of `hook` starts, in epoch ms; default now. The CLI passes its process start. */
   startedAt?: number;
   /** Tests: the clock, the session sources, the markers folder and the delivery locks folder. */
@@ -376,29 +387,37 @@ export interface QueueNoticesOptions {
 
 export interface QueueNoticesResult {
   rendered: string;
-  /** Tasks this call claimed. */
+  /**
+   * Tasks this call claimed. Not empty once the claim committed: the caller
+   * exits at once, and the store was left open (a close would checkpoint).
+   */
   claimed: string[];
 }
 
 /**
  * `tidegap queue notices`: print the notice of a session's finished tasks,
- * then claim each printed task (`notified`, `via: "prompt"` from the hook,
- * `"cli"` otherwise), mark it read and, on the default ledger (the marker's
- * own), remove the session's marker once nothing is left. `--hook` trusts
- * the `session_id` of its input (the plugin hook's), and stops once
- * {@link NOTICE_HOOK_DEADLINE_MS} passed since `startedAt` (the process
- * start): before the print it prints nothing, after it it
- * claims no more, so a notice whose output Claude Code may drop comes back
- * on the next prompt. `--hook` holds the session's delivery lock
- * (`handoff/delivery-lock.ts`) from the read to the last claim; when another
- * process holds it, it prints nothing. Throws {@link UsageError} outside
+ * then claim the printed tasks (`notified`, `via: "prompt"` from the hook,
+ * `"cli"` otherwise) and mark them read in one transaction
+ * (`claimDelivery`), the last ledger write before the exit. Then, on the
+ * default ledger (the marker's own), it removes the session's marker once
+ * nothing is left. The claim waits for the print's write callback, so a
+ * process killed before it commits leaves the notice for the next prompt.
+ * `--hook` trusts the `session_id` of its input (the plugin hook's), and
+ * stops once {@link NOTICE_HOOK_DEADLINE_MS} passed since `startedAt` (the
+ * process start): before the print it prints nothing, after it it claims
+ * nothing, so a notice whose output Claude Code may drop comes back on the
+ * next prompt. Both modes hold the session's delivery lock
+ * (`handoff/delivery-lock.ts`) from the read to the claim; when another
+ * process holds it, `--hook` prints nothing and plain mode says so on
+ * stderr. `--peek` takes no lock. Throws {@link UsageError} outside
  * `--hook` when the session is not this one (without `--peek`).
  */
 export async function runQueueNotices(opts: QueueNoticesOptions = {}): Promise<QueueNoticesResult> {
   const now = opts.now ?? (() => new Date());
   const startedAt = opts.startedAt ?? now().getTime();
   const late = (): boolean => opts.hook === true && now().getTime() - startedAt > NOTICE_HOOK_DEADLINE_MS;
-  const print = opts.print ?? ((text: string) => console.log(text)); // eslint-disable-line no-console
+  const print = opts.print ?? writeStdout;
+  const stderr = opts.stderr ?? ((line: string) => process.stderr.write(`${line}\n`));
   const none: QueueNoticesResult = { rendered: "", claimed: [] };
   const dir = opts.dir ?? noticesDir();
   let sessionId: string | undefined;
@@ -414,14 +433,23 @@ export async function runQueueNotices(opts: QueueNoticesOptions = {}): Promise<Q
   // Do not create a ledger just to say there is nothing in it.
   if (dbPath !== ":memory:" && !existsSync(dbPath)) return none;
   let lock: FileLock | undefined;
-  if (opts.hook) {
-    // Another carrier's hook delivers this session's notice now (R4).
+  if (!opts.peek) {
+    // Another deliverer (a prompt hook, a waiter) prints this session's notice now.
     lock = takeDeliveryLock(sessionId, opts.locks ?? deliveryLocksDir());
-    if (!lock) return none;
+    if (!lock) {
+      if (!opts.hook) stderr(NOTICES_BUSY_LINE);
+      return none;
+    }
   }
   let store: TaskStore | undefined;
+  let delivered = false;
   try {
-    store = new TaskStore({ dbPath, ...(opts.hook ? { busyTimeoutMs: NOTICE_HOOK_BUSY_MS } : {}) });
+    store = new TaskStore({
+      dbPath,
+      ...(opts.hook ? { busyTimeoutMs: NOTICE_HOOK_BUSY_MS } : {}),
+      // No automatic checkpoint inside the claim's COMMIT: nothing may run between that commit and the exit.
+      ...(opts.peek ? {} : { walAutocheckpoint: false }),
+    });
     const notices = store.listSessionNotices({ sessionId, now: now() });
     if (late()) return none;
     const { text: rendered, listed } = renderNoticeBlock(notices);
@@ -430,27 +458,33 @@ export async function runQueueNotices(opts: QueueNoticesOptions = {}): Promise<Q
       if (!opts.peek && ownsMarker) removeNoticeMarker(sessionId, dir);
       return none;
     }
-    print(rendered);
+    await print(rendered);
     if (opts.peek) return { rendered, claimed: [] };
-    const via = opts.hook ? "prompt" : "cli";
-    const actor = opts.hook ? "agent:claude-code" : "cli";
-    const claimed: string[] = [];
-    for (const n of notices.slice(0, listed)) {
-      // Too late to be sure the output arrives: the rest stays for the next prompt.
-      if (late()) return { rendered, claimed };
-      if (store.claimNotice(n.record.taskId, { via, session_id: sessionId }, actor)) claimed.push(n.record.taskId);
-      store.markRead(n.record.taskId);
-    }
-    if (ownsMarker && !late() && store.listSessionNotices({ sessionId, now: now() }).length === 0) removeNoticeMarker(sessionId, dir);
-    return { rendered, claimed };
+    // Too late to be sure the output arrives: the notice stays for the next prompt.
+    if (late()) return { rendered, claimed: [] };
+    lock?.touch();
+    const claim = store.claimDelivery({
+      sessionId,
+      via: opts.hook ? "prompt" : "cli",
+      actor: opts.hook ? "agent:claude-code" : "cli",
+      rest: notices.slice(0, listed).map((n) => n.record.taskId),
+      now: now(),
+    });
+    if (!claim.won) return { rendered, claimed: [] };
+    delivered = true;
+    if (ownsMarker && !claim.left) removeNoticeMarker(sessionId, dir);
+    return { rendered, claimed: claim.claimed };
   } catch (err) {
     if (opts.hook) return none;
     throw err;
   } finally {
-    try {
-      store?.close();
-    } catch {
-      // ignore
+    // A close after the claim's commit would checkpoint the WAL before the exit.
+    if (!delivered) {
+      try {
+        store?.close();
+      } catch {
+        // ignore
+      }
     }
     lock?.release();
   }

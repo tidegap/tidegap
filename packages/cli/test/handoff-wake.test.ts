@@ -377,12 +377,15 @@ describe("the wake waiter", () => {
     expect(notified).toHaveLength(1);
     expect(notified[0]).toMatchObject({ actor: "agent:claude-code", details: { via: "rewake", session_id: S } });
     expect(s.get("t-w")!.readAt).toBeTruthy();
-    // Nothing left to wait for: the markers and the pid file are gone, and the prompt hook has nothing to say.
-    expect(existsSync(marker())).toBe(false);
+    // The pid file is gone and the prompt hook has nothing to say.
     expect(existsSync(pidFile())).toBe(false);
     const printed: string[] = [];
-    await runQueueNotices({ db, hook: true, hookInput, dir: join(sessions, "notices"), print: (t) => printed.push(t) });
+    await runQueueNotices({ db, hook: true, hookInput, dir: join(sessions, "notices"), print: (t) => void printed.push(t) });
     expect(printed).toEqual([]);
+    // The wake marker stays after the wake: the woken turn's Stop starts a waiter that finds nothing pending and removes it.
+    expect(existsSync(marker())).toBe(true);
+    expect(await waiter()).toMatchObject({ exitCode: 0, outcome: "nothing-pending" });
+    expect(existsSync(marker())).toBe(false);
   });
 
   it("a wake task that finished before the turn ended wakes at the first look; another pending wake task keeps the marker", async () => {
@@ -486,7 +489,7 @@ describe("the wake waiter", () => {
     // The task finishes later: its notice goes to the next prompt.
     finish("t-w", { wake: true });
     const printed: string[] = [];
-    await runQueueNotices({ db, hook: true, hookInput, dir: join(sessions, "notices"), print: (t) => printed.push(t) });
+    await runQueueNotices({ db, hook: true, hookInput, dir: join(sessions, "notices"), print: (t) => void printed.push(t) });
     expect(printed.join("\n")).toContain("- t-w completed");
     expect(s.listTaskEvents("t-w").find((e) => e.kind === "notified")?.details).toMatchObject({ via: "prompt" });
   });
@@ -505,24 +508,27 @@ describe("the wake waiter", () => {
     expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified").map((e) => e.details.via)).toEqual(["prompt"]);
   });
 
-  it("when the prompt hook claims between the waiter's read and its claim, the waiter exits 0", async () => {
-    const s = seed(task("t-w", "completed", { wake: true }));
+  it("when the prompt hook claims between the waiter's read and its claim, the waiter exits 0 and marks nothing read", async () => {
+    const s = seed(task("t-w", "completed", { wake: true }), task("t-x", "completed"));
     writeWakeMarker(S, wakeDir());
     const racing = (path: string): TaskStore => {
       const st = new TaskStore({ dbPath: path });
-      const claim = st.claimNotice.bind(st);
-      st.claimNotice = (id, details, actor) => {
-        s.claimNotice(id, { via: "prompt", session_id: S }, "agent:claude-code");
-        return claim(id, details, actor);
+      const claim = st.claimDelivery.bind(st);
+      st.claimDelivery = (o) => {
+        s.claimNotice("t-w", { via: "prompt", session_id: S }, "agent:claude-code");
+        return claim(o);
       };
       return st;
     };
     const r = await waiter({ openStore: racing });
     expect(r).toMatchObject({ exitCode: 0, outcome: "claimed-elsewhere", claimed: [] });
     expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified").map((e) => e.details.via)).toEqual(["prompt"]);
+    // The lost decision rolls back the whole delivery: the other task is neither claimed nor read.
+    expect(s.listTaskEvents("t-x").filter((e) => e.kind === "notified")).toEqual([]);
+    expect(s.get("t-x")!.readAt).toBeFalsy();
   });
 
-  it("reads rows only when data_version changed", async () => {
+  it("reads rows only when data_version changed; after the claim nothing reads, so a wake costs 4 reads", async () => {
     seed(task("t-w", "scheduled", { wake: true }));
     writeWakeMarker(S, wakeDir());
     let reads = 0;
@@ -542,8 +548,8 @@ describe("the wake waiter", () => {
       }),
     });
     expect(r.exitCode).toBe(2);
-    // The first look, then one after the other connection's commit and one more under the delivery lock, then the check of what is left, then the look after the marker's removal.
-    expect(reads).toBe(5);
+    // The first look, one after the other connection's commit, one under the delivery lock, and the claim transaction's read of what is left.
+    expect(reads).toBe(4);
   });
 
   it("a read that fails after a data_version change reads again at the next poll", async () => {
@@ -574,7 +580,7 @@ describe("the wake waiter", () => {
     expect(time.sleeps()).toBe(3);
   });
 
-  it("a won claim stands when marking the task read fails: it still wakes", async () => {
+  it("a read mark that fails inside the claim transaction rolls the claim back: exit 0, the notice stays for the prompt hook", async () => {
     const s = seed(task("t-w", "completed", { wake: true }));
     writeWakeMarker(S, wakeDir());
     const noRead = (path: string): TaskStore => {
@@ -585,8 +591,9 @@ describe("the wake waiter", () => {
       return st;
     };
     const r = await waiter({ openStore: noRead });
-    expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w"] });
-    expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified").map((e) => e.details.via)).toEqual(["rewake"]);
+    expect(r).toMatchObject({ exitCode: 0, outcome: "error", claimed: [] });
+    expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified")).toEqual([]);
+    expect(s.listSessionNotices({ sessionId: S }).map((n) => n.record.taskId)).toEqual(["t-w"]);
   });
 
   it("a claim that fails exits 0 and leaves the notice unclaimed for the prompt hook", async () => {
@@ -594,8 +601,8 @@ describe("the wake waiter", () => {
     writeWakeMarker(S, wakeDir());
     const noClaim = (path: string): TaskStore => {
       const st = new TaskStore({ dbPath: path });
-      st.claimNotice = () => {
-        throw new Error("database is locked");
+      st.claimDelivery = () => {
+        throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
       };
       return st;
     };
@@ -603,6 +610,81 @@ describe("the wake waiter", () => {
     expect(r).toMatchObject({ exitCode: 0, outcome: "error", claimed: [] });
     expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified")).toEqual([]);
     expect(s.listSessionNotices({ sessionId: S }).map((n) => n.record.taskId)).toEqual(["t-w"]);
+  });
+
+  it("after the claim transaction returns, the waiter calls no store method: no read, no write, no close", async () => {
+    seed(task("t-w", "completed", { wake: true }), task("t-x", "completed"));
+    writeWakeMarker(S, wakeDir());
+    const calls: string[] = [];
+    const spying = (path: string): TaskStore => {
+      const st = new TaskStore({ dbPath: path });
+      open.push(st);
+      return new Proxy(st, {
+        get(target, key, receiver) {
+          const value = Reflect.get(target, key, receiver);
+          if (typeof value !== "function" || typeof key !== "string") return value;
+          return (...args: unknown[]) => {
+            calls.push(key);
+            const out = (value as (...a: unknown[]) => unknown).apply(receiver, args);
+            if (key === "claimDelivery") calls.push("claimDelivery returned");
+            return out;
+          };
+        },
+      });
+    };
+    const r = await waiter({ openStore: spying });
+    expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-w", "t-x"] });
+    expect(calls.filter((c) => c === "claimDelivery")).toHaveLength(1);
+    expect(calls.at(-1)).toBe("claimDelivery returned");
+    expect(calls).not.toContain("claimNotice");
+  });
+
+  it("the claim waits for the notice's write callback: no notified row and no read mark until the write resolves", async () => {
+    const s = seed(task("t-w", "completed", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    let release!: () => void;
+    let reached!: () => void;
+    const writing = new Promise<void>((ok) => (reached = ok));
+    const r = waiter({
+      stderr: (t) => {
+        expect(t).toContain("t-w");
+        reached();
+        return new Promise<boolean>((ok) => {
+          release = () => ok(true);
+        });
+      },
+    });
+    await writing;
+    await new Promise((ok) => setTimeout(ok, 20));
+    const seen = { notified: s.listTaskEvents("t-w").filter((e) => e.kind === "notified").length, readAt: s.get("t-w")!.readAt };
+    release();
+    expect(await r).toMatchObject({ exitCode: 2, outcome: "woke" });
+    expect(seen).toEqual({ notified: 0, readAt: undefined });
+    expect(s.listTaskEvents("t-w").filter((e) => e.kind === "notified")).toHaveLength(1);
+    expect(s.get("t-w")!.readAt).toBeTruthy();
+  });
+
+  it("a wake removes the notice marker when nothing is left and keeps it when a notice is left", async () => {
+    const noticeMarker = join(sessions, "notices", S);
+    const mark = () => {
+      mkdirSync(dirname(noticeMarker), { recursive: true });
+      writeFileSync(noticeMarker, "");
+    };
+    const s = seed(task("t-w", "completed", { wake: true }));
+    writeWakeMarker(S, wakeDir());
+    mark();
+    expect(await waiter()).toMatchObject({ exitCode: 2, claimed: ["t-w"] });
+    expect(existsSync(noticeMarker)).toBe(false);
+    // Eleven more finished tasks: the notice lists ten, so one stays for the prompt hook.
+    s.upsert(task("t-w2", "completed", { wake: true }), { kind: "created", actor: "cli" });
+    for (let i = 0; i < 10; i++) s.upsert(task(`t-r${i}`, "completed"), { kind: "created", actor: "cli" });
+    writeWakeMarker(S, wakeDir());
+    mark();
+    const r = await waiter();
+    expect(r).toMatchObject({ exitCode: 2, outcome: "woke" });
+    expect(r.claimed).toHaveLength(10);
+    expect(existsSync(noticeMarker)).toBe(true);
+    expect(s.listSessionNotices({ sessionId: S })).toHaveLength(1);
   });
 
   it("a notice that cannot reach the hook (its shell is gone) is never claimed", async () => {
@@ -975,7 +1057,8 @@ describe("the wake waiter", () => {
       // No --db: the default ledger, as the hook starts it.
       const r = await waiter({ db: undefined });
       expect(r).toMatchObject({ exitCode: 2, outcome: "woke", claimed: ["t-legacy"] });
-      // Nothing left: as the default ledger's waiter it removes the marker.
+      // As the default ledger's waiter it owns the marker: the next Stop's waiter finds nothing pending and removes it.
+      expect(await waiter({ db: undefined })).toMatchObject({ exitCode: 0, outcome: "nothing-pending" });
       expect(existsSync(marker())).toBe(false);
     } finally {
       rmSync(dirname(legacy), { recursive: true, force: true });
@@ -1816,5 +1899,22 @@ describe("queue notices --wait --rewake through the built CLI", () => {
       expect(alone.status, flag).toBe(1);
       expect(alone.stdout, flag).toBe("");
     }
+  }, 30_000);
+
+  it("queue notices --hook exits at once after its claim and the whole notice is on stdout: the claim came after the write callback", async () => {
+    const s = seed();
+    const ids = Array.from({ length: 12 }, (_, i) => `t-h${String(i).padStart(2, "0")}`);
+    for (const id of ids) s.upsert(task(id, "completed", { title: `${id} ${"x".repeat(80)}` }), { kind: "created", actor: "cli" });
+    const expected: string[] = [];
+    await runQueueNotices({ db, hook: true, hookInput, peek: true, dir: join(sessions, "notices"), print: (t) => void expected.push(t) });
+    const r = cli(["queue", "notices", "--hook", "--db", db, "--hook-input", "-"], hookInput);
+    expect(r.status).toBe(0);
+    // Node 22 prints its experimental warning for node:sqlite; nothing else may reach stderr.
+    expect(r.stderr.replace(/^\(node:\d+\) ExperimentalWarning: SQLite[^\n]*\n\(Use `node --trace-warnings[^\n]*\n/m, "")).toBe("");
+    expect(r.stdout).toBe(`${expected[0]}\n`);
+    expect(r.stdout).toContain("and 2 more");
+    const claimed = ids.filter((id) => s.listTaskEvents(id).some((e) => e.kind === "notified"));
+    expect(claimed).toHaveLength(10);
+    for (const id of claimed) expect(s.get(id)?.readAt, id).toBeTruthy();
   }, 30_000);
 });
