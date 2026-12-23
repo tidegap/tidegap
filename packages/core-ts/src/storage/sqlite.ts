@@ -360,7 +360,7 @@ function columnAdder(db: SqliteDatabase, table: "tasks" | "jobs"): (name: string
   };
 }
 
-/** The `jobs` columns added after the table first shipped: the job lifetime, the wake binding, then the extra run. */
+/** The `jobs` columns added after the table first shipped: the job lifetime, the wake binding, the extra run, then the title source. */
 function ensureJobColumns(db: SqliteDatabase): void {
   const addColumn = columnAdder(db, "jobs");
   addColumn("until", "TEXT");
@@ -371,6 +371,8 @@ function ensureJobColumns(db: SqliteDatabase): void {
   addColumn("wake_json", "TEXT");
   addColumn("origin_session_id", "TEXT");
   addColumn("extra_task_id", "TEXT");
+  // Who wrote the title. No index and no backfill: NULL is a job an older version wrote.
+  addColumn("title_source", "TEXT");
 }
 
 const REPEAT_RULES: ReadonlySet<string> = new Set(["none", "daily", "weekly", "quota_reset"]);
@@ -1820,6 +1822,7 @@ const JOB_COLUMNS = [
   "created_at", "updated_at", "revision", "next_seq", "pending_task_id", "last_task_id", "last_run_started_at",
   "last_outcome", "consecutive_failures", "retry_used", "pause_reason", "paused_at", "pause_notified_at",
   "until", "runs_left", "ended_at", "end_reason", "end_notified_at", "wake_json", "origin_session_id", "extra_task_id",
+  "title_source",
 ] as const;
 
 /** Columns `updateJobIf` writes: everything except the identity and the revision. */
@@ -1837,6 +1840,7 @@ function jobParams(job: JobRecord): Record<string, unknown> {
   return {
     job_id: job.jobId,
     title: job.title,
+    title_source: job.titleSource ?? null,
     status: job.status,
     cadence: c.kind,
     cadence_hours: c.kind === "hours" ? c.every : null,
@@ -1933,6 +1937,7 @@ export function rowToJob(row: Record<string, unknown>): JobRecord {
   const job: JobRecord = {
     jobId: String(row.job_id),
     title: String(row.title),
+    titleSource: str(row.title_source) as TitleSource | undefined,
     status,
     cadence: cadence ?? { kind: "daily" },
     window:

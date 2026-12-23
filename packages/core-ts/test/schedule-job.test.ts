@@ -25,6 +25,12 @@ const base: ScheduleJobArgs = {
 };
 
 describe("scheduleJobInput", () => {
+  it("passes a typed title and leaves a missing or blank one to the core (title-source U2)", () => {
+    expect(scheduleJobInput({ ...base, title: "Digest" }).title).toBe("Digest");
+    expect(scheduleJobInput(base).title).toBeUndefined();
+    expect(scheduleJobInput({ ...base, title: "  " }).title).toBeUndefined();
+  });
+
   it("passes until and count to the job input, and leaves them out when not given", () => {
     expect(scheduleJobInput({ ...base, until: "2026-11-17", count: 5 })).toMatchObject({ until: "2026-11-17", count: 5 });
     const plain = scheduleJobInput(base);

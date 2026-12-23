@@ -719,6 +719,8 @@ export class Scheduler {
       earliest: string;
       deadline: string;
       title: string;
+      /** The job's title source; undefined (a job an older version wrote) leaves the run's NULL. */
+      titleSource?: TitleSource;
       bodyJson: string;
       originHost?: TaskRecord["originHost"];
       originCwd?: string;
@@ -742,6 +744,7 @@ export class Scheduler {
         ? { scheduledFor: new Date().toISOString(), intensitySource: "expedited" as const }
         : { notBefore: new Date(earliestMs).toISOString(), scheduledFor: new Date(Math.min(earliestMs + MINUTE_MS, deadlineMs)).toISOString() }),
       title: occ.title,
+      titleSource: occ.titleSource,
       originHost: occ.originHost,
       originCwd: occ.originCwd,
       ...(occ.originSessionId ? { originSessionId: occ.originSessionId } : {}),

@@ -304,8 +304,8 @@ function stdinPrompt(f: JobFlags): string {
 
 /**
  * The defaults a prompt job takes when the flags and `--file` leave them
- * out, as `schedule_task` with a repeat sets them: the prompt is the title
- * (its first line); inside a Claude Code session the job runs in the
+ * out, as `schedule_task` with a repeat sets them: with no title the core
+ * derives one from the prompt; inside a Claude Code session the job runs in the
  * session's project folder. Without `--tools`, a `claude-code` job gets the
  * file tools only when it runs in that session folder, else the web tools:
  * a `--cwd` elsewhere never adds file tools by itself. A command job keeps
@@ -313,7 +313,6 @@ function stdinPrompt(f: JobFlags): string {
  */
 function promptJobDefaults(body: Record<string, unknown>, f: JobFlags): void {
   if (body.runner !== "prompt") return;
-  if (body.title === undefined) body.title = body.prompt;
   const sessionCwd = currentSession(f.sessionSources)?.cwd;
   if (body.cwd === undefined && sessionCwd) body.cwd = sessionCwd;
   if (body.tools === undefined && (body.provider ?? "claude-code") === "claude-code") {
@@ -552,7 +551,7 @@ export async function runJobsAdd(flags: JobFlags): Promise<string> {
   promptJobDefaults(body, flags);
   const { wake, hooks } = wakeFlag(flags);
   return withScheduler(flags, async (scheduler, store) => {
-    const input = { ...jobInputFromJson(body, { host: "cli" }), ...(wake ? { wake } : {}) };
+    const input = { ...jobInputFromJson(body, { host: "cli", titleFromPrompt: true }), ...(wake ? { wake } : {}) };
     const job = await createJob(scheduler, input, { actor: "cli" });
     return written(job, store, scheduler, flags, `created ${job.jobId}`, armWake(job), undefined, hooks);
   });

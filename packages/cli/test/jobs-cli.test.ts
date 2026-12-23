@@ -157,6 +157,26 @@ describe("tidegap jobs add | show", () => {
     expect(view.notify).toBe("failures");
     expect((await refusal(add({ file: join(dir, "missing.json") }))).exitCode).toBe(2);
   });
+
+  it("title source (title-source U2): no --title stores the prompt's first line as derived, --title stores typed; a command job still needs --title", async () => {
+    const stored = (id: string) => {
+      const store = new TaskStore({ dbPath: db });
+      try {
+        const job = store.getJob(id)!;
+        return { title: job.title, source: job.titleSource, run: store.get(job.pendingTaskId!)?.titleSource };
+      } finally {
+        store.close();
+      }
+    };
+    const derived = idOf(await add({ daily: true, prompt: "\n  check   my mail\nand tell me" }));
+    expect(stored(derived)).toEqual({ title: "check my mail", source: "derived", run: "derived" });
+    const typed = idOf(await add({ title: "Mail triage", daily: true, prompt: "check mail" }));
+    expect(stored(typed)).toEqual({ title: "Mail triage", source: "typed", run: "typed" });
+    const file = join(dir, "untitled.json");
+    writeFileSync(file, JSON.stringify({ cadence: { kind: "daily" }, runner: "prompt", prompt: "from the file" }));
+    expect(stored(idOf(await add({ file })))).toEqual({ title: "from the file", source: "derived", run: "derived" });
+    expect(await refusal(add({ daily: true, command: "echo x" }))).toEqual({ exitCode: 2, message: "title must be a non-empty string" });
+  });
 });
 
 describe("tidegap jobs --summarize [prompt] | --no-summarize", () => {

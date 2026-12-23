@@ -804,3 +804,61 @@ describe("TaskStore title source (title-source U1)", () => {
     store.close();
   });
 });
+
+describe("TaskStore job title source (title-source U2)", () => {
+  let dir: string;
+  let dbPath: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-job-title-source-"));
+    dbPath = join(dir, "queue.db");
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const JOB_ROW = `INSERT INTO jobs (job_id, title, status, cadence, time_zone, runner, template_json, caps_json, notify,
+      created_at, updated_at, revision, next_seq, consecutive_failures, retry_used)
+    VALUES ('job-0000000a', 'Mail digest', 'active', 'daily', 'UTC', 'prompt',
+      '{"runner":"prompt","prompt":"check my mail","provider":"anthropic","tools":"none"}', '{}', 'every_run',
+      '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 1, 1, 0, 0)`;
+
+  /** A ledger whose jobs table is the one of the release before `jobs.title_source`, with one job. */
+  function seedWithoutColumn(path: string): void {
+    new TaskStore({ dbPath: path }).close();
+    const raw = openRawDb(path);
+    raw.exec(`ALTER TABLE jobs DROP COLUMN title_source; ${JOB_ROW}`);
+    raw.close();
+  }
+
+  function jobColumns(store: TaskStore): string[] {
+    return (TaskStore.handleOf(store).prepare(`SELECT name FROM pragma_table_info('jobs')`).all() as Array<{ name: string }>).map(
+      (r) => r.name,
+    );
+  }
+
+  it("a ledger without the column migrates once, with no index and no backfill; a second store and an older writer get on", () => {
+    seedWithoutColumn(dbPath);
+    const a = new TaskStore({ dbPath });
+    const b = new TaskStore({ dbPath });
+    const cols = jobColumns(a);
+    expect(cols.filter((c) => c === "title_source")).toHaveLength(1);
+    expect(jobColumns(b)).toEqual(cols);
+    const indexed = TaskStore.handleOf(a)
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'jobs' AND sql LIKE '%title_source%'`)
+      .all();
+    expect(indexed).toEqual([]);
+    const before = a.getJob("job-0000000a")!;
+    expect(before.titleSource).toBeUndefined();
+    expect(a.updateJobIf({ ...before, title: "Morning mail", titleSource: "typed" }, before.revision)).toBe(true);
+    expect(b.getJob("job-0000000a")).toMatchObject({ title: "Morning mail", titleSource: "typed" });
+    // An older writer's update names only the columns it knows: the source stays.
+    TaskStore.handleOf(b).prepare(`UPDATE jobs SET title = 'Mail', revision = revision + 1 WHERE job_id = 'job-0000000a'`).run();
+    expect(a.getJob("job-0000000a")).toMatchObject({ title: "Mail", titleSource: "typed" });
+    // An older reader selects the columns it knows.
+    expect(TaskStore.handleOf(a).prepare(`SELECT job_id, title FROM jobs`).all()).toEqual([{ job_id: "job-0000000a", title: "Mail" }]);
+    a.close();
+    b.close();
+  });
+});

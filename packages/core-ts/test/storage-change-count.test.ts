@@ -70,7 +70,7 @@ const TRIGGERS = TABLES.flatMap((t) => OPS.map((op) => `ledger_change_count_${t}
 
 /**
  * The schema every open must end with, written out here (not taken from the
- * code under test): a 0.30.0 ledger plus the `title_source` column, the
+ * code under test): a 0.30.0 ledger plus the `title_source` columns of `tasks` and `jobs`, the
  * `(status, enqueued_at)` index and the nine triggers. The Python core's test holds the same text.
  */
 function expectedSchema(): string[] {
@@ -88,7 +88,7 @@ function expectedSchema(): string[] {
       const [, type, name] = /^CREATE (TABLE|INDEX|TRIGGER) (\w+)/.exec(stmt)!;
       const sql = stmt.replace(/;$/, "");
       // `ALTER TABLE ... ADD COLUMN` appends the column to the stored DDL.
-      return `${type!.toLowerCase()} ${name}: ${name === "tasks" ? sql.replace(/\)\s*$/, ", title_source TEXT)") : sql}`;
+      return `${type!.toLowerCase()} ${name}: ${name === "tasks" || name === "jobs" ? sql.replace(/\)\s*$/, ", title_source TEXT)") : sql}`;
     });
   return [...base, ...added].map((line) => {
     const at = line.indexOf(": ");
@@ -116,14 +116,12 @@ function dataOf(path: string): Record<string, string> {
   try {
     const all = (sql: string) => JSON.stringify(raw.prepare(sql).all());
     // A NULL `title_source` (the column a migration adds) reads as a row without it.
-    const tasks = raw
-      .prepare(`SELECT * FROM tasks ORDER BY task_id`)
-      .all()
-      .map(({ title_source, ...row }) => (title_source === null ? row : { ...row, title_source }));
+    const rows = (sql: string) =>
+      JSON.stringify(raw.prepare(sql).all().map(({ title_source, ...row }) => (title_source === null ? row : { ...row, title_source })));
     return {
-      tasks: JSON.stringify(tasks),
+      tasks: rows(`SELECT * FROM tasks ORDER BY task_id`),
       events: all(`SELECT * FROM task_events ORDER BY id`),
-      jobs: all(`SELECT * FROM jobs ORDER BY job_id`),
+      jobs: rows(`SELECT * FROM jobs ORDER BY job_id`),
       meta: all(`SELECT * FROM meta WHERE key <> '${KEY}' ORDER BY key`),
     };
   } finally {

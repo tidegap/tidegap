@@ -817,6 +817,12 @@ export interface JobRecord {
   /** `job-` + 8 hex characters. */
   jobId: string;
   title: string;
+  /**
+   * Who wrote `title`: `typed` when the caller passed it or an edit changed
+   * it, `derived` when the core cut it from the prompt. Undefined for a job
+   * an older version wrote. Each run copies it.
+   */
+  titleSource?: TitleSource;
   status: JobStatus;
   cadence: JobCadence;
   window?: JobWindow;
