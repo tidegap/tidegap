@@ -15,10 +15,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { mockGridFeed, ownStartedAt, Scheduler, TaskStore } from "@tidegap/core";
+import { mockGridFeed, ownStartedAt, Scheduler, START_TIME_TOLERANCE_MS, TaskStore } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { processStartedAt, runTickOnce, START_TIME_TOLERANCE_MS, TICK_BUSY_MESSAGE } from "../src/commands/tick.js";
+import { processStartedAt, runTickOnce, TICK_BUSY_MESSAGE } from "../src/commands/tick.js";
 import type { ProbeExec } from "../src/platform/probe.js";
 
 const entry = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
@@ -172,6 +172,77 @@ describe("two ticks at once", () => {
       b.close();
     }
   });
+});
+
+/**
+ * A child process that queues two closure tasks and exits: one planned at a
+ * later window (`scheduled`), one whose forecast never answers (`queued`).
+ * Returns the child's pid once it has exited.
+ */
+async function ownerThatExits(): Promise<number> {
+  const script = `
+    import { mockGridFeed, Scheduler, TaskStore } from "@tidegap/core";
+    const mock = mockGridFeed();
+    const later = { source: "mock", async fetchForecast(region, hours) {
+      const f = await mock.fetchForecast(region, hours);
+      return { ...f, entries: f.entries.map((e, i) => ({ ...e, carbonIntensityGCo2PerKwh: i === 3 ? 10 : 900 })) };
+    } };
+    const never = { source: "mock", fetchForecast: () => new Promise(() => {}) };
+    const deadline = new Date(Date.now() + 6 * 3600000);
+    const store = new TaskStore({ dbPath: process.env.DB });
+    new Scheduler({ store, feed: later, signing: false }).enqueue(async () => "a", { deadline, taskId: "owned-scheduled" });
+    new Scheduler({ store: new TaskStore({ dbPath: process.env.DB }), feed: never, signing: false }).enqueue(async () => "b", { deadline, taskId: "owned-queued" });
+    const until = Date.now() + 10000;
+    while (store.get("owned-scheduled").status !== "scheduled") {
+      if (Date.now() > until) process.exit(3);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    process.exit(0);
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: join(dirname(fileURLToPath(import.meta.url)), ".."),
+    env: { ...process.env, DB: dbPath },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const pid = child.pid!;
+  let err = "";
+  child.stderr.on("data", (c) => (err += c));
+  const code = await new Promise<number | null>((resolve) => child.on("exit", (c) => resolve(c)));
+  expect(code, err).toBe(0);
+  return pid;
+}
+
+describe("a closure task whose process ended", () => {
+  const tick = () =>
+    runTickOnce({ db: dbPath, envFile: join(dir, "no-env"), budgetConfig: join(dir, "no-config"), notify: false, sleepNow: null, exec: realExec });
+
+  it("fails as interrupted at the next locked tick, once, and a second tick changes nothing", async () => {
+    const pid = await ownerThatExits();
+    const store = new TaskStore({ dbPath });
+    try {
+      expect(store.get("owned-scheduled")!.status).toBe("scheduled");
+      expect(store.get("owned-queued")!.status).toBe("queued");
+      const owner = store.listTaskEvents("owned-queued").find((e) => e.kind === "created")!.details.owner as { pid: number };
+      expect(owner.pid).toBe(pid);
+
+      const first = await tick();
+      expect(first.message).toMatch(/^tick: \d+ inspected, 0 dispatched, 2 failed/);
+      for (const id of ["owned-scheduled", "owned-queued"]) {
+        const row = store.get(id)!;
+        expect(row.status, id).toBe("failed");
+        expect(row.error).toMatch(/^interrupted: the process that held this task ended/);
+        expect(store.listTaskEvents(id).filter((e) => e.kind === "failed")).toHaveLength(1);
+      }
+
+      const second = await tick();
+      expect(second.message).not.toMatch(/[1-9]\d* failed/);
+      for (const id of ["owned-scheduled", "owned-queued"]) {
+        expect(store.listTaskEvents(id).filter((e) => e.kind === "failed")).toHaveLength(1);
+      }
+    } finally {
+      store.close();
+    }
+  }, 30_000);
 });
 
 describe("the lock's start time without ps", () => {

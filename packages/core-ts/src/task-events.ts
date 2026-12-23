@@ -419,3 +419,65 @@ export function ownStartedAt(originMs: number = performance.timeOrigin): string 
 export function ownProcess(): ProcessOwner {
   return { pid: process.pid, started_at: ownStartedAt() };
 }
+
+/**
+ * How far apart two readings of one process's start time may be. macOS
+ * stores the start time; Linux `ps` adds the process's age to a boot time
+ * that moves with the wall clock (an NTP step, a resume), in whole seconds.
+ */
+export const START_TIME_TOLERANCE_MS = 5_000;
+
+/** Platforms whose `ps` reads a start time the kernel stored at fork: a later one proves a reused pid. */
+const STORED_START_TIME_PLATFORMS: readonly string[] = ["darwin"];
+
+/** The `owner` of a `created` event's details when it is well formed; else undefined (the row is kept). */
+export function readOwner(details: Record<string, unknown> | undefined): ProcessOwner | undefined {
+  const owner = details?.owner as Partial<ProcessOwner> | null | undefined;
+  if (!owner || typeof owner !== "object") return undefined;
+  const { pid, started_at } = owner;
+  if (!Number.isInteger(pid) || (pid as number) < 1 || typeof started_at !== "string" || !Number.isFinite(Date.parse(started_at))) return undefined;
+  return { pid: pid as number, started_at };
+}
+
+/** What a reader sees of a pid: the reader itself, whether a process has it, its start time from `ps`. */
+export interface OwnerProbe {
+  /** The reader's own process ({@link ownProcess}). */
+  self: ProcessOwner;
+  platform: string;
+  /** False only when no process has the pid (a signal 0 answers ESRCH); another user's process exists. */
+  exists(pid: number): boolean;
+  /** The pid's start time from `ps`, ISO-8601; undefined when `ps` cannot read it. */
+  startedAt(pid: number): string | undefined;
+}
+
+/**
+ * Whether the process that owns a closure row is gone, by the rules of
+ * `test/fixtures/closure-owner.json`, in order. True only on proof: no
+ * process has the pid, or the reader's own pid or (where `ps` reads a stored
+ * start time) another pid started later than the owner did. A live owner,
+ * another user's process and a start time `ps` cannot read keep the row.
+ * Reads only: no process is signalled beyond signal 0 by the probe.
+ */
+export function ownerGone(owner: ProcessOwner, probe: OwnerProbe): boolean {
+  const recorded = Date.parse(owner.started_at);
+  if (owner.pid === probe.self.pid) return recorded < Date.parse(probe.self.started_at) - START_TIME_TOLERANCE_MS;
+  if (!probe.exists(owner.pid)) return true;
+  const startedAt = Date.parse(probe.startedAt(owner.pid) ?? "");
+  if (!Number.isFinite(startedAt) || startedAt <= recorded + START_TIME_TOLERANCE_MS) return false;
+  return STORED_START_TIME_PLATFORMS.includes(probe.platform);
+}
+
+/**
+ * Signal 0 to `pid`: false only for ESRCH (no such process). A pid that is
+ * not an integer above 0 is never signalled (0 and -1 address process
+ * groups) and counts as existing, so nothing is failed for it.
+ */
+export function processExists(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid < 1) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}

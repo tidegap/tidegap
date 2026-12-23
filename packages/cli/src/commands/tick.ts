@@ -40,6 +40,7 @@ import {
   sweepJobs,
   runnersFromSnapshot,
   Scheduler,
+  START_TIME_TOLERANCE_MS,
   stripControlChars,
   taskNotificationContent,
   TaskStore,
@@ -474,15 +475,16 @@ function pendingProviders(dbPath: string): Set<string> {
 }
 
 /**
- * True when the ledger has a `running` row: a dead tick may have left it,
- * and only a locked tick frees it, even on a machine with no LLM adapter.
- * Never throws.
+ * True when the ledger has a `running` row, or a closure row (no body) that
+ * is `queued` or `scheduled`: a dead tick may have left the first, the
+ * second's owner process may be gone, and only a locked tick ends either,
+ * even on a machine with no LLM adapter. Never throws.
  */
 function hasRunningRows(dbPath: string): boolean {
   let store: TaskStore | undefined;
   try {
     store = new TaskStore({ dbPath });
-    return store.list({ status: "running" }).length > 0;
+    return store.list({ runningOrClosure: true, limit: 1 }).length > 0;
   } catch {
     return false;
   } finally {
@@ -681,13 +683,6 @@ export function processStartedAt(pid: number, exec: ProbeExec = defaultExec): st
 }
 
 /**
- * How far apart two readings of one process's start time may be. macOS
- * stores the start time; Linux `ps` adds the process's age to a boot time
- * that moves with the wall clock (an NTP step, a resume), in whole seconds.
- */
-export const START_TIME_TOLERANCE_MS = 5_000;
-
-/**
  * Whether the process a `dispatched` event's `tick` names still runs (the
  * tick lock rule). Gone (false): no process has the pid, or only another
  * user's does (no tick of this user runs there), or `ps` gives a start time
@@ -717,6 +712,7 @@ function lockedTick(exec: ProbeExec | undefined): LockedTick {
   return {
     tick: { id: randomUUID(), ...ownProcess() },
     isRunning: (tick) => tickProcessRunning(tick, exec),
+    startedAt: (pid) => processStartedAt(pid, exec),
   };
 }
 

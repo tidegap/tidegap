@@ -540,6 +540,13 @@ export interface TaskListFilter {
    */
   unplanned?: boolean;
   /**
+   * The rows the head of a locked tick reads, in one statement on the
+   * status index: every `running` row (a dead tick's run), and every
+   * `queued` or `scheduled` row with no body (a closure task, whose owner
+   * process may be gone). Exactly the column half of that check.
+   */
+  runningOrClosure?: boolean;
+  /**
    * Bodies that may make wake tasks: `wake` in any case (`handoff.wake`,
    * `jobWake`), or any `\u` escape, which may spell either key.
    */
@@ -2053,6 +2060,9 @@ function listWhere(filter: TaskListFilter | undefined): { clause: string; params
         ` THEN json_type(body_json, '$.provider') = 'text' AND json_extract(body_json, '$.provider') IN (${filter.providerNotIn.map(() => "?").join(", ")}) END, 0)`,
     );
     params.push(...filter.providerNotIn);
+  }
+  if (filter?.runningOrClosure) {
+    where.push(`status IN ('running', 'queued', 'scheduled') AND (status = 'running' OR body_json IS NULL)`);
   }
   if (filter?.unplanned) {
     where.push(
