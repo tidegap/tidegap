@@ -10,6 +10,7 @@ import {
   readTickRunners,
   runnersFromSnapshot,
   TaskStore,
+  type OwnerProbe,
 } from "@tidegap/core";
 import * as childProcess from "node:child_process";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -204,17 +205,103 @@ describe("the tick lock rule: rows a dead tick left running", () => {
     expect(Math.abs(at - (Date.now() - process.uptime() * 1000))).toBeLessThan(5_000);
   });
 
-  it("a live pid is the recorded tick within a few seconds of its start time, a reused pid beyond; no start time to compare is undecided", () => {
+  /** A stubbed probe: every pid exists, `ps` reads the given start times, the platform is darwin unless set. */
+  function probe(starts: Record<number, string> = {}, over: Partial<OwnerProbe> = {}): OwnerProbe {
+    return {
+      self: { pid: process.pid, started_at: "2026-11-05T08:00:00.000Z" },
+      platform: "darwin",
+      exists: () => true,
+      startedAt: (pid) => starts[pid],
+      ...over,
+    };
+  }
+  const at = (pid: number, started_at?: string) => ({ id: "tick-x", pid, ...(started_at ? { started_at } : {}) });
+  /** Signal 0, as the scheduler's probe sends it: false only for ESRCH. */
+  function processExists(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code !== "ESRCH";
+    }
+  }
+
+  it("a live pid is the recorded tick within a few seconds of its start time, a later one is a reused pid; no start time to compare is undecided", () => {
     const live = process.ppid;
-    const exec = ps({ [live]: "Thu Nov  5 09:00:02 2026" });
-    const at = (started_at?: string) => ({ id: "tick-x", pid: live, ...(started_at ? { started_at } : {}) });
-    // Linux ps derives the start time from a boot time that moves with the wall clock.
-    expect(tickProcessRunning(at("2026-11-05T09:00:00.000Z"), exec)).toBe(true);
-    expect(tickProcessRunning(at("2026-11-05T08:59:50.000Z"), exec)).toBe(false);
-    expect(tickProcessRunning(at(), exec)).toBeUndefined();
-    expect(tickProcessRunning(at("2026-11-05T09:00:00.000Z"), ps({}))).toBeUndefined();
-    expect(tickProcessRunning({ id: "tick-x", pid: deadPid(), started_at: "2026-11-05T09:00:00.000Z" }, exec)).toBe(false);
-    expect(tickProcessRunning({ id: "tick-x", pid: process.pid, started_at: "2026-11-05T09:00:00.000Z" }, exec)).toBe(false);
+    const started = probe({ [live]: "2026-11-05T09:00:02.000Z" });
+    // Linux ps derives the start time from a boot time that moves with the wall clock: a few seconds are tolerated.
+    expect(tickProcessRunning(at(live, "2026-11-05T09:00:00.000Z"), started)).toBe(true);
+    expect(tickProcessRunning(at(live, "2026-11-05T08:59:50.000Z"), started)).toBe(false);
+    expect(tickProcessRunning(at(live), started)).toBeUndefined();
+    expect(tickProcessRunning(at(live, "2026-11-05T09:00:00.000Z"), probe())).toBeUndefined();
+    expect(tickProcessRunning(at(deadPid(), "2026-11-05T09:00:00.000Z"), probe({}, { exists: processExists }))).toBe(false);
+  });
+
+  it("a tick fact with this process's pid is a former tick of this daemon: the lock is ours, so that tick ended", () => {
+    const startedAt = vi.fn(() => "2026-11-05T08:00:00.000Z");
+    expect(tickProcessRunning(at(process.pid, "2026-11-05T08:00:00.000Z"), probe({}, { startedAt }))).toBe(false);
+    expect(startedAt).not.toHaveBeenCalled();
+  });
+
+  it("another user's tick (signal 0 answers EPERM) still runs when its start time matches", () => {
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    });
+    try {
+      const other = 4_242;
+      expect(tickProcessRunning(at(other, "2026-11-05T09:00:00.000Z"), probe({ [other]: "2026-11-05T09:00:00.000Z" }, { exists: processExists }))).toBe(true);
+      expect(kill).toHaveBeenCalledWith(other, 0);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it("pid 1 can be a real tick (the first process of a container): it is judged like any pid; pid 0 or below is undecided and never read", () => {
+    expect(tickProcessRunning(at(1, "2026-11-05T09:00:00.000Z"), probe({ 1: "2026-11-05T09:00:00.000Z" }))).toBe(true);
+    const exists = vi.fn(() => false);
+    expect(tickProcessRunning(at(0, "2026-11-05T09:00:00.000Z"), probe({}, { exists }))).toBeUndefined();
+    expect(tickProcessRunning(at(-1, "2026-11-05T09:00:00.000Z"), probe({}, { exists }))).toBeUndefined();
+    expect(exists).not.toHaveBeenCalled();
+  });
+
+  it("a ps start time earlier than the record is the same process (a wrapper exec'd node), never a reused pid", () => {
+    const live = process.ppid;
+    expect(tickProcessRunning(at(live, "2026-11-05T09:00:10.000Z"), probe({ [live]: "2026-11-05T09:00:00.000Z" }))).toBe(true);
+    expect(tickProcessRunning(at(live, "2026-11-05T09:00:10.000Z"), probe({ [live]: "2026-11-05T09:00:00.000Z" }, { platform: "linux" }))).toBe(true);
+  });
+
+  it("a later ps start time proves a reused pid on darwin only: on Linux a clock step moves it, so the tick is undecided", () => {
+    const live = process.ppid;
+    const later = { [live]: "2026-11-05T10:00:00.000Z" };
+    expect(tickProcessRunning(at(live, "2026-11-05T09:00:00.000Z"), probe(later))).toBe(false);
+    expect(tickProcessRunning(at(live, "2026-11-05T09:00:00.000Z"), probe(later, { platform: "linux" }))).toBeUndefined();
+  });
+
+  it("a locked tick keeps the running rows of a live tick whose pid is 1 or whose ps start reads earlier than its record", async () => {
+    const live = process.ppid;
+    const store = new TaskStore({ dbPath });
+    try {
+      runningCommand(store, "earlier", { id: "tick-4", pid: live, started_at: "2026-11-05T09:00:10.000Z" });
+      runningCommand(store, "pid-1", { id: "tick-5", pid: 1, started_at: "2026-11-05T09:00:00.000Z" });
+    } finally {
+      store.close();
+    }
+    const r = await runTickOnce({
+      db: dbPath,
+      envFile: join(dir, "no-env"),
+      notify: false,
+      exec: ps({ [live]: "Thu Nov  5 09:00:00 2026", 1: "Thu Nov  5 09:00:00 2026" }),
+    });
+    expect(r.message).toMatch(/^tick: 0 inspected, 0 dispatched, 0 failed/);
+    const after = new TaskStore({ dbPath });
+    try {
+      for (const id of ["earlier", "pid-1"]) {
+        expect(after.get(id)!.status, id).toBe("running");
+        expect(after.listTaskEvents(id).map((e) => e.kind), id).not.toContain("attempt_failed");
+      }
+    } finally {
+      after.close();
+    }
   });
 
   it("frees the row of a dead tick and of a reused pid as an interrupted attempt; leaves a live tick's row under a stale-looking lock", async () => {
@@ -233,11 +320,13 @@ describe("the tick lock rule: rows a dead tick left running", () => {
     const old = new Date(Date.now() - TICK_LOCK_STALE_MS - 5_000);
     utimesSync(lock, old, old);
     const r = await runTickOnce({ db: dbPath, envFile: join(dir, "no-env"), notify: false, exec: ps({ [live]: "Thu Nov  5 09:00:00 2026" }) });
-    expect(r.message).toMatch(/^tick: 0 inspected, 0 dispatched, 0 failed, 2 to retry from /);
+    // A later ps start time proves a reused pid only where ps reads a stored start time (darwin).
+    const freed = process.platform === "darwin" ? ["dead", "reused"] : ["dead"];
+    expect(r.message).toMatch(new RegExp(`^tick: 0 inspected, 0 dispatched, 0 failed, ${freed.length} to retry from `));
     const after = new TaskStore({ dbPath });
     try {
       // One retry by default: each freed row is queued again with an interrupted attempt.
-      for (const id of ["dead", "reused"]) {
+      for (const id of freed) {
         expect(after.get(id)!.status, id).toBe("scheduled");
         expect(after.listTaskEvents(id).find((e) => e.kind === "attempt_failed")?.details, id).toMatchObject({
           attempt: 1,
@@ -245,6 +334,7 @@ describe("the tick lock rule: rows a dead tick left running", () => {
           error: "interrupted: the tick stopped during the run",
         });
       }
+      if (process.platform !== "darwin") expect(after.get("reused")!.status).toBe("running");
       expect(after.get("live")!.status).toBe("running");
       expect(after.listTaskEvents("live").filter((e) => e.kind === "dispatched")).toHaveLength(1);
     } finally {

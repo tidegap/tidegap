@@ -28,6 +28,8 @@ jobs:
     name: swift test + xcodebuild
     # Pinned image: the project file is objectVersion 77 (Xcode 16 or newer).
     runs-on: macos-15
+    # Time limits on the long steps, not on the job: a step limit counts only
+    # the step's run, never the wait for a macOS runner.
     defaults:
       run:
         working-directory: apps/macos
@@ -41,11 +43,14 @@ jobs:
       # The guard fails the job when the Swift tests leave tidegapkit-* dirs in the temp dir.
       - run: node ../../scripts/test/tmp-leak-guard.mjs snapshot "$RUNNER_TEMP/tmp-leak-guard.json"
       - name: TidegapKit tests
+        timeout-minutes: 15
         run: swift test --package-path TidegapKit
       - name: sync-runtime.sh tests
+        timeout-minutes: 10
         run: node --test scripts/sync-runtime.test.mjs
       - run: node ../../scripts/test/tmp-leak-guard.mjs check "$RUNNER_TEMP/tmp-leak-guard.json"
       - name: Release build (ad-hoc signed)
+        timeout-minutes: 15
         run: scripts/build.sh
       - name: Zip Tidegap.app
         run: ditto -c -k --sequesterRsrc --keepParent build/Tidegap.app build/Tidegap-macos.zip

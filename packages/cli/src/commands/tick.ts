@@ -40,7 +40,7 @@ import {
   sweepJobs,
   runnersFromSnapshot,
   Scheduler,
-  START_TIME_TOLERANCE_MS,
+  tickGone,
   stripControlChars,
   taskNotificationContent,
   TaskStore,
@@ -55,6 +55,7 @@ import {
   type GridFeed,
   type GridFeedCredentials,
   type LockedTick,
+  type OwnerProbe,
   type TickAdapters,
   type TickDetails,
   type TaskRecord,
@@ -684,34 +685,23 @@ export function processStartedAt(pid: number, exec: ProbeExec = defaultExec): st
 
 /**
  * Whether the process a `dispatched` event's `tick` names still runs (the
- * tick lock rule). Gone (false): no process has the pid, or only another
- * user's does (no tick of this user runs there), or `ps` gives a start time
- * more than {@link START_TIME_TOLERANCE_MS} from the recorded one (the pid was
- * reused). This process's own pid under another tick id is an earlier tick
- * of this daemon, which has ended. Undefined when a live pid's start time
- * cannot be compared (none on record, or `ps` cannot read it): the caller
- * cannot tell, so a one-off row stays and a job row keeps its time rule.
+ * tick lock rule), read through `probe`: core's `tickGone`, negated. False
+ * when no process has the pid, when this process has it (an earlier tick of
+ * this daemon: this tick holds the lock, so that one ended), or when `ps`
+ * proves the pid reused (a later start, darwin only). Another user's
+ * process, pid 1 and an earlier `ps` start count as running. Undefined when
+ * it cannot tell: the caller frees the row only by its time rule.
  */
-export function tickProcessRunning(tick: TickDetails, exec: ProbeExec = defaultExec): boolean | undefined {
-  if (tick.pid <= 1 || tick.pid === process.pid) return false;
-  try {
-    process.kill(tick.pid, 0);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ESRCH" || code === "EPERM") return false;
-  }
-  const recorded = Date.parse(tick.started_at ?? "");
-  if (!Number.isFinite(recorded)) return undefined;
-  const startedAt = processStartedAt(tick.pid, exec);
-  if (startedAt === undefined) return undefined;
-  return Math.abs(Date.parse(startedAt) - recorded) <= START_TIME_TOLERANCE_MS;
+export function tickProcessRunning(tick: TickDetails, probe: OwnerProbe): boolean | undefined {
+  const gone = tickGone(tick, probe);
+  return gone === undefined ? undefined : !gone;
 }
 
 /** The details of a locked tick of this process: a new id, the pid and the process start time. */
 function lockedTick(exec: ProbeExec | undefined): LockedTick {
   return {
     tick: { id: randomUUID(), ...ownProcess() },
-    isRunning: (tick) => tickProcessRunning(tick, exec),
+    isRunning: tickProcessRunning,
     startedAt: (pid) => processStartedAt(pid, exec),
   };
 }

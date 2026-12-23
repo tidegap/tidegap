@@ -974,6 +974,32 @@ describe("a locked tick frees the rows a dead tick left running", () => {
     }
   });
 
+  it("frees an unjudged tick's one-off row once its dispatch is older than its time limits, the LLM limit once per possible send, plus the grace (the job sweep's time rule), so a dead tick's row cannot stay running for ever; an untagged row stays, and a scheduler without the lock frees nothing", async () => {
+    const store = new TaskStore({ dbPath });
+    const s = locked({ runLimits: NO_RETRIES });
+    const unlocked = locked({ runLimits: NO_RETRIES, lockedTick: undefined });
+    const start = Date.now();
+    try {
+      runningRow(store, "unjudged", UNKNOWN);
+      runningRow(store, "untagged");
+      // The anthropic LLM time limit is 10 minutes and the call can be sent 4 times (waits 1 + 4 + 16 s), the grace is 5: 45 m 21 s.
+      vi.useFakeTimers({ toFake: ["Date"], now: start + 45 * 60_000 });
+      await s.tick({});
+      expect(store.get("unjudged")!.status).toBe("running");
+      vi.setSystemTime(start + 46 * 60_000);
+      await unlocked.tick({});
+      expect(store.get("unjudged")!.status).toBe("running");
+      await s.tick({});
+      expect(store.get("unjudged")).toMatchObject({ status: "failed", error: JOB_INTERRUPTED_ERROR });
+      expect(store.get("untagged")!.status).toBe("running");
+    } finally {
+      vi.useRealTimers();
+      store.close();
+      s.shutdown();
+      unlocked.shutdown();
+    }
+  });
+
   it("puts a Batch row of a dead tick back to submitted with its batch id", async () => {
     const store = new TaskStore({ dbPath });
     const s = locked();
