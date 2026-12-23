@@ -6,13 +6,14 @@ module: apps/macos/TidegapKit/Sources/TidegapKit/ServerVetting.swift, ServerLaun
 problem_type: best_practice
 component: tooling
 severity: high
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 applies_when:
   - "A program finds a pid in a file (ui.json) and must decide to attach to it, kill it, or ignore it"
   - "The process may be old code, an orphan, or a pid the kernel gave to another program"
   - "A script must stop the Mac app before it replaces the bundle"
   - "Two copies of the app (or two launchers) can each decide to replace the other's server"
   - "A record keyed by a pid (a capture file, a lock) names which session or holder that process is"
+  - "A reader decides that a recorded process is gone and frees what it left (a closure row, a tick lock, a running row)"
 tags: [macos, pid, sysctl, sigterm, ui-json, orphan, pid-reuse, quit, osascript, sigkill, dispatch-source, two-instances, replace-hold, settle-test, lstart, locale, session-identity, capture-file]
 ---
 
@@ -100,6 +101,16 @@ The CLI finds its Claude Code session through a capture file keyed by the `claud
 - **The environment wins over the file.** Claude Code sets `CLAUDE_CODE_SESSION_ID` for Bash tool and hook subprocesses and updates it on `/clear`, so it is read first (`packages/cli/src/handoff/session.ts`). The capture is the fallback. When the two disagree, the delivery check says `unsure` (`a-success-line-needs-the-receiving-side.md`).
 - **Cost.** One `ps -o lstart=` took 3.2 ms median, 4.4 ms p90. The MCP server caches the start time per pid, so a tool call after the first reads one small file.
 - **Tests pass the lookup in.** `readCapture` takes the start-time lookup as a parameter. A test that passes a made-up pid to the real `ps` is a flake (`../developer-experience/deterministic-process-kill-tests.md`, "Tests that read the host").
+
+## "Is that process gone?" has one safe direction (core, #415, #416, #417)
+
+A tick frees what a dead process left: a closure row whose owner ended (`ownerGone`), a run of a tick that ended (`tickGone`, and its inverse `tickProcessRunning` for the tick lock). Both live in `packages/core-ts/src/task-events.ts`.
+
+- **The first tables failed living processes in four ways.** "No permission" (EPERM from signal 0) read as gone, although it means another user's process exists. A pid of 1 read as gone in the tick lock (`pid <= 1`); only a pid below 1 is never signalled (0 and -1 address process groups), and pid 1 is a live process. The start-time compare was two-sided, so a start time earlier than the record (a wrapper that exec'd node later in the same pid) read as reuse. On Linux, `ps` gives a start time that moves with a wall-clock step, so after a resume every process looks younger. The review of #415 found the gaps in the new owner reader; the older tick lock rule had all four and #417 fixed them there.
+- **The rule that held: gone only on proof.** No process has the pid (ESRCH), or `ps` reads a start time later than the record plus `START_TIME_TOLERANCE_MS`, and only on a platform whose kernel stores the start time (macOS). Alive or unknown keeps the row. `processGone` holds this one table; `ownerGone` and `tickGone` both call it, and `processExists` treats every error but ESRCH as "exists".
+- **One fixture for every reader.** `packages/core-ts/test/fixtures/closure-owner.json` has the rules and the `decisions` table. `closure-dead-owner.test.ts` runs `ownerGone` and `tickGone` against the same `decisions`, and the Python `test_closure_dead_owner.py` reads it too. A second reader with its own table is how the tick lock kept the gaps after the owner reader lost them.
+- **"Unknown keeps" needs a bound.** With the one-sided rule, a reused pid on Linux reads unknown. `freeDeadTickRuns` kept every unknown row, so a dead tick's one-off row stayed `running` for ever; on the code before #417 the two-sided compare had freed it. When you make a check stricter, look for the row the old, wrong answer used to clean up, and give that row another way out.
+- **A time bound must count the real maximum.** The way out is the job sweep's time rule: an undecided row with a tick fact is freed once its run is older than its limits plus a grace (`oneOffPastLimits` in `packages/core-ts/src/jobs.ts`). The first version counted the LLM limit once. A second reviewer found that `retryWithBackoff` sends one call up to 4 times, each with the full limit, so that bound would free a live run that is resending and lose a billed call. `runTimeAllowance` now adds the LLM limit 3 more times plus the 21 s of waits when `resends` is set. Derive a time bound from the retries in the code, not from the one limit a setting names. The job sweep's own call still passes no `resends` (an open follow-up of #417).
 
 ## Open follow-ups
 
