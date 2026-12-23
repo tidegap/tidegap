@@ -103,7 +103,7 @@ Each tool of the [MCP server](#tools) has a CLI command that does the same job. 
 | `schedule_task`: `wake_session` or `wake_match` with a repeat | `tidegap jobs add --wake failures` or `tidegap jobs add --wake 'match=<regex>'` | |
 | `schedule_task`: `dry_run` | `tidegap plan --by <when>` | The window only. |
 | `schedule_task`: `tools` | `tidegap queue add --profile <name>`; `tidegap jobs add --tools <tools>` | A free list of tools is MCP-only. |
-| `schedule_task`: `candidates`, `route_weights`, `redact_in_receipt`, `dispatch`, `deadline` with a job repeat | none | MCP-only. |
+| `schedule_task`: `candidates`, `route_weights`, `redact_in_receipt`, `dispatch`, `deadline` with a job repeat | none | MCP-only. With `dispatch=false` the task runs only in the MCP server's process; when that process ends first, the next tick fails the task as interrupted. |
 | `check_queue_status` | `tidegap queue list`, `tidegap jobs list`; one task: `tidegap queue show <task-id>` | `all: true` is `tidegap queue list --all`. |
 | `cancel_task` | `tidegap queue cancel <task-id> [--series]` | On a run of a job, `--series` ends the job. |
 | `cancel_all` | `tidegap queue cancel --all [--status <status>]` | |

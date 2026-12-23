@@ -259,11 +259,45 @@ Methods:
   failure or the last attempt fails for good, the error ending with
   `(after N attempts)` ([Retries](https://www.tidegap.com/docs#retries)).
   The Python tick runs the next attempt at that start; the Node tick also
-  moves it to the cleanest hour before the deadline.
+  moves it to the cleanest hour before the deadline. It also fails the
+  `enqueue` and `defer` tasks whose process ended; see
+  [When the process ends first](#when-the-process-ends-first).
 - `await scheduler.shutdown()` — cancels in-flight schedule tasks and
   closes the DB. The class also supports `async with`. After it, a
   scheduler with a `db_path` refuses `tick`, `expedite_task` and
   `retry_task` with a `RuntimeError` until `connect()` reopens it.
+
+### When the process ends first
+
+A task queued with `enqueue` or `defer` keeps its function in memory, so
+it runs only in the process that queued it. Its ledger row records that
+process (`owner` in the `created` event). When the process ends before
+the task finishes, the next `scheduler.tick(adapters)` in any process
+fails the task as interrupted, with no retry: the row is `failed`, with
+one `failed` event and the same error text as the Node tick. To run it,
+queue it again. The Node tick applies the same rule to the same rows, so
+either tick may fail it, once.
+
+A tick fails such a task only on proof that its process is gone. It keeps:
+
+- a task queued by an earlier version, or by a Python process whose own
+  start time `ps` could not read (no owner record): cancel it;
+- a task whose process still runs, also one that no longer runs its scheduler;
+- a task this scheduler holds the function of;
+- on Linux, a task whose process id was taken by another long-lived process,
+  until that process ends (Linux `ps` start times move with the wall clock,
+  so a later start time proves nothing there);
+- a task whose process start time `ps` cannot read, and every such task on
+  Windows, where this package signals no process;
+- a job run: jobs run on the Node daemon (below).
+
+The check sends signal 0 to an owner pid at most once per tick and runs
+`ps` at most once per distinct pid, only when the ledger holds such a task.
+Once its `ps` reads took 10 s, the other owners count as unknown until the
+next tick, so a slow `ps` cannot hold the tick.
+A ledger shared between machines or containers is not supported: a process
+id means nothing on another machine, so a tick there can fail a task whose
+process still runs on the other side.
 
 ### Jobs run on the Node daemon
 
@@ -321,7 +355,7 @@ that value came from, in the Node core's shape. The `created` event of a
 closure task holds its `deadline` and `owner`: the pid and start time of the
 process that queued it, which alone can run it (read once from `ps`; no
 owner when `ps` cannot give it). The Node core's closure rows hold the same
-`owner`. It writes no other kind:
+`owner`, and both ticks read it ([When the process ends first](#when-the-process-ends-first)). It writes no other kind:
 no `created` for a provider call, no `rescheduled`, `postponed`, `expedited`, `deferred`,
 `replied`, `notified` or `result_file` event, and no `planned_mode`,
 `profile`, `tools` or `cwd`. The Node core writes those, and it runs every

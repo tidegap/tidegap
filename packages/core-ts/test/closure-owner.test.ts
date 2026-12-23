@@ -50,9 +50,9 @@ function decide(d: Decision, platform: string): "keep" | "fail" {
   return FIXTURE.stored_start_time_platforms.includes(platform) ? "fail" : "keep";
 }
 
-/** This process's start time from `ps`, read as the readers read it (UTC, C locale); undefined when `ps` cannot. */
+/** This process's start time from `ps`, read as the readers read it (UTC, C locale); undefined when `ps` cannot, also within 10 s. */
 function psStartedAt(pid: number): number | undefined {
-  const out = spawnSync("env", ["TZ=UTC", "LC_ALL=C", "ps", "-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
+  const out = spawnSync("env", ["TZ=UTC", "LC_ALL=C", "ps", "-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000 });
   const line = out.status === 0 ? out.stdout.trim().replace(/\s+/g, " ") : "";
   const at = line ? Date.parse(`${line} UTC`) : NaN;
   return Number.isFinite(at) ? at : undefined;

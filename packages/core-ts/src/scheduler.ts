@@ -88,7 +88,11 @@ import {
   createProgressRecorder,
   eventDetails,
   impliedEventKind,
+  ownerGone,
   ownProcess,
+  processExists,
+  readOwner,
+  type OwnerProbe,
   type ProgressRecorder,
   type TaskEvent,
   type TaskEventActor,
@@ -332,7 +336,24 @@ export interface LockedTick {
    * time. Undefined when the host cannot tell (no start time to compare).
    */
   isRunning(tick: TickDetails): boolean | undefined;
+  /**
+   * The start time of process `pid` from `ps`, ISO-8601; undefined when the
+   * host cannot read it. The closure-owner check reads it ({@link ownerGone});
+   * without it, only an owner pid no process has is proven gone.
+   */
+  startedAt?(pid: number): string | undefined;
 }
+
+/** The error of a closure task whose owner process ended before the task finished. */
+export const CLOSURE_OWNER_GONE_ERROR =
+  "interrupted: the process that held this task ended before the task finished. " +
+  "A task queued with defer or enqueue (or schedule_task with dispatch=false) runs only in that process; queue it again to run it.";
+
+/**
+ * The `ps` time one tick spends on closure owners; past it, an owner's start
+ * time reads as unknown and its row stays. Each read has its own 5 s timeout.
+ */
+const OWNER_PS_BUDGET_MS = 10_000;
 
 /** How often a held run's row is read for a cancel, or any other move off `running`, by another writer. */
 const RUN_STATUS_CHECK_MS = 10_000;
@@ -2471,23 +2492,31 @@ export class Scheduler {
    * fails as interrupted through the retry funnel (another attempt when the
    * policy allows it), and a Batch row with its batch id goes back to
    * `submitted` for the poll sweep. Compare-and-set from `running`. Job rows
-   * are the job sweep's; rows this scheduler holds are live. Returns the
-   * entries of the rows it failed or queued again.
+   * are the job sweep's; rows this scheduler holds are live. A closure row
+   * (no body) whose owner process is gone fails as interrupted
+   * ({@link failGoneOwner}). One read for both, so an idle tick makes one
+   * statement. Returns the entries of the rows it failed or queued again.
    */
   private freeDeadTickRuns(): TickResultEntry[] {
     if (!this.lockedTick || !this.store) return [];
     let rows: TaskRecord<unknown>[];
     try {
-      rows = this.store.list({ status: "running" });
+      rows = this.store.list({ runningOrClosure: true });
     } catch (err) {
       // eslint-disable-next-line no-console
-      console.warn(`[tidegap/scheduler] tick: could not read running rows: ${describeErr(err)}; no dead tick's row freed this round`);
+      console.warn(`[tidegap/scheduler] tick: could not read running or closure rows: ${describeErr(err)}; no dead run or dead owner's row freed this round`);
       return [];
     }
     const out: TickResultEntry[] = [];
+    const probe = this.ownerProbe(this.lockedTick);
     for (const row of rows) {
       if (row.jobId || this.held.has(row.taskId)) continue;
       try {
+        if (row.bodyJson === undefined) {
+          const entry = this.failGoneOwner(row, probe);
+          if (entry) out.push(entry);
+          continue;
+        }
         if (this.deadTickRun(row) !== true) continue;
         const record = this.cacheRow(row);
         if (row.batchId) {
@@ -2502,6 +2531,62 @@ export class Scheduler {
       }
     }
     return out;
+  }
+
+  /**
+   * The reads of the closure-owner check for one tick: each pid is signalled
+   * (signal 0) and read by `ps` at most once, and `ps` runs only for a pid
+   * that exists and is not this process. Each `ps` read waits synchronously
+   * (up to its own timeout): once the reads of this tick took
+   * {@link OWNER_PS_BUDGET_MS}, the rest read as unknown and their rows
+   * stay, so a slow `ps` cannot hold the tick (and its lock) for long.
+   */
+  private ownerProbe(locked: LockedTick): OwnerProbe {
+    const exists = new Map<number, boolean>();
+    const started = new Map<number, string | undefined>();
+    let psMs = 0;
+    return {
+      self: ownProcess(),
+      platform: process.platform,
+      exists: (pid) => {
+        if (!exists.has(pid)) exists.set(pid, processExists(pid));
+        return exists.get(pid)!;
+      },
+      startedAt: (pid) => {
+        if (!started.has(pid)) {
+          if (psMs >= OWNER_PS_BUDGET_MS) return undefined;
+          const from = performance.now();
+          started.set(pid, locked.startedAt?.(pid));
+          psMs += performance.now() - from;
+        }
+        return started.get(pid);
+      },
+    };
+  }
+
+  /**
+   * A closure row (no body) whose owner process is gone ({@link ownerGone},
+   * the owner in its `created` event): fail it as interrupted, with no
+   * retry, since no other process can run it. Kept: a row this process holds
+   * the closure of, a row with no owner fact (an older runtime, a Python
+   * process that could not read its start time), and every row whose owner
+   * may live. Compare-and-set from the status as read, with the timing
+   * guard: a row another writer cancelled, ran or moved since is not failed
+   * and gets no notice.
+   */
+  private failGoneOwner(row: TaskRecord<unknown>, probe: OwnerProbe): TickResultEntry | undefined {
+    if (this.bodies.has(row.taskId)) return undefined;
+    const owner = readOwner(this.listTaskEvents(row.taskId).find((e) => e.kind === "created")?.details);
+    if (!owner || !ownerGone(owner, probe)) return undefined;
+    const record = this.cacheRow(row);
+    const failed = this.writeIf(
+      record,
+      { ...row, status: "failed", completedAt: new Date().toISOString(), error: CLOSURE_OWNER_GONE_ERROR },
+      [row.status],
+      { kind: "failed", details: { reason: "interrupted", attempts: 1, failure_class: "interrupted" } },
+      row,
+    );
+    return failed ? { taskId: row.taskId, status: "failed", error: CLOSURE_OWNER_GONE_ERROR } : undefined;
   }
 
   /**

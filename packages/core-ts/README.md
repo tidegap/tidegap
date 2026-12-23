@@ -45,6 +45,33 @@ const summary = await defer(
 );
 ```
 
+### When the process ends first
+
+A task queued with `defer` or `enqueue` (and MCP `schedule_task` with
+`dispatch=false`) keeps its function in memory, so it runs only in the
+process that queued it. Its ledger row records that process (`owner` in
+the `created` event). When the process ends before the task finishes, the
+next locked tick (`tidegap tick`, the tick daemon) fails the task as
+interrupted, with the usual failure notice. To run it, queue it again.
+
+A tick fails such a task only on proof that its process is gone. It keeps:
+
+- a task queued by an earlier version (no owner record): cancel it;
+- a task whose process still runs, also one that no longer runs its scheduler;
+- every task while no locked tick runs (a library used without `tidegap tick`);
+- on Linux, a task whose process id was taken by another long-lived process,
+  until that process ends (Linux `ps` start times move with the wall clock,
+  so a later start time proves nothing there);
+- a task queued by a Python process that could not read its own start time.
+
+The tick reads `ps` at most once per distinct owner process. Once its `ps`
+reads took 10 s, the other owners count as unknown until the next tick, so a
+slow `ps` cannot hold the tick.
+
+A ledger shared between machines or containers is not supported: a process
+id means nothing on another machine, so a tick there can fail a task whose
+process still runs on the other side.
+
 ## Documentation
 
 Full docs, MCP server, dashboard, and architecture in the
