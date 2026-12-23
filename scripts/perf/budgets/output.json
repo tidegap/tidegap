@@ -1,6 +1,6 @@
 {
   "area": "output",
-  "note": "Bytes an agent reads: the queue list text. It prints every open task and the 20 newest finished ones, so its bytes and rows follow the open tasks, not the ledger. `queue list --json` stays complete and unbounded by design, so it has no budget here. The MCP replies moved to mcp.json.",
+  "note": "Bytes an agent reads: the queue list text. It prints every open task and the 20 newest finished ones, so its bytes and rows follow the open tasks, not the ledger. `queue list --json` stays complete and unbounded by design, so it has no budget here. The MCP replies moved to mcp.json. The title source columns (`tasks.title_source`, `jobs.title_source`) add one row and 12 bytes (the name) per table to the column check each ledger open reads, so the row counts here rise by 2 per open (counts at the measured value, row bytes plus 3 %).",
   "baseline": "0.29.1",
   "budgets": [
     {
@@ -19,7 +19,7 @@
       "workload": "queue-list",
       "ledger": "20k",
       "metric": "rows",
-      "max": 1139
+      "max": 1141
     }
   ]
 }
