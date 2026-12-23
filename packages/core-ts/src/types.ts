@@ -89,6 +89,12 @@ export type RepeatRule = "none" | "daily" | "weekly" | "quota_reset";
 export type TaskOriginHost = "cli" | "mcp" | "openclaw";
 
 /**
+ * Who wrote a task's title: `typed` when the caller passed a non-blank
+ * title, `derived` when Tidegap cut it from the prompt or the command.
+ */
+export type TitleSource = "typed" | "derived";
+
+/**
  * How a task's deadline was chosen. `absolute`: the caller gave a time.
  * `quota_reset`: the host resolved "before the weekly quota reset" for a
  * configured provider label; tickers re-resolve it once that reset passes.
@@ -364,6 +370,13 @@ export interface TaskRecord<T = unknown> {
   routingDecision?: RoutingDecision;
   /** Short title, stored redacted at enqueue (v0.17). Insert-only. */
   title?: string;
+  /**
+   * Who wrote `title`, stored at insert. Insert-only. A read returns the
+   * stored value as it is: undefined for a row an older version wrote,
+   * and any value it does not know as that string. A reader that must not
+   * show prompt text treats everything but `typed` as `derived`.
+   */
+  titleSource?: TitleSource;
   /** Host that enqueued the task (v0.17). Insert-only. */
   originHost?: TaskOriginHost;
   /** Working directory at enqueue, when known (v0.17). Insert-only. */

@@ -82,6 +82,7 @@ describe("queue list / show / unread (task visibility)", () => {
       deadline: "2026-10-16T00:00:00.000Z",
       region: "DE",
       title: "Summarize \u001b[31mreport",
+      titleSource: "typed",
       originHost: "mcp",
       originCwd: "/work",
       bodyJson: JSON.stringify({
@@ -265,6 +266,7 @@ describe("queue list / show / unread (task visibility)", () => {
     const parsed = JSON.parse(rendered) as { history: unknown[]; result: Record<string, unknown> };
     expect(parsed.history).toHaveLength(4);
     expect(parsed.result).not.toHaveProperty("raw");
+    expect(parsed).not.toHaveProperty("titleSource");
   });
 
   it("show prints the token-count marker in words, and no line for a fully reported receipt (batch 27)", async () => {

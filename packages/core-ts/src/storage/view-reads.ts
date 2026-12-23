@@ -10,7 +10,7 @@
  * the Python core has no consumer.
  */
 
-import type { JobRecord, TaskRecord, TaskStatus } from "../types.js";
+import type { JobRecord, TaskRecord, TaskStatus, TitleSource } from "../types.js";
 import { isTaskEventKind, type TaskEvent, type TaskEventKind } from "../task-events.js";
 import { isoBeyondSql, rowToEvent, rowToJob, rowToRecord, TaskStore } from "./sqlite.js";
 
@@ -41,8 +41,8 @@ export interface FinishedFilter {
 
 /**
  * The unread failed tasks, in `list()` order, with only what the
- * "Needs you" groups read (redesign KTD5): the id, the title (the body
- * only for a row without one, to derive it), the error, the job and the
+ * "Needs you" groups read (redesign KTD5): the id, the title and its
+ * source (the body only for a row without one, to derive it), the error, the job and the
  * finish time. The rows `list({ status: "failed", unread: true })` returns,
  * without their result, receipt or events. With `limit`, only the last
  * `limit` of them (the newest queued), still in `list()` order; the count
@@ -52,7 +52,7 @@ export function listUnreadFailures(store: TaskStore, limit?: number): TaskRecord
   const bounded = limit !== undefined && Number.isFinite(limit);
   const rows = TaskStore.handleOf(store)
     .prepare(
-      `SELECT task_id, enqueued_at, region, title, CASE WHEN title IS NULL THEN body_json END AS body_json,
+      `SELECT task_id, enqueued_at, region, title, title_source, CASE WHEN title IS NULL THEN body_json END AS body_json,
               error, completed_at, job_id
          FROM tasks
         WHERE status = 'failed' AND read_at IS NULL
@@ -66,6 +66,7 @@ export function listUnreadFailures(store: TaskStore, limit?: number): TaskRecord
       enqueuedAt: r.enqueued_at as string,
       region: r.region as string,
       ...(r.title !== null && r.title !== undefined ? { title: r.title as string } : {}),
+      ...(r.title_source !== null && r.title_source !== undefined ? { titleSource: r.title_source as TitleSource } : {}),
       ...(r.body_json !== null && r.body_json !== undefined ? { bodyJson: r.body_json as string } : {}),
       ...(r.error !== null && r.error !== undefined ? { error: r.error as string } : {}),
       ...(r.completed_at !== null && r.completed_at !== undefined ? { completedAt: r.completed_at as string } : {}),
@@ -494,7 +495,7 @@ const FINISHED: readonly FinishedStatus[] = ["completed", "failed", "cancelled"]
 const JOURNAL_PLAIN_COLUMNS = [
   "task_id", "status", "enqueued_at", "scheduled_for", "completed_at", "region", "carbon_budget_g", "receipt_json", "intensity_source",
   "estimated_carbon_g", "deadline", "batch_id", "routing_decision", "title", "origin_host", "origin_cwd", "read_at", "parent_task_id",
-  "deadline_kind", "quota_provider", "series_id", "repeat", "origin_session_id", "not_before", "job_id",
+  "deadline_kind", "quota_provider", "series_id", "repeat", "origin_session_id", "not_before", "job_id", "title_source",
 ] as const;
 
 /** Characters of a result text, a summary or an error a Journal row reads: its first line, or the words around a match. */

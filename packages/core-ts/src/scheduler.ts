@@ -113,6 +113,7 @@ import type {
   RepeatRule,
   TaskRecord,
   TaskStatus,
+  TitleSource,
   TickResult,
   TickResultEntry,
 } from "./types.js";
@@ -812,7 +813,8 @@ export class Scheduler {
       region,
       carbonBudgetG: opts.carbonBudgetG,
       deadline: deadline.toISOString(),
-      ...identityFields(taskId, opts, opts.title !== undefined ? deriveTitle(opts.title) : undefined),
+      ...titled(opts.title !== undefined ? deriveTitle(opts.title) : undefined, "typed"),
+      ...identityFields(taskId, opts),
     };
     // Ledger first: a write that fails (a busy ledger) leaves nothing in memory.
     // The row has no body, so only this process can run it: its `created`
@@ -845,6 +847,19 @@ export class Scheduler {
     spec: ProviderCallSpec,
     opts: DeferOptions = {},
   ): Promise<TaskRecord<unknown>> {
+    return this.enqueueProviderCallTitled(spec, opts);
+  }
+
+  /**
+   * {@link enqueueProviderCall}, where `givenSource` is the source of a
+   * non-blank `opts.title` the caller did not type itself (a reply's
+   * `Re: <parent title>` takes its parent's).
+   */
+  private async enqueueProviderCallTitled(
+    spec: ProviderCallSpec,
+    opts: DeferOptions,
+    givenSource: TitleSource = "typed",
+  ): Promise<TaskRecord<unknown>> {
     if (spec.type !== "provider_call") {
       throw new Error(
         `enqueueProviderCall: spec.type must be "provider_call", got ${JSON.stringify((spec as { type?: unknown }).type)}`,
@@ -871,10 +886,13 @@ export class Scheduler {
     }
     // The title is never rewritten at terminal transitions, so it is stored
     // redacted from the start (same patterns as the receipt prompt).
-    const title =
-      deriveTitle(opts.title ?? spec.prompt, spec.redactInReceipt) ??
-      (opts.title !== undefined ? deriveTitle(spec.prompt, spec.redactInReceipt) : undefined);
-    return this.insertProviderCall(checked, opts, title);
+    // A blank title falls back to the prompt.
+    const given = opts.title !== undefined ? deriveTitle(opts.title, spec.redactInReceipt) : undefined;
+    return this.insertProviderCall(
+      checked,
+      opts,
+      given !== undefined ? titled(given, givenSource) : titled(deriveTitle(spec.prompt, spec.redactInReceipt), "derived"),
+    );
   }
 
   /**
@@ -931,14 +949,15 @@ export class Scheduler {
       ...(Object.keys(handoff).length > 0 ? { handoff } : {}),
       ...(task.origin ? { origin: task.origin } : {}),
     };
-    return this.insertProviderCall(spec, opts, deriveTitle(opts.title ?? task.run));
+    // A blank title gives no title (not the command), as it always has.
+    return this.insertProviderCall(spec, opts, titled(deriveTitle(opts.title ?? task.run), opts.title !== undefined ? "typed" : "derived"));
   }
 
   /** Insert a checked provider-call row with its `created` event, then plan its window. */
   private async insertProviderCall(
     spec: ProviderCallSpec,
     opts: DeferOptions,
-    title: string | undefined,
+    titled: Pick<TaskRecord<unknown>, "title" | "titleSource">,
   ): Promise<TaskRecord<unknown>> {
     const requested = normalizeDeadline(opts.deadline);
     const notBefore = earliestStart(opts.notBefore);
@@ -969,7 +988,8 @@ export class Scheduler {
       carbonBudgetG: opts.carbonBudgetG,
       bodyJson: JSON.stringify(spec),
       deadline: deadline.toISOString(),
-      ...identityFields(taskId, opts, title),
+      ...titled,
+      ...identityFields(taskId, opts),
     };
     if (start) {
       record.notBefore = start.notBefore;
@@ -1559,6 +1579,7 @@ export class Scheduler {
         notBefore: new Date(prevMs).toISOString(),
         scheduledFor: new Date(Math.max(deadlineMs - HOUR_MS, prevMs)).toISOString(),
         title: record.title,
+        titleSource: record.titleSource,
         originHost: record.originHost,
         originCwd: record.originCwd,
         originSessionId: record.originSessionId,
@@ -1944,16 +1965,21 @@ export class Scheduler {
       // (with the parent's turns as history), so it keeps the facts the run needs.
       ...(opts.keepOrigin === true && spec.origin !== undefined ? { origin: spec.origin } : {}),
     };
-    const created = await this.enqueueProviderCall(child, {
-      actor: opts.actor,
-      deadline: opts.deadline ?? new Date(Date.now() + HOUR_MS),
-      region: parent.region,
-      parentTaskId: parent.taskId,
-      title: opts.title ?? `Re: ${displayTitle(parent) ?? parent.taskId}`,
-      originHost: opts.originHost ?? parent.originHost,
-      originCwd: opts.originCwd ?? parent.originCwd,
-      originSessionId: opts.originSessionId ?? parent.originSessionId,
-    });
+    const created = await this.enqueueProviderCallTitled(
+      child,
+      {
+        actor: opts.actor,
+        deadline: opts.deadline ?? new Date(Date.now() + HOUR_MS),
+        region: parent.region,
+        parentTaskId: parent.taskId,
+        title: opts.title ?? `Re: ${displayTitle(parent) ?? parent.taskId}`,
+        originHost: opts.originHost ?? parent.originHost,
+        originCwd: opts.originCwd ?? parent.originCwd,
+        originSessionId: opts.originSessionId ?? parent.originSessionId,
+      },
+      // `Re: <parent title>` is as typed as the parent's title.
+      opts.title !== undefined ? "typed" : (parent.titleSource ?? "derived"),
+    );
     // The child is already committed (with its own `created` event): a
     // failed audit write on the parent must not fail the reply.
     try {
@@ -3981,14 +4007,17 @@ function validateRepeat(repeat: unknown): RepeatRule {
   return repeat as RepeatRule;
 }
 
-/** The insert-only identity fields of a new task record. */
+/** A new record's title and its source (KTD3); no source without a title. */
+function titled(title: string | undefined, source: TitleSource): Pick<TaskRecord<unknown>, "title" | "titleSource"> {
+  return { title, titleSource: title !== undefined ? source : undefined };
+}
+
+/** The insert-only identity fields of a new task record, but its title. */
 function identityFields(
   taskId: string,
   opts: DeferOptions,
-  title: string | undefined,
 ): Pick<
   TaskRecord<unknown>,
-  | "title"
   | "originHost"
   | "originCwd"
   | "parentTaskId"
@@ -4000,7 +4029,6 @@ function identityFields(
 > {
   const repeat = validateRepeat(opts.repeat);
   return {
-    title,
     originHost: opts.originHost,
     originCwd: opts.originCwd,
     parentTaskId: opts.parentTaskId,
