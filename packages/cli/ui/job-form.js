@@ -778,6 +778,12 @@ export function render(root, words, ctx) {
     } catch (err) {
       if (left) return;
       saving = false;
+      // The job stayed in the ledger although its create failed: open it, so a second Save makes no second job.
+      if (err instanceof ApiError && err.code === "job_left_in_ledger" && typeof err.body?.job_id === "string") {
+        ctx.toasts?.show({ text: err.message, tone: "error" });
+        done = true;
+        return ctx.go(jobHash(err.body.job_id));
+      }
       if (err instanceof ApiError && err.status === 409 && answer.conflict) {
         conflict = answer.conflict;
         drawLines();

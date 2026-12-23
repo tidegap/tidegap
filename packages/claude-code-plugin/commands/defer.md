@@ -217,6 +217,10 @@ verbatim and stop: do not retry with other flags.
 - `queue add: task <id> was not queued: <reason>` (exit 1): nothing was
   queued. Say that the task was not deferred and why; never report it as
   deferred and never offer that id to `/tidegap:check`.
+- `jobs add` with `job <job-id> is in the ledger` (exit 1): the create failed
+  after the job was written, and the job stays and runs. Tell the user the
+  job exists, with its id and the line's commands to check and end it;
+  never run `jobs add` for it again.
 - `no tidegap CLI found` (exit 127): the CLI is not installed or not on the
   `PATH` that starts `claude`; the line names the fix
   (`npm install -g @tidegap/cli`).

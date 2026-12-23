@@ -1923,11 +1923,7 @@ function scheduleRefusal(err: unknown, persisted: () => TaskRecord<unknown> | un
 
 /** The answer for a job the ledger holds although its create failed: it names the job and invites no retry. */
 function jobLeftRefusal(err: JobLeftInLedgerError): string {
-  const why = isLedgerBusy(err) ? LEDGER_BUSY : `the create failed (${err.cause instanceof Error ? err.cause.message : String(err.cause)})`;
-  const { jobId, taskId } = err;
-  const run = taskId ? `its first run is ${taskId}` : "its first run is not written yet (the next tick writes it)";
-  const end = taskId ? `cancel_task series=true on ${taskId}` : `tidegap jobs remove ${jobId}`;
-  return `${why} after the job was written: job ${jobId} is in the ledger and ${run}. Check it with check_queue_status (or tidegap jobs) before you schedule it again; end it with ${end}.`;
+  return err.answer("check_queue_status (or tidegap jobs)", err.taskId ? `cancel_task series=true on ${err.taskId}` : `tidegap jobs remove ${err.jobId}`);
 }
 
 /** The `cancel_all` line of a row this call did not cancel, as `tidegap queue cancel --all` prints it. */

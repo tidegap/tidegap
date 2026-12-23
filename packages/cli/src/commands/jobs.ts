@@ -21,6 +21,7 @@ import { join, resolve } from "node:path";
 
 import {
   createJob,
+  JobLeftInLedgerError,
   defaultLedgerShown,
   durationSeconds,
   isDefaultLedger,
@@ -150,6 +151,8 @@ function refused(err: unknown): never {
   if (err instanceof JobsCommandError) throw err;
   if (err instanceof JobInputError || err instanceof JobScheduleError) throw new JobsCommandError(err.message, EXIT.usage);
   if (err instanceof JobActionError) throw new JobsCommandError(err.message, err.code === "invalid" ? EXIT.usage : EXIT.failed);
+  // The job stayed in the ledger: name it, so nobody adds it twice.
+  if (err instanceof JobLeftInLedgerError) throw new JobsCommandError(err.answer(`tidegap jobs show ${err.jobId}`, `tidegap jobs remove ${err.jobId}`));
   throw new JobsCommandError(err instanceof Error ? err.message : String(err));
 }
 

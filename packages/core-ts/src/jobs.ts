@@ -57,7 +57,7 @@ import {
   type ResolvedRunLimits,
 } from "./run-limits.js";
 import { canonicalize } from "./sign.js";
-import type { TaskStore } from "./storage/sqlite.js";
+import { isLedgerBusy, type TaskStore } from "./storage/sqlite.js";
 import { systemTimeZone, zoneTimeLabel } from "./zone-time.js";
 import {
   DEFAULT_JOB_CAPS,
@@ -115,6 +115,20 @@ export class JobLeftInLedgerError extends Error {
     const c = cause as { errcode?: unknown; code?: unknown } | null;
     if (c?.errcode !== undefined) this.errcode = c.errcode;
     if (c?.code !== undefined) this.code = c.code;
+  }
+
+  /**
+   * The one answer every create surface gives (the MCP, OpenClaw, `tidegap
+   * jobs add`, the page): the job is in the ledger, its id, its first run or
+   * "not written yet", and the surface's own words to check it and end it.
+   * It invites no retry. `hideCause` leaves out a cause other than a busy
+   * ledger, for a caller that never shows a raw error (the page's API).
+   */
+  answer(check: string, end: string, hideCause = false): string {
+    const cause = this.cause instanceof Error ? this.cause.message : String(this.cause);
+    const why = isLedgerBusy(this) ? "the ledger is busy (another process held its write lock too long)" : hideCause ? "the create failed" : `the create failed (${cause})`;
+    const run = this.taskId ? `its first run is ${this.taskId}` : "its first run is not written yet (the next tick writes it)";
+    return `${why} after the job was written: job ${this.jobId} is in the ledger and ${run}. Check it with ${check} before you schedule it again; end it with ${end}.`;
   }
 }
 

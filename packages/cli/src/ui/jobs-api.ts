@@ -19,6 +19,7 @@ import { isAbsolute, resolve } from "node:path";
 
 import {
   createJob,
+  JobLeftInLedgerError,
   DEFAULT_MODEL_BY_PROVIDER,
   durationSeconds,
   getJob,
@@ -686,11 +687,22 @@ function oneLine(err: unknown): string {
 
 const STATUS_OF: Record<JobActionError["code"], number> = { invalid: 400, not_found: 404, conflict: 409 };
 
+/** A create whose job stayed in the ledger: 409 that names the job, so the page can show it and nobody creates it twice. */
+function jobLeft(err: JobLeftInLedgerError): JobsResponse {
+  return {
+    status: 409,
+    body: { error: err.answer("the Jobs view", "Remove on its page", true), code: "job_left_in_ledger", job_id: err.jobId, task_id: err.taskId ?? null },
+    changedIds: err.taskId ? [err.taskId] : [],
+    jobsChanged: true,
+  };
+}
+
 /** Map a refusal to its status; anything else is 500 with a fixed text. */
 function refusal(err: unknown): JobsResponse {
   if (err instanceof JobInputError) return error(400, oneLine(err));
   if (err instanceof JobActionError) return error(STATUS_OF[err.code], oneLine(err), err.reason);
   if (err instanceof JobScheduleError) return error(400, oneLine(err));
+  if (err instanceof JobLeftInLedgerError) return jobLeft(err);
   return error(500, "job action failed");
 }
 
