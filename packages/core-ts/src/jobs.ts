@@ -631,7 +631,9 @@ function cancelReason(scheduler: Scheduler, taskId: string): string | undefined 
 
 /**
  * Cancel a pending occurrence with a job reason. Pending only: a row a tick
- * claimed meanwhile runs to its end. Returns true when this call cancelled it.
+ * claimed meanwhile runs to its end. Returns true when the row is cancelled
+ * now, by this call or by another process first: either way it never runs, so
+ * the sweep must not adopt it.
  */
 function cancelOccurrence(scheduler: Scheduler, taskId: string, jobId: string, reason: string, actor?: string): boolean {
   const row = scheduler.cancelTask(taskId, { actor, details: { job_id: jobId, reason }, expectedStatus: PENDING_STATUSES });

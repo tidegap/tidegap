@@ -392,10 +392,12 @@ describe("missing-provider-key warning", () => {
       expect(r.message).toMatch(/^tick: 0 inspected, 0 dispatched, 0 failed/);
       expect(r.message).toContain("!! WARNING: pending tasks need ANTHROPIC_API_KEY");
       expect(counts).toHaveBeenCalledTimes(2);
-      // No full-row read of the pending statuses for the count: `scheduled` is read by the re-plan and due sweeps only, `queued` by nothing.
+      // No full-row read of the pending statuses for the count: `scheduled` is read by the due sweep, and the
+      // re-plan sweep reads `queued` and `scheduled` narrowed to the rows it plans.
       const statuses = list.mock.calls.map(([f]) => f?.status).filter((s) => typeof s === "string");
       expect(statuses.filter((s) => s === "queued")).toEqual([]);
-      expect(statuses.filter((s) => s === "scheduled")).toHaveLength(2);
+      expect(statuses.filter((s) => s === "scheduled")).toHaveLength(1);
+      expect(list.mock.calls.filter(([f]) => f?.unplanned).map(([f]) => f)).toEqual([{ status: ["queued", "scheduled"], unplanned: true }]);
     } finally {
       counts.mockRestore();
       list.mockRestore();

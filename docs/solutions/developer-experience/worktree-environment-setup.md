@@ -6,11 +6,12 @@ module: development workflow / worktrees
 problem_type: developer_experience
 component: development_workflow
 severity: medium
-last_updated: 2026-12-03
+last_updated: 2026-12-22
 applies_when:
   - "Installing the browser for pnpm qa ui (or any script that imports playwright-core) in a checkout or worktree"
   - "Setting up a new git worktree for this repo and running pytest, or pnpm typecheck / pnpm test, in it for the first time"
   - "Running pnpm install in a fresh worktree on a new Node major (the better-sqlite3 native build)"
+  - "Regenerating the test counts in a worktree whose PR adds Python tests"
 tags: [worktree, venv, editable-install, pnpm-build, false-green, playwright-core, chromium, webkit, better-sqlite3, native-module, node-sqlite]
 ---
 
@@ -34,6 +35,8 @@ python3.11 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 .venv/bin/pytest -q
 ```
+
+The test counts follow the same rule. `node scripts/build-test-count.mjs` collects the Python tests with the venv it is given (`--python <exe>`), or else with `packages/core-py/.venv` of the checkout it runs in. Given the main checkout's venv, it collects the main checkout's package: in PR #407 it counted 925 Python tests where the worktree had 987, and the README markers came out stale. A PR that adds Python tests regenerates the counts with the worktree's own venv.
 
 **TypeScript: run `pnpm build` before `pnpm typecheck` or `pnpm test` in a worktree that has never been built.**
 

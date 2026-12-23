@@ -309,7 +309,7 @@ describe("quota and re-plan sweeps (U4)", () => {
       };
       const narrowed = await run("new.db", false);
       const old = await run("old.db", true);
-      expect(narrowed.filters).toEqual([{ status: ["queued", "scheduled"], deadlineKind: "quota_reset" }, { status: "scheduled", unplanned: true }]);
+      expect(narrowed.filters).toEqual([{ status: ["queued", "scheduled"], deadlineKind: "quota_reset" }, { status: ["queued", "scheduled"], unplanned: true }]);
       expect(narrowed.quota).toEqual(old.quota);
       expect(narrowed.replan).toEqual(old.replan);
       expect(narrowed.state).toEqual(old.state);

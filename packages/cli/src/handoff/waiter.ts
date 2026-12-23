@@ -45,8 +45,14 @@
  *   run of 60 s or more, and the hook's shell started before the waiter.
  * - The notice is written first, and claimed only once the write reached the
  *   hook's pipe, so a hook that is gone never gets a claimed notice it
- *   cannot pass on. The claim is insert-if-absent: a wake task the prompt
- *   hook claimed first makes the waiter exit 0.
+ *   cannot pass on. Every claim and read mark of the delivery is one
+ *   transaction (`claimDelivery`), the last ledger write before the exit:
+ *   a waiter killed before it commits leaves the notice for the prompt hook
+ *   or the next waiter. After the commit it only removes the notice marker
+ *   (when nothing is left), releases the lock and exits; it does not close
+ *   the store, and its connection runs no automatic checkpoint. The claim
+ *   is insert-if-absent: a wake task the prompt hook claimed first makes
+ *   the waiter exit 0 with nothing written.
  * - The read, the write and the claims run under the session's delivery
  *   lock (`delivery-lock.ts`), so a prompt hook or a second waiter of the
  *   same session never prints the same notice. A waiter that finds the
@@ -54,9 +60,11 @@
  * - It removes the wake marker when the session has nothing left to wait
  *   for (`sessionHasWaitWork`: no wake task unfinished or waiting for its
  *   result file, no unclaimed wake notice, no active job bound to it), then
- *   reads once more and puts it back for work added meanwhile. The tick
- *   sweep removes such a marker at its next pass. The markers belong to the
- *   default ledger: a waiter on another ledger (`--db`) removes none.
+ *   reads once more and puts it back for work added meanwhile. After a wake
+ *   it leaves the marker: the woken turn's Stop starts a waiter that finds
+ *   nothing to wait for and removes it, and the tick sweep removes such a
+ *   marker at its next pass. The markers belong to the default ledger: a
+ *   waiter on another ledger (`--db`) removes none.
  * - While it waits, it sets its marker's time to now about once per
  *   {@link MARKER_REFRESH_MS}, so the tick sweep's 7-day rule never removes
  *   the marker of a session it still serves. It never writes a missing
@@ -68,7 +76,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { join } from "node:path";
 
 import { isValidSessionId, noticeWakes, removeWakeMarkerUnlessPending, SESSION_NOTICES_SINCE_META_KEY, sessionHasWaitWork, TaskStore, wakeMarkerPath } from "@tidegap/core";
-import type { SessionNotice } from "@tidegap/core";
+import type { DeliveryClaim, SessionNotice } from "@tidegap/core";
 
 import type { FileLock } from "../atomic-file.js";
 import { hookSessionId } from "../commands/queue.js";
@@ -437,8 +445,10 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
   if (!writePid(waitersDir, pidPath, proc.pid)) return idle("no-pid-file");
 
   let store: TaskStore | undefined;
+  let delivered = false;
   try {
-    store = opts.openStore ? opts.openStore(dbPath) : new TaskStore({ dbPath });
+    // No automatic checkpoint inside the claim's COMMIT: nothing may run between that commit and the exit.
+    store = opts.openStore ? opts.openStore(dbPath) : new TaskStore({ dbPath, walAutocheckpoint: false });
     let version: number | undefined;
     let lastReadState: string | undefined;
     let lastReadAt = 0;
@@ -497,7 +507,10 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
             lastReadState = state;
             lastReadAt = elapsed;
             skipped = false;
-            if (done) return done;
+            if (done) {
+              delivered = done.outcome === "woke";
+              return done;
+            }
           }
         }
       }
@@ -514,10 +527,13 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
         // gone already
       }
     }
-    try {
-      store?.close();
-    } catch {
-      // ignore
+    // After a wake the claim's commit is durable: a close would checkpoint the WAL before the exit 2.
+    if (!delivered) {
+      try {
+        store?.close();
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -571,16 +587,21 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
     try {
       return await deliver(s, lock);
     } finally {
-      lock.release();
+      try {
+        lock.release();
+      } catch {
+        // A throw here after the claim's commit would turn the wake into exit 0 and lose the notice.
+      }
     }
   }
 
   /**
    * Under the delivery lock: read the session's rows again, write the
-   * notice, claim it. The lock is touched before each claim and each mark:
-   * one ledger call waits at most the busy timeout (5 s), less than the
-   * lock's stale limit, so a prompt hook never takes the lock over and
-   * prints rows this waiter already wrote.
+   * notice, then claim it in one transaction, the last ledger write before
+   * the exit. The lock is touched before the claim: the call waits at most
+   * the busy timeout (5 s), less than the lock's stale limit, so a prompt
+   * hook never takes the lock over and prints rows this waiter wrote.
+   * After the commit nothing reads or writes the ledger.
    */
   async function deliver(s: TaskStore, lock: FileLock): Promise<WakeWaiterResult | undefined | "read-failed"> {
     let notices: SessionNotice[];
@@ -614,43 +635,19 @@ export async function runWakeWaiter(opts: WakeWaiterOptions = {}): Promise<WakeW
       written = false;
     }
     if (!written) return idle("no-reader");
-    const claimed: string[] = [];
-    let failed = false;
-    const claim = (n: SessionNotice): boolean => {
-      lock.touch();
-      try {
-        if (!s.claimNotice(n.record.taskId, { via: "rewake", session_id: sessionId! }, "agent:claude-code")) return false;
-      } catch {
-        failed = true;
-        return false;
-      }
-      claimed.push(n.record.taskId);
-      lock.touch();
-      try {
-        s.markRead(n.record.taskId);
-      } catch {
-        // the claim stands: the session gets the notice; the task stays unread
-      }
-      return true;
-    };
     const shown = ordered.slice(0, listed);
-    // The wake task's claim decides between this waiter and the prompt hook.
-    let won = false;
-    for (const n of shown.filter(noticeWakes)) won = claim(n) || won;
-    if (!won) return idle(failed ? "error" : "claimed-elsewhere");
-    for (const n of shown.filter((x) => !noticeWakes(x))) claim(n);
-    if (ownsMarkers) {
-      // Work left (another wake task, a bound job) keeps the marker for the next Stop's waiter.
-      let left = true;
-      try {
-        const rest = s.listSessionNotices({ sessionId: sessionId!, now: now() });
-        if (rest.length === 0) removeNoticeMarker(sessionId!, noticeDir);
-        left = sessionHasWaitWork(s, sessionId!, now(), { notices: rest });
-      } catch {
-        // the next tick sweep fixes the notice marker; the wake marker stays for the next look
-      }
-      if (!left) removeWakeMarkerUnlessPending(s, sessionId!, wakeDir, now());
+    const ids = (wakes: boolean) => shown.filter((n) => noticeWakes(n) === wakes).map((n) => n.record.taskId);
+    lock.touch();
+    let claim: DeliveryClaim;
+    try {
+      // The wake task's claim decides between this waiter and the prompt hook.
+      claim = s.claimDelivery({ sessionId: sessionId!, via: "rewake", actor: "agent:claude-code", deciding: ids(true), rest: ids(false), now: now() });
+    } catch {
+      return idle("error");
     }
-    return { exitCode: WAKE_EXIT.wake, outcome: "woke", claimed };
+    if (!claim.won) return idle("claimed-elsewhere");
+    // Work left keeps the wake marker as well; the next Stop's waiter or the tick removes it.
+    if (ownsMarkers && !claim.left) removeNoticeMarker(sessionId!, noticeDir);
+    return { exitCode: WAKE_EXIT.wake, outcome: "woke", claimed: claim.claimed };
   }
 }
