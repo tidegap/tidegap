@@ -125,6 +125,9 @@ describe("job occurrence dispatch", () => {
         submitted.push(prompts[0]!);
         return { batchId: `b${submitted.length}`, provider: "anthropic", size: 1 };
       },
+      async retrieveBatch() {
+        return { status: "in_progress" };
+      },
     };
     const { adapter } = recorder("command");
     await h.s.tick({ anthropic: batch, command: adapter });

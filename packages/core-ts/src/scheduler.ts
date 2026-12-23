@@ -76,6 +76,7 @@ import {
 import { resolveQuotaDeadline, type QuotaResetConfig } from "./quota.js";
 import { tickDispatch } from "./readiness.js";
 import { redactBodyJson, redactPrompt } from "./redact.js";
+import { parseBody } from "./types.js";
 import { selectWindow } from "./select-window.js";
 import {
   loadOrCreateSigningKey,
@@ -1208,8 +1209,8 @@ export class Scheduler {
 
   /**
    * Collect scheduled provider-call tasks that should be routed through a
-   * Batch API this tick: preferBatch !== false, an adapter with a
-   * dispatchBatch function exists, a deadline is persisted, and
+   * Batch API this tick: preferBatch !== false, an adapter that can
+   * submit and poll a batch, a deadline is persisted, and
    * (deadline − now) > 24h. Legacy rows with no persisted deadline are
    * skipped (they fall through to the sync due-sweep), never errored.
    */
@@ -1244,32 +1245,32 @@ export class Scheduler {
   }
 
   /**
-   * Batch API eligibility of one scheduled row: preferBatch !== false, a
-   * batch-capable adapter, a persisted deadline more than 24 h away, not
-   * run-now (`expedited`), not pinned to an exact time, and no future
+   * Batch API eligibility of one scheduled row: preferBatch !== false, an
+   * adapter that can submit and poll a batch, a persisted deadline more than
+   * 24 h away, not run-now (`expedited`), not pinned to an exact time, and no future
    * `notBefore`. A pinned row would otherwise be submitted on the next tick
    * and run whenever the provider picks, ignoring the chosen time.
    */
   private isBatchCandidate(record: TaskRecord<unknown>, adapters: TickAdapters, now: number): boolean {
     if (!record.bodyJson) return false;
     if (!record.deadline) return false; // legacy row → sync path
-    if (new Date(record.deadline).getTime() - now <= BATCH_MIN_LEAD_MS) return false;
+    if (!(Date.parse(record.deadline) - now > BATCH_MIN_LEAD_MS)) return false; // NaN: not a date → sync path
     if (record.intensitySource === "expedited") return false;
     if (record.notBefore) {
       if (Date.parse(record.notBefore) > now) return false;
       if (record.notBefore === record.scheduledFor) return false;
     }
-    let spec: Partial<ProviderCallSpec>;
+    let spec: Partial<ProviderCallSpec> | undefined;
     try {
-      spec = JSON.parse(record.bodyJson) as Partial<ProviderCallSpec>;
+      spec = parseBody(record.bodyJson);
     } catch {
-      return false; // corrupt body → sync due-sweep fails it with a clear error
+      // Not JSON, like a non-object body: the sync due-sweep fails it with a clear error.
     }
-    if (spec.type !== "provider_call") return false;
+    if (spec?.type !== "provider_call") return false;
     if (spec.preferBatch === false) return false;
     if (spec.provider !== "anthropic" && spec.provider !== "openai") return false;
     const adapter = adapters[spec.provider];
-    return adapter !== undefined && typeof adapter.dispatchBatch === "function";
+    return typeof adapter?.dispatchBatch === "function" && typeof adapter.retrieveBatch === "function";
   }
 
   /** A scheduled row whose time has come (and whose pin, if any, has passed). */
@@ -1921,7 +1922,7 @@ export class Scheduler {
     if (typeof text !== "string" || text.trim().length === 0) {
       throw new TaskActionError("reply: text must be a non-empty string");
     }
-    const spec = JSON.parse(parent.bodyJson!) as ProviderCallSpec;
+    const spec = parseBody(parent.bodyJson) as ProviderCallSpec;
     const handoff = replyHandoff(spec);
     const child: ProviderCallSpec = {
       type: "provider_call",
@@ -1933,6 +1934,7 @@ export class Scheduler {
       ...(spec.systemPrompt !== undefined ? { systemPrompt: spec.systemPrompt } : {}),
       ...(spec.maxTokens !== undefined ? { maxTokens: spec.maxTokens } : {}),
       ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}),
+      ...(spec.preferBatch !== undefined ? { preferBatch: spec.preferBatch } : {}),
       ...(spec.redactInReceipt !== undefined ? { redactInReceipt: spec.redactInReceipt } : {}),
       ...(spec.tools !== undefined ? { tools: spec.tools } : {}),
       // The reply works in the parent's folder with its profile (checked
@@ -3009,8 +3011,8 @@ export class Scheduler {
     let specModel: string | undefined;
     if (record.bodyJson) {
       try {
-        spec = JSON.parse(record.bodyJson) as ProviderCallSpec;
-        if (typeof spec.model === "string") specModel = spec.model;
+        spec = parseBody(record.bodyJson) as ProviderCallSpec | undefined;
+        if (typeof spec?.model === "string") specModel = spec.model;
       } catch {
         // Corrupt body; downstream dispatch will fail it. Fall back to
         // the legacy flat estimate here.
@@ -3163,7 +3165,7 @@ export class Scheduler {
   ): Promise<TickResultEntry> {
     let spec: ProviderCallSpec;
     try {
-      spec = JSON.parse(record.bodyJson ?? "null") as ProviderCallSpec;
+      spec = parseBody(record.bodyJson) as ProviderCallSpec;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return this.failRun(record, { error: `tick: corrupt body_json: ${msg}`, facts: { permanent: true }, keepSeries: true }, UNFINISHED_STATUSES);
@@ -3511,7 +3513,7 @@ export class Scheduler {
   ): Promise<TickResultEntry> {
     let spec: ProviderCallSpec;
     try {
-      spec = JSON.parse(record.bodyJson ?? "null") as ProviderCallSpec;
+      spec = parseBody(record.bodyJson) as ProviderCallSpec;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return this.failRun(record, { error: `tick: corrupt body_json: ${msg}`, facts: { permanent: true }, keepSeries: true }, UNFINISHED_STATUSES);
@@ -3602,7 +3604,7 @@ export class Scheduler {
   ): Promise<TickResultEntry> {
     let spec: ProviderCallSpec;
     try {
-      spec = JSON.parse(record.bodyJson ?? "null") as ProviderCallSpec;
+      spec = parseBody(record.bodyJson) as ProviderCallSpec;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return this.failRun(record, { error: `tick: corrupt body_json: ${msg}`, facts: { permanent: true }, keepSeries: true }, UNFINISHED_STATUSES);

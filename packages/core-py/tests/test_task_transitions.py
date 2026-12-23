@@ -1279,12 +1279,14 @@ def _batch_candidate_row(db: Path, case: dict[str, Any]) -> None:
         # The camelCase key both cores read.
         del body["prefer_batch"]
         body["preferBatch"] = case["prefer_batch"]
+    body = case.get("body", body)
+    deadline = case.get("deadline") or (None if hours is None else _iso(timedelta(hours=hours)))
     with contextlib.closing(sqlite3.connect(db)) as conn, conn:
         conn.execute(
             "UPDATE tasks SET deadline = ?, intensity_source = ?, body_json = ?, "
             "not_before = CASE WHEN ? THEN scheduled_for ELSE ? END WHERE task_id = ?",
             (
-                None if hours is None else _iso(timedelta(hours=hours)),
+                deadline,
                 case.get("intensity_source"),
                 json.dumps(body),
                 offset == "scheduled_for",
@@ -1302,10 +1304,96 @@ async def test_the_tick_sends_to_the_batch_api_only_the_rows_the_node_tick_sends
     by ``not_before``, a short or missing deadline and an opt-out never go
     to the Batch API."""
     db = tmp_path / "queue.db"
-    adapter = MovingAdapter()
+    adapter = SubmitOnlyAdapter() if case.get("adapter") == "submit_only" else MovingAdapter()
     async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
         _batch_candidate_row(db, case)
+        if case.get("good_row"):
+            # A Batch candidate read after the case's row.
+            _insert(db, "tt:good", "scheduled", deadline_hours=48)
+            with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute(
+                    "UPDATE tasks SET scheduled_for = ? WHERE task_id = 'tt:good'",
+                    (_iso(timedelta(seconds=-30)),),
+                )
         await s.tick({"anthropic": adapter})
-    assert adapter.submits == (1 if case["batch"] else 0)
+    assert adapter.submits == (1 if case["batch"] else 0) + (1 if case.get("good_row") else 0)
     if "source_after" in case:
         assert _row_columns(db)["intensity_source"] == case["source_after"]
+    if "status_after" in case:
+        assert _row_columns(db)["status"] == case["status_after"]
+
+
+class SubmitOnlyAdapter(ProviderAdapter):
+    """A sync adapter that can submit a Batch job but has no poll method."""
+
+    name = "anthropic"
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.submits = 0
+
+    async def dispatch(
+        self, model: str, prompt: str, options: DispatchOptions | None = None
+    ) -> DispatchResult:
+        self.calls += 1
+        return DispatchResult(
+            text="ours", model=model, provider=self.name, input_tokens=3, output_tokens=2
+        )
+
+    async def dispatch_batch(
+        self, model: str, prompts: list[str], options: DispatchOptions | None = None
+    ) -> BatchHandle:
+        self.submits += 1
+        return BatchHandle(batch_id="batch-1", provider=self.name, model=model, prompt_count=1)
+
+
+class SendingAdapter(MovingAdapter):
+    """A Batch-capable adapter that records the options of each call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent: list[DispatchOptions] = []
+
+    async def dispatch(
+        self, model: str, prompt: str, options: DispatchOptions | None = None
+    ) -> DispatchResult:
+        self.sent.append(options or DispatchOptions())
+        return await super().dispatch(model, prompt, options)
+
+    async def dispatch_batch(
+        self, model: str, prompts: list[str], options: DispatchOptions | None = None
+    ) -> BatchHandle:
+        self.sent.append(options or DispatchOptions())
+        return await super().dispatch_batch(model, prompts, options)
+
+
+@pytest.mark.parametrize("case", FIXTURE["body_keys"], ids=lambda c: c["name"])
+async def test_the_tick_sends_what_the_body_writer_asked_whichever_core_wrote_it(
+    tmp_path: Path, case: dict[str, Any]
+) -> None:
+    """A body the Node core wrote (camelCase keys) and one this package
+    wrote (snake_case keys, ``None`` for a key it was not given) reach the
+    adapter, the receipt and the result file the same way."""
+    db = tmp_path / "queue.db"
+    out = tmp_path / "result.json"
+    body = {k: str(out) if v == "$OUT" else v for k, v in case["body"].items()}
+    adapter = SendingAdapter()
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        _insert(db, TASK, "scheduled", deadline_hours=case["deadline_hours"])
+        with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("UPDATE tasks SET body_json = ? WHERE task_id = ?", (json.dumps(body), TASK))
+        await s.tick({"anthropic": adapter})
+    assert len(adapter.sent) == 1
+    if "sent" in case:
+        opts = adapter.sent[0]
+        assert {
+            "max_tokens": opts.max_tokens,
+            "system": opts.system,
+            "temperature": opts.extra.get("temperature"),
+        } == case["sent"]
+    if "receipt_prompt" in case:
+        row = _row_columns(db)
+        assert json.loads(row["receipt_json"])["prompt"] == case["receipt_prompt"]
+        assert json.loads(row["body_json"])["prompt"] == case["receipt_prompt"]
+    if case.get("output_file"):
+        assert json.loads(out.read_text())["taskId"] == TASK

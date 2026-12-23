@@ -6,7 +6,7 @@
 import { cutPreview, stripBidiControls } from "./channels/notice.js";
 import type { QuotaResetConfig } from "./quota.js";
 import { redactPrompt } from "./redact.js";
-import type { ProviderCallSpec, TaskMessage, TaskRecord, TaskStatus } from "./types.js";
+import { parseBody, type ProviderCallSpec, type TaskMessage, type TaskRecord, type TaskStatus } from "./types.js";
 
 /** Maximum stored title length, in characters. */
 export const TITLE_MAX_CHARS = 80;
@@ -57,8 +57,7 @@ export function deriveTitle(
 function parseSpec(bodyJson: string | undefined): Partial<ProviderCallSpec> | undefined {
   if (!bodyJson) return undefined;
   try {
-    const spec = JSON.parse(bodyJson) as Partial<ProviderCallSpec> | null;
-    return spec && typeof spec === "object" ? spec : undefined;
+    return parseBody(bodyJson);
   } catch {
     return undefined;
   }

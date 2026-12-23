@@ -95,6 +95,7 @@ from .types import (
     TaskRecord,
     TickResult,
     TickResultEntry,
+    normalize_body,
 )
 
 if TYPE_CHECKING:
@@ -333,6 +334,9 @@ def _redact_prompt(prompt: str, patterns: list[str] | None) -> str:
     redacted. Mirrors the TS ``redactPrompt``.
     """
     out = prompt
+    # A value that is not a list of strings is not given: the defaults apply.
+    if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+        patterns = None
     if patterns is None:
         for pat in _DEFAULT_REDACTION_PATTERNS:
             out = pat.sub("[REDACTED]", out)
@@ -365,9 +369,7 @@ def _redact_body_json(body_json: str | None) -> str | None:
         return body_json
     if not isinstance(spec, dict) or spec.get("type") != "provider_call":
         return body_json
-    patterns = spec.get("redact_in_receipt", spec.get("redactInReceipt"))
-    if not isinstance(patterns, list):
-        patterns = None
+    patterns = (normalize_body(spec) or {}).get("redact_in_receipt")
     # Rewrite both the snake_case keys this port writes and the camelCase
     # variants a TS-written row carries (shared queue.db deployment).
     for key in ("prompt", "system_prompt", "systemPrompt"):
@@ -4549,10 +4551,10 @@ class Scheduler:
         if not record.body_json:
             return _spec_model_from_body(record.body_json)
         try:
-            body = json.loads(record.body_json)
+            body = normalize_body(json.loads(record.body_json))
         except (TypeError, ValueError):
             return _spec_model_from_body(record.body_json)
-        if not isinstance(body, dict):
+        if body is None:
             return None
         raw_candidates = body.get("candidates")
         spec_model = body.get("model") if isinstance(body.get("model"), str) else None
@@ -4561,7 +4563,7 @@ class Scheduler:
         candidates = parse_candidates(raw_candidates)
         now = _now_utc()
         batch_eligible = (deadline - now) > timedelta(hours=24)
-        weights = body.get("route_weights", body.get("routeWeights"))
+        weights = body["route_weights"]
         decision = score_candidates(
             candidates,
             intensity_for_scoring,
@@ -5372,12 +5374,12 @@ def _is_batch_candidate(
     if not_before and (_pinned_after(not_before, now) or not_before == record.scheduled_for):
         return False
     try:
-        raw = json.loads(record.body_json)
+        raw = normalize_body(json.loads(record.body_json))
     except (TypeError, ValueError):
         return False
-    if not isinstance(raw, dict) or raw.get("type") != "provider_call":
+    if raw is None or raw.get("type") != "provider_call":
         return False
-    if raw.get("prefer_batch", raw.get("preferBatch", True)) is False:
+    if raw["prefer_batch"] is False:
         return False
     provider = raw.get("provider")
     if provider not in ("anthropic", "openai"):

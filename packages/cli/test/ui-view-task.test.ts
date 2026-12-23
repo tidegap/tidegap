@@ -571,6 +571,10 @@ describe("GET /api/view/task/<id>", () => {
     expect(b.head.title.length).toBeGreaterThan(80);
     store.upsert(row("bidi-title", { title: "Pay \u202Eexe.fdp\u0007 invoice" }));
     expect((await view("bidi-title")).head.title).toBe("Pay exe.fdp invoice");
+    // A redaction list that is not all strings is not given: the default patterns apply, as on the receipt.
+    const key = `sk-${"a".repeat(24)}`;
+    store.upsert(row("redact-title", { title: undefined, bodyJson: body("anthropic", { prompt: `key ${key} and 7`, redact_in_receipt: [7] }) }));
+    expect((await view("redact-title")).head.title).toBe("key [REDACTED] and 7");
     // A title is bounded: 300 characters at most.
     store.upsert(row("huge-title", { title: "x".repeat(5000) }));
     expect((await view("huge-title")).head.title).toHaveLength(300);
