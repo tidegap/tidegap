@@ -4,8 +4,8 @@ The ``created`` event of a row with no body holds ``owner: {pid,
 started_at}`` of the process that queued it, in the shape
 ``packages/core-ts/test/fixtures/closure-owner.json`` pins for both cores.
 When ``ps`` cannot give this process's start time, the row gets no owner
-fact. No reader acts on it yet: a row with the fact lists, shows and runs as
-before.
+fact. A row with the fact of a live owner lists, shows and runs as before;
+``test_closure_dead_owner.py`` covers the tick that reads it.
 """
 
 from __future__ import annotations
@@ -257,8 +257,11 @@ async def test_a_row_with_the_fact_lists_and_runs_as_before(tmp_path: Path) -> N
         task_id = s.list_tasks()[0].task_id
     # This core writes no `dispatched` for a closure run (README, "Task events").
     assert _kinds(db, task_id) == ["created", "completed"]
-    # A Node-written closure row of another process (the fixture's example
-    # fact): this core's tick and list read it as before and leave it alone.
+    # A Node-written closure row whose owner lives (this process, with its
+    # own start time): this core's tick and list read it as before and leave
+    # it alone.
+    owner = scheduler_module._own_process()
+    assert owner is not None
     now = datetime.now(UTC)
     with contextlib.closing(sqlite3.connect(db)) as conn, conn:
         conn.execute(
@@ -273,7 +276,7 @@ async def test_a_row_with_the_fact_lists_and_runs_as_before(tmp_path: Path) -> N
         conn.execute(
             "INSERT INTO task_events (task_id, at, kind, actor, details) "
             "VALUES ('node:closure', ?, 'created', 'cli', ?)",
-            (now.isoformat(), json.dumps({"deadline": "x", FACT["key"]: FACT["example"]})),
+            (now.isoformat(), json.dumps({"deadline": "x", FACT["key"]: owner})),
         )
     async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
         await s.tick({})

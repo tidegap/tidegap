@@ -37,9 +37,11 @@ import re
 import socket
 import sqlite3
 import subprocess
+import sys
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar
@@ -1012,6 +1014,137 @@ def _closure_created(record: TaskRecord) -> dict[str, Any]:
     return out
 
 
+# How far apart two readings of one process's start time may be (the TS
+# ``START_TIME_TOLERANCE_MS``; the fixture ``closure-owner.json`` holds it).
+_START_TIME_TOLERANCE: Final = timedelta(milliseconds=5_000)
+
+# Platforms whose ``ps`` reads a start time the kernel stored at fork: a
+# later one proves a reused pid (the fixture's ``stored_start_time_platforms``).
+_STORED_START_TIME_PLATFORMS: Final = frozenset({"darwin"})
+
+# The ``ps`` time one tick spends on closure owners (the TS
+# ``OWNER_PS_BUDGET_MS``); past it, an owner's start time reads as unknown
+# and its row stays. Each read has its own 5 s timeout.
+_OWNER_PS_BUDGET_S: Final = 10.0
+
+# The error of a closure task whose owner process ended before the task
+# finished (the TS ``CLOSURE_OWNER_GONE_ERROR``).
+_CLOSURE_OWNER_GONE_ERROR: Final = (
+    "interrupted: the process that held this task ended before the task finished. "
+    "A task queued with defer or enqueue (or schedule_task with dispatch=false) "
+    "runs only in that process; queue it again to run it."
+)
+
+
+def _platform() -> str:
+    """The reader's platform (``sys.platform``)."""
+    return sys.platform
+
+
+def _read_owner(details: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The ``owner`` of a ``created`` event's details when it is well formed
+    (the TS ``readOwner``): a pid that is an integer above 0 and a
+    ``started_at`` that parses. Else ``None``: the row is kept."""
+    owner = details.get("owner") if details else None
+    if not isinstance(owner, dict):
+        return None
+    pid, started_at = owner.get("pid"), owner.get("started_at")
+    # JSON 4242.0 is the integer 4242 in Node; a bool is no pid.
+    if isinstance(pid, float) and pid.is_integer():
+        pid = int(pid)
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid < 1:
+        return None
+    if not isinstance(started_at, str) or _parse_iso(started_at) is None:
+        return None
+    return {"pid": pid, "started_at": started_at}
+
+
+def _process_exists(pid: int) -> bool:
+    """Signal 0 to ``pid`` (the TS ``processExists``): ``False`` only when no
+    process has it (ESRCH); another user's process (EPERM) exists. A pid
+    that is not above 0 is never signalled (0 and -1 address process
+    groups), nor any pid on Windows, where ``os.kill`` ends the process:
+    both count as existing, so nothing is failed for them."""
+    if pid < 1 or _platform() == "win32":
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        # EPERM: another user's process. OverflowError: a pid no process
+        # can have, which Node's probe also counts as existing.
+        return True
+    return True
+
+
+@dataclass
+class _OwnerProbe:
+    """What a reader sees of an owner pid (the TS ``OwnerProbe``): its own
+    pid and start time, whether a process has the pid, its ``ps`` start."""
+
+    pid: int
+    platform: str
+    own_started_at: Callable[[], str | None]
+    exists: Callable[[int], bool]
+    started_at: Callable[[int], str | None]
+
+
+def _owner_probe() -> _OwnerProbe:
+    """The probe of one tick: each pid is signalled (signal 0) and read by
+    ``ps`` at most once, and ``ps`` runs only for a pid that exists and is
+    not this process. Each ``ps`` read blocks (up to its own timeout): once
+    the reads of this tick took ``_OWNER_PS_BUDGET_S``, the rest read as
+    unknown and their rows stay, so a slow ``ps`` cannot hold the tick."""
+    exists: dict[int, bool] = {}
+    started: dict[int, str | None] = {}
+    spent = [0.0]
+
+    def own_started_at() -> str | None:
+        own = _own_process()
+        return own["started_at"] if own else None
+
+    def probe_exists(pid: int) -> bool:
+        if pid not in exists:
+            exists[pid] = _process_exists(pid)
+        return exists[pid]
+
+    def probe_started_at(pid: int) -> str | None:
+        if pid not in started:
+            if spent[0] >= _OWNER_PS_BUDGET_S:
+                return None
+            began = time.monotonic()
+            started[pid] = _process_started_at(pid)
+            spent[0] += time.monotonic() - began
+        return started[pid]
+
+    return _OwnerProbe(os.getpid(), _platform(), own_started_at, probe_exists, probe_started_at)
+
+
+def _owner_gone(owner: Mapping[str, Any], probe: _OwnerProbe) -> bool:
+    """Whether the process that owns a closure row is gone, by the rules of
+    the fixture ``closure-owner.json``, in order (the TS ``ownerGone``).
+    ``True`` only on proof: no process has the pid, or the reader's own pid
+    or (where ``ps`` reads a stored start time) another pid started later
+    than the owner did. A live owner, another user's process and a start
+    time that cannot be read keep the row. Reads only: no process gets a
+    signal other than the probe's signal 0."""
+    recorded = _parse_iso(owner["started_at"])
+    if recorded is None:
+        return False
+    if owner["pid"] == probe.pid:
+        own_raw = probe.own_started_at()
+        own = _parse_iso(own_raw) if own_raw else None
+        return own is not None and recorded < own - _START_TIME_TOLERANCE
+    if not probe.exists(owner["pid"]):
+        return True
+    raw = probe.started_at(owner["pid"])
+    started = _parse_iso(raw) if raw else None
+    if started is None or started <= recorded + _START_TIME_TOLERANCE:
+        return False
+    return probe.platform in _STORED_START_TIME_PLATFORMS
+
+
 async def _begin_immediate(conn: aiosqlite.Connection) -> None:
     """Open a write transaction. A transaction left open by an earlier
     write that failed (legacy implicit BEGIN, then SQLITE_BUSY) holds no
@@ -1623,17 +1756,24 @@ class _TaskStore:
             rows = await cur.fetchall()
         return [_row_to_record(row) for row in rows]
 
-    async def list_by_statuses(self, statuses: Sequence[str]) -> list[TaskRecord]:
-        """Return all records whose ``status`` is one of ``statuses``, in one read."""
+    async def pending_rows(self) -> tuple[list[TaskRecord], dict[str, dict[str, Any]]]:
+        """The ``queued`` and ``scheduled`` rows and the ``running`` rows with
+        no body (a closure row whose owner may be gone), in one read on the
+        status index. With them, for each row with no body: its ``job_id``
+        and its timing columns as read (the guard of a fail)."""
         conn = self._require()
-        marks = ", ".join("?" for _ in statuses)
         async with conn.execute(
-            f"SELECT * FROM tasks WHERE status IN ({marks}) ORDER BY enqueued_at ASC",
-            tuple(statuses),
+            "SELECT * FROM tasks WHERE status IN ('queued', 'scheduled', 'running') "
+            "AND (status <> 'running' OR body_json IS NULL) ORDER BY enqueued_at ASC"
         ) as cur:
             cur.row_factory = aiosqlite.Row  # type: ignore[assignment]
             rows = await cur.fetchall()
-        return [_row_to_record(row) for row in rows]
+        closures = {
+            row["task_id"]: {col: row[col] for col in ("job_id", *_TIMING_GUARD_COLUMNS)}
+            for row in rows
+            if row["body_json"] is None
+        }
+        return [_row_to_record(row) for row in rows], closures
 
     async def list_by_status(self, status: str) -> list[TaskRecord]:
         """Return all records whose ``status`` matches the argument."""
@@ -2689,7 +2829,10 @@ class Scheduler:
         on each (so two ``tick`` calls racing on the same DB only
         dispatch the task once), then dispatches via the matching
         provider adapter. Closure-based tasks (:meth:`enqueue` /
-        :meth:`defer`) are **not** touched.
+        :meth:`defer`) are never run here: only the process that queued one
+        can. A closure row whose process ended (the ``owner`` of its
+        ``created`` event is gone) fails as interrupted, once, with the TS
+        tick's rule; a row whose owner may live, or with no owner, stays.
 
         A row whose stored ``not_before`` is in the future (a TS "Later",
         a usage-limit deferral or a pinned day) is skipped in both the
@@ -2732,9 +2875,13 @@ class Scheduler:
         batch_submitted = 0
         batch_polled = 0
         submitted_this_tick: set[str] = set()
-        # One read of the pending rows: the stranded ones are planned first,
-        # so the holds below see the windows they get.
-        pending = await self._read_pending_rows()
+        # One read of the pending rows: the closure rows of a gone owner fail
+        # first, then the stranded rows are planned, so the holds below see
+        # the windows they get.
+        pending, closures = await self._read_pending_rows()
+        for entry in await self._fail_gone_owners(pending, closures):
+            results.append(entry)
+            failed += 1
         await self._plan_stranded([r for r in pending if r.status == "queued"])
         node_held = await self._held_for_node(
             adapters, [r for r in pending if r.status == "scheduled"]
@@ -3085,22 +3232,98 @@ class Scheduler:
             )
         return held
 
-    async def _read_pending_rows(self) -> list[TaskRecord]:
-        """The ledger's ``queued`` and ``scheduled`` rows, in one read; none
-        when the ledger is unset or unreadable (the holds then use memory)."""
+    async def _read_pending_rows(self) -> tuple[list[TaskRecord], dict[str, dict[str, Any]]]:
+        """The ledger's pending rows and running closure rows, in one read
+        (:meth:`_TaskStore.pending_rows`); none when the ledger is unset or
+        unreadable (the holds then use memory)."""
         if self._store is None or not self._connected:
-            return []
+            return [], {}
         try:
-            return await self._store.list_by_statuses(_PENDING_STATUSES)
+            return await self._store.pending_rows()
         except asyncio.CancelledError:
             raise
         except Exception as err:
             _log.warning(
                 "[tidegap/scheduler] tick: could not read pending rows: %s; "
-                "no stranded row planned this round",
+                "no stranded row planned and no dead owner's row failed this round",
                 err,
             )
-            return []
+            return [], {}
+
+    async def _fail_gone_owners(
+        self, rows: list[TaskRecord], closures: Mapping[str, Mapping[str, Any]]
+    ) -> list[TickResultEntry]:
+        """Fail each closure row (no body) whose owner process is gone (the
+        TS ``freeDeadTickRuns`` for a row with no body). Job rows stay the
+        Node daemon's, and a row whose closure this process holds is live.
+        Never raises: a row that cannot be checked waits for the next tick."""
+        out: list[TickResultEntry] = []
+        probe: _OwnerProbe | None = None
+        for row in rows:
+            facts = closures.get(row.task_id)
+            if facts is None or facts["job_id"] or row.task_id in self._bodies:
+                continue
+            probe = probe or _owner_probe()
+            try:
+                entry = await self._fail_gone_owner(row, facts, probe)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                _log.warning(
+                    "[tidegap/scheduler] tick: could not check the owner of %s: %s; "
+                    "skipping this round",
+                    row.task_id,
+                    err,
+                )
+                continue
+            if entry is not None:
+                out.append(entry)
+        return out
+
+    async def _fail_gone_owner(
+        self, row: TaskRecord, timing: Mapping[str, Any], probe: _OwnerProbe
+    ) -> TickResultEntry | None:
+        """A closure row whose owner (the ``owner`` of its ``created`` event)
+        is gone (:func:`_owner_gone`) fails as interrupted, with no retry,
+        since no other process can run it (the TS ``failGoneOwner``). A row
+        with no owner fact (an older runtime, a process that could not read
+        its start time) and every row whose owner may live stay.
+        Compare-and-set from the status as read, with the timing guard: a row
+        another writer cancelled, ran or moved since is not failed and gets
+        no notice, and the cached copy takes what the ledger holds."""
+        assert self._store is not None
+        events = await self._store.events_of(row.task_id)
+        owner = _read_owner(next((e["details"] for e in events if e["kind"] == "created"), None))
+        if owner is None or not _owner_gone(owner, probe):
+            return None
+        status_read = row.status
+        record = self._tasks.setdefault(row.task_id, row)
+        _copy_fields(record, row)
+        unwritten = replace(record)
+        record.status = "failed"
+        record.completed_at = _iso_utc(_now_utc())
+        record.error = _CLOSURE_OWNER_GONE_ERROR
+        details = {
+            **_event_details("failed", None, record.error),
+            "reason": "interrupted",
+            "attempts": 1,
+            "failure_class": "interrupted",
+        }
+        try:
+            written = await self._write_if(
+                record,
+                (status_read,),
+                unchanged_since=timing,
+                event=("failed", details),
+                insert_if_absent=False,
+            )
+        except Exception:
+            # A busy ledger: the cached copy keeps what the ledger holds.
+            _copy_fields(record, unwritten)
+            raise
+        if not written:
+            return None
+        return TickResultEntry(task_id=row.task_id, status="failed", error=_CLOSURE_OWNER_GONE_ERROR)
 
     def _held_ts_only_rows(
         self, adapters: Mapping[str, Any], ledger_scheduled: list[TaskRecord]
@@ -4073,18 +4296,21 @@ class Scheduler:
         unchanged_since: Mapping[str, Any] | None = None,
         not_before: str | object | None = _KEEP,
         event: tuple[str, Mapping[str, Any]] | None = None,
+        insert_if_absent: bool | None = None,
     ) -> bool:
         """Compare-and-set write of ``record`` (batch 27 KTD6), the TS
         ``writeIf``: the ledger row takes ``record`` only while its status is
         in ``expected`` (and, with ``unchanged_since``, its timing columns
         are unchanged). On a miss nothing is written, ``record`` is reloaded
         from the ledger in place, and ``False`` is returned. Without a
-        ledger the write always succeeds.
+        ledger the write always succeeds. A closure row of this process is
+        inserted when the ledger has none yet; ``insert_if_absent=False``
+        says the row is another process's.
         """
         self._tasks[record.task_id] = record
         if self._store is None or not self._connected:
             return True
-        closure = record.body_json is None
+        closure = record.body_json is None if insert_if_absent is None else insert_if_absent
         if await self._store.transition_if(
             record,
             expected,
