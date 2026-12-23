@@ -348,7 +348,7 @@ describe("a one-off command through the tick", () => {
       const kinds = store().listTaskEvents(id).map((e) => e.kind);
       expect(kinds).toEqual(["created", "expedited", "dispatched", "completed", "result_file"]);
       const printed: string[] = [];
-      const notice = await runQueueNotices({ db, peek: true, session: CC_SESSION, sessionSources: inside, print: (t) => printed.push(t) });
+      const notice = await runQueueNotices({ db, peek: true, session: CC_SESSION, sessionSources: inside, print: (t) => void printed.push(t) });
       expect(notice.rendered).toContain(`- ${id} completed "say hello" result_path: ${out}`);
     } finally {
       for (const [k, v] of saved) {

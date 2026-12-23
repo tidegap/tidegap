@@ -13,7 +13,7 @@
  * enqueue by `queue add --wake` and `schedule_task` with `wake_session`, and
  * when a job is bound to a session (`jobs add|edit --wake`, `schedule_task`
  * with a job repeat and a wake). The waiter (`handoff/waiter.ts`) removes
- * one, the agent's own cancel, job removal, pause and `--wake never` remove
+ * one (after a wake, the next Stop's waiter does), the agent's own cancel, job removal, pause and `--wake never` remove
  * one at once, and the sweep here removes one whose session has nothing
  * left to wait for at its next pass (KTD11, KTD12), and any older than 7 days.
  */

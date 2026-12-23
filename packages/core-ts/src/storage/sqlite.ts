@@ -567,6 +567,24 @@ export interface TaskStoreOptions {
    * hold the user's prompt.
    */
   busyTimeoutMs?: number;
+  /**
+   * `false` turns off this connection's automatic WAL checkpoint
+   * (`PRAGMA wal_autocheckpoint = 0`), so a `COMMIT` never runs a checkpoint
+   * after its durable point. A notice deliverer sets it: its last ledger
+   * write is then the last thing that can block before its exit. Other
+   * connections still checkpoint. Default: SQLite's (on).
+   */
+  walAutocheckpoint?: boolean;
+}
+
+/** What {@link TaskStore.claimDelivery} recorded. */
+export interface DeliveryClaim {
+  /** False when no deciding task was claimed: the transaction rolled back and wrote nothing. */
+  won: boolean;
+  /** Ids this call claimed and marked read: the deciding ones first, then the rest, each in input order. */
+  claimed: string[];
+  /** A notice of the session is still due after the claims. True when `won` is false (nothing was read). */
+  left: boolean;
 }
 
 /**
@@ -697,6 +715,7 @@ export class TaskStore {
         // last transaction on a hard power loss. Tidegap dispatch is
         // idempotent over `task_id`, so the worst case re-runs one task.
         this.db.exec("PRAGMA synchronous = NORMAL");
+        if (opts.walAutocheckpoint === false) this.db.exec("PRAGMA wal_autocheckpoint = 0");
       } catch {
         // Some drivers (or read-only filesystems) refuse the pragma.
         // The store still works, just without WAL — fall through.
@@ -1053,20 +1072,64 @@ export class TaskStore {
    * claimed again. A task that does not exist is never claimed.
    */
   claimNotice(taskId: string, details: { via: string; session_id: string }, actor: TaskEventActor = "system"): boolean {
-    return this.tx(() => {
-      const res = this.db
-        .prepare(
-          `INSERT INTO task_events (task_id, at, kind, actor, details)
-           SELECT t.task_id, ?, 'notified', ?, json_set(?, '$.completed_at', t.completed_at)
-             FROM tasks t
-            WHERE t.task_id = ?
-              AND NOT EXISTS (SELECT 1 FROM task_events n
-                               WHERE n.task_id = t.task_id AND n.kind = 'notified'
-                                 AND json_extract(n.details, '$.completed_at') IS t.completed_at)`,
-        )
-        .run(new Date().toISOString(), normalizeActor(actor), JSON.stringify(details), taskId);
-      return Number(res.changes) === 1;
-    });
+    return this.tx(() => this.insertClaim(taskId, new Date().toISOString(), normalizeActor(actor), JSON.stringify(details)));
+  }
+
+  /**
+   * Record one delivery of session notices in one write transaction, the
+   * deliverer's last ledger write before its exit. It claims the `deciding`
+   * tasks first, with the rule of {@link claimNotice}; when none of them is
+   * claimed, it rolls back and writes nothing (another deliverer has the
+   * notice). Otherwise it claims `rest`, marks every claimed task read (as
+   * {@link markRead}), and reads whether a notice of the session is left.
+   * An empty `deciding` means every task of `rest` decides. A busy ledger
+   * throws ({@link isLedgerBusy}) and writes nothing.
+   */
+  claimDelivery(opts: {
+    sessionId: string;
+    via: string;
+    actor?: TaskEventActor;
+    deciding?: readonly string[];
+    rest?: readonly string[];
+    now?: Date;
+  }): DeliveryClaim {
+    const now = opts.now ?? new Date();
+    const iso = now.toISOString();
+    const actor = normalizeActor(opts.actor ?? "system");
+    const details = JSON.stringify({ via: opts.via, session_id: opts.sessionId });
+    const deciding = [...new Set(opts.deciding ?? [])];
+    const rest = [...new Set(opts.rest ?? [])].filter((id) => !deciding.includes(id));
+    const [first, then] = deciding.length > 0 ? [deciding, rest] : [rest, []];
+    const lost = Symbol("lost");
+    try {
+      return this.tx(() => {
+        const claim = (ids: string[]) => ids.filter((id) => this.insertClaim(id, iso, actor, details));
+        const claimed = claim(first);
+        if (claimed.length === 0) throw lost;
+        claimed.push(...claim(then));
+        for (const id of claimed) this.markRead(id, iso);
+        return { won: true, claimed, left: this.listSessionNotices({ sessionId: opts.sessionId, now }).length > 0 };
+      });
+    } catch (err) {
+      if (err === lost) return { won: false, claimed: [], left: true };
+      throw err;
+    }
+  }
+
+  /** {@link claimNotice}'s insert-if-absent `notified` row; the caller holds the transaction. */
+  private insertClaim(taskId: string, at: string, actor: string, details: string): boolean {
+    const res = this.db
+      .prepare(
+        `INSERT INTO task_events (task_id, at, kind, actor, details)
+         SELECT t.task_id, ?, 'notified', ?, json_set(?, '$.completed_at', t.completed_at)
+           FROM tasks t
+          WHERE t.task_id = ?
+            AND NOT EXISTS (SELECT 1 FROM task_events n
+                             WHERE n.task_id = t.task_id AND n.kind = 'notified'
+                               AND json_extract(n.details, '$.completed_at') IS t.completed_at)`,
+      )
+      .run(at, actor, details, taskId);
+    return Number(res.changes) === 1;
   }
 
   /**

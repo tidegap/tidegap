@@ -6,9 +6,10 @@
  * Each prints before it claims, so without the lock both would print.
  *
  * `~/.tidegap/sessions/delivery/<session_id>.lock` (O_EXCL, the env file's
- * lock). The prompt hook (`queue notices --hook`) and the waiter's rewake
- * step hold it from the read of the session's rows to the last claim. A
- * prompt hook that does not get it prints nothing and exits 0; a waiter
+ * lock). The prompt hook (`queue notices --hook`), plain `queue notices`
+ * and the waiter's rewake step hold it from the read of the session's rows
+ * to the claim transaction. A prompt hook that does not get it prints
+ * nothing and exits 0; plain `queue notices` says so on stderr; a waiter
  * looks again at its next poll. No marker reader scans this folder.
  *
  * The holder writes its pid and the monotonic clock. The lock is stale
@@ -16,7 +17,7 @@
  * after {@link DELIVERY_LOCK_STALE_MS}, the prompt hook's timeout: Claude
  * Code has dropped a prompt hook's output by then, and a hung holder never
  * blocks delivery for good. The prompt hook stops at its 5 s deadline; the
- * waiter touches the lock before each ledger call, and one call waits at
+ * waiter touches the lock before its claim transaction, and one call waits at
  * most its 5 s busy timeout, so a live deliverer is never taken for stale.
  * The claim itself is once-only (an insert-if-absent): the lock decides
  * who prints.

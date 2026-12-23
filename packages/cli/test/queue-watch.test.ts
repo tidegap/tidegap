@@ -313,6 +313,34 @@ describe("queue wait", () => {
     expect(store().get("t-wait")?.readAt).toBeTruthy();
   });
 
+  it("queue wait records the claim and the read mark in one transaction; a task claimed before is still marked read", async () => {
+    seeded();
+    finish("completed", { result: "ok" });
+    const calls: string[] = [];
+    const spying = (path: string): TaskStore => {
+      const st = new TaskStore({ dbPath: path });
+      const delivery = st.claimDelivery.bind(st);
+      st.claimDelivery = (o) => {
+        calls.push(`claimDelivery:${o.via}:${o.sessionId}:${[...(o.rest ?? [])].join(",")}`);
+        const out = delivery(o);
+        // Both are there when the transaction returns.
+        calls.push(`after:${notifiedEvents().length}:${store().get("t-wait")?.readAt ? "read" : "unread"}`);
+        return out;
+      };
+      st.claimNotice = () => {
+        throw new Error("not used");
+      };
+      return st;
+    };
+    expect((await runQueueWait("t-wait", { db, ...fakeTime(), stderr: () => {}, openStore: spying })).exitCode).toBe(WAIT_EXIT.completed);
+    expect(calls).toEqual([`claimDelivery:wait:${S1}:t-wait`, "after:1:read"]);
+    // A person marks it unread; a second wait finds the claim taken and only marks it read again.
+    store().markUnread("t-wait");
+    await runQueueWait("t-wait", { db, ...fakeTime(), stderr: () => {} });
+    expect(notifiedEvents()).toHaveLength(1);
+    expect(store().get("t-wait")?.readAt).toBeTruthy();
+  });
+
   it("queue wait whose print fails claims nothing, leaves the task unread and exits 2", async () => {
     seeded().setMeta(SESSION_NOTICES_SINCE_META_KEY, "2026-01-01T00:00:00.000Z");
     finish("completed", { result: "ok" });

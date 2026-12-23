@@ -8,13 +8,13 @@ import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_NOTICES_SINCE_META_KEY, TaskStore } from "@tidegap/core";
 import type { TaskRecord, TaskStatus } from "@tidegap/core";
 
-import { runQueueNotices, type QueueNoticesOptions } from "../src/commands/queue-watch.js";
+import { NOTICES_BUSY_LINE, runQueueNotices, type QueueNoticesOptions } from "../src/commands/queue-watch.js";
 import { defaultDbPath, isDefaultLedger, runTickOnce } from "../src/commands/tick.js";
-import { DELIVERY_LOCK_SWEEP_MS, deliveryLocksDir } from "../src/handoff/delivery-lock.js";
+import { DELIVERY_LOCK_SWEEP_MS, deliveryLocksDir, takeDeliveryLock } from "../src/handoff/delivery-lock.js";
 import { noticeMarkerPath, noticesDir, noticeSweep } from "../src/handoff/notices.js";
 import { wakeMarkerPath, writeWakeMarker } from "@tidegap/core";
 import { UsageError, type SessionSources } from "../src/handoff/session.js";
@@ -96,7 +96,7 @@ function fileEvent(taskId: string, details: Record<string, unknown>): void {
 /** Runs `queue notices`; returns what it printed. */
 async function notices(opts: QueueNoticesOptions): Promise<{ printed: string[]; claimed: string[] }> {
   const printed: string[] = [];
-  const res = await runQueueNotices({ db, dir: markers, print: (t) => printed.push(t), ...opts });
+  const res = await runQueueNotices({ db, dir: markers, print: (t) => void printed.push(t), ...opts });
   return { printed, claimed: res.claimed };
 }
 
@@ -264,6 +264,52 @@ describe("queue notices --hook", () => {
     expect(existsSync(join(markers, S1))).toBe(false);
   });
 
+  it("notices --hook claims nothing until its print resolves: the claim waits for the write callback", async () => {
+    const s = ledger();
+    s.upsert(finished("t-flush", "completed"));
+    let release!: () => void;
+    let reached!: () => void;
+    const printing = new Promise<void>((ok) => (reached = ok));
+    const run = runQueueNotices({
+      db,
+      dir: markers,
+      hook: true,
+      hookInput: hookInput(S1),
+      print: () => {
+        reached();
+        return new Promise<void>((ok) => {
+          release = ok;
+        });
+      },
+    });
+    await printing;
+    await new Promise((ok) => setTimeout(ok, 20));
+    expect(s.listTaskEvents("t-flush").some((e) => e.kind === "notified")).toBe(false);
+    expect(s.get("t-flush")?.readAt).toBeUndefined();
+    release();
+    expect((await run).claimed).toEqual(["t-flush"]);
+    expect(s.listTaskEvents("t-flush").filter((e) => e.kind === "notified")).toHaveLength(1);
+    expect(s.get("t-flush")?.readAt).toBeTruthy();
+  });
+
+  it("notices --hook claims every listed task in one transaction and calls no ledger method per task", async () => {
+    const s = ledger();
+    for (const id of ["t-a", "t-b", "t-c"]) s.upsert(finished(id, "completed"));
+    const delivery = vi.spyOn(TaskStore.prototype, "claimDelivery");
+    const single = vi.spyOn(TaskStore.prototype, "claimNotice");
+    try {
+      const { claimed } = await notices({ hook: true, hookInput: hookInput(S1) });
+      expect(claimed.sort()).toEqual(["t-a", "t-b", "t-c"]);
+      expect(delivery).toHaveBeenCalledTimes(1);
+      expect(delivery.mock.calls[0]![0]).toMatchObject({ sessionId: S1, via: "prompt", actor: "agent:claude-code" });
+      expect([...delivery.mock.calls[0]![0].rest!].sort()).toEqual(["t-a", "t-b", "t-c"]);
+      expect(single).not.toHaveBeenCalled();
+    } finally {
+      delivery.mockRestore();
+      single.mockRestore();
+    }
+  });
+
   it("notices --hook counts its deadline from startedAt (the CLI passes its process start)", async () => {
     const s = ledger();
     s.upsert(finished("t-start", "completed"));
@@ -308,6 +354,25 @@ describe("queue notices without --hook", () => {
     const mine = await notices({ session: S2, sessionSources: own(S2) });
     expect(mine.claimed).toEqual(["t-b"]);
     expect(store().listTaskEvents("t-b").find((e) => e.kind === "notified")).toMatchObject({ actor: "cli", details: { via: "cli", session_id: S2 } });
+  });
+
+  it("plain notices while another live process holds the session's delivery lock: one stderr line, nothing printed or claimed", async () => {
+    const s = ledger();
+    s.upsert(finished("t-held", "completed"));
+    const locks = join(dir, "locks");
+    const held = takeDeliveryLock(S1, locks)!;
+    const errs: string[] = [];
+    try {
+      const res = await notices({ sessionSources: own(S1), locks, stderr: (l) => errs.push(l) });
+      expect(res).toEqual({ printed: [], claimed: [] });
+      expect(errs).toEqual([NOTICES_BUSY_LINE]);
+      expect(s.listTaskEvents("t-held").some((e) => e.kind === "notified")).toBe(false);
+      expect(s.get("t-held")?.readAt).toBeUndefined();
+    } finally {
+      held.release();
+    }
+    // Once the lock is free, the same call delivers it.
+    expect((await notices({ sessionSources: own(S1), locks })).claimed).toEqual(["t-held"]);
   });
 
   it("notices --peek prints and claims nothing", async () => {

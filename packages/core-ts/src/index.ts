@@ -607,7 +607,7 @@ export {
   taskEventJson,
 } from "./task-events.js";
 export type { ProgressRecorder, TaskEvent, TaskEventActor, TaskEventInput, TaskEventKind } from "./task-events.js";
-export type { JobNotice, SessionNotice, TaskListFilter, TaskStoreOptions } from "./storage/sqlite.js";
+export type { DeliveryClaim, JobNotice, SessionNotice, TaskListFilter, TaskStoreOptions } from "./storage/sqlite.js";
 export {
   countFinished,
   countWaitingAfter,

@@ -393,6 +393,8 @@ export function buildProgram(): Command {
         for (const sig of signals) process.on(sig, onSignal);
         try {
           const res = await runWakeWaiter({ db: opts.db, hookInput: readHookInput(opts.hookInput), hookPid: process.env.TIDEGAP_HOOK_PID, signal: stop.signal });
+          // A wake: the notice reached stderr before the claim committed; exit now, with no drain after the commit.
+          if (res.outcome === "woke") process.exit(res.exitCode);
           process.exitCode = res.exitCode;
         } catch {
           process.exitCode = 0;
@@ -403,7 +405,7 @@ export function buildProgram(): Command {
       }
       if (opts.hook === true) {
         try {
-          await runQueueNotices({
+          const res = await runQueueNotices({
             db: opts.db,
             hook: true,
             hookInput: readHookInput(opts.hookInput),
@@ -411,13 +413,16 @@ export function buildProgram(): Command {
             // The hook's deadline counts from the process start: Node's own start-up is part of it.
             startedAt: performance.timeOrigin,
           });
+          // Delivered: the notice reached stdout before the claim committed; exit now, with no drain after the commit.
+          if (res.claimed.length > 0) process.exit(0);
         } catch {
           // A prompt hook never fails.
         }
         return;
       }
       try {
-        await runQueueNotices({ db: opts.db, session: opts.session, peek: opts.peek === true });
+        const res = await runQueueNotices({ db: opts.db, session: opts.session, peek: opts.peek === true });
+        if (res.claimed.length > 0) process.exit(0);
       } catch (err) {
         // eslint-disable-next-line no-console
         console.error(stripControlChars((err as Error).message));

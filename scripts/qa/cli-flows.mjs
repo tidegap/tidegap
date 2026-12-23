@@ -918,7 +918,16 @@ await step("S29.10", "queue notices --wait --rewake exits 2 with the notice on s
   expect(!/\bwoke\b/.test(r.err), "the notice holds the command output");
   const notified = showJson(id).events.filter((e) => e.kind === "notified");
   expect(notified.length === 1 && notified[0].details.via === "rewake" && notified[0].details.session_id === SID10, `notified: ${JSON.stringify(notified)}`);
-  expect(!existsSync(marker) && !existsSync(pidFile), "the wake marker or the pid file is still there");
+  expect(!existsSync(pidFile), "the waiter's pid file is still there");
+  // The claim is the waiter's last ledger write, so the wake marker stays for the next turn's Stop hook: its waiter
+  // finds nothing to wait for, removes the marker and exits 0.
+  expect(existsSync(marker), "the waking waiter removed the wake marker after its claim");
+  const next = startStopHook(SID10);
+  const nextDone = await Promise.race([next.ended, new Promise((ok) => setTimeout(() => ok(false), 30_000))]);
+  expect(nextDone, "the next Stop hook did not return within 30 s");
+  const nr = JSON.parse(next.stop.output);
+  expect(nr.code === 0 && nr.err === "", `the next Stop hook: ${JSON.stringify(nr).slice(0, 300)}`);
+  expect(!existsSync(marker), "the next Stop hook's waiter left the wake marker");
   const input = JSON.stringify({ session_id: SID10, hook_event_name: "UserPromptSubmit", prompt: "status?" });
   const prompt = cli(["queue", "notices", "--hook", "--hook-input", "-"], { input });
   expect(prompt.code === 0 && prompt.stdout === "", `the prompt hook repeated the notice: ${prompt.stdout.slice(0, 200)}`);
@@ -1126,6 +1135,65 @@ await step("S40.1", "delivery on in a sandbox CLAUDE_CONFIG_DIR, the copied sess
   expect(off.code === 0, `delivery off exit ${off.code}: ${off.stderr.trim()}`);
   expect(readFileSync(settings).equals(before), "delivery off did not restore the settings file byte for byte");
   expect(!existsSync(hooksDir), "delivery off left the script copies");
+});
+
+// S41: a waiter killed while its claim waits for the ledger. The step holds a write on the ledger, so the claim cannot
+// commit; once the waiter holds the session's delivery lock it gets SIGKILL. The kill goes only to that waiter's pid,
+// after `ps` shows it descends from the stand-in claude this step started.
+await step("S41.1", "a waiter killed while its claim waits: the plugin's Stop hook passes nothing, the ledger has no claim and no read mark, then session-notice.sh prints the notice once and nothing the next time", async () => {
+  const SID = "qa000041-aaaa-4000-8000-0000000000a1";
+  const pidFile = join(home, ".tidegap", "sessions", "waiters", `${SID}.pid`);
+  const lockFile = join(home, ".tidegap", "sessions", "delivery", `${SID}.lock`);
+  const add = cliHooked(SID, ["queue", "add", "--runner", "command", "--cwd", S29_WORK, "--by", "10m", "--wake", "--title", "qa s41 kill", "echo s41"]);
+  expect(add.code === 0, `queue add --wake exit ${add.code}: ${add.stderr.trim()}`);
+  const id = add.stdout.split("\n")[0].trim();
+  const { stop, ended } = startStopHook(SID);
+  const waiter = Number((await waitFor(() => existsSync(pidFile) && /^\d+\n$/.exec(readFileSync(pidFile, "utf8"))?.[0], 15_000)) || 0);
+  expect(waiter > 1, `the waiter wrote no pid file: ${stop.output.slice(0, 300)}`);
+  // The waiter must descend from the stand-in claude this step started: walk its parents with `ps`.
+  const parentOf = (pid) => Number(spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim() || 0);
+  let up = waiter;
+  for (let i = 0; i < 6 && up > 1 && up !== stop.pid; i++) up = parentOf(up);
+  expect(up === stop.pid, `pid ${waiter} does not descend from the stand-in claude ${stop.pid}`);
+  expect(cli(["queue", "run-now", id]).code === 0, "run-now failed");
+  const t = cli(["tick", "--once", "--no-notify"]);
+  expect(t.code === 0, `tick: ${t.stdout.trim().split("\n")[0]}`);
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(s.qa.db);
+  const row = () => ({
+    notified: db.prepare("SELECT COUNT(*) AS n FROM task_events WHERE task_id = ? AND kind = 'notified'").get(id).n,
+    readAt: db.prepare("SELECT read_at FROM tasks WHERE task_id = ?").get(id).read_at,
+  });
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    // The waiter takes the lock at the 61 s wake floor, writes the notice, then waits in its claim behind this write.
+    const held = await waitFor(() => existsSync(lockFile) && readFileSync(lockFile, "utf8").startsWith(`${waiter} `), WAKE_WAIT_MS, 20);
+    expect(held, `the waiter never took the delivery lock: ${stop.output.slice(0, 300)}`);
+    process.kill(waiter, "SIGKILL");
+    const done = await Promise.race([ended, new Promise((ok) => setTimeout(() => ok(false), 15_000))]);
+    expect(done, "the Stop hook did not return within 15 s of the kill");
+    const r = JSON.parse(stop.output);
+    s.log(`$ session-wake.sh whose waiter got SIGKILL → exit ${r.code}, stderr ${JSON.stringify(r.err.slice(0, 200))}`);
+    expect(r.code === 0 && r.err === "" && r.out === "", `the Stop hook passed something on: ${JSON.stringify(r).slice(0, 300)}`);
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  try {
+    const after = row();
+    expect(after.notified === 0 && after.readAt === null, `after the kill: ${JSON.stringify(after)}`);
+    const notice = join(ROOT, "packages", "claude-code-plugin", "hooks", "session-notice.sh");
+    const input = JSON.stringify({ session_id: SID, hook_event_name: "UserPromptSubmit", prompt: "status?" });
+    const prompt = () => spawnSync("/bin/sh", [notice], { input, encoding: "utf8", env: { ...s.env, PATH: `${join(home, "s29-wake-bin")}:${s.env.PATH}` }, cwd: home });
+    const first = prompt();
+    s.log(`$ session-notice.sh → exit ${first.status}\n  | ${(first.stdout ?? "").trim().replace(/\n/g, "\n  | ")}`);
+    expect(first.status === 0 && first.stdout.includes(`- ${id} completed "qa s41 kill"`), `first prompt hook: ${first.stdout.slice(0, 300)}`);
+    const claimed = row();
+    expect(claimed.notified === 1 && claimed.readAt !== null, `after the prompt hook: ${JSON.stringify(claimed)}`);
+    const second = prompt();
+    expect(second.status === 0 && second.stdout === "", `the second prompt hook printed: ${second.stdout.slice(0, 200)}`);
+  } finally {
+    db.close();
+  }
 });
 
 await mcp?.close().catch(() => {});
