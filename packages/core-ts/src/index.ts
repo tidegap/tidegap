@@ -580,8 +580,8 @@ export { httpFetch, limitDispatcher } from "./providers/http.js";
 export { redactPrompt, SCRUB_MIN_LENGTH, scrubCutEdges, scrubValues } from "./redact.js";
 export { retryWithBackoff } from "./scheduler.js";
 // The pid and start time a closure row's `created` event records as its owner.
-export { ownProcess, ownStartedAt, START_TIME_TOLERANCE_MS } from "./task-events.js";
-export type { ProcessOwner } from "./task-events.js";
+export { ownProcess, ownStartedAt, START_TIME_TOLERANCE_MS, tickGone } from "./task-events.js";
+export type { OwnerProbe, ProcessOwner } from "./task-events.js";
 export { ProviderDeferError } from "./providers/defer.js";
 export type {
   BatchHandle,

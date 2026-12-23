@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CLOSURE_OWNER_GONE_ERROR, mockGridFeed, ownProcess, Scheduler, TaskStore } from "../src/index.js";
 import type { LockedTick, ProcessOwner, TaskStatus } from "../src/index.js";
-import { ownerGone, readOwner, type OwnerProbe } from "../src/task-events.js";
+import { ownerGone, readOwner, tickGone, type OwnerProbe } from "../src/task-events.js";
 
 interface Decision {
   case: string;
@@ -42,9 +42,29 @@ describe("the reader's rule against the fixture's decision table", () => {
           startedAt: () => p?.ps_started_at ?? undefined,
         };
         expect(owner !== undefined && ownerGone(owner, probe) ? "fail" : "keep").toBe(d.outcome);
+        // The tick lock reads a dispatch's tick fact by the same rules; its own-pid rule differs (the lock is ours).
+        if (owner !== undefined && !p?.own) expect(tickGone(owner, probe) === true ? "fail" : "keep", "tickGone").toBe(d.outcome);
       });
     }
   }
+
+  it("a tick fact: gone, running or undecided, never a pid below 1 signalled; a tick with no start time is gone only when no process has its pid", () => {
+    const probe = (over: Partial<OwnerProbe> = {}): OwnerProbe => ({
+      self: { pid: 999_999_999, started_at: "2026-12-23T12:00:00.000Z" },
+      platform: "linux",
+      exists: () => true,
+      startedAt: () => "2026-12-23T10:00:00.000Z",
+      ...over,
+    });
+    const exists = vi.fn(() => false);
+    for (const pid of [0, -1, 1.5]) expect(tickGone({ pid, started_at: "2026-12-23T10:00:00.000Z" }, probe({ exists })), String(pid)).toBeUndefined();
+    expect(exists).not.toHaveBeenCalled();
+    expect(tickGone({ pid: 4242 }, probe({ exists }))).toBe(true);
+    expect(tickGone({ pid: 4242 }, probe())).toBeUndefined();
+    expect(tickGone({ pid: 4242, started_at: "2026-12-23T10:00:00.000Z" }, probe({ startedAt: () => undefined }))).toBeUndefined();
+    expect(tickGone({ pid: 1, started_at: "2026-12-23T10:00:00.000Z" }, probe())).toBe(false);
+    expect(tickGone({ pid: 999_999_999, started_at: "2026-12-23T12:00:00.000Z" }, probe())).toBe(true);
+  });
 
   it("reads no malformed fact: a pid of 0, -1, 1.5 or a string, a started_at that does not parse or is not a string", () => {
     for (const owner of [{ pid: 0 }, { pid: -1 }, { pid: 1.5 }, { pid: "4242" }, { pid: 4242, started_at: "soon" }, { pid: 4242, started_at: 17 }, "4242", null]) {
@@ -213,6 +233,47 @@ describe("the locked tick and a closure row's owner", () => {
       await s.tick({});
       expect(psReads).toHaveLength(2);
       for (let i = 0; i < 3; i++) expect(store.get(`slow-${i}`)!.status).toBe("scheduled");
+    } finally {
+      s.shutdown();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("the tick lock rule reads through the same probe: its ps reads count against the tick's 10 s budget", async () => {
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const pids = [liveChild(), liveChild(), liveChild()];
+    closureRow("slow-0", "scheduled", { pid: pids[0]!, started_at: STARTED });
+    closureRow("slow-1", "scheduled", { pid: pids[1]!, started_at: STARTED });
+    store.upsert(
+      {
+        taskId: "live-tick",
+        status: "running",
+        enqueuedAt: new Date(Date.now() - 60_000).toISOString(),
+        region: "US-MIDA-PJM",
+        bodyJson: JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "", command: { run: "true", origin: "cli" } }),
+        deadline: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+      { kind: "dispatched", actor: "tick", details: { tick: { id: "other-tick", pid: pids[2]!, started_at: STARTED } } },
+    );
+    const psReads: number[] = [];
+    const lockedTick: LockedTick = {
+      tick: { id: "this-tick", ...ownProcess() },
+      isRunning: (tick, probe) => {
+        const gone = tickGone(tick, probe);
+        return gone === undefined ? undefined : !gone;
+      },
+      startedAt: (pid) => {
+        psReads.push(pid);
+        clock += 6_000;
+        return STARTED;
+      },
+    };
+    const s = new Scheduler({ store: new TaskStore({ dbPath }), feed: mockGridFeed(), signing: false, lockedTick });
+    try {
+      await s.tick({});
+      expect(psReads).toHaveLength(2);
+      expect(store.get("live-tick")!.status).toBe("running");
     } finally {
       s.shutdown();
       vi.restoreAllMocks();

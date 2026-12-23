@@ -52,7 +52,7 @@ import {
   type RoutingPreview,
 } from "./routing.js";
 import { capHistory, deriveTitle, displayTitle, isRepeating, taskActions, taskHistory } from "./history.js";
-import { BATCH_LOST_AFTER_MS, BATCH_SUBMIT_INTERRUPTED_ERROR, batchLostError, isBatchLostError, JOB_CAPS_KEYS, JOB_INTERRUPTED_ERROR } from "./jobs.js";
+import { BATCH_LOST_AFTER_MS, BATCH_SUBMIT_INTERRUPTED_ERROR, batchLostError, isBatchLostError, JOB_CAPS_KEYS, JOB_INTERRUPTED_ERROR, oneOffPastLimits } from "./jobs.js";
 import {
   attemptNumber,
   CAPS_VERSION,
@@ -332,10 +332,11 @@ export interface TickDetails {
 export interface LockedTick {
   tick: TickDetails;
   /**
-   * Whether the process `tick` names still runs: its pid, with the same start
-   * time. Undefined when the host cannot tell (no start time to compare).
+   * Whether the process `tick` names still runs, read through `probe` (the
+   * tick's shared reads, so its `ps` reads count against the tick's budget):
+   * the rule is core's `tickGone`. Undefined when the host cannot tell.
    */
-  isRunning(tick: TickDetails): boolean | undefined;
+  isRunning(tick: TickDetails, probe: OwnerProbe): boolean | undefined;
   /**
    * The start time of process `pid` from `ps`, ISO-8601; undefined when the
    * host cannot read it. The closure-owner check reads it ({@link ownerGone});
@@ -415,6 +416,8 @@ export class Scheduler {
   private readonly actor: TaskEventActor;
   private readonly sleepCounter: SchedulerOptions["sleepCounter"];
   private readonly lockedTick: LockedTick | undefined;
+  /** The process reads of the current tick ({@link tickProbe}); a new tick starts with none. */
+  private probe: OwnerProbe | undefined;
   private readonly runLimitSettings: () => RunLimitSettings;
 
   private defaultRegion(): string {
@@ -1036,6 +1039,7 @@ export class Scheduler {
     };
 
     // ---- (0) Rows a dead tick left running, under the tick lock only ----
+    this.probe = undefined;
     for (const entry of this.freeDeadTickRuns()) {
       results.push(await this.planRetryWindow(entry));
       count(entry);
@@ -2479,7 +2483,7 @@ export class Scheduler {
     if (!tick) return undefined;
     if (tick.id === locked.tick.id) return false;
     try {
-      const running = locked.isRunning(tick);
+      const running = locked.isRunning(tick, this.tickProbe(locked));
       return running === undefined ? undefined : !running;
     } catch {
       return undefined;
@@ -2508,7 +2512,7 @@ export class Scheduler {
       return [];
     }
     const out: TickResultEntry[] = [];
-    const probe = this.ownerProbe(this.lockedTick);
+    const probe = this.tickProbe(this.lockedTick);
     for (const row of rows) {
       if (row.jobId || this.held.has(row.taskId)) continue;
       try {
@@ -2517,7 +2521,9 @@ export class Scheduler {
           if (entry) out.push(entry);
           continue;
         }
-        if (this.deadTickRun(row) !== true) continue;
+        const dead = this.deadTickRun(row);
+        // Undecided: the job sweep's time rule, each possible send counted (a live tick stopped the run by then).
+        if (dead === false || (dead === undefined && !(tickDispatch(this.listTaskEvents(row.taskId))?.tick && oneOffPastLimits(this, row, this.sleepDetails().sleep)))) continue;
         const record = this.cacheRow(row);
         if (row.batchId) {
           this.writeIf(record, { ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"]);
@@ -2533,9 +2539,15 @@ export class Scheduler {
     return out;
   }
 
+  /** The process reads of the current tick, shared by the closure-owner check and the tick lock rule. */
+  private tickProbe(locked: LockedTick): OwnerProbe {
+    return (this.probe ??= this.ownerProbe(locked));
+  }
+
   /**
-   * The reads of the closure-owner check for one tick: each pid is signalled
-   * (signal 0) and read by `ps` at most once, and `ps` runs only for a pid
+   * The reads of the closure-owner check and the tick lock rule for one
+   * tick: each pid is signalled (signal 0) and read by `ps` at most once, and
+   * `ps` runs only for a pid
    * that exists and is not this process. Each `ps` read waits synchronously
    * (up to its own timeout): once the reads of this tick took
    * {@link OWNER_PS_BUDGET_MS}, the rest read as unknown and their rows

@@ -1206,7 +1206,8 @@ async function materialize(
 
 /**
  * How long a run may last before the time rule frees it: its time limits
- * plus a grace period, so the limit is generous. The limits are the ones
+ * plus a grace period, so the limit is generous; with `resends`, the LLM
+ * limit counts once per possible send. The limits are the ones
  * its `dispatched` event recorded; a run dispatched before they were
  * recorded gets the ones it would get now. Undefined when a limit is
  * `none`: such a run is freed only by the tick lock rule. A row with no
@@ -1218,6 +1219,7 @@ function runTimeAllowance(
   scheduler: Scheduler,
   row: TaskRecord<unknown>,
   dispatched: { details: Record<string, unknown> } | undefined,
+  resends: boolean,
 ): number | undefined {
   let limits: ResolvedRunLimits | undefined = runLimitsFromDetails(dispatched?.details);
   if (!limits) {
@@ -1239,7 +1241,15 @@ function runTimeAllowance(
     }
     total += limit.value;
   }
+  const llm = limits.llm_timeout?.value;
+  // retryWithBackoff sends a call up to 4 times, each with the full limit, after waits of 1, 4 and 16 s.
+  if (resends && typeof llm === "number") total += llm * 3 + 21_000;
   return total;
+}
+
+/** {@link olderThanLimits} with each quick send counted. */
+export function oneOffPastLimits(scheduler: Scheduler, row: TaskRecord<unknown>, sleepNow: SleepReading | null | undefined): boolean {
+  return olderThanLimits(scheduler, row, Date.now(), sleepNow, true);
 }
 
 /**
@@ -1253,17 +1263,19 @@ function runTimeAllowance(
  * polled (its event is the submit, hours old) and a row whose tick died
  * between the claim and the event (Batch submit). Neither can run past
  * its deadline legitimately (Batch rows have a deadline over a day ahead).
+ * A locked tick applies it to one-off rows too, with `resends`.
  */
 function olderThanLimits(
   scheduler: Scheduler,
   row: TaskRecord<unknown>,
   nowMs: number,
   sleepNow: SleepReading | null | undefined,
+  resends = false,
 ): boolean {
   const dispatched = row.batchId ? undefined : dispatchedEvent(scheduler, row.taskId);
   const started = Date.parse(dispatched?.at ?? row.deadline ?? "");
   if (!Number.isFinite(started)) return false;
-  const limit = runTimeAllowance(scheduler, row, dispatched);
+  const limit = runTimeAllowance(scheduler, row, dispatched, resends);
   if (limit === undefined) return false;
   const wallAge = nowMs - started;
   const sleepThen = sleepAt(dispatched?.details.sleep);

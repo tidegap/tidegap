@@ -461,10 +461,32 @@ export interface OwnerProbe {
 export function ownerGone(owner: ProcessOwner, probe: OwnerProbe): boolean {
   const recorded = Date.parse(owner.started_at);
   if (owner.pid === probe.self.pid) return recorded < Date.parse(probe.self.started_at) - START_TIME_TOLERANCE_MS;
-  if (!probe.exists(owner.pid)) return true;
-  const startedAt = Date.parse(probe.startedAt(owner.pid) ?? "");
-  if (!Number.isFinite(startedAt) || startedAt <= recorded + START_TIME_TOLERANCE_MS) return false;
-  return STORED_START_TIME_PLATFORMS.includes(probe.platform);
+  return processGone(owner.pid, recorded, probe) === true;
+}
+
+/**
+ * Whether the process a locked tick's `tick` fact names is gone, by the same
+ * rules as {@link ownerGone}: true when no process has the pid, or (where `ps`
+ * reads a stored start time) the pid's process started later than the tick
+ * did; false when it started within the tolerance or earlier; undefined when
+ * the fact is malformed (a pid below 1 is never signalled) or no start time
+ * can be compared. The caller holds the tick lock, so a fact with the
+ * caller's own pid is a former tick of this process, which has ended.
+ */
+export function tickGone(tick: { pid: number; started_at?: string }, probe: OwnerProbe): boolean | undefined {
+  if (!Number.isInteger(tick.pid) || tick.pid < 1) return undefined;
+  if (tick.pid === probe.self.pid) return true;
+  return processGone(tick.pid, Date.parse(tick.started_at ?? ""), probe);
+}
+
+/** The rules after the own-pid one: ESRCH gone; then the one-sided start-time compare; undefined when it cannot tell. */
+function processGone(pid: number, recorded: number, probe: OwnerProbe): boolean | undefined {
+  if (!probe.exists(pid)) return true;
+  if (!Number.isFinite(recorded)) return undefined;
+  const startedAt = Date.parse(probe.startedAt(pid) ?? "");
+  if (!Number.isFinite(startedAt)) return undefined;
+  if (startedAt <= recorded + START_TIME_TOLERANCE_MS) return false;
+  return STORED_START_TIME_PLATFORMS.includes(probe.platform) ? true : undefined;
 }
 
 /**
