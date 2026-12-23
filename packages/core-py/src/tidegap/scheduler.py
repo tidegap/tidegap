@@ -36,6 +36,7 @@ import random
 import re
 import socket
 import sqlite3
+import subprocess
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import fields, replace
@@ -948,6 +949,69 @@ def _event_details(kind: str, body_json: str | None, error: str | None) -> dict[
     return out
 
 
+_LSTART_MONTHS: Final = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _process_started_at(pid: int) -> str | None:
+    """The start time of process ``pid`` as ``ps -o lstart=`` gives it in UTC
+    and the C locale, in the TS core's form (ISO-8601, whole seconds, ``Z``).
+    ``None`` when ``ps`` cannot tell (no ``ps``, no ``lstart``, no such
+    process). Read-only: the answer never goes into a signal."""
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    parts = out.stdout.split() if out.returncode == 0 else []
+    # "Wed Dec 23 10:00:00 2026", parsed by hand: strptime follows the
+    # process locale, which the host application may have set.
+    if len(parts) != 5 or parts[1] not in _LSTART_MONTHS:
+        return None
+    try:
+        hour, minute, second = (int(x) for x in parts[3].split(":"))
+        at = datetime(int(parts[4]), _LSTART_MONTHS.index(parts[1]) + 1, int(parts[2]),
+                      hour, minute, second, tzinfo=UTC)
+    except ValueError:
+        return None
+    return at.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+# This process's start time, read once per pid (a forked child reads its own).
+_OWN_STARTED_AT: dict[int, str | None] = {}
+
+
+def _own_process() -> dict[str, Any] | None:
+    """This process as the owner of the closure rows it queues: ``{pid,
+    started_at}`` (the TS ``ownProcess``), or ``None`` when its start time
+    cannot be read. The time comes from ``ps``, once per process: Python
+    keeps no process start time, and the import time would be later than
+    the start, so a reader would take this live process for a dead one."""
+    pid = os.getpid()
+    if pid not in _OWN_STARTED_AT:
+        _OWN_STARTED_AT[pid] = _process_started_at(pid)
+    started_at = _OWN_STARTED_AT[pid]
+    return {"pid": pid, "started_at": started_at} if started_at else None
+
+
+def _closure_created(record: TaskRecord) -> dict[str, Any]:
+    """The ``created`` event details of a closure row (the TS core's
+    ``created`` of ``enqueue``): its deadline and, when this process's start
+    time is known, ``owner``. The row has no body, so only this process can
+    run it; a later tick reads ``owner`` to tell whether it still runs."""
+    out: dict[str, Any] = {"deadline": record.deadline} if record.deadline else {}
+    owner = _own_process()
+    if owner is not None:
+        out["owner"] = owner
+    return out
+
+
 async def _begin_immediate(conn: aiosqlite.Connection) -> None:
     """Open a write transaction. A transaction left open by an earlier
     write that failed (legacy implicit BEGIN, then SQLITE_BUSY) holds no
@@ -1374,6 +1438,7 @@ class _TaskStore:
         unchanged_since: Mapping[str, Any] | None = None,
         *,
         insert_if_absent: bool = False,
+        created: Mapping[str, Any] | None = None,
         not_before: str | object | None = _KEEP,
         event: tuple[str, Mapping[str, Any]] | None = None,
     ) -> bool:
@@ -1391,7 +1456,8 @@ class _TaskStore:
         ``insert_if_absent`` inserts the row when the ledger has none. Only
         a closure task asks for it: its row belongs to this process, and the
         insert that :meth:`Scheduler.enqueue` starts in the background may
-        not have landed yet.
+        not have landed yet. ``created``: the details of the ``created``
+        event such an insert writes, as :meth:`insert_if_absent` does.
 
         ``not_before`` also writes that column (the record holds none); left
         out, the stored value stays. ``event`` (a kind and its details) is
@@ -1419,6 +1485,8 @@ class _TaskStore:
                     hit = insert_if_absent
                     if hit:
                         await self._upsert_in_tx(conn, record)
+                        if created is not None:
+                            await _insert_event(conn, record.task_id, "created", dict(created))
                 else:
                     cur = await conn.execute(
                         f"""
@@ -1504,9 +1572,12 @@ class _TaskStore:
                 await conn.rollback()
                 raise
 
-    async def insert_if_absent(self, record: TaskRecord) -> bool:
+    async def insert_if_absent(
+        self, record: TaskRecord, created: Mapping[str, Any] | None = None
+    ) -> bool:
         """Insert ``record`` unless the ledger already has the row; ``True``
-        only for the inserter (the TS ``insertIfAbsent``)."""
+        only for the inserter (the TS ``insertIfAbsent``). ``created``: the
+        details of a ``created`` event the insert writes in its transaction."""
         conn = self._require()
         async with self._lock:
             await _begin_immediate(conn)
@@ -1514,6 +1585,8 @@ class _TaskStore:
                 inserted = await self._status_in_tx(conn, record.task_id) is None
                 if inserted:
                     await self._upsert_in_tx(conn, record)
+                    if created is not None:
+                        await _insert_event(conn, record.task_id, "created", dict(created))
                 await conn.commit()
             except BaseException:
                 await conn.rollback()
@@ -2390,7 +2463,9 @@ class Scheduler:
         # queued record and never updates: the schedule loop's first
         # compare-and-set write may land first and insert the row itself.
         if self._store is not None and self._connected:
-            insert_task = asyncio.create_task(self._store.insert_if_absent(replace(record)))
+            insert_task = asyncio.create_task(
+                self._store.insert_if_absent(replace(record), _closure_created(record))
+            )
             self._background.add(insert_task)
             insert_task.add_done_callback(self._background.discard)
 
@@ -4009,11 +4084,13 @@ class Scheduler:
         self._tasks[record.task_id] = record
         if self._store is None or not self._connected:
             return True
+        closure = record.body_json is None
         if await self._store.transition_if(
             record,
             expected,
             unchanged_since,
-            insert_if_absent=record.body_json is None,
+            insert_if_absent=closure,
+            created=_closure_created(record) if closure else None,
             not_before=not_before,
             event=event,
         ):
