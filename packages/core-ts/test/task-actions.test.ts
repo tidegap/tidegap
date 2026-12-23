@@ -460,6 +460,18 @@ describe("task actions (ui v2)", () => {
       expect(JSON.parse(child.bodyJson!).tools).toEqual(["WebFetch"]);
     });
 
+    it("a reply child keeps the parent's Batch opt-out, whichever core wrote the parent", async () => {
+      const s = sched();
+      const parent = await enqueue(s);
+      s.runNow(parent.taskId);
+      await s.tick({ anthropic: adapter() });
+      // The parent's body as the Python package writes it.
+      const done = raw().get(parent.taskId)!;
+      raw().upsert({ ...done, bodyJson: JSON.stringify({ ...JSON.parse(done.bodyJson!), prefer_batch: false, max_tokens: 50 }) });
+      const child = await sched().replyToTask(parent.taskId, "more", { deadline: new Date(Date.now() + 72 * H) });
+      expect(JSON.parse(child.bodyJson!)).toMatchObject({ preferBatch: false, maxTokens: 50 });
+    });
+
     it("a reply child dispatches the full conversation through tick (AE3)", async () => {
       const s = sched();
       const parent = await enqueue(s);
@@ -507,6 +519,9 @@ describe("task actions (ui v2)", () => {
         async dispatchBatch(_m, prompts, o) {
           sent = o?.messages;
           return { batchId: "b", provider: "anthropic", size: prompts.length };
+        },
+        async retrieveBatch() {
+          return { status: "in_progress" };
         },
       };
       const res = await sched().tick({ anthropic: rec });

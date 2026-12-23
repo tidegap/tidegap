@@ -490,7 +490,7 @@ export type {
   Occurrence,
   Weekday,
 } from "./types.js";
-export { DEFAULT_JOB_CAPS } from "./types.js";
+export { DEFAULT_JOB_CAPS, parseBody } from "./types.js";
 // Floating recurring jobs: cadence, window and anchor math (KTD5).
 export {
   guaranteeText,

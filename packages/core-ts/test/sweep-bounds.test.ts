@@ -493,7 +493,9 @@ function recordingAdapter(provider: string, order: string[], batch = false): Pro
       order.push(`${provider}`);
       return { text: "ok", model, provider, raw: null, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
     },
-    ...(batch ? { dispatchBatch: async () => ({ batchId: "never", provider, size: 0 }) } : {}),
+    ...(batch
+      ? { dispatchBatch: async () => ({ batchId: "never", provider, size: 0 }), retrieveBatch: async () => ({ status: "in_progress" as const }) }
+      : {}),
   };
 }
 

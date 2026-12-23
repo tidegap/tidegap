@@ -496,13 +496,46 @@ class TaskRecord:
         }
 
 
+#: The Node core's names for body keys this package writes in snake_case
+#: (TS ``ProviderCallSpec``).
+_NODE_BODY_KEYS = {
+    "system_prompt": "systemPrompt",
+    "max_tokens": "maxTokens",
+    "prefer_batch": "preferBatch",
+    "output_path": "outputPath",
+    "redact_in_receipt": "redactInReceipt",
+    "route_weights": "routeWeights",
+}
+
+
+def normalize_body(raw: Any) -> dict[str, Any] | None:
+    """A stored task body in this package's key names, whichever core wrote
+    it (TS ``parseBody``). A ``None`` value means the key was not given. When
+    a key has both names, the snake_case name wins, but either name's Batch
+    opt-out holds and both redaction lists apply. ``None`` when the body is
+    not a JSON object. Every read of a body's keys goes through here."""
+    if not isinstance(raw, dict):
+        return None
+    body = dict(raw)
+    for snake, camel in _NODE_BODY_KEYS.items():
+        both = (body.get(snake), body.pop(camel, None))
+        if snake == "prefer_batch" and any(v is False for v in both):
+            body[snake] = False
+        elif snake == "redact_in_receipt" and all(isinstance(v, list) for v in both):
+            body[snake] = both[0] + both[1]
+        else:
+            body[snake] = both[0] if both[0] is not None else both[1]
+    return body
+
+
 @dataclass(slots=True)
 class ProviderCallSpec:
     """JSON-serializable provider-call body (v0.5).
 
     Mirrors :class:`ProviderCallSpec` in
-    ``packages/core-ts/src/types.ts`` field-for-field; snake_case here,
-    camelCase on the wire when shipped to TS callers.
+    ``packages/core-ts/src/types.ts`` field-for-field; snake_case here and
+    in the body this package stores, camelCase in a body the Node core
+    stores. Both cores read both (:func:`normalize_body`, TS ``parseBody``).
 
     Persisted in the SQLite ledger as ``body_json`` so a later
     :meth:`Scheduler.tick` — typically invoked from a cron — can
@@ -561,29 +594,25 @@ class ProviderCallSpec:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ProviderCallSpec:
-        """Build a spec from a snake_case dict.
-
-        Tolerates the camelCase keys ``systemPrompt`` / ``maxTokens`` /
-        ``preferBatch`` so a record persisted by the TS port can also be
-        rehydrated by the Python port.
-        """
-        if not isinstance(data, dict):
+        """Build a spec from a stored body, whichever core wrote it
+        (:func:`normalize_body`)."""
+        body = normalize_body(data)
+        if body is None:
             raise ValueError(f"ProviderCallSpec.from_dict: expected dict, got {type(data)!r}")
+        prefer_batch = body["prefer_batch"]
         return cls(
-            type=data.get("type", "provider_call"),
-            provider=data.get("provider", "anthropic"),
-            model=data.get("model", ""),
-            prompt=data.get("prompt", ""),
-            system_prompt=data.get("system_prompt", data.get("systemPrompt")),
-            max_tokens=data.get("max_tokens", data.get("maxTokens")),
-            temperature=data.get("temperature"),
-            prefer_batch=data.get("prefer_batch", data.get("preferBatch", True)),
-            output_path=data.get("output_path", data.get("outputPath")),
-            redact_in_receipt=data.get(
-                "redact_in_receipt", data.get("redactInReceipt")
-            ),
-            candidates=data.get("candidates"),
-            route_weights=data.get("route_weights", data.get("routeWeights")),
+            type=body.get("type", "provider_call"),
+            provider=body.get("provider", "anthropic"),
+            model=body.get("model", ""),
+            prompt=body.get("prompt", ""),
+            system_prompt=body["system_prompt"],
+            max_tokens=body["max_tokens"],
+            temperature=body.get("temperature"),
+            prefer_batch=True if prefer_batch is None else prefer_batch,
+            output_path=body["output_path"],
+            redact_in_receipt=body["redact_in_receipt"],
+            candidates=body.get("candidates"),
+            route_weights=body["route_weights"],
         )
 
 

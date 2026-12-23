@@ -25,6 +25,7 @@ import {
   formatBytes,
   isRepeating,
   loadRunLimitSettings,
+  parseBody,
   redactPrompt,
   REGION_CATALOG,
   resumeCommand,
@@ -235,10 +236,9 @@ function folderName(cwd: string | undefined): string | null {
  */
 export function paneTitle(r: TaskRecord<unknown>): string {
   if (r.title) return line1(r.title, PANE_TITLE_MAX);
-  const spec = orElse(() => JSON.parse(r.bodyJson ?? "null") as { prompt?: unknown; redactInReceipt?: unknown } | null, null);
+  const spec = orElse(() => parseBody(r.bodyJson), undefined);
   if (typeof spec?.prompt === "string") {
-    const patterns = Array.isArray(spec.redactInReceipt) ? spec.redactInReceipt.filter((p): p is string => typeof p === "string") : undefined;
-    const first = redactPrompt(spec.prompt, patterns)
+    const first = redactPrompt(spec.prompt, spec.redactInReceipt)
       .split(/\r?\n/)
       .map((l) => plainText(l).replace(/\s+/g, " ").trim())
       .find((l) => l.length > 0);

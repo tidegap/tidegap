@@ -5,7 +5,7 @@
  * and `packages/core-py/tests/test_task_transitions.py` drives the Python
  * twins with the same file.
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,8 +46,22 @@ interface BatchCandidate {
   not_before_minutes?: number | "scheduled_for";
   deadline_hours?: number | null;
   prefer_batch?: boolean;
+  body?: unknown;
+  deadline?: string;
+  adapter?: "submit_only";
   batch: boolean;
   source_after?: "scored" | "expedited";
+  status_after?: TaskStatus;
+  good_row?: boolean;
+}
+
+interface BodyKeys {
+  name: string;
+  deadline_hours: number;
+  body: Record<string, unknown>;
+  sent?: { max_tokens: number | null; system: string | null; temperature: number | null };
+  receipt_prompt?: string;
+  output_file?: boolean;
 }
 
 interface Fixture {
@@ -60,6 +74,7 @@ interface Fixture {
   timing_races: TimingRace[];
   reload_races: ReloadRace[];
   batch_candidates: BatchCandidate[];
+  body_keys: BodyKeys[];
 }
 
 const fixture = JSON.parse(
@@ -408,11 +423,12 @@ describe("the tick sends to the Batch API only a row isBatchCandidate takes (sha
         const offset = c.not_before_minutes;
         store.upsert({
           ...base,
-          bodyJson: JSON.stringify(body),
-          deadline: c.deadline_hours === null ? undefined : iso((c.deadline_hours ?? 48) * HOUR),
+          bodyJson: JSON.stringify("body" in c ? c.body : body),
+          deadline: c.deadline ?? (c.deadline_hours === null ? undefined : iso((c.deadline_hours ?? 48) * HOUR)),
           ...(c.intensity_source ? { intensitySource: c.intensity_source } : {}),
           ...(offset === undefined ? {} : { notBefore: offset === "scheduled_for" ? base.scheduledFor : iso(offset * MINUTE) }),
         });
+        if (c.good_row) store.upsert({ ...base, taskId: "tt:good", scheduledFor: iso(-MINUTE / 2) });
         let submits = 0;
         const { adapter } = recordingAdapter();
         await s.tick({
@@ -420,21 +436,103 @@ describe("the tick sends to the Batch API only a row isBatchCandidate takes (sha
             ...adapter,
             async dispatchBatch(_model, prompts) {
               submits++;
-              return { batchId: "batch-1", provider: "anthropic", size: prompts.length };
+              return { batchId: `batch-${submits}`, provider: "anthropic", size: prompts.length };
             },
-            async retrieveBatch() {
-              return { status: "in_progress" };
-            },
+            ...(c.adapter === "submit_only"
+              ? {}
+              : {
+                  async retrieveBatch() {
+                    return { status: "in_progress" as const };
+                  },
+                }),
           },
         });
-        expect(submits).toBe(c.batch ? 1 : 0);
+        expect(submits).toBe((c.batch ? 1 : 0) + (c.good_row ? 1 : 0));
         if (c.source_after) expect(store.get(TASK)?.intensitySource).toBe(c.source_after);
+        if (c.status_after) expect(store.get(TASK)?.status).toBe(c.status_after);
       } finally {
         store.close();
         s.shutdown();
       }
     });
   }
+});
+
+describe("the tick sends what the body's writer asked, whichever core wrote it (shared fixture)", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-body-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  for (const c of fixture.body_keys) {
+    it(c.name, async () => {
+      const dbPath = join(dir, "queue.sqlite");
+      const out = join(dir, "result.json");
+      const store = new TaskStore({ dbPath });
+      const s = new Scheduler({ dbPath, feed: mockGridFeed(), signing: false });
+      try {
+        const body = Object.fromEntries(Object.entries(c.body).map(([k, v]) => [k, v === "$OUT" ? out : v]));
+        store.upsert({ ...row("scheduled", c.deadline_hours * HOUR), bodyJson: JSON.stringify(body) });
+        const sent: Array<{ maxTokens?: number; system?: string; temperature?: number }> = [];
+        const { adapter } = recordingAdapter();
+        await s.tick({
+          anthropic: {
+            ...adapter,
+            async dispatch(model, prompt, opts) {
+              sent.push(opts ?? {});
+              return adapter.dispatch(model, prompt, opts);
+            },
+            async dispatchBatch(_model, prompts, opts) {
+              sent.push(opts ?? {});
+              return { batchId: "batch-1", provider: "anthropic", size: prompts.length };
+            },
+            async retrieveBatch() {
+              return { status: "in_progress" as const };
+            },
+          },
+        });
+        expect(sent).toHaveLength(1);
+        if (c.sent) {
+          const { maxTokens, system, temperature } = sent[0]!;
+          expect({ max_tokens: maxTokens ?? null, system: system ?? null, temperature: temperature ?? null }).toEqual(c.sent);
+        }
+        if (c.receipt_prompt !== undefined) {
+          const done = store.get(TASK);
+          expect(done?.receipt?.prompt).toBe(c.receipt_prompt);
+          expect((JSON.parse(done!.bodyJson!) as { prompt: string }).prompt).toBe(c.receipt_prompt);
+        }
+        if (c.output_file) expect(JSON.parse(readFileSync(out, "utf8")).taskId).toBe(TASK);
+      } finally {
+        store.close();
+        s.shutdown();
+      }
+    });
+  }
+
+  it("a result file the Python package's name asks for keeps the location rules of the Node name", async () => {
+    const dbPath = join(dir, "queue.sqlite");
+    mkdirSync(join(dir, "sub"));
+    // A ".." segment: refused before any write, as for `outputPath`.
+    const escape = `${dir}/sub/../escape.json`;
+    const store = new TaskStore({ dbPath });
+    const s = new Scheduler({ dbPath, feed: mockGridFeed(), signing: false });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const body = { type: "provider_call", provider: "anthropic", model: "m", prompt: "hi", output_path: escape };
+      store.upsert({ ...row("scheduled"), bodyJson: JSON.stringify(body) });
+      await s.tick({ anthropic: recordingAdapter().adapter });
+      expect(store.get(TASK)?.status).toBe("completed");
+      expect(warn.mock.calls.flat().join(" ")).toMatch(/output path .* must have no "\." or "\.\." segments/);
+      expect(existsSync(join(dir, "escape.json"))).toBe(false);
+    } finally {
+      warn.mockRestore();
+      store.close();
+      s.shutdown();
+    }
+  });
 });
 
 describe("compare-and-set: the write sets match the shared fixture", () => {

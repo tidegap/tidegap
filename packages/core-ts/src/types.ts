@@ -505,6 +505,41 @@ export interface ProviderCallSpec {
   caps?: Partial<JobCaps>;
 }
 
+/** The Python package's names for body keys this core writes in camelCase (its `ProviderCallSpec.to_dict`). */
+const PYTHON_BODY_KEYS = {
+  system_prompt: "systemPrompt",
+  max_tokens: "maxTokens",
+  prefer_batch: "preferBatch",
+  output_path: "outputPath",
+  redact_in_receipt: "redactInReceipt",
+  route_weights: "routeWeights",
+} as const;
+
+/**
+ * A stored task body in this core's key names, whichever core wrote it. A
+ * `null` value is an absent key. When a key has both names, the Python name
+ * wins (Python `normalize_body` too), but either name's Batch opt-out holds
+ * and both redaction lists apply. Undefined when the body is not a JSON
+ * object; throws when it is not JSON. Every read of a body's keys goes
+ * through here.
+ */
+export function parseBody(bodyJson: string | null | undefined): Partial<ProviderCallSpec> | undefined {
+  const raw: unknown = JSON.parse(bodyJson ?? "null");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  // fromEntries: a `__proto__` key stays a plain key, never the prototype.
+  const spec: Record<string, unknown> = Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== null));
+  for (const [py, ts] of Object.entries(PYTHON_BODY_KEYS)) {
+    const both = [spec[py], spec[ts]];
+    delete spec[py];
+    const value =
+      py === "prefer_batch" && both.includes(false) ? false
+      : py === "redact_in_receipt" && both.every(Array.isArray) ? both.flat()
+      : (both[0] ?? both[1]);
+    if (value !== undefined) spec[ts] = value;
+  }
+  return spec as Partial<ProviderCallSpec>;
+}
+
 /** {@link ProviderCallSpec.origin}. */
 export interface ProviderCallOrigin {
   /** The agent whose session queued the task. */

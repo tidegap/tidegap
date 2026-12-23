@@ -328,8 +328,8 @@ export interface ProviderAdapter {
    * batch mode is a long-running operation keyed by an operation name and
    * whose Vertex batch path requires GCS/BigQuery I/O), or a local provider
    * with no batch API at all (Ollama), simply omits this method. The
-   * scheduler feature-detects `typeof adapter.dispatchBatch === "function"`
-   * and keeps batch-incapable adapters on the sync path.
+   * scheduler submits a batch only through an adapter that also has
+   * {@link retrieveBatch}, and keeps the others on the sync path.
    */
   dispatchBatch?(
     model: string,
@@ -341,9 +341,8 @@ export interface ProviderAdapter {
    * Poll a submitted batch by id. Returns the batch's current status and,
    * when completed, the parsed per-request results (text + usage). The
    * scheduler calls this from `tick()` on every "submitted" task until it
-   * observes a terminal status. Optional so adapters that only submit
-   * (or third-party adapters) need not implement it — the scheduler
-   * feature-detects `typeof adapter.retrieveBatch === "function"`.
+   * observes a terminal status. Optional: without it the scheduler submits
+   * no batch through this adapter (a batch it cannot poll never completes).
    */
   retrieveBatch?(batchId: string): Promise<BatchRetrieveResult>;
 }

@@ -366,6 +366,7 @@ describe("prepareTick + Scheduler.tick (AE9)", () => {
         provider: "anthropic",
         size: prompts.length,
       });
+      a.retrieveBatch = async () => ({ status: "in_progress" });
     }
     return a;
   }

@@ -6,7 +6,7 @@
  * through one set of patterns.
  */
 
-import type { ProviderCallSpec } from "./types.js";
+import { parseBody } from "./types.js";
 
 /**
  * Default redaction patterns — applied unless the spec passes its
@@ -98,6 +98,8 @@ function opensUnsupportedGroup(pattern: string): boolean {
  * untouched on the live dispatch.
  */
 export function redactPrompt(prompt: string, patterns: string[] | undefined): string {
+  // A value that is not a list of strings is not given: the defaults apply.
+  if (!Array.isArray(patterns) || !patterns.every((p) => typeof p === "string")) patterns = undefined;
   let out = prompt;
   const apply = (p: RegExp) => {
     out = out.replace(p, "[REDACTED]");
@@ -129,31 +131,33 @@ export function redactPrompt(prompt: string, patterns: string[] | undefined): st
 export function redactBodyJson(bodyJson: string | undefined): string | undefined {
   if (!bodyJson) return bodyJson;
   try {
-    const spec = JSON.parse(bodyJson) as Partial<ProviderCallSpec>;
-    if (!spec || spec.type !== "provider_call") return bodyJson;
-    if (typeof spec.prompt === "string") {
-      spec.prompt = redactPrompt(spec.prompt, spec.redactInReceipt);
-    }
-    if (typeof spec.systemPrompt === "string") {
-      spec.systemPrompt = redactPrompt(spec.systemPrompt, spec.redactInReceipt);
+    const spec = parseBody(bodyJson);
+    if (spec?.type !== "provider_call") return bodyJson;
+    const patterns = spec.redactInReceipt;
+    // The body keeps the key names its writer used: `system_prompt` is the
+    // Python package's name for `systemPrompt`.
+    const out = JSON.parse(bodyJson) as Record<string, unknown>;
+    for (const key of ["prompt", "systemPrompt", "system_prompt"]) {
+      const value = out[key];
+      if (typeof value === "string") out[key] = redactPrompt(value, patterns);
     }
     // A one-off command (`queue add --runner command`) is this task's prompt:
     // it is never retried, so its stored text follows the prompt rule. A
     // command job run keeps its text; the job holds it anyway.
     const command = spec.command as { run?: unknown; origin?: unknown } | undefined;
     if (spec.provider === "command" && command && command.origin === "cli" && typeof command.run === "string") {
-      spec.command = { ...spec.command!, run: redactPrompt(command.run, spec.redactInReceipt) };
+      out.command = { ...spec.command!, run: redactPrompt(command.run, patterns) };
     }
     // Prior conversation turns (v0.17) carry the same kind of secrets as
     // the prompt, so they follow the same rule.
     if (Array.isArray(spec.messages)) {
-      spec.messages = spec.messages.map((m) =>
+      out.messages = spec.messages.map((m) =>
         m && typeof m === "object" && typeof m.content === "string"
-          ? { ...m, content: redactPrompt(m.content, spec.redactInReceipt) }
+          ? { ...m, content: redactPrompt(m.content, patterns) }
           : m,
       );
     }
-    return JSON.stringify(spec);
+    return JSON.stringify(out);
   } catch {
     // Corrupt body — leave it untouched rather than destroy evidence.
     return bodyJson;
