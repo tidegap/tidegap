@@ -1,9 +1,9 @@
 ---
 title: "A session notice is claimed once per finish, printed before the claim, and claimed only inside a deadline counted from the process start"
 date: 2026-11-01
-last_updated: 2026-12-17
+last_updated: 2026-12-22
 category: best-practices
-module: packages/core-ts/src/storage/sqlite.ts (listSessionNotices, claimNotice), packages/cli/src/commands/queue-watch.ts (runQueueNotices, runQueueWait), packages/cli/src/commands/tick.ts (isDefaultLedger), packages/claude-code-plugin/hooks/session-notice.sh, packages/cli/src/handoff/delivery-lock.ts (takeDeliveryLock, sweepDeliveryLocks)
+module: packages/core-ts/src/storage/sqlite.ts (listSessionNotices, claimNotice, claimDelivery), packages/cli/src/commands/queue-watch.ts (runQueueNotices, runQueueWait), packages/cli/src/commands/tick.ts (isDefaultLedger), packages/claude-code-plugin/hooks/session-notice.sh, packages/cli/src/handoff/delivery-lock.ts (takeDeliveryLock, sweepDeliveryLocks)
 problem_type: best_practice
 component: tooling
 severity: medium
@@ -12,7 +12,7 @@ applies_when:
   - "Recording that some reader saw a task outcome, when the same task id can finish more than once"
   - "A hook command does work after it prints, under the hook's timeout"
   - "Two carriers of the same hook (a plugin and a settings entry) can run for one event"
-tags: [session-notices, claude-code, hooks, userpromptsubmit, at-least-once, insert-if-absent, deadline, retry, queue-wait, delivery-lock, two-carriers, stale-lock, lock-sweep]
+tags: [session-notices, claude-code, hooks, userpromptsubmit, at-least-once, insert-if-absent, deadline, retry, queue-wait, delivery-lock, two-carriers, stale-lock, lock-sweep, claim-at-exit]
 ---
 
 # Session notices: claim once per finish, print first, claim inside the deadline
@@ -38,9 +38,9 @@ Since the delivery only mode, Tidegap's hooks can come from the plugin and from 
 - **A stale rule by age alone lets a second holder in while the first still works.** The lock is stale when its pid is gone (a killed holder frees it at once) or after 10 s on the monotonic clock, the prompt hook's timeout. The first waiter held the lock across its stderr write and one claim and one mark-read per notice, and each ledger call may wait 5 s on a busy ledger. Two such calls passed 10 s, and a prompt hook could take the lock from a live waiter and print the same notice (#398 review, F8). The waiter now touches the lock before each ledger call, so no step between two touches can pass the stale age. Rule: when a lock has a stale age, the holder renews it more often than its slowest single step, not once per run.
 - **Dead holders leave files.** A killed holder's lock is taken over at the session's next delivery, but a session that never delivers again keeps its file. The tick sweeps lock files older than 1 h through `tryFileLock`, so a live holder keeps its file (F9).
 - **No lock folder is no reason to drop a notice.** When the folder cannot be made, delivery goes on unlocked; a double print is possible only then.
-- **Left, named:** a waiter killed between its claim and its exit 2 loses the notice. A fix needs a two-phase claim (pending, confirmed by the hook) or a re-offer by the prompt hook, a core change with a Python twin.
+- **The claim is the last ledger write before the exit; nothing fallible follows it (#412, #413).** The first waiter claimed each task and marked it read in separate ledger calls, then read the ledger again and removed the wake marker before its exit 2. Each of those calls could wait 5 s on a busy ledger, and a kill in that span lost the notice. Now `claimDelivery` (`packages/core-ts/src/storage/sqlite.ts`) writes every claim and read mark of one delivery in one `BEGIN IMMEDIATE` transaction, after the print's write callback. The waiter and `queue notices` then only unlink the notice marker (when nothing is left), release the lock and exit. They do not close the store, and their connection runs no automatic WAL checkpoint (`walAutocheckpoint: false`), so no checkpoint runs inside or after the `COMMIT`. A lock release that throws after the commit is caught, so it cannot turn exit 2 into exit 0. Since #413 the Stop hook's shell runs only builtins (`case`, `printf`, `exit 2`) after the CLI exits. What stays is that instant: a kill there loses the notice, and `queue show <id>` keeps the outcome. `queue wait` claims in the same one transaction but takes no lock: a delivery of the same finish at the same moment shows it twice. The notice code lives only in the Node packages; `packages/core-py` has none.
 
-Tests: `packages/cli/test/handoff-delivery-lock.test.ts` (a second run during the first prints and claims nothing; the waiter touches the lock before each ledger call; the sweep keeps a live holder's file) and `handoff-delivery-lock-process.test.ts` with real processes.
+Tests: `packages/cli/test/handoff-delivery-lock.test.ts` (a second run during the first prints and claims nothing; the waiter touches the lock before each ledger call; the sweep keeps a live holder's file) and `handoff-delivery-lock-process.test.ts` with real processes. The claim at the exit: `packages/core-ts/test/session-notices.test.ts` (`claimDelivery`: rollback when no deciding claim wins, partial wins, an empty call) and `packages/cli/test/handoff-claim-process.test.ts` (a deliverer killed while its claim waits for the ledger leaves the notice unclaimed).
 
 ## Why This Matters
 
