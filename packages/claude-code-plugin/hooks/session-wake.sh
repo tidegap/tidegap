@@ -51,8 +51,15 @@ export TIDEGAP_HOOK_PID
 out=$(printf '{"session_id":"%s"}' "$session_id" | tidegap_cli queue notices --wait --rewake --hook-input - 2>&1 >/dev/null)
 code=$?
 [ "$code" -eq 2 ] || exit 0
-# Lines before the notice (a Node warning) are not part of it.
-notice=$(printf '%s\n' "$out" | sed -n '/^Tidegap: /,$p')
-[ -n "$notice" ] || exit 0
+# The notice starts at the first line that starts with "Tidegap: "; lines
+# before it (a Node warning) are not part of it. From here to exit 2 only
+# shell builtins run: no program starts after the CLI has exited.
+nl='
+'
+case "$out" in
+  "Tidegap: "*) notice=$out ;;
+  *"${nl}Tidegap: "*) notice="Tidegap: ${out#*"${nl}"Tidegap: }" ;;
+  *) exit 0 ;;
+esac
 printf '%s\n' "$notice" >&2
 exit 2
