@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { LAST_TICK_META_KEY, mockGridFeed, Scheduler, TaskStore, writeTickRunners } from "@tidegap/core";
+import { LAST_TICK_META_KEY, listJobs, mockGridFeed, Scheduler, TaskStore, writeTickRunners, type GridFeed } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEbbServer, ledgerReadiness } from "../src/server.js";
 
@@ -51,12 +51,9 @@ function openRawDb(path: string): RawDb {
 }
 
 /** The server over a scheduler whose ledger waits 50 ms for a lock (the seam for the 5 s busy timeout). */
-async function connect() {
-  const scheduler = new Scheduler({
-    actor: "agent:mcp",
-    feed: mockGridFeed(),
-    store: new TaskStore({ dbPath, busyTimeoutMs: 50 }),
-  });
+async function connect(feed: GridFeed = mockGridFeed()) {
+  const store = new TaskStore({ dbPath, busyTimeoutMs: 50 });
+  const scheduler = new Scheduler({ actor: "agent:mcp", feed, store });
   const built = createEbbServer({
     feed: mockGridFeed(),
     dbPath,
@@ -72,7 +69,7 @@ async function connect() {
   });
   const call = async (name: string, args: Record<string, unknown>) =>
     (await client.callTool({ name, arguments: args })) as TextResult;
-  return { scheduler, call };
+  return { scheduler, store, call };
 }
 
 const text = (r: TextResult) => r.content.map((c) => c.text).join("\n");
@@ -146,6 +143,80 @@ describe("schedule_task on a locked ledger", () => {
     expect(text(r)).toBe(
       `schedule_task rejected: the ledger is busy (another process held its write lock too long) after the task was written: task_id ${row!.taskId} is ${row!.status} in the ledger. Check it with check_queue_status before you schedule it again.`,
     );
+  });
+});
+
+/** A feed whose first forecast fetch runs `hook` (another process takes the lock mid-create). */
+function hookedFeed(hook: () => void): GridFeed {
+  const inner = mockGridFeed();
+  let pending: (() => void) | undefined = hook;
+  return {
+    source: "mock",
+    async fetchForecast(region, hours) {
+      const run = pending;
+      pending = undefined;
+      run?.();
+      return inner.fetchForecast(region, hours);
+    },
+  };
+}
+
+describe("schedule_task with a job repeat on a locked ledger", () => {
+  const daily = { prompt: "summarise the day", repeat: "daily" };
+  let raw: RawDb | undefined;
+  const lock = () => {
+    raw = openRawDb(dbPath);
+    raw.exec("BEGIN IMMEDIATE");
+  };
+  const unlock = () => {
+    raw?.exec("ROLLBACK");
+    raw?.close();
+    raw = undefined;
+  };
+  afterEach(unlock);
+
+  it("a lock taken during the first forecast fetch names the job it left and invites no retry", async () => {
+    const { scheduler, call } = await connect(hookedFeed(lock));
+    const r = await call("schedule_task", daily);
+    unlock();
+    const [job] = listJobs(scheduler);
+    expect(job?.status).toBe("active");
+    const [run] = scheduler.listPersistedTasks();
+    expect(run?.jobId).toBe(job!.jobId);
+    expect(r.isError).toBe(true);
+    expect(text(r)).toBe(
+      `schedule_task rejected: the ledger is busy (another process held its write lock too long) after the job was written: ` +
+        `job ${job!.jobId} is in the ledger and its first run is ${run!.taskId}. ` +
+        `Check it with check_queue_status (or tidegap jobs) before you schedule it again; end it with cancel_task series=true on ${run!.taskId}.`,
+    );
+    expect(text(r)).not.toContain("not queued");
+    expect(text(r)).not.toContain("Try again");
+  });
+
+  it("a lock taken before the job is written answers not queued and leaves no job", async () => {
+    const { scheduler, call } = await connect();
+    lock();
+    const r = await call("schedule_task", daily);
+    unlock();
+    expect(listJobs(scheduler, { includeRemoved: true })).toEqual([]);
+    expect(r.isError).toBe(true);
+    expect(text(r)).toBe("schedule_task rejected: the task was not queued: the ledger is busy (another process held its write lock too long). Try again.");
+  });
+
+  it("a lock released before the clean-up removes the job and answers not queued", async () => {
+    const { scheduler, store, call } = await connect(hookedFeed(lock));
+    const write = store.updateJobIf.bind(store);
+    vi.spyOn(store, "updateJobIf").mockImplementation((job, revision) => {
+      if (job.status === "removed") unlock();
+      return write(job, revision);
+    });
+    const r = await call("schedule_task", daily);
+    expect(listJobs(scheduler)).toEqual([]);
+    const [job] = listJobs(scheduler, { includeRemoved: true });
+    expect(job?.status).toBe("removed");
+    expect(scheduler.listPersistedTasks({ jobId: job!.jobId }).map((t) => t.status)).toEqual(["cancelled"]);
+    expect(r.isError).toBe(true);
+    expect(text(r)).toBe("schedule_task rejected: the task was not queued: the ledger is busy (another process held its write lock too long). Try again.");
   });
 });
 
