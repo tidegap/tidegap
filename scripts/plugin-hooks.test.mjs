@@ -920,6 +920,71 @@ test("session-wake.sh exits 0 silently on every other outcome: idle, an older ti
   }
 });
 
+/**
+ * KTD5: after the CLI exits, the hook reaches its `exit 2` with shell builtins only. PATH holds one folder with the
+ * programs the hook starts before the CLI; the stub CLI empties that folder before it exits, so any program the tail
+ * started would be missing. The stub prints the text `run` gets on stderr and exits 2. Runs under /bin/sh and, when
+ * present, /bin/dash (the Linux runners' sh).
+ */
+function bareTailSandbox() {
+  const root = mkdtempSync(join(tmpdir(), "tidegap-wake-tail-"));
+  const home = join(root, "home");
+  const bin = join(root, "bin");
+  mkdirSync(join(home, ".tidegap", "sessions", "wake"), { recursive: true });
+  writeFileSync(join(home, ".tidegap", "sessions", "wake", SID), "x\n");
+  const out = join(root, "out.txt");
+  const shells = ["/bin/sh", "/bin/dash"].filter((s) => existsSync(s));
+  const run = (text) => {
+    const results = [];
+    for (const shell of shells) {
+      mkdirSync(bin, { recursive: true });
+      for (const p of ["head", "tr", "sed"]) {
+        symlinkSync(["/usr/bin", "/bin"].map((d) => join(d, p)).find((f) => existsSync(f)), join(bin, p));
+      }
+      writeFileSync(join(bin, "tidegap"), `#!/bin/sh\n/bin/cat >/dev/null\n/bin/cat "${out}" >&2\n/bin/rm -f "${bin}"/*\nexit 2\n`);
+      chmodSync(join(bin, "tidegap"), 0o755);
+      writeFileSync(out, text);
+      const r = spawnSync(shell, [WAKE], { input: stopInput(), encoding: "utf8", env: { PATH: bin, HOME: home } });
+      results.push({ shell, code: r.status, stdout: r.stdout, stderr: r.stderr, left: existsSync(join(bin, "sed")) });
+    }
+    return results;
+  };
+  return { run, dispose: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test("session-wake.sh: after the CLI exits, the tail runs builtins only and keeps every byte of the notice", () => {
+  const box = bareTailSandbox();
+  const warning = "(node:1) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n";
+  const big = `Tidegap: 120 tasks queued from this session finished:\n${Array.from({ length: 120 }, (_, i) => `- t-${i} completed "a long title with Tidegap: inside and 'quotes' \\\\ and %s %d" \n`).join("")}\n\nRead one with: /tidegap:check <id> (or tidegap queue show <id>).`;
+  try {
+    const cases = [
+      ["notice alone", `${WAKE_NOTICE}\n`, 2, `${WAKE_NOTICE}\n`],
+      ["Node warning first", `${warning}${WAKE_NOTICE}\n`, 2, `${WAKE_NOTICE}\n`],
+      ["large notice of many lines", `${warning}${big}\n\n\n`, 2, `${big}\n`],
+      ["Tidegap: later in a line is not the start", `x Tidegap: no\n- Tidegap: no\n${WAKE_NOTICE}\nTidegap: again\n`, 2, `${WAKE_NOTICE}\nTidegap: again\n`],
+      ["Tidegap: only later in a line", `(node:1) Warning: Tidegap: no\n- t-1 Tidegap: no\n`, 0, ""],
+      ["no notice", "Error: something broke\n", 0, ""],
+      ["nothing", "", 0, ""],
+      ["no space after the colon", "Tidegap:x\n", 0, ""],
+    ];
+    assert.ok(big.length > 4000);
+    // A subshell of builtins starts no program, so the PATH check misses it: the tail's text has no `$(`, backtick,
+    // pipe or here-document.
+    const tail = readFileSync(WAKE, "utf8").split("\ncode=$?\n")[1];
+    assert.ok(tail, "session-wake.sh has the line code=$?");
+    const tailCode = tail.split("\n").filter((l) => !l.trimStart().startsWith("#")).join("\n");
+    assert.doesNotMatch(tailCode, /\$\(|`|<<|(?<!\|)\|(?!\|)/, "no subshell, pipe or here-document after the CLI exits");
+    for (const [name, text, code, stderr] of cases) {
+      for (const r of box.run(text)) {
+        assert.equal(r.left, false, `${name} (${r.shell}): the stub emptied PATH`);
+        assert.deepEqual([r.code, r.stdout, r.stderr], [code, "", stderr], `${name} (${r.shell})`);
+      }
+    }
+  } finally {
+    box.dispose();
+  }
+});
+
 test("session-wake.sh: a session id with a slash or dots never reaches a path, and malformed input exits 0", () => {
   const box = wakeSandbox();
   try {
