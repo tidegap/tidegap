@@ -490,6 +490,27 @@ async def test_fail_on_a_row_another_process_completed_writes_nothing(tmp_path: 
     assert _events(db, TASK) == ["completed"]
 
 
+async def test_an_enqueue_whose_plan_throws_after_another_process_ran_the_row_keeps_that_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fail_stranded: the enqueue's fail takes ``queued`` only."""
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+
+        async def plan_then_throw(task_id: str, deadline: object) -> bool:
+            await _other_process_writes(db, task_id, "running")
+            raise RuntimeError("routing failed")
+
+        monkeypatch.setattr(s, "_schedule_provider_call", plan_then_throw)
+        spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
+        with pytest.raises(RuntimeError, match="routing failed"):
+            await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=3)), task_id=TASK))
+        row = await s.load_persisted_task(TASK)
+    assert row is not None
+    assert row.status == "running"
+    assert "failed" not in _events(db, TASK)
+
+
 class HookedFeed(GridFeed):
     """The mock feed, with ``hook`` run once inside the first forecast fetch:
     another process writes while this scheduler awaits the forecast."""
@@ -928,6 +949,85 @@ async def test_the_tick_does_not_fail_a_stranded_row_another_process_planned_mea
         await s.tick({"anthropic": RecordingAdapter()})
         row = await s.load_persisted_task(TASK)
     assert row is not None and (row.status, row.error) == ("scheduled", None)
+
+
+_BUDGET_ERROR = "No window inside the deadline keeps the task under"
+# Where the other process moves each timing column the fixture names.
+_MOVED = {
+    "not_before": timedelta(hours=24),
+    "scheduled_for": timedelta(hours=25),
+    "deadline": timedelta(hours=30),
+}
+
+
+def _stranded_budget_row(db: Path, status: str) -> None:
+    """A provider-call row in ``status`` with no time and a carbon budget no
+    forecast hour meets, enqueued past the re-plan sweep's grace."""
+    _insert(db, TASK, status)
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE tasks SET scheduled_for = NULL, carbon_budget_g = 0.000001 WHERE task_id = ?",
+            (TASK,),
+        )
+
+
+def _row_columns(db: Path) -> dict[str, Any]:
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM tasks WHERE task_id = ?", (TASK,)).fetchone()
+    return dict(row)
+
+
+@pytest.mark.parametrize(
+    "race", FIXTURE["timing_races"], ids=lambda r: f"{r['write']}-{r['read']}-to-{r['other_writer']}"
+)
+async def test_a_budget_fail_on_a_row_another_process_moved_keeps_that_write(
+    tmp_path: Path, race: dict[str, Any]
+) -> None:
+    """AE1: while the re-plan sweep loads the forecast, another process
+    writes ``other_writer`` and moves the timing; the budget fail writes
+    nothing and the row stays as that process left it."""
+    assert race["outcome"] == "refused"
+    db = tmp_path / "queue.db"
+    theirs: dict[str, Any] = {}
+
+    async def move_timing_from_another_process() -> None:
+        sets = ", ".join(f"{col} = ?" for col in race["moves"])
+        with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(
+                f"UPDATE tasks SET status = ?, {sets} WHERE task_id = ?",
+                (race["other_writer"], *(_iso(_MOVED[c]) for c in race["moves"]), TASK),
+            )
+        theirs.update(_row_columns(db))
+
+    async with Scheduler(
+        feed=HookedFeed(move_timing_from_another_process), db_path=str(db)
+    ) as s:
+        _stranded_budget_row(db, race["read"])
+        await s.tick({"anthropic": RecordingAdapter()})
+        cached = s._tasks.get(TASK)
+    assert theirs and _row_columns(db) == theirs
+    assert theirs["status"] == race["other_writer"] and theirs["error"] is None
+    assert "failed" not in _events(db, TASK)
+    # Memory follows the ledger's answer.
+    assert cached is not None and cached.status == race["other_writer"]
+
+
+@pytest.mark.parametrize(
+    "race", FIXTURE["timing_races"], ids=lambda r: f"{r['write']}-{r['read']}-unraced"
+)
+async def test_a_budget_fail_on_a_row_no_one_moved_lands_once(
+    tmp_path: Path, race: dict[str, Any]
+) -> None:
+    """AE2: with no concurrent change the budget fail lands as before, once."""
+    db = tmp_path / "queue.db"
+    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+        _stranded_budget_row(db, race["read"])
+        await s.tick({"anthropic": RecordingAdapter()})
+    row = _row_columns(db)
+    assert row["status"] == race["unraced"]
+    assert row["error"].startswith(_BUDGET_ERROR)
+    assert _events(db, TASK).count("failed") == 1
 
 
 async def test_a_closure_whose_fail_a_busy_ledger_refused_fails_once_the_ledger_takes_the_write(

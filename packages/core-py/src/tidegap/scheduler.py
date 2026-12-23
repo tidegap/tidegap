@@ -2578,8 +2578,10 @@ class Scheduler:
         except Exception as err:
             # A scheduling failure after the queued-row upsert must not
             # strand a permanently-"queued" row in the ledger (§1.5).
+            # Queued only: a row another process ran or moved during the
+            # forecast keeps that write.
             try:
-                await self._fail(task_id, err)
+                await self._fail(task_id, err, expected=("queued",))
             except Exception:
                 # The ledger refused the fail too (busy): the cached copy
                 # may hold a window the ledger never got.
@@ -3731,11 +3733,14 @@ class Scheduler:
         err: Exception,
         *,
         expected: tuple[str, ...] = _UNFINISHED_STATUSES,
+        unchanged_since: Mapping[str, Any] | None = None,
     ) -> bool:
         """Fail a task: compare-and-set on ``expected``, the unfinished
-        statuses by default (the TS ``failTask``). Never overwrites a row
-        another process finished, cancelled, claimed or planned meanwhile;
-        returns whether it wrote."""
+        statuses by default (the TS ``failTask``), and with
+        ``unchanged_since`` (the timing read before a forecast await) on the
+        timing columns. Never overwrites a row another process finished,
+        cancelled, claimed, planned or moved meanwhile; returns whether it
+        wrote."""
         record = self._tasks.get(task_id)
         if record is None:
             return False
@@ -3748,7 +3753,7 @@ class Scheduler:
         record.completed_at = _iso_utc(_now_utc())
         record.error = str(err)
         try:
-            written = await self._write_if(record, expected)
+            written = await self._write_if(record, expected, unchanged_since=unchanged_since)
         except Exception:
             # A busy ledger: the cached copy keeps what the ledger holds.
             _copy_fields(record, unwritten)
@@ -4142,12 +4147,14 @@ class Scheduler:
                     cheapest.carbon_intensity_g_co2_per_kwh, model=spec_model
                 )
                 if cheapest_g > budget_g:
-                    # Pending only: a row another process ran now and
-                    # claimed during the forecast await keeps running.
+                    # Pending only, timing unchanged: a row another
+                    # process claimed, rescheduled or pinned during the
+                    # forecast await keeps that write.
                     return await self._fail(
                         task_id,
                         CarbonBudgetExceededError(cheapest_g, budget_g),
                         expected=_PENDING_STATUSES,
+                        unchanged_since=before,
                     )
             # No usable window — schedule for "now" so the next tick runs it.
             # Route (if a candidate list was supplied) against the current-hour
