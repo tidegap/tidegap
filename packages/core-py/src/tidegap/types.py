@@ -467,6 +467,11 @@ class TaskRecord:
     """How the deadline was chosen; a legacy row reads as ``absolute``."""
     quota_provider: str | None = None
     """Quota label for a ``quota_reset`` deadline."""
+    title_source: str | None = None
+    """Who wrote ``title``: ``typed`` (the caller passed it) or ``derived`` (cut
+    from the prompt), ``None`` when the row has no title or an older core wrote
+    it. Returned as stored; anything but ``typed`` reads as derived. Insert-only.
+    """
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -493,6 +498,7 @@ class TaskRecord:
             "parent_task_id": self.parent_task_id,
             "deadline_kind": self.deadline_kind,
             "quota_provider": self.quota_provider,
+            "title_source": self.title_source,
         }
 
 

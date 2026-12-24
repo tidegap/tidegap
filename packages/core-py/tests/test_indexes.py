@@ -74,10 +74,15 @@ def _seed_0291(path: Path) -> None:
             )
 
 
-def _snapshot(path: Path) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+def _snapshot(path: Path) -> tuple[list[dict[str, object]], list[tuple[object, ...]]]:
     with contextlib.closing(sqlite3.connect(path)) as conn:
-        tasks = conn.execute("SELECT * FROM tasks ORDER BY task_id").fetchall()
-        events = conn.execute("SELECT * FROM task_events ORDER BY id").fetchall()
+        conn.row_factory = sqlite3.Row
+        # A NULL ``title_source`` (the column a migration adds) reads as a row without it.
+        tasks = [
+            {k: v for k, v in dict(row).items() if k != "title_source" or v is not None}
+            for row in conn.execute("SELECT * FROM tasks ORDER BY task_id")
+        ]
+        events = [tuple(row) for row in conn.execute("SELECT * FROM task_events ORDER BY id")]
     return tasks, events
 
 

@@ -1291,12 +1291,26 @@ _VISIBILITY_COLUMNS: Final[tuple[str, ...]] = (
 )
 
 
+async def _add_text_column(conn: aiosqlite.Connection, table: str, name: str) -> bool:
+    """Add a ``TEXT`` column; ``False`` when another process added it first."""
+    try:
+        await conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT")
+    except aiosqlite.OperationalError as err:
+        if "duplicate column name" not in str(err).lower():
+            raise
+        return False
+    return True
+
+
 async def _ensure_task_visibility_columns(conn: aiosqlite.Connection) -> None:
     """Idempotent migration: add the v0.17 task-visibility and ui v2 columns.
 
     Adds ``title``, ``origin_host``, ``origin_cwd``, ``parent_task_id``,
     ``deadline_kind``, ``quota_provider``, the ui v2 ``series_id``,
-    ``repeat``, ``origin_session_id``, ``not_before`` and ``job_id``, and ``read_at``,
+    ``repeat``, ``origin_session_id``, ``not_before`` and ``job_id``, ``read_at``
+    and ``title_source`` (no index, no backfill: a row an older core wrote
+    keeps NULL), and ``jobs.title_source`` when the TS core created ``jobs``
+    (this port never writes that table; the column keeps both schemas equal),
     then the ``tasks_parent_idx``, ``tasks_series_idx``, ``tasks_job_idx``,
     ``tasks_session_notice_idx``, ``tasks_status_read_idx``,
     ``tasks_status_completed_idx``, ``tasks_job_status_idx`` and
@@ -1311,15 +1325,7 @@ async def _ensure_task_visibility_columns(conn: aiosqlite.Connection) -> None:
     names = {row[0] for row in rows}
 
     async def add(name: str) -> bool:
-        if name in names:
-            return False
-        try:
-            await conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} TEXT")
-        except aiosqlite.OperationalError as err:
-            if "duplicate column name" not in str(err).lower():
-                raise
-            return False
-        return True
+        return name not in names and await _add_text_column(conn, "tasks", name)
 
     for name in _VISIBILITY_COLUMNS:
         await add(name)
@@ -1328,6 +1334,12 @@ async def _ensure_task_visibility_columns(conn: aiosqlite.Connection) -> None:
             "UPDATE tasks SET read_at = COALESCE(completed_at, enqueued_at) "
             "WHERE status IN ('completed', 'failed') AND read_at IS NULL"
         )
+    # Last, as in the TS ``ensureColumns`` (after ``job_id``).
+    await add("title_source")
+    async with conn.execute("SELECT name FROM pragma_table_info('jobs')") as cur:
+        job_columns = {row[0] for row in await cur.fetchall()}
+    if job_columns and "title_source" not in job_columns:
+        await _add_text_column(conn, "jobs", "title_source")
     await conn.execute(
         "CREATE INDEX IF NOT EXISTS tasks_parent_idx ON tasks(parent_task_id)"
     )
@@ -1514,13 +1526,13 @@ class _TaskStore:
                 region, carbon_budget_g, result_json, error, receipt_json,
                 intensity_source, body_json, estimated_carbon_g, deadline,
                 batch_id, routing_decision, title, origin_host, origin_cwd,
-                parent_task_id, deadline_kind, quota_provider
+                parent_task_id, deadline_kind, quota_provider, title_source
             ) VALUES (
                 :task_id, :status, :enqueued_at, :scheduled_for, :completed_at,
                 :region, :carbon_budget_g, :result_json, :error, :receipt_json,
                 :intensity_source, :body_json, :estimated_carbon_g, :deadline,
                 :batch_id, :routing_decision, :title, :origin_host, :origin_cwd,
-                :parent_task_id, :deadline_kind, :quota_provider
+                :parent_task_id, :deadline_kind, :quota_provider, :title_source
             )
             ON CONFLICT(task_id) DO UPDATE SET
                 status            = excluded.status,
@@ -2049,8 +2061,8 @@ def _copy_fields(target: TaskRecord, source: TaskRecord) -> None:
 def _column_values(record: TaskRecord) -> dict[str, Any]:
     """The ``tasks`` columns a write stores for ``record``, by column name.
 
-    The identity columns (``enqueued_at``, ``title``, ``origin_*``,
-    ``parent_task_id``) are written by the insert only; no update names
+    The identity columns (``enqueued_at``, ``title``, ``title_source``,
+    ``origin_*``, ``parent_task_id``) are written by the insert only; no update names
     them. ``read_at`` is never written here, so a mark set by another process
     survives. Mirrors the TS store.
     """
@@ -2079,6 +2091,7 @@ def _column_values(record: TaskRecord) -> dict[str, Any]:
         "parent_task_id": record.parent_task_id,
         "deadline_kind": record.deadline_kind,
         "quota_provider": record.quota_provider,
+        "title_source": record.title_source,
     }
 
 
@@ -2128,7 +2141,7 @@ def _row_to_record(row: Any) -> TaskRecord:
     # v0.17 task-visibility columns, read defensively (absent before the
     # migration ran on this connection's schema).
     visibility: dict[str, Any] = {}
-    for column in (*_VISIBILITY_COLUMNS, "read_at"):
+    for column in (*_VISIBILITY_COLUMNS, "read_at", "title_source"):
         try:
             visibility[column] = row[column]
         except (IndexError, KeyError):
@@ -2160,6 +2173,7 @@ def _row_to_record(row: Any) -> TaskRecord:
         parent_task_id=visibility["parent_task_id"],
         deadline_kind=deadline_kind,
         quota_provider=visibility["quota_provider"],
+        title_source=visibility["title_source"],
     )
 
 
@@ -2773,6 +2787,7 @@ class Scheduler:
                 raise ValueError(f"Task id {opts.task_id!r} is already in the queue")
         task_id = opts.task_id if opts.task_id is not None else f"t-{uuid.uuid4()}"
         region = opts.region if opts.region is not None else self._default_region
+        title = _derive_title(spec.prompt, spec.redact_in_receipt)
 
         record = TaskRecord(
             task_id=task_id,
@@ -2782,7 +2797,9 @@ class Scheduler:
             carbon_budget_g=opts.carbon_budget_g,
             body_json=json.dumps(spec.to_dict()),
             deadline=_iso_utc(deadline),
-            title=_derive_title(spec.prompt, spec.redact_in_receipt),
+            title=title,
+            # No title option here: a title is always cut from the prompt.
+            title_source="derived" if title is not None else None,
             deadline_kind="absolute",
         )
         # Insert once (the TS ``insertIfAbsent``): a row with this id, from an
