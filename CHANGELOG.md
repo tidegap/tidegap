@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The Mac app's menu shows its version and says when the app is older than the CLI.** The right-click menu of the menu bar item ends, above Quit Tidegap, with a grey line `Tidegap 0.34.1`; when the attached server runs another CLI version, the line names it too (`Tidegap 0.34.1 · tidegap CLI 0.34.2`). When that CLI is newer, an `Update the app…` line opens a sheet with both versions and the update command (`git pull` in the checkout, then `apps/macos/scripts/install.sh`), and **Copy command** puts it on the pasteboard. The app downloads nothing and runs no script. An older, equal or unknown CLI version shows no update line.
+
+### Fixed
+
+- **A click on the Mac app opens its window.** A click in Finder, Launchpad, Spotlight or the Dock did nothing visible while the app ran, and a launch showed no window. Now the click opens the window whether the app runs or not; a launch at login stays silent.
+- **The Mac app has a Dock icon, a ⌘-Tab entry and its own menu bar while a window is open.** Before, it lived only in the menu bar, so an open window could not be found with ⌘-Tab and had no app menu. With no window open, the app goes back to the menu bar only. The app menu has About Tidegap (with the version), Settings…, Hide and Quit; Edit, View (Reload) and Window menus follow.
+
 ## [0.34.1] — 2026-12-24
 
 ### Security

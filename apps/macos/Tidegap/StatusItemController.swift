@@ -100,7 +100,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func renderMenu() {
         let lines = MenuModel.build(.init(
             state: model.state, answer: model.menuAnswer, jobs: model.jobs, jobsSupported: model.jobsSupported,
-            launchAtLoginTitle: model.launchAtLogin.menuTitle, launchAtLoginOn: model.launchAtLogin.isOn
+            launchAtLoginTitle: model.launchAtLogin.menuTitle, launchAtLoginOn: model.launchAtLogin.isOn,
+            appVersion: model.appVersion, cliVersion: model.cliVersion
         ))
         MenuRenderer.apply(lines, to: menu, target: self, action: #selector(menuClicked(_:)))
     }
@@ -116,6 +117,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .appSettings: showSettings()
         case .launchAtLogin: toggleLaunchAtLogin()
         case .retry: model.retry()
+        case .updateApp(let app, let cli): showUpdateHint(app: app, cli: cli)
         case .quit: NSApp.terminate(nil)
         }
     }
@@ -213,6 +215,24 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 // The next sheet starts after this one has left the window.
                 DispatchQueue.main.async { self?.showOfferOutcome(outcome, on: window) }
             }
+        }
+    }
+
+    /// How to update an app older than its CLI: a sheet on the page window, as the launch-at-login offer is,
+    /// so it never blocks Quit. "Copy command" puts the update command on the pasteboard.
+    private func showUpdateHint(app: String, cli: String) {
+        model.showWindow()
+        guard let window = mainWindow, window.attachedSheet == nil else { return }
+        let words = AppVersion.updateAlert(app: app, cli: cli)
+        let alert = NSAlert()
+        alert.messageText = words.title
+        alert.informativeText = words.body
+        alert.addButton(withTitle: "Copy command")
+        alert.addButton(withTitle: "OK").keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(AppVersion.updateCommand, forType: .string)
         }
     }
 

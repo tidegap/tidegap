@@ -173,6 +173,18 @@ final class AppModel {
         return message
     }
 
+    /// The app's own version, as the About panel shows it.
+    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+
+    /// The `cli_version` of the attached server (`ui.json`), or of the CLI found too old; nil while unknown.
+    var cliVersion: String? {
+        switch state {
+        case .connected(let port, _): return controller.launcher.liveServer(port: port)?.cliVersion
+        case .needsUpdate(let version): return version
+        default: return nil
+        }
+    }
+
     static let unreachable = "Tidegap is not reachable."
     static let revoked = "Access revoked. Reconnect in App Settings."
 

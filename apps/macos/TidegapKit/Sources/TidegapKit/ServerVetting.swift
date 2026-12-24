@@ -117,25 +117,6 @@ public enum ServerVetting {
         return (String(path[..<range.lowerBound]) + ".app", name)
     }
 
-    /// True when `version` is a later release than `other`: numeric parts
-    /// compared, and a prerelease (`0.20.0-rc.1`) before its release.
-    static func isNewer(_ version: String?, than other: String) -> Bool {
-        guard let version else { return false }
-        func split(_ v: String) -> (core: String, pre: String?) {
-            guard let dash = v.firstIndex(of: "-") else { return (v, nil) }
-            return (String(v[..<dash]), String(v[v.index(after: dash)...]))
-        }
-        let (a, b) = (split(version), split(other))
-        switch a.core.compare(b.core, options: .numeric) {
-        case .orderedDescending: return true
-        case .orderedAscending: return false
-        case .orderedSame:
-            guard let aPre = a.pre else { return b.pre != nil }
-            guard let bPre = b.pre else { return false }
-            return aPre.compare(bPre, options: .numeric) == .orderedDescending
-        }
-    }
-
     /// The decision table. `currentVersion` is what `tidegap --version` of
     /// the command the app would launch prints; nil skips the version rule.
     /// `parentIsOtherApp`: another live instance of the app owns the server
@@ -151,7 +132,7 @@ public enum ServerVetting {
     ) -> ServerVerdict {
         guard let argv, isTidegapUI(argv) else { return .foreign }
         if let currentVersion, record.cliVersion != currentVersion,
-           !(parentIsOtherApp && isNewer(record.cliVersion, than: currentVersion)) {
+           !(parentIsOtherApp && AppVersion.isNewer(record.cliVersion, than: currentVersion)) {
             return .replace("version \(record.cliVersion ?? "unknown"), expected \(currentVersion)")
         }
         if parentIsOtherApp { return .reuse }

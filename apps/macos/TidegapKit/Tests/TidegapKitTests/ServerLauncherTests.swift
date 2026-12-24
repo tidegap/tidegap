@@ -261,12 +261,13 @@ import Testing
                                       currentVersion: "0.19.0", appStartedAt: start) == .replace("version 0.18.0, expected 0.19.0"))
         #expect(ServerVetting.verdict(record: record(nil), argv: ui, parent: 9002, parentIsOtherApp: true,
                                       currentVersion: "0.19.0", appStartedAt: start) == .replace("version unknown, expected 0.19.0"))
-        #expect(ServerVetting.isNewer("0.19.10", than: "0.19.9"))
-        #expect(ServerVetting.isNewer("0.20.0", than: "0.20.0-rc.1"))
-        #expect(!ServerVetting.isNewer("0.20.0-rc.1", than: "0.20.0"))
-        #expect(ServerVetting.isNewer("0.20.0-rc.2", than: "0.20.0-rc.1"))
-        #expect(!ServerVetting.isNewer("0.20.0", than: "0.20.0"))
-        #expect(!ServerVetting.isNewer(nil, than: "0.20.0"))
+        // A cli_version that is no version is never newer: replaced, as an unknown one is.
+        #expect(ServerVetting.verdict(record: record("dev"), argv: ui, parent: 9002, parentIsOtherApp: true,
+                                      currentVersion: "0.19.0", appStartedAt: start) == .replace("version dev, expected 0.19.0"))
+        #expect(ServerVetting.verdict(record: record("0.20.0-rc.1"), argv: ui, parent: 9002, parentIsOtherApp: true,
+                                      currentVersion: "0.19.0", appStartedAt: start) == .reuse)
+        #expect(ServerVetting.verdict(record: record("0.19.0-rc.1"), argv: ui, parent: 9002, parentIsOtherApp: true,
+                                      currentVersion: "0.19.0", appStartedAt: start) == .replace("version 0.19.0-rc.1, expected 0.19.0"))
         #expect(ServerVetting.verdict(record: record("0.18.0"), argv: ["node", "/x/index.js", "tick"], parent: 9002,
                                       parentIsOtherApp: true, currentVersion: "0.19.0", appStartedAt: start) == .foreign)
         let exe = Self.appExecutable

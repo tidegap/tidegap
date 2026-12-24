@@ -8,6 +8,8 @@ public enum MenuCommand: Equatable, Sendable {
     case send(MenuSend, confirm: MenuConfirm?)
     /// A job act of the menu for a server without `GET /api/view/menu`.
     case job(String, JobAction)
+    /// The update hint for an app older than the CLI it runs.
+    case updateApp(app: String, cli: String)
     case openTidegap, notifications, appSettings, launchAtLogin, retry, quit
 }
 
@@ -85,11 +87,15 @@ public enum MenuModel {
         public var launchAtLoginOn: Bool
         public var now: Date
         public var timeZone: TimeZone
+        /// The app's own version (`CFBundleShortVersionString`); nil shows no version line.
+        public var appVersion: String?
+        /// The `cli_version` of the server the app is attached to, nil while unknown.
+        public var cliVersion: String?
 
         public init(
             state: ConnectionState, answer: MenuAnswer? = nil, jobs: [Job] = [], jobsSupported: Bool = false,
             launchAtLoginTitle: String = "Launch at Login", launchAtLoginOn: Bool = false,
-            now: Date = Date(), timeZone: TimeZone = .current
+            now: Date = Date(), timeZone: TimeZone = .current, appVersion: String? = nil, cliVersion: String? = nil
         ) {
             self.state = state
             self.answer = answer
@@ -99,6 +105,8 @@ public enum MenuModel {
             self.launchAtLoginOn = launchAtLoginOn
             self.now = now
             self.timeZone = timeZone
+            self.appVersion = appVersion
+            self.cliVersion = cliVersion
         }
     }
 
@@ -112,8 +120,8 @@ public enum MenuModel {
             }
             return tidy([
                 MenuLine(id: "problem", title: problem.title, line: problem.hint, enabled: false), fix,
-                .separator("--launch"), launchAtLogin(input), .separator("--quit"), quit,
-            ])
+                .separator("--launch"), launchAtLogin(input),
+            ] + ending(input))
         }
         var lines: [MenuLine]
         switch input.state {
@@ -134,8 +142,7 @@ public enum MenuModel {
             MenuLine(id: "notifications", title: "Notifications and Grid…", command: .notifications),
             MenuLine(id: "app-settings", title: "App Settings…", command: .appSettings, key: ","),
             launchAtLogin(input),
-            .separator("--quit"), quit,
-        ]
+        ] + ending(input)
         return tidy(lines)
     }
 
@@ -219,6 +226,22 @@ public enum MenuModel {
 
     static func jobsItem(_ children: [MenuLine]) -> MenuLine {
         MenuLine(id: "jobs", title: "Jobs", children: tidy(children))
+    }
+
+    /// The last lines: "Update the app…" when the CLI is newer than the app, the grey version line, Quit.
+    static func ending(_ input: Input) -> [MenuLine] {
+        var lines: [MenuLine] = [.separator("--version")]
+        if let app = input.appVersion {
+            var title = "Tidegap " + app
+            if let cli = input.cliVersion, cli != app {
+                if AppVersion.isNewer(cli, than: app) {
+                    lines.append(MenuLine(id: "update-app", title: "Update the app…", command: .updateApp(app: app, cli: cli)))
+                }
+                title += " · tidegap CLI " + cli
+            }
+            lines.append(MenuLine(id: "version", title: title, enabled: false))
+        }
+        return lines + [.separator("--quit"), quit]
     }
 
     static func launchAtLogin(_ input: Input) -> MenuLine {
