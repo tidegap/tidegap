@@ -115,6 +115,8 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
+      # The tested SDK record in the CLI package matches the lockfile.
+      - run: pnpm check:sdks
       # As in build-test: a fresh native rebuild, then core, CLI, MCP.
       - run: pnpm --filter "@tidegap/core" rebuild better-sqlite3
       - run: pnpm --filter "@tidegap/core" build
@@ -123,7 +125,7 @@ jobs:
       - run: node scripts/test/tmp-leak-guard.mjs snapshot "$RUNNER_TEMP/tmp-leak-guard.json"
       # The @ebb-ai/* 0.17.1 shims run against the built @tidegap/* packages.
       # The @vitalini/ebb ClawHub pointer needs no build.
-      - run: node --test compat/test/shims.test.mjs compat/test/clawhub-shim.test.mjs scripts/check-versions.test.mjs scripts/bump-version.test.mjs scripts/check-hygiene.test.mjs scripts/check-changelog.test.mjs scripts/plugin-hooks.test.mjs scripts/qa/env.test.mjs scripts/qa/docs-drift-jobs.test.mjs scripts/qa/docs-drift-channels.test.mjs scripts/qa/docs-drift-plugin.test.mjs scripts/qa/docs-drift-receipts.test.mjs scripts/test/tmp-leak-guard.test.mjs
+      - run: node --test compat/test/shims.test.mjs compat/test/clawhub-shim.test.mjs scripts/check-versions.test.mjs scripts/check-tested-sdks.test.mjs scripts/bump-version.test.mjs scripts/check-hygiene.test.mjs scripts/check-changelog.test.mjs scripts/plugin-hooks.test.mjs scripts/qa/env.test.mjs scripts/qa/docs-drift-jobs.test.mjs scripts/qa/docs-drift-channels.test.mjs scripts/qa/docs-drift-plugin.test.mjs scripts/qa/docs-drift-receipts.test.mjs scripts/test/tmp-leak-guard.test.mjs
       - run: node scripts/test/tmp-leak-guard.mjs check "$RUNNER_TEMP/tmp-leak-guard.json"
 
   # The cron-guard differential (about 10 minutes: every shell with every awk
