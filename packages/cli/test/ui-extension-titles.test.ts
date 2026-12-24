@@ -11,14 +11,31 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { assessReadiness, DEFAULT_JOB_CAPS, mockGridFeed, Scheduler, TaskStore, type JobRecord, type Readiness, type TaskRecord } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  assessReadiness,
+  BATCH_SUBMIT_INTERRUPTED_ERROR,
+  DEFAULT_JOB_CAPS,
+  type GridFeed,
+  InvalidDeadlineError,
+  mockGridFeed,
+  resolvePostpone,
+  Scheduler,
+  TaskActionError,
+  TaskStore,
+  type JobRecord,
+  type ProviderAdapter,
+  type Readiness,
+  type TaskRecord,
+} from "@tidegap/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runQueueList, runQueueShow, taskSummary } from "../src/commands/queue.js";
+import { gatherReadiness } from "../src/readiness.js";
 import { handleApi, postBodyKind, type ApiContext } from "../src/ui/api.js";
 import { ClientRegistry } from "../src/ui/clients.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
-import { asExtension, JOB_REFUSED, shownJobRefusal, shownJobTitle, shownTaskTitle } from "../src/ui/titles.js";
+import { ASKED } from "../src/ui/views/actions.js";
+import { asExtension, REFUSED, shownJobRefusal, shownJobTitle, shownReadiness, shownTaskRefusal, shownTaskTitle } from "../src/ui/titles.js";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-12-05T13:08:00.000Z");
@@ -267,9 +284,82 @@ describe("an extension caller gets the server's words for every title that is no
       "",
     ];
     for (const sentence of unknown) {
-      expect([sentence, asExtension(() => shownJobRefusal(sentence))]).toEqual([sentence, JOB_REFUSED]);
+      expect([sentence, asExtension(() => shownJobRefusal(sentence))]).toEqual([sentence, REFUSED]);
       expect(shownJobRefusal(sentence)).toBe(sentence);
     }
+  });
+
+  it("a task refusal fails closed for an extension: only a sentence known to name no stored text passes", () => {
+    const at = "2026-12-05T13:08:00.000Z";
+    const known = [
+      'cancelTask: task "derived" not found',
+      'runNow: task "no-such-task" not found',
+      'later: task "abc-123" not found',
+      'retryLater: task "done" not found',
+      "runNow: task run is running; only queued or scheduled provider-call tasks can run now",
+      "reschedule: task done is completed; only queued or scheduled provider-call tasks can be rescheduled",
+      "reschedule: task closure is scheduled (closure-based); only queued or scheduled provider-call tasks can be rescheduled",
+      "reschedule: task budget failed: No window inside the deadline keeps the task under 0.0 gCO2e. Cheapest reachable window costs 12.4 gCO2e.",
+      "reschedule: task budget failed: no window",
+      "reschedule: a day must span 1 to 25 hours, got 0.5 h",
+      "reschedule: pass exactly one of {deadline}, {at}, {dayStart, dayEnd} or {notBefore}",
+      "reschedule: {notBefore} takes only an optional deadline",
+      "reschedule: a day target needs both dayStart and dayEnd",
+      `reschedule: at is in the past: ${at}`,
+      "later: task derived: task is running; only queued or scheduled provider-call tasks can move",
+      "later: task derived: a delay must be a positive duration",
+      "later: task derived: needs the reset time",
+      "later: task derived: less than one hour of tonight is left",
+      `later: task derived: the reset time ${at} is in the past`,
+      "later: task derived: already planned for 14:05",
+      "later: task derived: already planned for 2026-12-06 07:00",
+      "retryLater: task cmd has status scheduled; retry is only valid on failed tasks",
+      "retryTask: task x stopped during its Batch submit, and the provider may have accepted the batch; a retry could run and bill it twice, so check the provider's batch list and enqueue the task again only if no batch exists",
+      "retryLater: task closure is closure-based; only provider-call tasks can be retried",
+      "retryLater: task x lost its batch: its poll still failed a day after the deadline, and the batch may have run and been billed; a retry could run and bill it twice, so check the provider's batch list and enqueue the task again only if the batch has no result",
+      "retryLater: task run-d is a run of job job-d, which retries failed runs itself; use run now on the job",
+      "retryLater: task failed was just claimed by another process (racing tick?)",
+      "cancel: task done is completed; only pending tasks can be cancelled",
+      ASKED.cancelStarted,
+      `Invalid deadline: expected an ISO-8601 timestamp in the future, received "${at}"`,
+    ];
+    for (const sentence of known) expect([sentence, asExtension(() => shownTaskRefusal(sentence))]).toEqual([sentence, sentence]);
+    // Stored text, free text the caller sent, a reworded or a longer sentence: the fixed sentence; the page reads it as it is.
+    const unknown = [
+      `reschedule: task budget failed: exit 1: echo ${CANARY}`,
+      `reschedule: task budget failed: no window ${CANARY}`,
+      `reschedule: at is not an ISO-8601 instant: "${CANARY}"`,
+      `later: task derived: not an ISO-8601 time: "${CANARY}"`,
+      `later: task derived: unknown preset "${CANARY}"`,
+      `Invalid deadline: expected an ISO-8601 timestamp in the future, received "${CANARY}"`,
+      "Invalid deadline: expected an ISO-8601 timestamp in the future, received undefined",
+      `runNow: task run is running; only queued or scheduled provider-call tasks can run now: ${CANARY}`,
+      `cancel: task ${CANARY} summarise the inbox is completed; only pending tasks can be cancelled`,
+      "reply: only completed provider-call tasks accept a reply",
+      "",
+    ];
+    for (const sentence of unknown) {
+      expect([sentence, asExtension(() => shownTaskRefusal(sentence))]).toEqual([sentence, REFUSED]);
+      expect(shownTaskRefusal(sentence)).toBe(sentence);
+    }
+  });
+
+  it("an act's refusal that quotes stored text: the page reads it, the extension the fixed sentence", async () => {
+    const line = `runNow: task derived failed: exit 1: echo ${CANARY}`;
+    const scheduler = { runNow: () => { throw new TaskActionError(line); } } as unknown as Scheduler;
+    const refusal = async (c: ApiContext) => (await handleApi({ ...c, scheduler }, "POST", "/api/tasks/derived/run-now", new URLSearchParams())).body;
+    expect(await refusal(page)).toEqual({ error: line });
+    expect(await refusal(ext)).toEqual({ error: REFUSED });
+  });
+
+  it("readiness notes fail closed for an extension: the binary note names the setting, not the path; an unknown note is left out", () => {
+    const bin = `TIDEGAP_CLAUDE_BIN=/home/someone/${CANARY}/claude is not an executable file; claude-code tasks cannot run until it points at the claude binary`;
+    const kept = ["first tick within 5 minutes", "the tick daemon paused while the Mac slept (01:10–06:45)", "the tick daemon paused while the computer slept (about 42 minutes)"];
+    const r = { ...readiness, notes: [bin, ...kept, `${CANARY} on host-1`] };
+    expect(shownReadiness(r)).toBe(r);
+    const shown = asExtension(() => shownReadiness(r));
+    expect(shown.notes).toEqual(["TIDEGAP_CLAUDE_BIN is not an executable file; claude-code tasks cannot run until it points at the claude binary", ...kept]);
+    expect({ ...shown, notes: r.notes }).toEqual(r);
   });
 
   it("an extension request that fails leaves no scope behind", async () => {
@@ -463,12 +553,20 @@ const SWEEP_ACTS: Req[] = [
   postReq("POST /api/tasks/<id>/read", "/api/tasks/done/read", undefined, 204),
   postReq("POST /api/tasks/<id>/unread", "/api/tasks/done/unread", undefined, 204),
   postReq("POST /api/tasks/<id>/read", "/api/tasks/derived/read", undefined, 409),
+  postReq("POST /api/tasks/<id>/read", "/api/tasks/no-such-task/read", undefined, 404),
+  postReq("POST /api/tasks/<id>/unread", "/api/tasks/no-such-task/unread", undefined, 404),
   postReq("POST /api/tasks/<id>/postpone", "/api/tasks/derived/postpone", { delay_minutes: 60 }, 200),
   postReq("POST /api/tasks/<id>/postpone", "/api/tasks/derived/postpone", { preset: "soon" }, 400),
+  // A start before the planned one moves nothing.
+  postReq("POST /api/tasks/<id>/postpone", "/api/tasks/derived/postpone", { until: iso(T0) }, 409),
+  postReq("POST /api/tasks/<id>/postpone", "/api/tasks/done/postpone", { delay_minutes: 60 }, 409),
+  // After the server's clock (NOW), before the real one: core refuses the deadline and echoes it.
+  postReq("POST /api/tasks/<id>/reschedule", "/api/tasks/derived/reschedule", { deadline: iso(T0 + 60 * MIN) }, 409),
   postReq("POST /api/tasks/<id>/reschedule", "/api/tasks/ser-2/reschedule", { deadline: "2099-01-01T00:00:00.000Z" }, 200),
   postReq("POST /api/tasks/<id>/reschedule", "/api/tasks/done/reschedule", { deadline: "2099-01-01T00:00:00.000Z" }, 409),
   postReq("POST /api/tasks/<id>/run-now", "/api/tasks/py-derived/run-now", undefined, 200),
   postReq("POST /api/tasks/<id>/run-now", "/api/tasks/no-such-task/run-now", undefined, 404),
+  postReq("POST /api/tasks/<id>/run-now", "/api/tasks/run/run-now", undefined, 409),
   postReq("POST /api/tasks/<id>/retry", "/api/tasks/failed/retry", undefined, 200),
   postReq("POST /api/tasks/<id>/retry", "/api/tasks/cmd/retry", undefined, 409),
   postReq("POST /api/tasks/<id>/cancel", "/api/tasks/odd-runner/cancel", {}, 200),
@@ -630,7 +728,68 @@ describe("the route sweep: no extension answer carries text cut from a prompt or
     // Every job refusal core gives here is one the extension may read as it is: a reworded one shows up as the fixed sentence.
     const refusals = [...answers].filter(([key, a]) => key.startsWith("POST /api/jobs/") && a.status >= 400).map(([key, a]) => [key, JSON.parse(a.text).error as string]);
     expect(refusals.map(([, e]) => e)).toEqual(expect.arrayContaining(["job is already paused", "job is not paused", "job is paused after 3 failures", "job ended (its runs are done); add a new job"]));
-    expect(refusals.filter(([, e]) => e === JOB_REFUSED)).toEqual([]);
+    expect(refusals.filter(([, e]) => e === REFUSED)).toEqual([]);
+    // The same for every task refusal: a core reword shows up here as the fixed sentence.
+    const taskRefusals = [...answers].filter(([key, a]) => key.startsWith("POST /api/tasks/") && a.status === 409).map(([key, a]) => [key, JSON.parse(a.text).error as string]);
+    expect(taskRefusals.filter(([, e]) => e === REFUSED)).toEqual([]);
+    expect(taskRefusals).toHaveLength(9);
+    for (const shape of [
+      /^cancel: task done is completed; only pending tasks can be cancelled$/,
+      /^runNow: task run is running; only queued or scheduled provider-call tasks can run now$/,
+      /^retryLater: task cmd has status scheduled; retry is only valid on failed tasks$/,
+      /^reschedule: task done is completed; only queued or scheduled provider-call tasks can be rescheduled$/,
+      /^Invalid deadline: expected an ISO-8601 timestamp in the future, received "2026-12-05T14:08:00\.000Z"$/,
+      /^later: task derived: already planned for /,
+      /^later: task done: task is completed; only queued or scheduled provider-call tasks can move$/,
+    ]) {
+      expect([shape, taskRefusals.some(([, e]) => shape.test(e!))]).toEqual([shape, true]);
+    }
+  });
+
+  it("the page and the Mac app read every task refusal the sweep triggers as core words it", async () => {
+    s = await startSweepServer();
+    const refused = SWEEP_ACTS.filter((q) => q.path.startsWith("/api/tasks/") && q.status === 409);
+    for (const q of refused) {
+      const [ext, page, mac] = [await call(s.ui.url, s.ext, q), await call(s.ui.url, s.page, q), await call(s.ui.url, s.mac, q)];
+      expect([q.path, ext.status, page.status, mac.status]).toEqual([q.path, 409, 409, 409]);
+      expect(page.text).toBe(mac.text);
+      // A Cancel that came too late is worded for each caller; every other sentence is core's, the same for all three.
+      if (q.path === "/api/tasks/run/cancel") expect(JSON.parse(ext.text).error).toBe(ASKED.cancelStarted);
+      else expect([q.path, ext.text]).toEqual([q.path, page.text]);
+    }
+  });
+
+  it("a configured claude path that cannot run: the summary's note names the setting for an extension, the path for the page and the Mac app", async () => {
+    const home = mkdtempSync(join(tmpdir(), "tidegap-ext-home-"));
+    const bin = join(home, CANARY, "claude");
+    mkdirSync(join(home, ".config", "tidegap"), { recursive: true });
+    writeFileSync(join(home, ".config", "tidegap", "env"), `TIDEGAP_CLAUDE_BIN=${bin}\n`);
+    try {
+      s = await startSweepServer(undefined, {
+        readiness: () =>
+          gatherReadiness({
+            dbPath: join(s!.dir, "queue.db"),
+            platform: "linux",
+            home,
+            exec: () => ({ status: 1 }),
+            creds: { claudeCodeDisabled: false },
+            envFile: join(home, ".config", "tidegap", "env"),
+            claudeLookup: { path: "", isExecutable: () => false, loginShell: async () => undefined },
+            sleepNow: null,
+            now: NOW,
+          }),
+      });
+      const tail = " is not an executable file; claude-code tasks cannot run until it points at the claude binary";
+      const note = (headers: Record<string, string>) => call(s!.ui.url, headers, getReq("GET /api/summary", "/api/summary")).then((a) => [a.text, JSON.parse(a.text).readiness.notes as string[]] as const);
+      const [extText, extNotes] = await note(s.ext);
+      expect(extNotes).toEqual([`TIDEGAP_CLAUDE_BIN${tail}`]);
+      expect(extText).not.toContain(home);
+      for (const h of [s.page, s.mac]) expect((await note(h))[1]).toEqual([`TIDEGAP_CLAUDE_BIN=${bin}${tail}`]);
+      const { findings } = await sweep(s, SWEEP_READS);
+      expect(findings).toEqual([]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("every route the spec forbids an extension answers 403, with no canary", async () => {
@@ -781,5 +940,168 @@ describe("the page, the Mac app and the CLI: every answer is the same whatever a
       expect([...now.keys()]).toEqual([...seeded.keys()]);
       for (const [key, text] of now) expect([value, key, text]).toEqual([value, key, seeded.get(key)]);
     }
+  });
+});
+
+/**
+ * The refusals and notes the route sweep cannot cause (a lost or an
+ * interrupted batch, a racing tick, a day span, a carbon budget, the Later
+ * reasons, the reschedule shapes), each built by core itself: a core reword
+ * of any of them fails here instead of turning the extension's answer into
+ * the fixed sentence unnoticed.
+ */
+describe("every task refusal and readiness note core builds passes for an extension as it is", () => {
+  let dir: string;
+  let store: TaskStore;
+  let s: Scheduler;
+  const HOUR = 60 * MIN;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-ext-refusals-"));
+    store = new TaskStore({ dbPath: join(dir, "queue.db") });
+    // Every hour costs something, so a budget of 0 g leaves no window.
+    const mock = mockGridFeed();
+    const feed: GridFeed = {
+      ...mock,
+      fetchForecast: async (region, hours) => {
+        const f = await mock.fetchForecast(region, hours);
+        return { ...f, entries: f.entries.map((e) => ({ ...e, carbonIntensityGCo2PerKwh: e.carbonIntensityGCo2PerKwh + 500 })) };
+      },
+    };
+    s = new Scheduler({ dbPath: join(dir, "queue.db"), feed, eager: false, signing: false });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    s.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** The message of the refusal `act` throws. */
+  async function refused(act: () => unknown): Promise<string> {
+    try {
+      await act();
+    } catch (err) {
+      if (err instanceof TaskActionError || err instanceof InvalidDeadlineError) return err.message;
+      throw err;
+    }
+    throw new Error("the action was not refused");
+  }
+
+  /** A provider-call row of the real clock (core plans against `Date.now()`). */
+  function put(id: string, extra: Partial<TaskRecord<unknown>> = {}): void {
+    const now = Date.now();
+    store.upsert({
+      taskId: id,
+      status: "scheduled",
+      enqueuedAt: new Date(now - HOUR).toISOString(),
+      scheduledFor: new Date(now + 2 * HOUR).toISOString(),
+      deadline: new Date(now + 6 * HOUR).toISOString(),
+      deadlineKind: "absolute",
+      region: "FR",
+      bodyJson: JSON.stringify({ type: "provider_call", provider: "anthropic", model: "m", prompt: `${CANARY} summarise` }),
+      ...extra,
+    });
+  }
+
+  /** Each sentence passes for an extension; the same sentence with stored text after it, a second line or another case does not. */
+  function expectKnown(sentences: string[]): void {
+    for (const sentence of sentences) {
+      expect([sentence, asExtension(() => shownTaskRefusal(sentence))]).toEqual([sentence, sentence]);
+      for (const near of [`${sentence}: ${CANARY}`, `${sentence} ${CANARY}`, `${sentence}\n${CANARY}`, sentence.toUpperCase()]) {
+        expect([near, asExtension(() => shownTaskRefusal(near))]).toEqual([near, REFUSED]);
+      }
+    }
+  }
+
+  it("the refusals of cancel, run now, reschedule, Later and retry", async () => {
+    // A Batch row whose poll still fails a day past its deadline: the tick fails it as lost.
+    const old = Date.now() - 3 * 24 * HOUR;
+    put("lost", { status: "submitted", batchId: "batch-1", scheduledFor: new Date(old).toISOString(), deadline: new Date(old + HOUR).toISOString() });
+    const poll: ProviderAdapter = {
+      provider: "anthropic",
+      ready: true,
+      dispatch: () => Promise.reject(new Error("no sync call")),
+      retrieveBatch: () => Promise.reject(new Error("provider unreachable")),
+    };
+    await s.tick({ anthropic: poll });
+    expect(store.get("lost")!.status).toBe("failed");
+
+    const now = Date.now();
+    put("task");
+    put("budget", { carbonBudgetG: 0 });
+    put("far", { scheduledFor: new Date(now + 72 * HOUR).toISOString(), deadline: new Date(now + 96 * HOUR).toISOString() });
+    put("done", { status: "completed", completedAt: new Date(now - HOUR).toISOString() });
+    put("closure", { bodyJson: undefined });
+    put("submit", { status: "failed", error: BATCH_SUBMIT_INTERRUPTED_ERROR });
+    put("closure-failed", { status: "failed", error: "x", bodyJson: undefined });
+    put("job-run", { status: "failed", error: "x", jobId: "job-1" });
+    put("racing", { status: "failed", error: "x" });
+    put("racing-2", { status: "failed", error: "x" });
+    const at = (ms: number) => new Date(now + ms);
+
+    const sentences = [
+      await refused(() => s.cancelTask("nope")),
+      await refused(() => s.runNow("nope")),
+      await refused(() => s.rescheduleTask("nope", { deadline: at(HOUR) })),
+      await refused(() => s.postponeTask("nope", { delayMs: MIN })),
+      await refused(() => s.retryLater("nope")),
+      await refused(() => s.retryTask("nope", {})),
+      await refused(() => s.runNow("done")),
+      await refused(() => s.rescheduleTask("closure", { deadline: at(HOUR) })),
+      await refused(() => s.rescheduleTask("budget", { deadline: at(6 * HOUR) })),
+      await refused(() => s.rescheduleTask("task", { dayStart: at(HOUR), dayEnd: at(1.5 * HOUR) })),
+      await refused(() => s.rescheduleTask("task", {} as never)),
+      await refused(() => s.rescheduleTask("task", { notBefore: at(HOUR), at: at(HOUR) } as never)),
+      await refused(() => s.rescheduleTask("task", { dayStart: at(HOUR) } as never)),
+      await refused(() => s.rescheduleTask("task", { at: at(-HOUR) })),
+      await refused(() => s.rescheduleTask("task", { dayStart: at(-3 * HOUR), dayEnd: at(-HOUR) })),
+      await refused(() => s.rescheduleTask("task", { deadline: at(-HOUR) })),
+      await refused(() => s.postponeTask("done", { delayMs: MIN })),
+      await refused(() => s.postponeTask("task", { delayMs: -1 })),
+      await refused(() => s.postponeTask("task", { preset: "after_limit_reset" })),
+      await refused(() => s.postponeTask("task", { preset: "after_limit_reset", resetAt: at(-HOUR) })),
+      await refused(() => s.postponeTask("task", { until: at(MIN) })),
+      await refused(() => s.postponeTask("far", { until: at(MIN) })),
+      await refused(() => s.retryLater("task")),
+      await refused(() => s.retryLater("submit")),
+      await refused(() => s.retryTask("closure-failed", {})),
+      await refused(() => s.retryLater("lost")),
+      await refused(() => s.retryLater("job-run")),
+    ];
+    // Another process moved the row between the read and the write.
+    (s as unknown as { writeIf: () => boolean }).writeIf = () => false;
+    sentences.push(await refused(() => s.retryLater("racing")));
+    sentences.push(await refused(() => s.retryTask("racing-2", { anthropic: { ...poll, ready: true } })));
+
+    // "Tonight" with less than one hour left: the local hour core refuses it at, then the real refusal there.
+    const today = new Date(now);
+    const late = Array.from({ length: 48 }, (_, i) => new Date(today.getFullYear(), today.getMonth(), today.getDate(), Math.floor(i / 2), (i % 2) * 30 + 15)).find(
+      (d) => {
+        const r = resolvePostpone(store.get("task")!, { preset: "tonight" }, d, null);
+        return !r.ok && r.reason !== "" && !r.reason.startsWith("already planned");
+      },
+    );
+    expect(late).toBeDefined();
+    vi.useFakeTimers({ toFake: ["Date"], now: late! });
+    sentences.push(await refused(() => s.postponeTask("task", { preset: "tonight" })));
+    vi.useRealTimers();
+
+    expect(new Set(sentences).size).toBe(sentences.length);
+    expectKnown(sentences);
+  });
+
+  it("the readiness notes core and the CLI write: the first tick and a sleep on the Mac or another computer", () => {
+    const now = Date.now();
+    const last = now - 70 * MIN;
+    const slept = { lastTickAt: new Date(last).toISOString(), lastTickSleep: { boot_at: 1, slept_ms: 0, at: last } };
+    const notes = [
+      ...assessReadiness({ daemon: "loaded", lastTickAt: null, runners: null, pendingByProvider: {}, now: new Date(now) }).notes,
+      ...assessReadiness({ daemon: "loaded", ...slept, sleepNow: { boot_at: 1, slept_ms: 65 * MIN, woke_at: now - 2 * MIN }, platform: "darwin", runners: null, pendingByProvider: {}, now: new Date(now) }).notes,
+      ...assessReadiness({ daemon: "loaded", ...slept, sleepNow: { boot_at: 1, slept_ms: 65 * MIN }, platform: "linux", runners: null, pendingByProvider: {}, now: new Date(now) }).notes,
+    ];
+    expect(notes).toHaveLength(3);
+    const r = { notes };
+    expect(asExtension(() => shownReadiness(r)).notes).toEqual(notes);
   });
 });
