@@ -23,6 +23,7 @@ import { taskSummary } from "../../commands/queue.js";
 import { checkingLine } from "../../readiness.js";
 import type { ApiContext, ApiResponse } from "../api.js";
 import type { CleanWindow } from "../summary.js";
+import { RUNNER_NAMES } from "../titles.js";
 import { dueAt, jobsNeedYouCount } from "./job-rules.js";
 
 /** The due rule lives with the jobs rule, which reads no other view module; its readers import it from here. */
@@ -107,14 +108,7 @@ export function plural(n: number, one: string, many: string): string {
   return `${countText(n)} ${n === 1 ? one : many}`;
 }
 
-export const RUNNER_NAMES: Readonly<Record<string, string>> = {
-  anthropic: "Anthropic",
-  openai: "OpenAI",
-  gemini: "Gemini",
-  ollama: "Ollama",
-  "claude-code": "Claude Code",
-  command: "command",
-};
+export { RUNNER_NAMES };
 
 /** Why tasks of a runner Tidegap does not know cannot start. */
 export const NO_RUNNER = "nothing on this computer can run them";

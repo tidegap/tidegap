@@ -88,6 +88,7 @@ import { handleView } from "./views/router.js";
 import { popupRowWords } from "./views/rows.js";
 import { createdTitle, NAME_REFUSED } from "./views/tokens.js";
 import { formatterFor } from "./views/words.js";
+import { asExtension, shownJobTitle } from "./titles.js";
 import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
 import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
 import { guardedLinkError, type GuardOptions } from "../providers/macos-privacy.js";
@@ -280,7 +281,8 @@ function callerActions(ctx: ApiContext, r: TaskRecord<unknown>): TaskActions {
 /** A job's title, looked up once per job within one synchronous pass over rows (`titles`). */
 function jobTitle(ctx: ApiContext, jobId: string, titles?: Map<string, string | null>): string | null {
   if (titles?.has(jobId)) return titles.get(jobId)!;
-  const title = ctx.store.getJob(jobId)?.title ?? null;
+  const job = ctx.store.getJob(jobId);
+  const title = job ? shownJobTitle(job) : null;
   titles?.set(jobId, title);
   return title;
 }
@@ -1196,9 +1198,11 @@ function clientsRevoke(ctx: ApiContext, id: string): ApiResponse {
 
 /**
  * Route one authenticated `/api/*` request (SSE is handled by the server).
- * Returns 404 for an unknown path and 405 for a wrong method.
+ * Returns 404 for an unknown path and 405 for a wrong method. An extension
+ * caller's request runs in its own scope, so every title it gets is the
+ * one `./titles.ts` shows an extension (title-source KTD4).
  */
-export async function handleApi(
+export function handleApi(
   ctx: ApiContext,
   method: string,
   pathname: string,
@@ -1206,6 +1210,11 @@ export async function handleApi(
   /** Parsed JSON object of a body route (the server checked type and size). */
   body: Body = {},
 ): Promise<ApiResponse> {
+  const answer = () => routeApi(ctx, method, pathname, params, body);
+  return ctx.caller === "extension" ? asExtension(answer) : answer();
+}
+
+async function routeApi(ctx: ApiContext, method: string, pathname: string, params: URLSearchParams, body: Body): Promise<ApiResponse> {
   const parts = pathname.split("/").filter(Boolean); // ["api", ...]
   const route = parts.slice(1);
   const get = method === "GET";

@@ -70,6 +70,7 @@ import {
 } from "@tidegap/core";
 
 import { GuardedFolderError, guardedFolderResponse } from "../providers/macos-privacy.js";
+import { shownJobRefusal, shownJobTitle } from "./titles.js";
 
 /** A job answer, the `Job` object of the contract. */
 export type JobView = Record<string, unknown>;
@@ -538,7 +539,7 @@ export function jobView(
   }
   return {
     job_id: job.jobId,
-    title: job.title,
+    title: shownJobTitle(job),
     status: job.status,
     revision: job.revision,
     cadence: job.cadence,
@@ -633,7 +634,7 @@ export function jobsSummary(store: TaskStore): { jobs: { active: number; paused:
     for (const id of [job.pendingTaskId, job.extraTaskId]) {
       const t = id ? runs.get(id) : undefined;
       const at = t && (t.status === "scheduled" || t.status === "queued") ? (t.scheduledFor ?? t.notBefore) : undefined;
-      if (at && (!next || Date.parse(at) < Date.parse(next.at))) next = { job_id: job.jobId, title: job.title, at };
+      if (at && (!next || Date.parse(at) < Date.parse(next.at))) next = { job_id: job.jobId, title: shownJobTitle(job), at };
     }
   }
   return {
@@ -706,9 +707,9 @@ function jobLeft(err: JobLeftInLedgerError): JobsResponse {
 
 /** Map a refusal to its status; anything else is 500 with a fixed text. */
 function refusal(err: unknown): JobsResponse {
-  if (err instanceof JobInputError) return error(400, oneLine(err));
-  if (err instanceof JobActionError) return error(STATUS_OF[err.code], oneLine(err), err.reason);
-  if (err instanceof JobScheduleError) return error(400, oneLine(err));
+  if (err instanceof JobInputError) return error(400, shownJobRefusal(oneLine(err)));
+  if (err instanceof JobActionError) return error(STATUS_OF[err.code], shownJobRefusal(oneLine(err)), err.reason);
+  if (err instanceof JobScheduleError) return error(400, shownJobRefusal(oneLine(err)));
   if (err instanceof JobLeftInLedgerError) return jobLeft(err);
   return error(500, "job action failed");
 }

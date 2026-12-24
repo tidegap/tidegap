@@ -850,7 +850,7 @@ export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: 
     const states = jobStatesOfFacts(f, store, ctx.canAuthorJobs !== false, now, fmt);
     // The extension's line names no secret.
     const shown = asks && state === "secret_missing" ? "a secret is not set" : line;
-    return { ...view, action_states: asks ? askedJobStates(job.title, states) : states, group: GROUP_OF[state], status_line: shown };
+    return { ...view, action_states: asks ? askedJobStates(job, states) : states, group: GROUP_OF[state], status_line: shown };
   };
 }
 
@@ -891,7 +891,7 @@ export async function menuJobs(ctx: ApiContext, params: URLSearchParams, max: nu
     const last = lastRun && runOutcome(lastRun) ? lastRun : undefined;
     const started = f.next ? (dispatched.get(f.next.taskId)?.at(-1)?.at ?? null) : null;
     const w: WordsInput = { fmt: b.fmt, nowMs, serviceOff: b.serviceOff, last, secretsGuarded: b.secrets.guarded, startFix: b.startFix };
-    const states = askedJobStates(job.title, actionStatesOf(f, store, b.canAuthor, w, false));
+    const states = askedJobStates(job, actionStatesOf(f, store, b.canAuthor, w, false));
     return { job_id: job.jobId, title: plainText(job.title), group, line: statusLine(f, state, { ...w, started }), states, last: lastCell(last, b.fmt).text };
   });
   return { total: jobsTotal(b.all.map((c) => c.f.job)), canAuthor: b.canAuthor, jobs };

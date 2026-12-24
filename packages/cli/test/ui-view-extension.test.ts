@@ -39,6 +39,7 @@ function row(id: string, extra: Partial<TaskRecord<unknown>> = {}): TaskRecord<u
     scheduledFor: iso(T0 + 112 * MIN),
     region: "FR",
     title: `title ${id}`,
+    titleSource: "typed",
     bodyJson: JSON.stringify({ type: "provider_call", provider: "openai", model: "m", prompt: `p ${id}` }),
     ...extra,
   };
@@ -48,6 +49,7 @@ function job(jobId: string, title: string): JobRecord {
   return {
     jobId,
     title,
+    titleSource: "typed",
     status: "active",
     cadence: { kind: "daily" },
     timeZone: "Europe/Paris",
@@ -112,11 +114,11 @@ describe("the questions of a caller that asks first", () => {
   });
 
   it("a job's Run now asks with its title as text", () => {
-    expect(askedJobStates("Nightly‮report", { run_now: { allowed: true }, pause: { allowed: true } })).toEqual({
+    expect(askedJobStates(job("j", "Nightly‮report"), { run_now: { allowed: true }, pause: { allowed: true } })).toEqual({
       run_now: { allowed: true, confirm: { title: "Run “Nightlyreport” once more now?", body: "", keep: "Not now", go: "Yes, run now" } },
       pause: { allowed: true },
     });
-    expect(askedJobStates("x", { run_now: { allowed: false, reason: REASONS.runRunning } })).toEqual({ run_now: { allowed: false, reason: REASONS.runRunning } });
+    expect(askedJobStates(job("j", "x"), { run_now: { allowed: false, reason: REASONS.runRunning } })).toEqual({ run_now: { allowed: false, reason: REASONS.runRunning } });
   });
 });
 
