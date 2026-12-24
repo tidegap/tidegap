@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] — 2026-12-24
+
 ### Security
 
 - **The browser extension no longer receives text from your prompts or commands.** When a task or job has no title of its own, Tidegap makes one from the first line of its prompt or command. Before, the extension showed that line in its popup, its tooltip, its confirm questions and its notifications. Now the server sends the runner's name for such a title, for example `Claude Code task` or `Claude Code job`. A title you or your agent pass (`--title`, MCP `title`, the page) shows as before. The page, the Mac app, the CLI, MCP and your notification channels show every title as before. Tasks and jobs queued before this version have no record of who wrote their title, so the extension shows the runner's name for them too.
@@ -2357,7 +2359,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/tidegap/tidegap/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/tidegap/tidegap/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/tidegap/tidegap/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/tidegap/tidegap/compare/v0.30.0...v0.31.0
