@@ -100,11 +100,16 @@ trusted publishing: npm (with provenance), then PyPI and the MCP
 Registry on the tag push, then ClawHub from a dispatch on the tag. No
 registry token lives on a laptop or in GitHub secrets.
 
-1. Release-prep PR: bump every file `pnpm check:versions` lists, date
-   the CHANGELOG heading (`## [X.Y.Z] — YYYY-MM-DD`), update the README
-   status line. The new dated section must sit directly under
-   `## [Unreleased]` (CI's `pnpm check:changelog` step checks it).
-   Review it, wait for CI to pass, merge.
+1. Release-prep PR: on a branch off `main`, run `pnpm bump X.Y.Z`
+   (`--dry-run` first to see each place, old → new). It writes the
+   version into every place `pnpm check:versions` lists, field by field
+   (a dependency range that equals the old version stays), updates the
+   README status line, and adds `## [X.Y.Z] — YYYY-MM-DD` (today in
+   UTC, or `--date`) directly under `## [Unreleased]` with its compare
+   link (CI's changelog job checks the place). It refuses an empty
+   `[Unreleased]` unless `--allow-empty`, and it runs no git.
+   Do not edit the version by a text replace. Commit, open the PR,
+   review it, wait for CI to pass, merge.
 2. Wait for the CI run on the merge commit on `main` to pass, then
    tag that commit and push the tag:
    `git pull && git tag -a vX.Y.Z -m vX.Y.Z <merge sha> && git push origin vX.Y.Z`.

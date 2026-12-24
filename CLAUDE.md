@@ -43,7 +43,7 @@ Merge conflict in a generated file: take main's version, run the generator, comm
 - Never print a token or secret. Channel secrets live in the secrets file; see `docs/solutions/best-practices/channels-one-step-connect-secrets-file-and-atomic-lock.md` and `docs/solutions/best-practices/channels-url-policy-and-child-process-rules.md`.
 - Never commit key material (keys, certificates, tokens). Generate test certificates at test time.
 - `CHANGELOG.md`: add entries under the open `[Unreleased]` heading only. A dated section never changes: `pnpm check:changelog` checks it; CI runs it on every PR.
-- A feature PR never bumps versions and never cuts a release. `pnpm check:versions` enforces version lockstep.
+- A feature PR never bumps versions and never cuts a release. `pnpm check:versions` enforces version lockstep; a release PR bumps with `pnpm bump <x.y.z>`, never a text replace.
 - Public repo: no local paths, owner names, account or token names, or scratch notes in committed files. See `docs/solutions/workflow-issues/public-repo-hygiene.md`.
 - Tests that signal processes or use fake time: see `docs/solutions/developer-experience/deterministic-process-kill-tests.md` and `docs/solutions/logic-errors/time-of-day-bugs-and-fake-time-sweeps.md`.
 
