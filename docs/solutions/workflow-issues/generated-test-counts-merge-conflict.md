@@ -1,7 +1,7 @@
 ---
 title: "Merge conflict in generated test counts (README and tests.generated.ts): take main's, regenerate, commit"
 date: 2026-10-20
-last_updated: 2026-12-06
+last_updated: 2026-12-24
 category: workflow-issues
 module: README.md, apps/web/src/lib/tests.generated.ts, scripts (gen:tests)
 problem_type: workflow_issue
@@ -60,3 +60,5 @@ Fix: run the test on every platform. The rotation code takes an `fdInfo` option;
 ## A rebase can move branch lines into a released CHANGELOG section without a conflict
 
 A release renames `[Unreleased]` to the version and opens a new empty `[Unreleased]` above it. A branch that added lines under the old `[Unreleased]` and is rebased onto that release can apply cleanly, with its lines landing inside the released section: git matches the context lines, which are now under the version heading. No conflict is shown. Seen on #333 after the 0.30.0 release. After every merge or rebase over a release, check that the branch's CHANGELOG lines sit under `[Unreleased]`, and move them by hand if not.
+
+It happened again twice in two days: #422 after the 0.33.0 release and #426 after 0.34.0. Each time a review caught it, not a check, so the manual rule above is not enough. The cheaper form is a CI step that fails when a PR's diff adds a line under a dated `## [x.y.z]` heading of `CHANGELOG.md` (a release PR is the one exception). Not built yet.

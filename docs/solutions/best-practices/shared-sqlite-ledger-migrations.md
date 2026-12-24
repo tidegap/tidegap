@@ -1,6 +1,7 @@
 ---
 title: Ledger migrations run in two cores and two processes, so they must be idempotent and one-time work must be race-safe
 date: 2026-10-15
+last_updated: 2026-12-24
 category: best-practices
 module: packages/core-ts/src/storage/sqlite.ts
 problem_type: best_practice
@@ -9,6 +10,7 @@ severity: high
 applies_when:
   - "Adding a column or table to the SQLite task ledger"
   - "Backfilling data during a migration"
+  - "A TS schema change passes locally and fails the Python cross-core tests in CI"
 tags: [sqlite, migration, core-ts, core-py, read_at, meta]
 ---
 
@@ -35,3 +37,14 @@ Tests in `packages/core-ts/test/storage.test.ts`:
 - Open two stores on one file in sequence: both succeed.
 - Race branch, deterministic: pass an injected `db` whose `exec` intercepts `ADD COLUMN read_at`. Inside the hook, a second `TaskStore` migrates and marks a task unread. The real ALTER then fails with "duplicate column". Assert the loser skipped the backfill. This is a simulated race, not a real multi-process run. Real processes cannot hit the window reliably.
 - `core-py/tests/test_task_visibility.py` covers the Python side against a TS-written ledger.
+
+## The cross-core schema tests run only where the built TS core is (#423)
+
+A TS-only schema change (the `tasks.title_source` column) passed every local check and failed four Python tests in CI. `packages/core-py/tests/test_change_count.py` opens one ledger with both cores and compares the schema text of each. Those tests load `packages/core-ts/dist`, so they skip when the TS core is not built, and the CI `python` job skips them. Only the Node 24 leg of CI runs them, with `TIDEGAP_REQUIRE_TS_CORE=1`, which turns the skip into a failure. After a TS schema change, run them yourself:
+
+```bash
+pnpm build                       # the tests read packages/core-ts/dist
+cd packages/core-py && TIDEGAP_REQUIRE_TS_CORE=1 .venv/bin/python -m pytest -q tests/test_change_count.py
+```
+
+The schema text is compared, so both cores add a new column at the same position (here last, on `tasks` and on `jobs`), with the same type.
