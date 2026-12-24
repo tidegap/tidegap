@@ -1229,8 +1229,8 @@ async function materialize(
 
 /**
  * How long a run may last before the time rule frees it: its time limits
- * plus a grace period, so the limit is generous; with `resends`, the LLM
- * limit counts once per possible send. The limits are the ones
+ * plus a grace period, so the limit is generous; the LLM limit counts once
+ * per possible send. The limits are the ones
  * its `dispatched` event recorded; a run dispatched before they were
  * recorded gets the ones it would get now. Undefined when a limit is
  * `none`: such a run is freed only by the tick lock rule. A row with no
@@ -1242,16 +1242,16 @@ function runTimeAllowance(
   scheduler: Scheduler,
   row: TaskRecord<unknown>,
   dispatched: { details: Record<string, unknown> } | undefined,
-  resends: boolean,
+  oneOff: boolean,
 ): number | undefined {
+  let spec: ProviderCallSpec | undefined;
+  try {
+    spec = JSON.parse(row.bodyJson ?? "null") as ProviderCallSpec | undefined;
+  } catch {
+    spec = undefined;
+  }
   let limits: ResolvedRunLimits | undefined = runLimitsFromDetails(dispatched?.details);
   if (!limits) {
-    let spec: ProviderCallSpec | undefined;
-    try {
-      spec = JSON.parse(row.bodyJson ?? "null") as ProviderCallSpec | undefined;
-    } catch {
-      spec = undefined;
-    }
     if (!spec || typeof spec.provider !== "string") return INTERRUPT_GRACE_MS;
     limits = scheduler.runLimitsFor(spec);
   }
@@ -1266,11 +1266,12 @@ function runTimeAllowance(
   }
   const llm = limits.llm_timeout?.value;
   // retryWithBackoff sends a call up to 4 times, each with the full limit, after waits of 1, 4 and 16 s.
-  if (resends && typeof llm === "number") total += llm * 3 + 21_000;
+  // A job's claude-code run is sent once; a Batch row (no dispatch event) counts the limit once.
+  if (typeof llm === "number" && (oneOff || (dispatched && spec?.provider !== "claude-code"))) total += llm * 3 + 21_000;
   return total;
 }
 
-/** {@link olderThanLimits} with each quick send counted. */
+/** {@link olderThanLimits} of a one-off row: every runner counts each send (a claude-code one-off may fork, then run fresh). */
 export function oneOffPastLimits(scheduler: Scheduler, row: TaskRecord<unknown>, sleepNow: SleepReading | null | undefined): boolean {
   return olderThanLimits(scheduler, row, Date.now(), sleepNow, true);
 }
@@ -1286,19 +1287,19 @@ export function oneOffPastLimits(scheduler: Scheduler, row: TaskRecord<unknown>,
  * polled (its event is the submit, hours old) and a row whose tick died
  * between the claim and the event (Batch submit). Neither can run past
  * its deadline legitimately (Batch rows have a deadline over a day ahead).
- * A locked tick applies it to one-off rows too, with `resends`.
+ * A locked tick applies it to one-off rows too (`oneOff`).
  */
 function olderThanLimits(
   scheduler: Scheduler,
   row: TaskRecord<unknown>,
   nowMs: number,
   sleepNow: SleepReading | null | undefined,
-  resends = false,
+  oneOff: boolean,
 ): boolean {
   const dispatched = row.batchId ? undefined : dispatchedEvent(scheduler, row.taskId);
   const started = Date.parse(dispatched?.at ?? row.deadline ?? "");
   if (!Number.isFinite(started)) return false;
-  const limit = runTimeAllowance(scheduler, row, dispatched, resends);
+  const limit = runTimeAllowance(scheduler, row, dispatched, oneOff);
   if (limit === undefined) return false;
   const wallAge = nowMs - started;
   const sleepThen = sleepAt(dispatched?.details.sleep);
@@ -1339,7 +1340,7 @@ function interrupted(
 ): "failed" | "submitted" | undefined {
   const deadTick = scheduler.deadTickRun(row);
   if (deadTick === false) return undefined;
-  if (deadTick === undefined && !olderThanLimits(scheduler, row, nowMs, sleepNow)) return undefined;
+  if (deadTick === undefined && !olderThanLimits(scheduler, row, nowMs, sleepNow, false)) return undefined;
   if (row.batchId) {
     return store.transitionIf({ ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"]) ? "submitted" : undefined;
   }

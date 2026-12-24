@@ -14,6 +14,11 @@ export const H = 60 * MIN;
 export const DAY = 24 * H;
 /** A Tuesday noon, far from any DST change. */
 export const T0 = Date.parse("2026-10-20T12:00:00.000Z");
+/** The time rule: an API runner's default LLM limit, and the grace on top of a run's limits. */
+export const LLM_LIMIT = 10 * MIN;
+export const GRACE = 5 * MIN;
+/** retryWithBackoff sends a call up to 4 times, each with the full LLM limit, after waits of 1, 4 and 16 s. */
+export const allSends = (llmMs: number) => 4 * llmMs + 21_000;
 
 export function at(ms: number): void {
   vi.setSystemTime(new Date(ms));

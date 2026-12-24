@@ -32,7 +32,7 @@ import {
   zoneTimeLabel,
 } from "../src/index.js";
 import type { GridFeed, ProviderAdapter } from "../src/index.js";
-import { DAY, H, MIN, harness, job, live, llm, PROMPT_JOB, T0, at, type Harness } from "./jobs-harness.js";
+import { DAY, GRACE, H, LLM_LIMIT, MIN, allSends, harness, job, live, llm, PROMPT_JOB, T0, at, type Harness } from "./jobs-harness.js";
 
 const COMMAND_JOB = {
   ...PROMPT_JOB,
@@ -502,7 +502,7 @@ describe("run now: an extra run beside the planned occurrence", () => {
     const extra = await runJobNow(h.s, j.jobId);
     expect(h.store.claimScheduled(extra.taskId)).toBe(true);
     h.store.recordEvent(extra.taskId, { kind: "dispatched", actor: "tick" });
-    at(T0 + 16 * MIN);
+    at(T0 + allSends(LLM_LIMIT) + GRACE + MIN);
     const result = await sweepJobs(h.s);
     expect(result.interrupted).toEqual([extra.taskId]);
     expect(h.store.get(extra.taskId)).toMatchObject({ status: "failed", error: JOB_INTERRUPTED_ERROR });
@@ -637,8 +637,8 @@ describe("one run of a job at a time, across tickers", () => {
     await other.tick({ anthropic: llm() });
     expect(status(extra.taskId)).toBe("scheduled");
     expect(waitLines()).toEqual([waitLine(j.jobId, planned)]);
-    // Past its time limits plus the grace period the existing rule frees the row.
-    at(T0 + 16 * MIN);
+    // Past every send of its call plus the grace period the existing rule frees the row.
+    at(T0 + allSends(LLM_LIMIT) + GRACE + MIN);
     expect(await prepareTick(other, { quotaConfig: {} })).toContain(`job ${j.jobId}: ${planned} ${JOB_INTERRUPTED_ERROR}`);
     expect((await other.tick({ anthropic: llm() })).dispatched).toBe(1);
     expect(h.store.get(planned)).toMatchObject({ status: "failed", error: JOB_INTERRUPTED_ERROR });
