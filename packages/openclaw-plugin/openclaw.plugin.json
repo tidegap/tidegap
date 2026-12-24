@@ -180,7 +180,7 @@
       ]
     }
   },
-  "version": "0.34.1",
+  "version": "0.34.2",
   "contracts": {
     "tools": [
       "schedule_task",

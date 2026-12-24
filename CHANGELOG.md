@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.2] — 2026-12-24
+
 ### Added
 
 - **The Mac app's menu shows its version and says when the app is older than the CLI.** The right-click menu of the menu bar item ends, above Quit Tidegap, with a grey line `Tidegap 0.34.1`; when the attached server runs another CLI version, the line names it too (`Tidegap 0.34.1 · tidegap CLI 0.34.2`). When that CLI is newer, an `Update the app…` line opens a sheet with both versions and the update command (`git pull` in the checkout, then `apps/macos/scripts/install.sh`), and **Copy command** puts it on the pasteboard. The app downloads nothing and runs no script. An older, equal or unknown CLI version shows no update line.
@@ -2380,7 +2382,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.34.1...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.34.2...HEAD
+[0.34.2]: https://github.com/tidegap/tidegap/compare/v0.34.1...v0.34.2
 [0.34.1]: https://github.com/tidegap/tidegap/compare/v0.34.0...v0.34.1
 [0.34.0]: https://github.com/tidegap/tidegap/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/tidegap/tidegap/compare/v0.32.0...v0.33.0
