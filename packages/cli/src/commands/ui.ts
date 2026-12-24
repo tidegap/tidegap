@@ -27,6 +27,7 @@ import { usageProvider } from "../usage/host.js";
 import { usageLimitResetSource } from "../usage/reset-source.js";
 import { DEFAULT_UI_PORT, removeDiscovery, writeDiscovery } from "../ui/discovery.js";
 import { startUiServer, type UiServer, type UiServerOptions } from "../ui/server.js";
+import { updateCachePath, updateSource } from "../update/cache.js";
 import { QA_TEST_MODE_LINE, qaServiceManager } from "../ui/qa-service-manager.js";
 import { ServiceInstaller } from "../ui/service-install.js";
 import { serviceChecks } from "../ui/service-check.js";
@@ -237,6 +238,8 @@ export async function startUi(
       guard: PAGE_GUARD,
       // Start dispatcher spawns this same binary: `<launcher> tick --daemon`.
       launcher,
+      // The release check's cache, read only: this server never asks the network.
+      update: updateSource({ ...(opts.cliVersion ? { running: opts.cliVersion } : {}), cachePath: updateCachePath(stateDir), guard: PAGE_GUARD }),
       ...(qa ? { serviceInstall: new ServiceInstaller({ launcher, dbPath, guard: PAGE_GUARD, install: { exec: qa.exec, mode: "laptop" } }), testMode: QA_TEST_MODE_LINE } : {}),
     },
     opts.port ?? opts.defaultPort ?? DEFAULT_UI_PORT,

@@ -15,7 +15,7 @@
  *     token's screen), `/api/settings*` (the grid region, the run limits),
  *     `/api/usage/statusline` (Connect Claude Code, which edits
  *     `~/.claude/settings.json`) and `/api/service*` ("Start it with the
- *     Mac", which installs the background service) answer the page token and a `macos` client token only,
+ *     Mac", which installs the background service) and `POST /api/update` answer the page token and a `macos` client token only,
  *     and never an extension origin, whatever the token (403). A caller that
  *     cannot reply gets `actions.reply: false`;
  *   - `GET /api/tasks/<id>/attachments/<n>` (a run's stored file) answers
@@ -663,6 +663,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
           isTaskReplyRoute(method, url.pathname) ||
           isUsageStatuslineRoute(url.pathname) ||
           isApiRoute(url.pathname, "service") ||
+          // An update starts only on a click in the page or the Mac app, never from an extension.
+          isApiRoute(url.pathname, "update") ||
           jobAuthor ||
           isAttachmentRoute(segments) ||
           // The views' writes (a group act, a run limit, Telegram's events): refused before the body is read.

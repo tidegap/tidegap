@@ -10,8 +10,9 @@ import { join } from "node:path";
 import { assessReadiness, TaskStore, type GridFeed, type GridForecastEntry, type TaskRecord } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { FORECAST_CACHE_MS, handleApi, type ApiContext } from "../src/ui/api.js";
+import { FORECAST_CACHE_MS, handleApi, RESTART_NEEDED, type ApiContext } from "../src/ui/api.js";
 import { nextCleanWindow, type ForecastPoint } from "../src/ui/summary.js";
+import type { UpdateView } from "../src/update/cache.js";
 
 const H = 3_600_000;
 const DAY = "2026-10-17T";
@@ -307,5 +308,67 @@ describe("GET /api/summary", () => {
     expect(body.badge).toEqual({ text: "4h", tone: "none" });
     // The menu bar title never shows a clean-window time.
     expect(body.menu_bar).toEqual({ text: "", state: "quiet", label: "Tidegap: nothing needs you" });
+  });
+
+  describe("the update field", () => {
+    const view: UpdateView = {
+      state: "unknown",
+      running: "1.2.3",
+      installed: "1.2.3",
+      latest: null,
+      checked_at: null,
+      restart_needed: false,
+      command: "tidegap update",
+      run: null,
+    };
+    // The answer leaves out each null key: the summary is polled.
+    const sent = { state: "unknown", running: "1.2.3", installed: "1.2.3", restart_needed: false, command: "tidegap update" };
+
+    it("keeps every key with a value, in the contract's order", async () => {
+      ctx.update = () => ({ ...view, state: "newer", latest: "1.3.0", checked_at: "2026-12-24T09:00:00.000Z" });
+      const update = (await get()).body.update as Record<string, unknown>;
+      expect(Object.keys(update)).toEqual(["state", "running", "installed", "latest", "checked_at", "restart_needed", "command"]);
+      ctx.update = () => ({ ...view, command: null });
+      expect(Object.keys((await get()).body.update as object)).toEqual(["state", "running", "installed", "restart_needed"]);
+    });
+
+    it("goes after every older field of the summary and of the status; the older fields keep their order", async () => {
+      const before = Object.keys((await get()).body);
+      const statusBefore = Object.keys((await handleApi(ctx, "GET", "/api/status", new URLSearchParams())).body as object);
+      ctx.update = () => view;
+      const body = (await get()).body;
+      expect(Object.keys(body)).toEqual([...before, "update"]);
+      expect(body.update).toEqual(sent);
+      const status = (await handleApi(ctx, "GET", "/api/status", new URLSearchParams())).body as Record<string, unknown>;
+      expect(Object.keys(status)).toEqual([...statusBefore, "update"]);
+      expect(status.update).toEqual(sent);
+    });
+
+    it("the extension's summary gains update and nothing else", async () => {
+      const before = Object.keys((await handleApi({ ...ctx, caller: "extension" }, "GET", "/api/summary", new URLSearchParams())).body as object);
+      const ext = (await handleApi({ ...ctx, caller: "extension", update: () => view }, "GET", "/api/summary", new URLSearchParams())).body as Record<string, unknown>;
+      expect(Object.keys(ext)).toEqual([...before, "update"]);
+      expect(ext.update).toEqual(sent);
+    });
+
+    it("a server that runs older code than the copy on disk refuses the service install with 409 restart_needed", async () => {
+      let installs = 0;
+      ctx.serviceInstall = { install: async () => (installs++, { status: 200, body: {} }) } as never;
+      ctx.update = () => ({ ...view, installed: "1.2.4", restart_needed: true });
+      const res = await handleApi(ctx, "POST", "/api/service/install", new URLSearchParams());
+      expect(res).toEqual({ status: 409, body: { error: RESTART_NEEDED, code: "restart_needed" } });
+      ctx.update = () => view;
+      expect((await handleApi(ctx, "POST", "/api/service/install", new URLSearchParams())).status).toBe(200);
+      expect(installs).toBe(1);
+    });
+
+    it("a read that throws leaves the field out and the answer 200", async () => {
+      ctx.update = () => {
+        throw new Error("disk gone");
+      };
+      const res = await get();
+      expect(res.status).toBe(200);
+      expect(res.body).not.toHaveProperty("update");
+    });
   });
 });

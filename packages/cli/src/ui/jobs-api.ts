@@ -657,7 +657,7 @@ export const EXTENSION_FIELDS = {
   next_run: ["task_id", "status", "earliest", "scheduled_for"],
   last_run: ["task_id", "outcome", "started_at", "completed_at"],
   run: ["task_id", "status", "scheduled_for", "started_at", "completed_at", "late"],
-  summary: ["region", "active", "clean_window", "forecast_ok", "cursor", "finished", "jobs", "readiness", "limits", "needs_you", "badge", "tooltip", "lines"],
+  summary: ["region", "active", "clean_window", "forecast_ok", "cursor", "finished", "jobs", "readiness", "limits", "needs_you", "badge", "tooltip", "lines", "update"],
   finished: ["task_id", "title", "status", "completed_at"],
   task_action_states: ["later", "cancel", "runNow"],
 } as const;

@@ -130,16 +130,20 @@ export function holderStaleness(maxMs: number): LockStaleness {
   };
 }
 
+/** How many times {@link tryFileLock} opens the lock after a stale takeover before it gives up. */
+const MAX_LOCK_ATTEMPTS = 8;
+
 /**
  * One attempt at `<target>.lock`, with the stale takeover of
  * {@link withFileLock}; undefined when another process holds a lock younger
- * than `staleMs`. A holder that runs longer than `staleMs` calls `touch()`
+ * than `staleMs`, or when a stale lock cannot be moved away. A holder that runs longer than `staleMs` calls `touch()`
  * more often than that. With `staleness`, the lock's text decides first and
  * its mtime only when the text does not.
  */
 export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS, staleness?: LockStaleness): FileLock | undefined {
   const lock = `${target}.lock`;
-  for (;;) {
+  // A bounded number of takeovers: a stale lock that cannot be moved (a folder this user may not write) must not spin forever.
+  for (let attempt = 0; attempt < MAX_LOCK_ATTEMPTS; attempt++) {
     let fd: number;
     try {
       fd = openSync(lock, "wx", 0o600);
@@ -180,6 +184,7 @@ export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS, sta
       },
     };
   }
+  return undefined;
 }
 
 /**

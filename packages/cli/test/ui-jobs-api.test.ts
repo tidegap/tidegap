@@ -5,7 +5,7 @@
  * summary fields and the change stream.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,10 +16,12 @@ import { listJobSecretNames, setJobSecret } from "../src/jobs/secrets.js";
 import { ClientRegistry } from "../src/ui/clients.js";
 import { EXTENSION_FIELDS, isJobWriteRoute, JOB_FORM_CHECKS_PER_MINUTE, JOB_PREVIEWS_PER_MINUTE, JOB_WRITES_PER_MINUTE } from "../src/ui/jobs-api.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
+import type { UpdateView } from "../src/update/cache.js";
 
 const PAGE = "page-token-jobs-0123456789";
 const EXT_ORIGIN = "chrome-extension://abcdefghijklmnop";
 const SECRET = "imap-fixture-Q7f3kLm9";
+const UPDATE_VIEW: UpdateView = { state: "unknown", running: "1.0.0", installed: "1.0.0", latest: null, checked_at: null, restart_needed: false, command: "tidegap update", run: null };
 
 let dir: string;
 let ui: UiServer;
@@ -47,6 +49,7 @@ beforeEach(async () => {
     daemonStatus: () => "unknown",
     pollMs: 50,
     jobSecretNames: () => listJobSecretNames(secretsFile),
+    update: () => UPDATE_VIEW,
   });
 });
 afterEach(async () => {
@@ -724,5 +727,52 @@ describe("job changes on the stream", () => {
     ui.events.subscribe((_ids, jobs) => seen.push(jobs));
     await created();
     expect(seen).toContain(true);
+  });
+});
+
+describe("POST /api/update: the page and the Mac app only", () => {
+  it("an extension token, an extension origin or a macos token from an extension origin gets 403; the page token from an extension origin gets 403", async () => {
+    for (const call of [{ token: ext }, { token: ext, origin: EXT_ORIGIN }, { token: mac, origin: EXT_ORIGIN }]) {
+      expect(await post("/api/update", { target: "cli" }, call)).toEqual({ status: 403, body: { error: "forbidden" } });
+    }
+    expect((await post("/api/update", { target: "cli" }, { origin: EXT_ORIGIN })).status).toBe(403);
+  });
+
+  it("the page token and a macos token pass the checks and get 501 not_yet until the update worker ships; nothing on disk changes", async () => {
+    // The client-token use record is written by every client request; the route itself writes nothing.
+    const files = () => readdirSync(dir, { recursive: true }).filter((f) => !String(f).startsWith("ui-clients")).sort();
+    const before = files();
+    for (const call of [{}, { token: mac }]) {
+      for (const target of ["cli", "app", "extension"]) {
+        const res = await post("/api/update", { target }, call);
+        expect(res.status).toBe(501);
+        expect(res.body.code).toBe("not_yet");
+      }
+    }
+    expect(files()).toEqual(before);
+  });
+
+  it("a foreign origin or no Authorization header gets the refusal every route gets", async () => {
+    expect(await post("/api/update", { target: "cli" }, { origin: "https://evil.example" })).toEqual({ status: 403, body: { error: "forbidden origin" } });
+    expect(await post("/api/update", { target: "cli" }, { token: mac, origin: "https://evil.example" })).toEqual({ status: 403, body: { error: "forbidden origin" } });
+    const res = await fetch(`${ui.url}api/update`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ target: "cli" }) });
+    expect([res.status, await res.json()]).toEqual([401, { error: "unauthorized" }]);
+  });
+
+  it("the body rules of every write route: no token 401, text/plain 415, an unknown key or target 400, GET 405", async () => {
+    expect((await post("/api/update", { target: "cli" }, { token: "no-such-token" })).status).toBe(401);
+    expect((await post("/api/update", { target: "cli" }, { type: "text/plain" })).status).toBe(415);
+    expect(await post("/api/update", { target: "cli", version: "9.9.9" })).toEqual({ status: 400, body: { error: "unknown field version" } });
+    expect((await post("/api/update", { target: "daemon" })).status).toBe(400);
+    expect((await post("/api/update", {})).status).toBe(400);
+    expect((await api("/api/update")).status).toBe(405);
+  });
+
+  it("the extension's summary holds exactly its listed fields, update among them", async () => {
+    expect(EXTENSION_FIELDS.summary).toContain("update");
+    const body = (await api("/api/summary", { token: ext, origin: EXT_ORIGIN })).body;
+    expect(Object.keys(body)).toEqual(EXTENSION_FIELDS.summary.filter((k) => k in body));
+    // A null key is left out of the answer.
+    expect(body.update).toEqual({ state: "unknown", running: "1.0.0", installed: "1.0.0", restart_needed: false, command: "tidegap update" });
   });
 });
