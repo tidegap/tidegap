@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.1] — 2026-12-24
+
 ### Security
 
 - **The Python package writes a task's result file (`output_path`) under the Node core's location rules.** It wrote the file wherever the path pointed: through a `..` segment, through a link at the path, into a folder it created, under `~/.tidegap` or into a file with a second name. It now refuses the paths the Node core refuses, with the same sentences: when the task is added, and again before the write. What changes for a Python caller: the path must be absolute (a relative path or `~` is refused), its folder must exist (it is no longer created), and a task the package adds may write only below the temp folder or `/tmp`, so a path elsewhere that worked before is refused. A refused write logs a warning and the task completes with its result in the ledger, as in the Node tick.
@@ -2369,7 +2371,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.34.1...HEAD
+[0.34.1]: https://github.com/tidegap/tidegap/compare/v0.34.0...v0.34.1
 [0.34.0]: https://github.com/tidegap/tidegap/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/tidegap/tidegap/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/tidegap/tidegap/compare/v0.31.0...v0.32.0
