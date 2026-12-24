@@ -3,16 +3,17 @@ title: Nothing checked manifest versions against README/CHANGELOG, so npm, PyPI 
 date: 2026-09-30
 last_updated: 2026-12-24
 category: tooling-decisions
-module: scripts/check-versions.mjs (preflight)
+module: scripts/check-versions.mjs (preflight, PLACES), scripts/bump-version.mjs (pnpm bump)
 problem_type: tooling_decision
 component: tooling
 severity: medium
 applies_when:
   - "Bumping the version in this repo (release prep) across the TS packages, the Python package, and copy that quotes a version number"
   - "Deciding the order of npm/PyPI publish vs. merging a release-prep PR"
+  - "Changing pnpm bump, or adding a place that quotes the version"
 root_cause: missing_tooling
 resolution_type: tooling_addition
-tags: [release, version-drift, preflight, npm, pypi, lockstep]
+tags: [release, version-drift, preflight, npm, pypi, lockstep, pnpm-bump, replay, codeql]
 ---
 
 # Nothing checked manifest versions against README/CHANGELOG, so npm, PyPI and git tags drifted apart unnoticed
@@ -58,6 +59,15 @@ Version drift across npm/PyPI/git tags/README/CHANGELOG is invisible until someo
 ## A bump by text replace also moves a dependency range (#420)
 
 The 0.33.0 release bumped `0.32.0` to `0.33.0` by text replace. The SDK peer range `"@anthropic-ai/sdk": ">=0.32.0"` in `packages/core-ts/package.json` and `packages/cli/package.json` holds the same string, so it became `>=0.33.0`. CI's `pnpm install --frozen-lockfile` failed with `ERR_PNPM_OUTDATED_LOCKFILE`, because the lockfile still named the old range. The fix put the ranges back. Replace only the `"version"` fields (and the lockstep files `check-versions.mjs` lists), and read the diff for any change outside a version field before you push. Run `pnpm install --frozen-lockfile` locally after the bump: it fails the same way.
+
+Since #430 the release PR runs `pnpm bump <x.y.z>` instead of a text replace (below).
+
+## Bump by field, from the list the check reads (#430)
+
+- **One list for the writer and the checker.** `PLACES` in `scripts/check-versions.mjs` names every version place; `scripts/bump-version.mjs` (`pnpm bump`) imports it. A new place added to the check is written by the bump with no second edit, so the two cannot drift.
+- **Write the field, not the string.** A JSON place changes only the bytes of its version string (no re-serialising, so indentation and key order stay); a line place changes only the matched version. A range, a peer range or any other mention of the old version is never touched, which is the #420 failure. Every guard and every new text is computed before the first write, and the check runs in-process after it.
+- **Prove a release tool by replaying real releases.** Check out each release commit's parent, run the bump, compare with the release commit: 0.34.0 and 0.33.0 gave 13 of 13 files equal, the `>=0.32.0` peer range of 0.33.0 kept. Unit tests prove the cases you thought of; the replay proves the files a real release changes.
+- **CodeQL's "incomplete multi-character sanitization" was right about the logic.** The empty-`[Unreleased]` guard stripped HTML comments with one `replace`. The script prints no HTML, but the rule holds anyway: the text a single replace leaves can join into a new `<!--`, and an unclosed comment was not removed at all (that case failed on the old line). `hasEntry` now walks the text once and skips from each `<!--` to the next `-->`, or to the end when none closes it. Do not dismiss the alert because the output is not HTML; a strip by `replace` is wrong for any parser that reads the result.
 
 ## Examples
 

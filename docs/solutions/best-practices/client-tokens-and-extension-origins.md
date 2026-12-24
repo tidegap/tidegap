@@ -6,7 +6,7 @@ module: packages/cli/src/ui (server.ts, clients.ts), docs/spec/ui-client-api.md
 problem_type: best_practice
 component: tooling
 severity: high
-last_updated: 2026-12-18
+last_updated: 2026-12-24
 applies_when:
   - "A browser extension or native app must call a loopback HTTP server"
   - "Matching URL paths for an access rule in a hand-written router"
@@ -48,6 +48,8 @@ A third rule class: `/api/integrations*` accepts the page token or a client toke
 Why: a reply continues a task an agent already created; it does not queue new work from nothing. The Mac app is the user's own desktop surface, and QA (K1, S2.15/S3.9) showed the reply form failing with "forbidden" there. The extension keeps the narrower rule because its token sits in a browser profile. Accepted cost: a stolen `macos` token can now queue a follow-up prompt on any finished task and, with run-now (open to client tokens since R22), have the daemon run it soon. The reply keeps the parent's origin (`keepOrigin`), so it runs in the parent's origin session with that session's tools. There is no rate limit on reply for any token. It still cannot create a task from nothing.
 
 Verdict (review of #109): no mitigation now. The token sits in a 0600 file in a 0700 directory and the server binds loopback only, so whoever can read the token already runs code as this user; reply adds no capability across a trust boundary. Revisit if a `macos` token can ever leave the machine or the server binds beyond loopback: then drop `keepOrigin` for client-token actors, or refuse run-now on a reply a client token created.
+
+The same verdict, applied to the result file (review of #428): the write of `output_path` takes an allowed folder from the stored body (`handoff.cwd`) without checking it again. Only a program that can write the 0600 ledger can make such a row, and that program can queue a command row anyway, so the guard would add nothing across a trust boundary; the protected-folder rules still apply at the write. No own PR: the check goes into the next change that touches `writeOutputFile`.
 
 Two lessons:
 

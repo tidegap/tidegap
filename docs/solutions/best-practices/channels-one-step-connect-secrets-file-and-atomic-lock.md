@@ -1,7 +1,7 @@
 ---
 title: "Channels: one-step Connect, a secrets file outside process.env, and one atomic writer with a lock"
 date: 2026-10-20
-last_updated: 2026-12-15
+last_updated: 2026-12-24
 category: best-practices
 module: packages/cli/src/channels (channel-setup.ts, secrets.ts), packages/cli/src/atomic-file.ts, packages/cli/src/commands/install.ts (install lock), packages/core-ts/src/channels (registry.ts, kinds/)
 problem_type: best_practice
@@ -72,6 +72,15 @@ An install can run for a minute, so the 3 s mtime rule above does not fit. The f
 The rule now (`INSTALL_LOCK_STALENESS` in `packages/cli/src/commands/install.ts`, through the `LockStaleness` hook of `atomic-file.ts`): the lock text is `<pid> <monotonic ms>` (`process.hrtime`), written at create and at each touch. The lock is stale when that pid is gone (`kill(pid, 0)` answers ESRCH), or when the reading is more than 60 s old or ahead of now (written before a restart). The monotonic clock does not move in sleep or on a wall-clock change, so neither frees a held lock, and a dead holder frees it at once. A text that is not in this form falls back to the mtime rule. A reused pid after a crash falls back to the 60 s age.
 
 The review (F2) also found a spin: a dangling symlink at the lock path made `open` fail with EEXIST and `stat` fail with ENOENT, which read as "released, try again", forever, on the event loop. The takeover and the release now `lstat` the path and judge a link as itself (`install.test.ts`, "a symlink at the install lock is judged as itself…").
+
+### A touch in two syscalls leaves an empty lock (#431)
+
+`handoff-delivery-lock-process.test.ts` failed about once in ten CI runs with `expected '' to match /^<pid> /`. It looked like a slow runner. An empty lock is a value the product should never write, and it was the product: the touch truncated the lock to 0 bytes, then wrote the stamp, two syscalls. A holder killed between them left an empty file. An empty text names no holder, so the next taker fell back to the mtime rule and waited for a dead holder: 10 s for the delivery lock, 60 s for the install lock. A kill loop proved it: 87 empty locks in 200 kills.
+
+- **Write over the old text, then cut it to the new length** (`tryFileLock` in `packages/cli/src/atomic-file.ts`: `ftruncateSync(fd, writeSync(fd, stamp, 0))`). A kill between the two leaves the old or the new stamp, never nothing.
+- **Then ask the opposite question.** A new stamp shorter than the old text would leave a tail. Only the holder writes its lock, with the same pid and a clock that never falls, so the new stamp is never shorter; and a hand-built "stamp plus tail" file reads as no holder, never as a wrong live holder. `packages/cli/test/atomic-file-stamp.test.ts` pins each half-written state.
+- **A flaky test that reads an impossible value points at the product.** Before you add a wait to the test, ask which code could write that value, and kill a process in a loop at that point.
+- Open: the gap between the lock's create and its first stamp (temp file plus link would close it), and a stamp with no newline still reads as valid.
 
 ## keepWith and clear[]
 

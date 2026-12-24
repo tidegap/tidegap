@@ -1,9 +1,9 @@
 ---
 title: TS and Python selectWindow share one JSON fixture, and snippets pin rng because the clean band is a random pick
 date: 2026-10-15
-last_updated: 2026-12-23
+last_updated: 2026-12-24
 category: best-practices
-module: packages/core-ts/test/fixtures/select-window-vectors.json, packages/core-ts/src/redact.ts (DEFAULT_REDACTION_PATTERNS), packages/core-py/src/tidegap/scheduler.py (_DEFAULT_REDACTION_PATTERNS)
+module: packages/core-ts/test/fixtures/select-window-vectors.json, packages/core-ts/test/fixtures/output-path-rules.json, packages/core-py/src/tidegap/output_path.py (_realpath), packages/core-ts/src/redact.ts (DEFAULT_REDACTION_PATTERNS), packages/core-py/src/tidegap/scheduler.py (_DEFAULT_REDACTION_PATTERNS)
 problem_type: best_practice
 component: testing_framework
 severity: medium
@@ -14,7 +14,8 @@ applies_when:
   - "Writing or changing a regex that both cores hold, such as a default redaction pattern"
   - "Applying a user-supplied regex (redactInReceipt) in both cores, or copying a pattern list into another package"
   - "One core reads a row, a body or a setting that the other core wrote"
-tags: [parity, fixtures, select-window, rng, vitest, pytest, regex, redaction, unicode, word-boundary, custom-patterns, open-ended-length, openclaw]
+  - "Porting a path or security rule from one core to the other"
+tags: [parity, fixtures, select-window, rng, vitest, pytest, regex, redaction, unicode, word-boundary, custom-patterns, open-ended-length, openclaw, realpath, letter-case, fuzz]
 ---
 
 # TS and Python selectWindow share one JSON fixture, and snippets pin rng
@@ -64,3 +65,13 @@ Rule: a pattern both cores hold spells out the class it means (`[0-9]`, `[A-Za-z
 - **When two names of a key disagree, write the rule once, and make it the one that spends less and shows less.** A `null` value is not given; the snake name wins; a `false` opt-out in either name keeps the task off Batch; both redaction lists apply. Both twins hold the same rule and the fixture has a case for each.
 - **Build the object with `Object.fromEntries`.** Assigning parsed keys onto a plain object lets a `__proto__` key set the prototype, so `{"__proto__": {"preferBatch": false}}` changed Node's settings and not Python's. `Object.fromEntries` keeps it a plain key.
 - **A setting of the wrong type falls back to the safe default, never to "off".** Node read a string redaction value as a list of one-letter patterns and `false` as no redaction, which turned off the default patterns that catch API keys. `redactPrompt` (`packages/core-ts/src/redact.ts`) and `_redact_prompt` now treat a value that is not a list of strings as not given, so the defaults apply.
+
+## Same rules, same sentences, different primitives (#428)
+
+The Python port of Node's `output_path` rules (`packages/core-py/src/tidegap/output_path.py`) copied every rule, its order and its sentences, and the shared fixture `packages/core-ts/test/fixtures/output-path-rules.json` passed in both cores. The review still found an input Python accepted and Node refused.
+
+- **The cause was the primitive, not a rule.** Python's `os.path.realpath` keeps the letter case and the Unicode form it was given. Node's `realpathSync.native` returns the names as they are on disk (`files-at-agent-chosen-paths.md`). On a case-insensitive disk, two nested allowed folders with the outer one spelled in another case and another user's folder between them: Node refused at the outer root's owner walk; Python did not match that root and accepted at the inner one. In the common case Python was only stricter, which is why the fixture did not show it.
+- **The fix uses the same primitive.** `_realpath` calls libc `realpath(3)` through `ctypes`, the call behind `realpathSync.native`, and falls back to `os.path.realpath(strict=True)` where libc is missing. Fixture case 30 ("a path spelled in another letter case than the folders on disk") fails with the old call.
+- **Fuzz for the dangerous direction, not for equality.** After the fix, a fuzz of about 41k inputs found no input that Python accepts and Node refuses; the differences left were Python being stricter (an empty `HOME`) and two sentences, fixed.
+
+Rule: before you port a security rule, compare the primitives that both cores call (resolve a path, normalise a name, compare two names) on the same inputs. Then fuzz for "the port accepts what the reference refuses". A shared fixture proves only the cases someone thought of.
