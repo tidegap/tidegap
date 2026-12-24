@@ -7,6 +7,25 @@ import { DEMO_VIDEO, DemoVideo } from "@/components/home/demo-video";
 const html = renderToStaticMarkup(<DemoVideo />);
 const video = html.match(/<video[^>]*>/)?.[0] ?? "";
 const PUBLIC = join(__dirname, "../../../public");
+const VIDEO_SECONDS = 53.3;
+
+const seconds = (t: string) => {
+  const [h, m, s] = t.split(":");
+  return Number(h) * 3600 + Number(m) * 60 + Number(s);
+};
+
+function parseCues(vtt: string) {
+  return vtt
+    .trim()
+    .split(/\n\n+/)
+    .slice(1)
+    .map((block) => {
+      const lines = block.split("\n");
+      const at = lines.findIndex((l) => l.includes(" --> "));
+      const [start = Number.NaN, end = Number.NaN] = (lines[at] ?? "").split(" --> ").map(seconds);
+      return { start, end, text: lines.slice(at + 1) };
+    });
+}
 
 describe("DemoVideo server markup", () => {
   it("never autoplays, loops or preloads", () => {
@@ -39,6 +58,29 @@ describe("DemoVideo server markup", () => {
     for (const cue of cues) {
       expect(cue).toMatch(/^(?:\S+\n)?\d{2}:\d{2}:\d{2}\.\d{3} --> \d{2}:\d{2}:\d{2}\.\d{3}\n\S/);
     }
+  });
+
+  it("has captions that parse, do not overlap, fit the video and stay short", () => {
+    const cues = parseCues(readFileSync(join(PUBLIC, DEMO_VIDEO.captions), "utf8"));
+    expect(cues).toHaveLength(16);
+    let previousEnd = 0;
+    for (const cue of cues) {
+      expect(cue.start).toBeLessThan(cue.end);
+      expect(cue.start).toBeGreaterThanOrEqual(previousEnd);
+      previousEnd = cue.end;
+      for (const line of cue.text) {
+        expect(line.length, line).toBeLessThanOrEqual(42);
+        // The player prints a raw "<" or "&" as text or drops the cue.
+        expect(line, line).not.toMatch(/[<>&]/);
+      }
+    }
+    expect(previousEnd).toBeLessThan(VIDEO_SECONDS);
+  });
+
+  it("has a title that names no number of seconds", () => {
+    const title = html.match(/<h2[^>]*>([\s\S]*?)<\/h2>/)?.[1] ?? "";
+    expect(title).toBe("See it in under a minute.");
+    expect(html).not.toMatch(/\d+[ -]?seconds?/i);
   });
 
   it("ships narrated MP4s (an audio track in each)", () => {

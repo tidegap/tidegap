@@ -1,8 +1,8 @@
 import { Section } from "@/components/ui/section";
 
-// Encoded from tidegap-video out/v2 (voiced cut, 46.8 s, Kokoro-82M voice
-// af_heart, Apache-2.0), the render without the burned-in caption bar: the captions track below carries the same
-// cues, so they never show twice. H.264 CRF 23, AAC 128k, +faststart. Phones
+// The v4 cut (53.3 s), voiced by Kokoro-82M af_heart (Apache-2.0), no music,
+// with no burned-in caption bar: the captions track below carries the cues, so
+// they never show twice. H.264 High, yuv420p, 30 fps, AAC, +faststart. Phones
 // get the 720p file; 1080p from the lg breakpoint.
 export const DEMO_VIDEO = {
   src1080: "/video/tidegap-demo-1080.mp4",
@@ -11,10 +11,10 @@ export const DEMO_VIDEO = {
   captions: "/video/tidegap-demo.vtt",
 } as const;
 
-/** The 45-second product demo. No autoplay and preload="none": nothing but the poster loads until play; sound plays only after the viewer presses play. */
+/** The product demo, under a minute long. No autoplay and preload="none": nothing but the poster loads until play; sound plays only after the viewer presses play. */
 export function DemoVideo() {
   return (
-    <Section id="demo" eyebrow="Demo" title="See it in 45 seconds.">
+    <Section id="demo" eyebrow="Demo" title="See it in under a minute.">
       <figure className="reveal">
         <div className="lift overflow-hidden rounded-xl border border-rule bg-bg-elev">
           <video

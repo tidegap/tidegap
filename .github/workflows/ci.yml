@@ -46,6 +46,9 @@ jobs:
       # gated build + tests only, so type regressions the emit-less build
       # tolerated could land; this closes that gap.
       - run: pnpm typecheck
+      # The root typecheck covers packages/* only; the site (test files
+      # included) is type-checked here as the Vercel build does it.
+      - run: pnpm --filter "@tidegap/web" typecheck
       # Every test step below must leave no tidegap* entry in the temp dir;
       # the check after the last one fails the job and names what leaked.
       - run: node scripts/test/tmp-leak-guard.mjs snapshot "$RUNNER_TEMP/tmp-leak-guard.json"

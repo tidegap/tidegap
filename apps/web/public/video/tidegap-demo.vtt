@@ -1,41 +1,59 @@
 WEBVTT
 
-1
-00:00:00.650 --> 00:00:04.280
-Carbon per kilowatt-hour rises
-and falls through the day.
+00:00:00.270 --> 00:00:03.339
+Does that long AI job
+really need to run right now?
 
-2
-00:00:04.580 --> 00:00:08.750
-When a long job can wait,
-your coding agent hands it to Tidegap.
+00:00:04.070 --> 00:00:06.643
+Mira needs a test report
+by eight in the morning.
 
-3
-00:00:10.885 --> 00:00:16.785
-Tidegap reads the grid forecast for your region
-and picks the cleanest hour before your deadline.
+00:00:07.243 --> 00:00:09.754
+Her coding agent hands the job to Tidegap.
 
-4
-00:00:17.085 --> 00:00:23.145
-Nothing to babysit. At six, the job starts
-by itself, with the context of your session.
+00:00:10.470 --> 00:00:13.472
+Tidegap checks the carbon forecast
+for her local grid.
 
-5
-00:00:23.445 --> 00:00:28.395
-When it's done, Tidegap tells you:
-in Telegram, on your Mac or in your browser.
+00:00:14.072 --> 00:00:16.067
+Tonight, two looks cleaner than midnight.
 
-6
-00:00:29.695 --> 00:00:33.905
-In the morning, the answer is waiting,
-with the clean hour it ran in.
+00:00:16.803 --> 00:00:18.513
+The web app shows the start time.
 
-7
-00:00:34.805 --> 00:00:40.885
-To start, paste one prompt into Claude Code,
+00:00:19.113 --> 00:00:21.422
+Mira can check her deadline
+in the same row.
+
+00:00:22.137 --> 00:00:24.812
+Need it sooner?
+Open the browser extension.
+
+00:00:25.412 --> 00:00:28.226
+Within five minutes?
+Mira chooses Not now.
+
+00:00:28.937 --> 00:00:30.366
+At two, the job starts.
+
+00:00:30.966 --> 00:00:33.443
+A dot in the Mac menu bar
+shows it’s running.
+
+00:00:34.170 --> 00:00:37.596
+When it’s done, Tidegap sends Mira
+a message on Telegram.
+
+00:00:38.196 --> 00:00:39.980
+The answer is right there in the chat.
+
+00:00:40.703 --> 00:00:42.836
+Copy the prompt from the Tidegap homepage.
+
+00:00:43.436 --> 00:00:47.685
+Paste it into Claude Code,
 Codex, Cursor or any MCP host.
 
-8
-00:00:41.185 --> 00:00:44.555
-Tidegap. Tasks that can wait,
-wait for clean power.
+00:00:48.403 --> 00:00:50.823
+Tasks that can wait, wait for clean power.
+
