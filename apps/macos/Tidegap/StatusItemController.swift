@@ -180,6 +180,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     func toggleWindow() {
         if let window = mainWindow, window.isVisible, window.isKeyWindow, NSApp.isActive {
             window.orderOut(nil)
+            updatePresence()
         } else {
             model.showWindow()
         }
@@ -260,13 +261,35 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         window.styleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable]
         window.isReleasedWhenClosed = false
         if !resizable { window.center() }
+        // The window is kept for reuse, so this observer lives as long as the app.
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
+            [weak self, weak window] _ in
+            MainActor.assumeIsolated { self?.updatePresence(closing: window) }
+        }
         return window
     }
 
+    /// The policy comes first: the app owns the menu bar only after an
+    /// activation that follows the switch to `regular`.
     private func bringToFront(_ window: NSWindow) {
         if window.isMiniaturized { window.deminiaturize(nil) }
+        updatePresence(showing: window)
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The one place that sets the activation policy (`AppPresence`): a
+    /// regular app with a Dock icon, Cmd-Tab and its menu bar while the page
+    /// or settings window is open, the menu bar item alone otherwise. `showing`
+    /// counts as open before it is ordered front; `closing` counts as closed,
+    /// since it is still visible while it closes. The status item, and a sheet
+    /// that only exists on a visible window, are not affected by the switch.
+    private func updatePresence(showing: NSWindow? = nil, closing: NSWindow? = nil) {
+        let windows = [mainWindow, settingsWindow].compactMap { $0 }.filter { $0 !== closing }.map {
+            AppPresence.Window(isVisible: $0.isVisible || $0 === showing, isMiniaturized: $0.isMiniaturized)
+        }
+        let wanted: NSApplication.ActivationPolicy = AppPresence.policy(for: windows) == .regular ? .regular : .accessory
+        if NSApp.activationPolicy() != wanted { NSApp.setActivationPolicy(wanted) }
     }
 }
 
