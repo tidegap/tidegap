@@ -25,7 +25,7 @@ import {
 } from "../src/index.js";
 import type { ProviderAdapter, TaskRecord, TickDetails } from "../src/index.js";
 import { BATCH_SUBMIT_INTERRUPTED_ERROR } from "../src/jobs.js";
-import { DAY, H, MIN, PROMPT_JOB, T0, at, harness, job, live, llm, type Harness } from "./jobs-harness.js";
+import { DAY, GRACE, H, LLM_LIMIT, MIN, PROMPT_JOB, T0, allSends, at, harness, job, live, llm, type Harness } from "./jobs-harness.js";
 
 describe("job sweep", () => {
   let h: Harness;
@@ -217,9 +217,9 @@ describe("job sweep", () => {
     expect(h.store.claimScheduled(id)).toBe(true);
     // An event without recorded limits: the limits a run gets now apply.
     h.store.recordEvent(id, { kind: "dispatched", actor: "tick" });
-    at(T0 + 14 * MIN); // anthropic LLM time limit 10 min, plus 5 min grace: not yet
+    at(T0 + allSends(LLM_LIMIT) + GRACE - MIN); // each send of the anthropic call, plus grace: not yet
     expect((await sweepJobs(h.s)).interrupted).toEqual([]);
-    at(T0 + 16 * MIN);
+    at(T0 + allSends(LLM_LIMIT) + GRACE + MIN);
     const result = await sweepJobs(h.s);
     expect(result.interrupted).toEqual([id]);
     expect(h.store.get(id)).toMatchObject({ status: "failed", error: JOB_INTERRUPTED_ERROR });
@@ -235,10 +235,76 @@ describe("job sweep", () => {
       llm_timeout: { value_s: 600, source: "setting" },
     };
     h.store.recordEvent(id, { kind: "dispatched", actor: "tick", details: { limits } });
-    at(T0 + 44 * MIN); // 30 + 10 min, plus 5 min grace: not yet
+    at(T0 + 30 * MIN + allSends(LLM_LIMIT) + GRACE - MIN); // 30 min, each send of 10 min, plus grace: not yet
     expect((await sweepJobs(h.s)).interrupted).toEqual([]);
-    at(T0 + 46 * MIN);
+    at(T0 + 30 * MIN + allSends(LLM_LIMIT) + GRACE + MIN);
     expect((await sweepJobs(h.s)).interrupted).toEqual([id]);
+  });
+
+  describe("the time rule counts each send retryWithBackoff can make of the run's call", () => {
+    // The default limits: an API runner's LLM limit 10 min, claude-code's 30 min, a command 30 min.
+    const LLM = LLM_LIMIT;
+
+    /** A running occurrence of a new job whose sync dispatch at T0 recorded `details`, as the tick writes it. */
+    async function running(extra: Parameters<typeof job>[1], details: Record<string, unknown>): Promise<string> {
+      const j = await job(h.s, extra);
+      const id = `${j.jobId}~1`;
+      expect(h.store.claimScheduled(id)).toBe(true);
+      h.store.recordEvent(id, { kind: "dispatched", actor: "tick", details });
+      return id;
+    }
+    async function interruptedAt(ms: number): Promise<string[]> {
+      at(ms);
+      return (await sweepJobs(h.s)).interrupted;
+    }
+
+    it("an API run is kept past its limit and grace while it may resend, and freed with its retry past every send", async () => {
+      const limits = { llm_timeout: { value_s: LLM / 1000, source: "default" } };
+      const id = await running({}, { provider: "anthropic", model: "m", limits });
+      expect(await interruptedAt(T0 + LLM + GRACE + MIN)).toEqual([]);
+      expect(await interruptedAt(T0 + allSends(LLM) + GRACE - 1_000)).toEqual([]);
+      expect(h.store.get(id)!.status).toBe("running");
+      at(T0 + allSends(LLM) + GRACE + 1_000);
+      const result = await sweepJobs(h.s);
+      expect(result.interrupted).toEqual([id]);
+      expect(h.store.get(id)).toMatchObject({ status: "failed", error: JOB_INTERRUPTED_ERROR });
+      expect(result.retried).toEqual([`${id}r`]);
+    });
+
+    it("a claude-code run is sent once (its errors carry no status): limit plus grace, as before", async () => {
+      const template = { runner: "prompt" as const, prompt: "tidy the notes", provider: "claude-code" as const, tools: "none" as const };
+      const id = await running({ template }, { provider: "claude-code", model: "m" });
+      expect(await interruptedAt(T0 + 30 * MIN + GRACE - 1_000)).toEqual([]);
+      expect(await interruptedAt(T0 + 30 * MIN + GRACE + 1_000)).toEqual([id]);
+    });
+
+    it("a command run without a summarize step has no LLM limit: command limit plus grace, as before", async () => {
+      const template = { runner: "command" as const, command: "df -h", cwd: "/tmp", secrets: [] };
+      const id = await running({ template }, { provider: "command", model: "none" });
+      expect(await interruptedAt(T0 + 30 * MIN + GRACE - 1_000)).toEqual([]);
+      expect(await interruptedAt(T0 + 30 * MIN + GRACE + 1_000)).toEqual([id]);
+    });
+
+    it("a command run's summarize step is resent: command limit plus each send of the summarize call plus grace", async () => {
+      const template = { runner: "command" as const, command: "df -h", cwd: "/tmp", secrets: [], summarize: { prompt: "anything odd?", provider: "anthropic" as const } };
+      const id = await running({ template }, { provider: "command", model: "none" });
+      expect(await interruptedAt(T0 + 30 * MIN + allSends(LLM) + GRACE - 1_000)).toEqual([]);
+      expect(await interruptedAt(T0 + 30 * MIN + allSends(LLM) + GRACE + 1_000)).toEqual([id]);
+    });
+
+    it("a polled Batch row counts from its deadline with its limit once: the poll is not sent with the LLM limit", async () => {
+      const j = await job(h.s, { deadline: new Date(T0 + 3 * DAY) });
+      const id = `${j.jobId}~1`;
+      h.store.recordEvent(id, { kind: "dispatched", actor: "tick", details: { batch_id: "b1" } });
+      expect(h.store.claimScheduled(id)).toBe(true);
+      expect(h.store.transitionIf({ ...h.store.get(id)!, batchId: "b1" }, ["running"])).toBe(true);
+      at(T0 + 3 * DAY + LLM + GRACE - 1_000);
+      await sweepJobs(h.s);
+      expect(h.store.get(id)!.status).toBe("running");
+      at(T0 + 3 * DAY + LLM + GRACE + 1_000);
+      await sweepJobs(h.s);
+      expect(h.store.get(id)).toMatchObject({ status: "submitted", batchId: "b1" });
+    });
   });
 
   it("a run whose recorded limit is none is never freed by time", async () => {
@@ -262,8 +328,8 @@ describe("job sweep", () => {
     expect((await sweepJobs(h.s, new Date(), { sleepNow: asleep })).interrupted).toEqual([]);
     expect((await prepareTick(h.s, { quotaConfig: {}, sleepNow: asleep })).join("\n")).not.toContain("interrupted");
     expect(h.store.get(id)!.status).toBe("running");
-    // Awake for 21 min of the run: over the time limit and grace.
-    const awake = { boot_at: boot, slept_ms: 1_000 + 8 * H - 21 * MIN };
+    // Awake for a minute more than every send of the call and grace.
+    const awake = { boot_at: boot, slept_ms: 1_000 + 8 * H - (allSends(LLM_LIMIT) + GRACE + MIN) };
     expect((await sweepJobs(h.s, new Date(), { sleepNow: awake })).interrupted).toEqual([id]);
   });
 
@@ -788,21 +854,21 @@ describe("job sweep and actions under races (follow-ups U1)", () => {
       at(T0 + 8 * H);
       expect((await sweepJobs(h.s)).interrupted).toEqual([]);
       expect((await sweepJobs(h.s, new Date(), { sleepNow: null })).interrupted).toEqual([]);
-      at(T0 + DAY + 14 * MIN); // deadline T0 + 1 day, plus the 10 min LLM time limit and 5 min grace
+      at(T0 + DAY + allSends(LLM_LIMIT) + GRACE - MIN); // deadline T0 + 1 day, plus each send of the call and grace
       expect((await sweepJobs(h.s, new Date(), { sleepNow: null })).interrupted).toEqual([]);
       expect(h.store.get(id)!.status).toBe("running");
     });
 
     it("fails the run as interrupted once the wall age passes deadline plus the limits", async () => {
       const id = await runningWithSleep();
-      at(T0 + DAY + 21 * MIN);
+      at(T0 + DAY + allSends(LLM_LIMIT) + GRACE + MIN);
       expect((await sweepJobs(h.s)).interrupted).toEqual([id]);
       expect(h.store.get(id)).toMatchObject({ status: "failed", error: JOB_INTERRUPTED_ERROR });
     });
 
     it("a host that reads the counter and saw no sleep still fails it at the time limits (v1 rule)", async () => {
       const id = await runningWithSleep();
-      at(T0 + 21 * MIN);
+      at(T0 + allSends(LLM_LIMIT) + GRACE + MIN);
       expect((await sweepJobs(h.s, new Date(), { sleepNow: { boot_at: boot, slept_ms: 1_000 } })).interrupted).toEqual([id]);
     });
   });
