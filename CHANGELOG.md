@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **The browser extension gets only the refusal sentences Tidegap knows, and no local path in the summary's readiness notes.** When a task action is refused (Cancel, Run now, Later, a new deadline, Retry), the extension now receives the reason only when it is one of the server's known sentences, which name ids, states, times and numbers; any other reason reads `Tidegap refused this action.`, as job refusals already did. The note on a `TIDEGAP_CLAUDE_BIN` that cannot run names the setting without its path, and a note the server does not know is left out. The page, the Mac app, the CLI and MCP show every reason and note as before.
+
 ## [0.34.0] — 2026-12-24
 
 ### Security

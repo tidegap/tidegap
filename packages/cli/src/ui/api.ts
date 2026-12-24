@@ -88,7 +88,7 @@ import { handleView } from "./views/router.js";
 import { popupRowWords } from "./views/rows.js";
 import { createdTitle, NAME_REFUSED } from "./views/tokens.js";
 import { formatterFor } from "./views/words.js";
-import { asExtension, shownJobTitle } from "./titles.js";
+import { asExtension, shownJobTitle, shownReadiness, shownTaskRefusal } from "./titles.js";
 import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
 import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
 import { guardedLinkError, type GuardOptions } from "../providers/macos-privacy.js";
@@ -635,7 +635,7 @@ async function act(
     // Only a refusal carries a rule safe to show; anything else is internal
     // and gets a generic body (no exception text, no path).
     if (err instanceof TaskActionError || err instanceof InvalidDeadlineError) {
-      return error(409, oneLine(err));
+      return error(409, shownTaskRefusal(oneLine(err)));
     }
     return error(500, "action failed");
   }
@@ -1010,7 +1010,7 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
     ...body,
     ...jobsSummary(ctx.store),
     region_source: region.source,
-    ...(readiness ? { readiness } : {}),
+    ...(readiness ? { readiness: shownReadiness(readiness) } : {}),
     ...(limits !== undefined ? { limits } : {}),
     // Redesign KTD4, after every older field: what needs the person, the badge and the tooltip.
     ...appendedFields(() => needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region })),
