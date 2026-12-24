@@ -35,6 +35,10 @@ PR #72 cleaned the tree before the repo went public. The leaks were ordinary: th
 
 `pnpm check:hygiene` runs in CI and in `pnpm preflight`. It fails on each value listed in `scripts/check-hygiene.mjs` (a leaked session id, a session trailer, a session link) in the path or content of any tracked file. It knows only those values, so the grep above still applies. When a new kind of leak is found, add its value there.
 
+## Replacing a site media file (#435)
+
+A video, poster or caption file carries metadata that the text checks do not read. Before a delivered media file is committed: read the container tags (`ffprobe`; only brand, encoder and handler tags may remain), check the image for an EXIF or XMP block, run `strings` over each file for a path or a name, and prove by checksum that the committed files are byte-equal to the checked ones. The homepage demo kept its file names, which is safe only because the host answers `/video/` with `cache-control: public, max-age=0, must-revalidate` and an ETag, and neither `apps/web/next.config.ts` nor `apps/web/vercel.json` sets a longer rule. Read the live header and the config before such a replacement; with a long-lived cache the new files need new names.
+
 ## Session ids in fixtures, and how the check searches (#212)
 
 An agent writes the session id it runs in into the tests and examples it writes. One real Claude Code session id reached about 20 files: CLI hook fixtures and transcripts, test constants in four packages, the README example, a plan, doc comments and one signed receipt vector. A Codex fixture carried a real Codex session id in its file name and its body.
