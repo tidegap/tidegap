@@ -2,11 +2,11 @@
 title: Time-of-day bugs hide behind the clock; sweep fake time across hours, DST ends and zones in one test run
 date: 2026-10-16
 category: logic-errors
-module: packages/core-ts (scheduler.ts, grid.ts, quota.ts), packages/openclaw-plugin tests, packages/cli/test/ui-channel-card.test.ts, packages/cli/test/ui-jobs-api.test.ts (freezeMidday), .github/workflows/ci.yml (tz job)
+module: packages/core-ts (scheduler.ts, grid.ts, quota.ts), packages/core-py/tests/test_task_transitions.py, packages/core-py/tests/test_tick.py (_FutureTroughFeed), packages/openclaw-plugin tests, packages/cli/test/ui-channel-card.test.ts, packages/cli/test/ui-jobs-api.test.ts (freezeMidday), .github/workflows/ci.yml (tz job)
 problem_type: logic_error
 component: tooling
 severity: high
-last_updated: 2026-12-05
+last_updated: 2026-12-24
 applies_when:
   - "A test passes or fails depending on the hour or the time zone it runs in"
   - "Code infers a state (such as 'pinned') by comparing two timestamps"
@@ -19,7 +19,8 @@ applies_when:
   - "A test reads a file time (mtimeMs) and compares it with a time the test set"
   - "A browser QA step fails after a batch of merges and the newest change looks like the cause"
   - "A QA step creates a job with a time window in the machine's zone"
-tags: [flaky-test, time-of-day, dst, utc, fake-timers, pinned-rows, shared-ledger, fixtures, zone-offsets, ci-tz, run-now, freeze-midday, mtime, linux-ci, qa-ui, bisect, browser-zone, timezoneid, clock-sweep]
+  - "A test queues a row on the mock feed under the real clock and expects the tick not to run it"
+tags: [flaky-test, time-of-day, dst, utc, fake-timers, pinned-rows, shared-ledger, fixtures, zone-offsets, ci-tz, run-now, freeze-midday, mtime, linux-ci, qa-ui, bisect, browser-zone, timezoneid, clock-sweep, random-tie-break, adversarial-probe, python-ci]
 ---
 
 # Time-of-day bugs and fake-time sweeps
@@ -80,6 +81,15 @@ A test in `packages/cli/test/handoff-wake.test.ts` ("covers AE3") compared a wak
 - **"Last known good" proves little** when every earlier run happened in the daytime. Note the local time of each QA run.
 - **Set the zone of both the server and the browser context.** The job form sends the page's zone (`time_zone`), and the API falls back to the server's. #334 restarts `tidegap ui` with `TZ` set to a fixed-offset zone where it is 14:xx (`afternoonZone(now)` in `scripts/qa/env.mjs`) and opens the jobs pages in a browser context with the same `timezoneId`.
 - **Keep a clock sweep that needs no browser.** `scripts/qa/env.test.mjs` (in CI) creates the S15 job every 15 minutes across a day under a fake `Date`: in `afternoonZone()` run now is never refused, and in a fixed zone the same job is refused while its window is open, which proves the sweep can find the failure.
+
+## A random tie-break under the real clock: force the worst pick (#430)
+
+The Python test "the tick does not plan a row that already has a window again" (`packages/core-py/tests/test_task_transitions.py`) failed three times in CI in one afternoon. Each failure was green on a re-run, and one Python version passed while two failed in the same minute, which looked like a runner problem.
+
+- **Cause.** The test queued a row on `mock_grid_feed()` with a 40 h deadline and the real clock. From 11:00 to 15:59 UTC the current hour is inside the mock feed's tolerance band, and the tie-break picks it with chance 1/band (1/10 to 1/6). Then the row is due now and the tick runs it. Different results in the same minute are what a random pick gives.
+- **Prove it by forcing the pick, not by waiting for the hour.** Fake the clock to every 10 minutes over 48 h (288 instants) and force the tie-break to pick the earliest band entry. The old test failed at 60 of 288 instants, every one from 11:00 to 15:50 UTC; the fixed test, which uses a feed with one clean hour 6 h ahead (`_FutureTroughFeed`), at 0.
+- **Sweep with an adversary, not a static read.** A temporary, uncommitted change made the mock feed behave as at 13:xx UTC and the tie-break pick the earliest entry, then every suite ran once. Only tests with the defect fail, plus tests that pin their own clock, whose values the probe's hour shift changes; read each of those before you call it safe. Here: one Python test (fixed), one core and four CLI tests that pin their clock (safe).
+- Rule: a test that queues a row on the mock feed and expects the tick to leave it alone controls either the clock or the feed. The fixture rule for `rng` in `../best-practices/cross-language-select-window-parity.md` says the same for snippets.
 
 ## Not repaired
 
