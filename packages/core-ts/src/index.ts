@@ -473,6 +473,7 @@ export type {
   TaskMessage,
   TaskOriginHost,
   TaskStatus,
+  TitleSource,
   TickResult,
   TickResultEntry,
   JobCadence,

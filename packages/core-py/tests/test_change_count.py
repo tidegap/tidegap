@@ -59,7 +59,8 @@ def _fixture_statements(version: str, if_not_exists: bool = False) -> list[str]:
 
 
 def _expected_schema() -> list[str]:
-    """A 0.30.0 ledger plus the two indexes and the nine triggers, as the TS test writes it."""
+    """A 0.30.0 ledger plus the ``title_source`` columns of ``tasks`` and ``jobs``, the two
+    indexes and the nine triggers, as the TS test writes it."""
     bump = (
         f"UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = '{KEY}'; "
         f"INSERT INTO meta (key, value) SELECT '{KEY}', 1 "
@@ -79,6 +80,9 @@ def _expected_schema() -> list[str]:
             )
     for stmt in _fixture_statements("0.30.0"):
         kind, name = re.match(r"CREATE (TABLE|INDEX|TRIGGER) (\w+)", stmt).groups()  # type: ignore[union-attr]
+        if name in ("tasks", "jobs"):
+            # ``ALTER TABLE ... ADD COLUMN`` appends the column to the stored DDL.
+            stmt = re.sub(r"\)\s*$", ", title_source TEXT)", stmt)
         lines.append(f"{kind.lower()} {name}: {stmt}")
     out = []
     for line in lines:
@@ -107,15 +111,24 @@ def _schema_of(path: Path) -> list[str]:
     return sorted(f"{t} {n}: {_normalize(s)}" for t, n, s in rows)
 
 
-def _data_of(path: Path) -> dict[str, list[tuple[object, ...]]]:
+def _data_of(path: Path) -> dict[str, list[object]]:
     with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.row_factory = sqlite3.Row
+
+        def rows(sql: str) -> list[object]:
+            # A NULL ``title_source`` (the column a migration adds) reads as a row without it.
+            return [
+                {k: v for k, v in dict(row).items() if k != "title_source" or v is not None}
+                for row in conn.execute(sql)
+            ]
+
         return {
-            "tasks": conn.execute("SELECT * FROM tasks ORDER BY task_id").fetchall(),
-            "events": conn.execute("SELECT * FROM task_events ORDER BY id").fetchall(),
-            "jobs": conn.execute("SELECT * FROM jobs ORDER BY job_id").fetchall(),
-            "meta": conn.execute(
-                "SELECT * FROM meta WHERE key <> ? ORDER BY key", (KEY,)
-            ).fetchall(),
+            "tasks": rows("SELECT * FROM tasks ORDER BY task_id"),
+            "events": [tuple(r) for r in conn.execute("SELECT * FROM task_events ORDER BY id")],
+            "jobs": rows("SELECT * FROM jobs ORDER BY job_id"),
+            "meta": [
+                tuple(r) for r in conn.execute("SELECT * FROM meta WHERE key <> ? ORDER BY key", (KEY,))
+            ],
         }
 
 

@@ -116,7 +116,13 @@ function snapshot(path: string): { tasks: string; events: string; schemaRows: nu
   const raw = openRawDb(path);
   try {
     return {
-      tasks: JSON.stringify(raw.prepare(`SELECT * FROM tasks ORDER BY task_id`).all()),
+      // A NULL `title_source` (the column a migration adds) reads as a row without it.
+      tasks: JSON.stringify(
+        raw
+          .prepare(`SELECT * FROM tasks ORDER BY task_id`)
+          .all()
+          .map(({ title_source, ...row }) => (title_source === null ? row : { ...row, title_source })),
+      ),
       events: JSON.stringify(raw.prepare(`SELECT * FROM task_events ORDER BY id`).all()),
       schemaRows: (raw.prepare(`SELECT COUNT(*) AS n FROM sqlite_master`).get()!.n as number),
     };

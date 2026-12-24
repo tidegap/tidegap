@@ -1,0 +1,143 @@
+{
+  "_comment": "Who wrote a task's title: tasks.title_source is 'typed' (the caller passed a non-blank title) or 'derived' (Tidegap cut it from the prompt or the command), NULL when the row has no title. Written once at insert. `writes`: a writer path, its input and the stored title and title_source; `twins` names the cores that run the case. `reads`: a stored value, what a record read returns (as stored; NULL is null), and what a reader that must not show prompt text makes of it (anything but 'typed' is 'derived'). Shared by the TS and the Python core.",
+  "writes": [
+    {
+      "case": "provider call with a typed title",
+      "path": "provider_call",
+      "title": "Mail triage",
+      "input": "Summarize my inbox\nand flag anything urgent",
+      "expect": { "title": "Mail triage", "title_source": "typed" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "provider call with no title",
+      "path": "provider_call",
+      "input": "Summarize my inbox\nand flag anything urgent",
+      "expect": { "title": "Summarize my inbox", "title_source": "derived" },
+      "twins": ["ts", "py"]
+    },
+    {
+      "case": "provider call with a blank title",
+      "path": "provider_call",
+      "title": "   ",
+      "input": "Summarize my inbox\nand flag anything urgent",
+      "expect": { "title": "Summarize my inbox", "title_source": "derived" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "command task with a typed title",
+      "path": "command",
+      "title": "Nightly backup",
+      "input": "rsync -a src/ dst/",
+      "expect": { "title": "Nightly backup", "title_source": "typed" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "command task with no title",
+      "path": "command",
+      "input": "rsync -a src/ dst/",
+      "expect": { "title": "rsync -a src/ dst/", "title_source": "derived" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "command task with a blank title",
+      "path": "command",
+      "title": "   ",
+      "input": "rsync -a src/ dst/",
+      "expect": { "title": null, "title_source": null },
+      "twins": ["ts"]
+    },
+    {
+      "case": "closure with a title",
+      "path": "closure",
+      "title": "Local job",
+      "expect": { "title": "Local job", "title_source": "typed" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "closure with no title",
+      "path": "closure",
+      "expect": { "title": null, "title_source": null },
+      "twins": ["ts", "py"]
+    },
+    {
+      "case": "closure with a blank title",
+      "path": "closure",
+      "title": "   ",
+      "expect": { "title": null, "title_source": null },
+      "twins": ["ts"]
+    },
+    {
+      "case": "reply with its own title under a typed parent",
+      "path": "reply",
+      "parent": { "title": "Mail triage", "input": "Summarize my inbox" },
+      "title": "Follow up",
+      "input": "and the CHANGELOG?",
+      "expect": { "title": "Follow up", "title_source": "typed" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "reply with no title under a typed parent",
+      "path": "reply",
+      "parent": { "title": "Mail triage", "input": "Summarize my inbox" },
+      "input": "and the CHANGELOG?",
+      "expect": { "title": "Re: Mail triage", "title_source": "typed" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "reply with its own title under a derived parent",
+      "path": "reply",
+      "parent": { "input": "Summarize my inbox" },
+      "title": "Follow up",
+      "input": "and the CHANGELOG?",
+      "expect": { "title": "Follow up", "title_source": "typed" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "reply with no title under a derived parent",
+      "path": "reply",
+      "parent": { "input": "Summarize my inbox" },
+      "input": "and the CHANGELOG?",
+      "expect": { "title": "Re: Summarize my inbox", "title_source": "derived" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "reply with no title under a parent an older version wrote",
+      "path": "reply",
+      "parent": { "title": "Mail triage", "input": "Summarize my inbox", "stored_source": null },
+      "input": "and the CHANGELOG?",
+      "expect": { "title": "Re: Mail triage", "title_source": "derived" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "reply with a blank title",
+      "path": "reply",
+      "parent": { "title": "Mail triage", "input": "Summarize my inbox" },
+      "title": "   ",
+      "input": "and the CHANGELOG?",
+      "expect": { "title": "and the CHANGELOG?", "title_source": "derived" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "series successor of a typed occurrence",
+      "path": "series",
+      "title": "Weekly report",
+      "input": "Write the weekly report",
+      "expect": { "title": "Weekly report", "title_source": "typed" },
+      "twins": ["ts"]
+    },
+    {
+      "case": "series successor of a derived occurrence",
+      "path": "series",
+      "input": "Write the weekly report",
+      "expect": { "title": "Write the weekly report", "title_source": "derived" },
+      "twins": ["ts"]
+    }
+  ],
+  "reads": [
+    { "stored": "typed", "record": "typed", "reader": "typed" },
+    { "stored": "derived", "record": "derived", "reader": "derived" },
+    { "stored": null, "record": null, "reader": "derived" },
+    { "stored": "other", "record": "other", "reader": "derived" }
+  ]
+}

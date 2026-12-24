@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A browser extension token cannot read the spend detail of `/api/usage`**: `?spend=1` names the project folders and session ids of the Claude Code and Codex logs, so an extension caller gets 403 for it, as for `/api/status`, and no log is read. Without `spend` it gets the limits as before; the page and the Mac app keep the spend detail.
 
+### Added
+
+- **The ledger records where a task's or job's title came from**: `tasks.title_source` and `jobs.title_source` hold `typed` (the caller gave the title) or `derived` (cut from the prompt or command); a row an older version wrote has none and reads as derived. Both cores write it when a row is created and no later write changes it, so an older CLI or Python package keeps the value. The library record carries it (`titleSource` in TypeScript, `title_source` in Python and its `to_dict()`); the CLI, MCP and page answers stay as they were. A prompt job created without a title (`tidegap jobs add --prompt` with no `--title`) gets the same title text as before, now marked derived.
+
 ## [0.33.0] — 2026-12-23
 
 ### Security

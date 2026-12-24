@@ -250,7 +250,8 @@ export function scheduleJobInput(args: ScheduleJobArgs, now: Date = new Date()):
     ...(args.retryDelayMs !== undefined ? { retryDelayMs: args.retryDelayMs } : {}),
   };
   return {
-    title: args.title?.trim() ? args.title : args.prompt,
+    // A missing or blank title is left to the core, which derives it from the prompt.
+    title: args.title?.trim() ? args.title : undefined,
     cadence: schedule.cadence,
     window: schedule.window,
     timeZone: schedule.timeZone,

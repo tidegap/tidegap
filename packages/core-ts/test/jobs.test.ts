@@ -214,6 +214,70 @@ describe("job actions", () => {
   });
 });
 
+describe("job title source (title-source U2)", () => {
+  let h: Harness;
+  beforeEach(() => {
+    h = harness();
+  });
+  afterEach(() => h.done());
+
+  const untitled = () => {
+    const { title: _title, ...rest } = PROMPT_JOB;
+    return rest;
+  };
+
+  it("a prompt job without a title gets main's title from its prompt, derived; its run copies both", async () => {
+    const j = await createJob(h.s, { ...untitled(), template: { ...PROMPT_JOB.template, prompt: "\n  check   my mail\nand tell me" } });
+    expect(j).toMatchObject({ title: "check my mail", titleSource: "derived" });
+    expect(h.store.getJob(j.jobId)).toMatchObject({ title: "check my mail", titleSource: "derived" });
+    expect(h.store.get(j.pendingTaskId!)).toMatchObject({ title: "check my mail", titleSource: "derived" });
+  });
+
+  it("a job with a title is typed, and so is its run", async () => {
+    const j = await job(h.s);
+    expect(j).toMatchObject({ title: "Mail digest", titleSource: "typed" });
+    expect(h.store.get(j.pendingTaskId!)).toMatchObject({ title: "Mail digest", titleSource: "typed" });
+  });
+
+  it("a command job without a title, or a blank title, gives main's error", async () => {
+    const { title: _title, ...command } = COMMAND_JOB;
+    await expect(createJob(h.s, command)).rejects.toMatchObject({ message: "title must be a non-empty string", code: "invalid" });
+    await expect(createJob(h.s, { ...untitled(), title: " " })).rejects.toThrow("title must be a non-empty string");
+    expect(listJobs(h.s, { includeRemoved: true })).toEqual([]);
+  });
+
+  it("an edit marks the title typed only when its text changes", async () => {
+    const j = await createJob(h.s, untitled());
+    const same = await updateJob(h.s, j.jobId, { title: j.title, window: { start: "00:00", end: "08:00" } });
+    expect(same.titleSource).toBe("derived");
+    expect(h.store.get(same.pendingTaskId!)?.titleSource).toBe("derived");
+    const renamed = await updateJob(h.s, j.jobId, { title: "Morning mail" });
+    expect(renamed).toMatchObject({ title: "Morning mail", titleSource: "typed" });
+    expect(h.store.get(renamed.pendingTaskId!)).toMatchObject({ title: "Morning mail", titleSource: "typed" });
+  });
+
+  it("an edit that sends back a stored title the rules no longer keep as it is keeps the source", async () => {
+    const j = await createJob(h.s, untitled());
+    // A title an older version stored before the cut or redaction rules changed: today's rules rewrite it.
+    TaskStore.handleOf(h.store).prepare(`UPDATE jobs SET title = ? WHERE job_id = ?`).run("check   my\tmail", j.jobId);
+    const saved = await updateJob(h.s, j.jobId, { title: "check   my\tmail" });
+    expect(saved).toMatchObject({ title: "check my mail", titleSource: "derived" });
+  });
+
+  it("a job an older version wrote (NULL) gives a run with NULL", async () => {
+    const j = await job(h.s);
+    TaskStore.handleOf(h.store).prepare(`UPDATE jobs SET title_source = NULL WHERE job_id = ?`).run(j.jobId);
+    expect(h.store.getJob(j.jobId)?.titleSource).toBeUndefined();
+    await pauseJob(h.s, j.jobId);
+    const resumed = await resumeJob(h.s, j.jobId);
+    const run = h.store.get(resumed.pendingTaskId!)!;
+    expect(run.title).toBe("Mail digest");
+    expect(run.titleSource).toBeUndefined();
+    const stored = TaskStore.handleOf(h.store).prepare(`SELECT title_source FROM tasks WHERE task_id = ?`).get(run.taskId) as { title_source: unknown };
+    expect(stored.title_source).toBeNull();
+  });
+});
+
 describe("command occurrences in the scheduler", () => {
   let h: Harness;
   beforeEach(() => {

@@ -1,6 +1,6 @@
 {
   "area": "ledger",
-  "note": "SQL statements, rows returned and ledger opens per idle tick (one process) and per OpenClaw sweep (one sweep in a running gateway), and the hot query shapes whose plan reads the whole tasks table (hot-queries@<ledger> hotQueryScans). The one scan left is the full list that `queue list --json` reads: it stays complete by design, so the budget stays at 1. The `queue list` text and `queue show` no longer read it; the core tests pin the index each other hot statement uses. The rows of one status in enqueue order (`newest-status`) count as a scan when their plan sorts: the `(status, enqueued_at)` index gives the order, so with it they stay out of the budget (on 0.31.0, without the index, the count is 2).",
+  "note": "SQL statements, rows returned and ledger opens per idle tick (one process) and per OpenClaw sweep (one sweep in a running gateway), and the hot query shapes whose plan reads the whole tasks table (hot-queries@<ledger> hotQueryScans). The one scan left is the full list that `queue list --json` reads: it stays complete by design, so the budget stays at 1. The `queue list` text and `queue show` no longer read it; the core tests pin the index each other hot statement uses. The rows of one status in enqueue order (`newest-status`) count as a scan when their plan sorts: the `(status, enqueued_at)` index gives the order, so with it they stay out of the budget (on 0.31.0, without the index, the count is 2). The title source columns (`tasks.title_source`, `jobs.title_source`) add one row and 12 bytes (the name) per table to the column check each ledger open reads, so the row counts here rise by 2 per open (counts at the measured value, row bytes plus 3 %).",
   "baseline": "0.29.1",
   "budgets": [
     {
@@ -13,7 +13,7 @@
       "workload": "tick-idle",
       "ledger": "0",
       "metric": "rows",
-      "max": 326
+      "max": 336
     },
     {
       "workload": "tick-idle",
@@ -49,7 +49,7 @@
       "workload": "tick-idle",
       "ledger": "1k",
       "metric": "rows",
-      "max": 330
+      "max": 340
     },
     {
       "workload": "tick-idle",
@@ -91,7 +91,7 @@
       "workload": "tick-idle",
       "ledger": "20k",
       "metric": "rows",
-      "max": 980
+      "max": 990
     },
     {
       "workload": "tick-idle",

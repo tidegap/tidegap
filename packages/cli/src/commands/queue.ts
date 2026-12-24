@@ -591,7 +591,8 @@ export async function runQueueShow(
     );
     const shape = shownWorkShape(store, record);
     if (opts.json) {
-      const { result, ...rest } = record;
+      // titleSource stays inside the ledger: the --json shape is the one main printed.
+      const { result, titleSource: _titleSource, ...rest } = record;
       const payload = {
         ...rest,
         result: opts.raw ? result : withoutRaw(result),

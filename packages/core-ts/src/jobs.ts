@@ -134,7 +134,11 @@ export class JobLeftInLedgerError extends Error {
 
 /** What a caller gives to create a job. */
 export interface JobInput {
-  title: string;
+  /**
+   * The title, `typed`. Left out on a prompt job, the core derives it from
+   * the prompt's first line (`derived`); a command job needs it.
+   */
+  title?: string;
   cadence: JobCadence;
   window?: JobWindow;
   /** IANA zone; default the system zone. */
@@ -449,6 +453,24 @@ function validSchedule(s: JobSchedule): JobSchedule {
 function validTitle(title: unknown): string {
   const text = nonEmpty(title, "title");
   return deriveTitle(text) ?? text;
+}
+
+/** A new job's title and its source: the one passed is typed; a prompt job without one derives it from the prompt. */
+function jobTitle(input: JobInput): Pick<JobRecord, "title" | "titleSource"> {
+  const t = input.template;
+  if (input.title === undefined && t?.runner === "prompt") return { title: validTitle(t.prompt), titleSource: "derived" };
+  return { title: validTitle(input.title), titleSource: "typed" };
+}
+
+/**
+ * An edited job's title and source: typed only when the text changes, so a form saved as it was keeps
+ * the source. The sent text is compared too: a title stored before the cut or redaction rules changed
+ * normalizes to other text, and the form sends it back unchanged.
+ */
+function editedTitle(job: JobRecord, title: string | undefined): Pick<JobRecord, "title" | "titleSource"> {
+  const next = title !== undefined ? validTitle(title) : job.title;
+  const same = next === job.title || title === job.title;
+  return { title: next, titleSource: same ? job.titleSource : "typed" };
 }
 
 function validNotify(v: unknown): JobNotify {
@@ -1194,6 +1216,7 @@ async function materialize(
       earliest: new Date(earliest).toISOString(),
       deadline: new Date(deadline).toISOString(),
       title: job.title,
+      titleSource: job.titleSource,
       bodyJson: JSON.stringify(occurrenceBody(job)),
       originHost: job.originHost && TASK_ORIGIN_HOSTS.has(job.originHost) ? (job.originHost as TaskOriginHost) : undefined,
       originCwd: t.cwd,
@@ -1384,7 +1407,7 @@ export function validateJobInput(input: JobInput, now: Date, opts: JobActionOpti
     throw new JobActionError("originHost must be page, cli, mcp or openclaw", "invalid");
   }
   const job: Omit<JobRecord, "jobId"> = {
-    title: validTitle(input.title),
+    ...jobTitle(input),
     status: "active",
     cadence: schedule.cadence,
     window: schedule.window,
@@ -1525,7 +1548,7 @@ export async function updateJob(scheduler: Scheduler, jobId: string, patch: JobP
     });
     return {
       ...job,
-      title: patch.title !== undefined ? validTitle(patch.title) : job.title,
+      ...editedTitle(job, patch.title),
       cadence: schedule.cadence,
       window: schedule.window,
       timeZone: schedule.timeZone,

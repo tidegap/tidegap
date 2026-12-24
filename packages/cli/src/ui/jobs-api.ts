@@ -336,12 +336,19 @@ function onlyKeys(body: Body, allowed: readonly string[]): void {
   if (extra) bad(`unknown field ${extra}`);
 }
 
-/** A `JobInput` JSON object to the core's input. Throws {@link JobInputError}. */
-export function jobInputFromJson(body: Body, origin: { host: string }): JobInput {
+/**
+ * A `JobInput` JSON object to the core's input. Throws {@link JobInputError}.
+ * With `titleFromPrompt` (the CLI), a prompt job may leave the title out and
+ * the core derives it; the page's API still needs it.
+ */
+export function jobInputFromJson(body: Body, origin: { host: string; titleFromPrompt?: boolean }): JobInput {
   onlyKeys(body, JOB_INPUT_KEYS);
   if (body.cadence === undefined) bad("cadence is required");
+  // A blank prompt keeps the title error it always gave.
+  const derive =
+    origin.titleFromPrompt && body.title === undefined && body.runner === "prompt" && typeof body.prompt === "string" && body.prompt.trim() !== "";
   const input: JobInput = {
-    title: str(body.title, "title"),
+    title: derive ? undefined : str(body.title, "title"),
     cadence: cadenceFromJson(body.cadence),
     template: templateOf(overlay(undefined, body)),
     originHost: origin.host,

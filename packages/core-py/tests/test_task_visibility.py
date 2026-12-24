@@ -66,7 +66,11 @@ async def test_v016_ledger_gets_columns_and_read_at_backfill(tmp_path: Path) -> 
     finally:
         await store.close()
     cols = _columns(path)
-    assert {"title", "read_at", "deadline_kind", "quota_provider", "parent_task_id"} <= cols
+    assert {
+        "title", "read_at", "deadline_kind", "quota_provider", "parent_task_id", "title_source"
+    } <= cols
+    # No backfill: a row an older core wrote has no title source.
+    assert done.title_source is None
     with contextlib.closing(sqlite3.connect(path)) as conn, conn:
         indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
     assert "tasks_parent_idx" in indexes
@@ -126,6 +130,7 @@ async def test_enqueue_stores_redacted_title(tmp_path: Path) -> None:
         stored = await sched._store.load(record.task_id)  # type: ignore[union-attr]
         assert stored is not None
         assert stored.title == "use key [REDACTED] to summarize"
+        assert stored.title_source == "derived"
         assert stored.deadline_kind == "absolute"
 
 

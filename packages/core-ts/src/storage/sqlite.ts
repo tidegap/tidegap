@@ -42,6 +42,9 @@
  *   - not_before         ISO-8601 earliest dispatch time (nullable, ui v2)
  *   - job_id             the job this row is an occurrence of (nullable,
  *                        written once at insert)
+ *   - title_source       "typed" | "derived": who wrote `title` (nullable =
+ *                        no title, or written by an older version; written
+ *                        once at insert)
  *
  * The `jobs` table (TS-only; the Python core never reads it) holds floating
  * recurring jobs. Every job write after the insert is a compare-and-set on
@@ -76,6 +79,7 @@ import {
   type TaskOriginHost,
   type TaskRecord,
   type TaskStatus,
+  type TitleSource,
   type Weekday,
 } from "../types.js";
 import { isChannelKind } from "../channels/kinds/index.js";
@@ -314,6 +318,9 @@ function ensureColumns(db: SqliteDatabase): void {
   // Floating recurring jobs: the job a row is an occurrence of. No backfill:
   // NULL means "not a job occurrence".
   addColumn("job_id", "TEXT");
+  // Who wrote the title. No index and no backfill: an older row cannot tell
+  // a typed title from a derived one, so it keeps NULL.
+  addColumn("title_source", "TEXT");
   // Every index on an added column, in one call. Additive: older readers
   // ignore the ones they do not know; the Python core creates the same set.
   // `tasks_session_notice_idx` serves `listSessionNotices` (KTD9). The next
@@ -353,7 +360,7 @@ function columnAdder(db: SqliteDatabase, table: "tasks" | "jobs"): (name: string
   };
 }
 
-/** The `jobs` columns added after the table first shipped: the job lifetime, the wake binding, then the extra run. */
+/** The `jobs` columns added after the table first shipped: the job lifetime, the wake binding, the extra run, then the title source. */
 function ensureJobColumns(db: SqliteDatabase): void {
   const addColumn = columnAdder(db, "jobs");
   addColumn("until", "TEXT");
@@ -364,6 +371,8 @@ function ensureJobColumns(db: SqliteDatabase): void {
   addColumn("wake_json", "TEXT");
   addColumn("origin_session_id", "TEXT");
   addColumn("extra_task_id", "TEXT");
+  // Who wrote the title. No index and no backfill: NULL is a job an older version wrote.
+  addColumn("title_source", "TEXT");
 }
 
 const REPEAT_RULES: ReadonlySet<string> = new Set(["none", "daily", "weekly", "quota_reset"]);
@@ -374,7 +383,7 @@ const INSERT_COLUMNS = [
   "region", "carbon_budget_g", "result_json", "error", "receipt_json", "intensity_source",
   "body_json", "estimated_carbon_g", "deadline", "batch_id", "routing_decision",
   "title", "origin_host", "origin_cwd", "parent_task_id", "deadline_kind", "quota_provider",
-  "series_id", "repeat", "origin_session_id", "not_before", "job_id",
+  "series_id", "repeat", "origin_session_id", "not_before", "job_id", "title_source",
 ] as const;
 
 const INSERT_SQL = `INSERT INTO tasks (${INSERT_COLUMNS.join(", ")})
@@ -417,6 +426,7 @@ function recordParams(record: TaskRecord<unknown>): Record<string, unknown> {
     batch_id: record.batchId ?? null,
     routing_decision: safeStringify(record.routingDecision),
     title: record.title ?? null,
+    title_source: record.titleSource ?? null,
     origin_host: record.originHost ?? null,
     origin_cwd: record.originCwd ?? null,
     parent_task_id: record.parentTaskId ?? null,
@@ -779,7 +789,7 @@ export class TaskStore {
           ELSE COALESCE(excluded.quota_provider, tasks.quota_provider)
         END
     `);
-    // Identity columns (title, origin_*, parent_task_id, series_id,
+    // Identity columns (title, title_source, origin_*, parent_task_id, series_id,
     // origin_session_id, job_id) and repeat are written on insert only and are
     // deliberately absent from DO UPDATE: a stale in-memory copy must not
     // undo a "stop series" another process wrote (transitionIf owns repeat).
@@ -1812,6 +1822,7 @@ const JOB_COLUMNS = [
   "created_at", "updated_at", "revision", "next_seq", "pending_task_id", "last_task_id", "last_run_started_at",
   "last_outcome", "consecutive_failures", "retry_used", "pause_reason", "paused_at", "pause_notified_at",
   "until", "runs_left", "ended_at", "end_reason", "end_notified_at", "wake_json", "origin_session_id", "extra_task_id",
+  "title_source",
 ] as const;
 
 /** Columns `updateJobIf` writes: everything except the identity and the revision. */
@@ -1829,6 +1840,7 @@ function jobParams(job: JobRecord): Record<string, unknown> {
   return {
     job_id: job.jobId,
     title: job.title,
+    title_source: job.titleSource ?? null,
     status: job.status,
     cadence: c.kind,
     cadence_hours: c.kind === "hours" ? c.every : null,
@@ -1925,6 +1937,7 @@ export function rowToJob(row: Record<string, unknown>): JobRecord {
   const job: JobRecord = {
     jobId: String(row.job_id),
     title: String(row.title),
+    titleSource: str(row.title_source) as TitleSource | undefined,
     status,
     cadence: cadence ?? { kind: "daily" },
     window:
@@ -2101,6 +2114,7 @@ export function rowToRecord(row: Record<string, unknown>): TaskRecord<unknown> {
       | TaskRecord["routingDecision"]
       | undefined,
     title: (row.title as string | null | undefined) ?? undefined,
+    titleSource: (row.title_source as TitleSource | null | undefined) ?? undefined,
     originHost:
       ((row.origin_host as string | null | undefined) as TaskOriginHost | null) ??
       undefined,

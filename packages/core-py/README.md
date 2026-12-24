@@ -342,6 +342,20 @@ the warning names the error. The fix is the Node daemon: `tidegap install`, then
 `tidegap status`. If you run both tickers on purpose, filter that
 logger.
 
+### Task titles
+
+`enqueue_provider_call` stores a title cut from the first line of the
+redacted prompt. This package has no title option, so it stores
+`title_source = "derived"` with that title (`None` when the prompt gives
+no title). An `enqueue` or `defer` row has no title and no source. The
+Node core stores `typed` for a title its caller passed. Both cores write
+the value once, at insert: no status change, completion, redaction or
+tick of this package changes it. `TaskRecord.title_source` returns the
+stored value; a row an older version wrote reads `None`, and a reader
+that must not show prompt text treats anything but `typed` as derived.
+The ledger's `jobs` table gets the column too when the Node core created
+that table; this package never writes it.
+
 ### Task events
 
 This package writes to the same `task_events` table as the Node core:
