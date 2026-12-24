@@ -17,8 +17,17 @@ const CURRENT = JSON.parse(readFileSync(join(repo, "packages/core-ts/package.jso
 const [major, minor, patch] = CURRENT.split(".").map(Number);
 const NEXT = `${major}.${minor}.${patch + 1}`;
 const DATE = "2026-12-31";
+const UNRELEASED_BODY = /## \[Unreleased\]\n[\s\S]*?(?=\n## \[)/;
+const setUnreleased = (body) => (text) => {
+  assert.match(text, UNRELEASED_BODY, "CHANGELOG.md has no [Unreleased] section before a release");
+  return text.replace(UNRELEASED_BODY, `## [Unreleased]\n${body}`);
+};
 
-/** A temp copy of every versioned file (plus the two scripts, for the CLI tests). */
+/**
+ * A temp copy of every versioned file (plus the two scripts, for the CLI tests).
+ * The copy's [Unreleased] holds one entry, whatever the real tree holds today:
+ * right after a release it is empty, and the bump refuses an empty one.
+ */
 function copyTree(t) {
   const root = mkdtempSync(join(tmpdir(), "tidegap-bump-version-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -26,6 +35,7 @@ function copyTree(t) {
     mkdirSync(dirname(join(root, p)), { recursive: true });
     cpSync(join(repo, p), join(root, p));
   }
+  edit(root, "CHANGELOG.md", setUnreleased("\n### Fixed\n\n- A test entry.\n"));
   return root;
 }
 const read = (root, p) => readFileSync(join(root, p), "utf8");
@@ -175,20 +185,25 @@ test("guard: a place that does not hold the current version", (t) => {
   assertGuard(root, [NEXT], /not in lockstep.*Base\.xcconfig/);
 });
 
-test("guard: an empty [Unreleased] fails unless --allow-empty", (t) => {
+test("guard: a just-released tree (empty [Unreleased]) is refused and nothing is written", (t) => {
   const root = copyTree(t);
-  edit(root, "CHANGELOG.md", (text) => text.replace(/## \[Unreleased\]\n[\s\S]*?(?=\n## \[)/, "## [Unreleased]\n"));
-  assertGuard(root, [NEXT], /\[Unreleased\] has no entry/);
+  edit(root, "CHANGELOG.md", setUnreleased("\n"));
+  assertGuard(root, [NEXT], /^bump-version: \[Unreleased\] has no entry, so there is nothing to release; pass --allow-empty/);
+});
+
+test("--allow-empty bumps a just-released tree and check-versions passes on it", (t) => {
+  const root = copyTree(t);
+  edit(root, "CHANGELOG.md", setUnreleased("\n"));
   const r = bump(root, NEXT, "--allow-empty", "--date", DATE);
   assert.equal(r.code, 0, r.stderr);
   assert.match(read(root, "CHANGELOG.md"), new RegExp(`## \\[Unreleased\\]\\n\\n## \\[${NEXT.replaceAll(".", "\\.")}\\] — ${DATE}\\n`));
+  assert.deepEqual(checkVersions(root).mismatches, []);
+  assert.equal(checkVersions(root).expected, NEXT);
 });
 
 test("guard: subsection headings and a comment alone are an empty [Unreleased]", (t) => {
   const root = copyTree(t);
-  edit(root, "CHANGELOG.md", (text) =>
-    text.replace(/## \[Unreleased\]\n[\s\S]*?(?=\n## \[)/, "## [Unreleased]\n\n### Fixed\n\n<!-- next entries -->\n\n### Added\n\n"),
-  );
+  edit(root, "CHANGELOG.md", setUnreleased("\n### Fixed\n\n<!-- next entries -->\n\n### Added\n\n"));
   assertGuard(root, [NEXT], /\[Unreleased\] has no entry/);
 });
 
