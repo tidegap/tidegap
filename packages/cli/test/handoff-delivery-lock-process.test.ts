@@ -166,8 +166,11 @@ describe("the delivery lock with real processes", () => {
       const holder = hook();
       holderPid = holder.child.pid;
       await holder.go();
-      for (let i = 0; i < 200 && !existsSync(lockFile()); i++) await pause(10);
-      expect(readFileSync(lockFile(), "utf8")).toMatch(new RegExp(`^${holderPid} \\d+\\n$`));
+      // The holder creates its lock empty and writes its stamp next: wait for the stamp, not for the file.
+      const stamp = new RegExp(`^${holderPid} \\d+\\n$`);
+      const lockText = () => (existsSync(lockFile()) ? readFileSync(lockFile(), "utf8") : "");
+      for (let i = 0; i < 200 && !stamp.test(lockText()); i++) await pause(10);
+      expect(lockText()).toMatch(stamp);
       holder.child.kill("SIGKILL");
       expect(await holder.done).toMatchObject({ signal: "SIGKILL" });
     } finally {
