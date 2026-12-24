@@ -148,10 +148,10 @@ export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS, sta
       if (takeOverStale(lock, staleMs, staleness)) continue;
       return undefined;
     }
+    // Write over the old text, then cut what is left of it: a holder killed between the two never leaves an empty lock.
     const stamp = () => {
       if (!staleness) return;
-      ftruncateSync(fd, 0);
-      writeSync(fd, staleness.stamp(), 0);
+      ftruncateSync(fd, writeSync(fd, staleness.stamp(), 0));
     };
     try {
       stamp();

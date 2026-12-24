@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The job sweep no longer fails a live job run that is sending its model call again.** When the tick that ran a job could not be judged, the sweep freed the run after its time limits plus 5 minutes, while a call that got a 429 or a 5xx can be sent up to 4 times, each with the full LLM limit. The sweep then failed the live run, dropped its result and ran the slot again: a second send to the provider. Now the LLM limit counts 4 times, plus 21 seconds of waits: a job's API run with the default 10-minute limit is freed after 45 minutes 21 seconds instead of 15, and a command with a summarize step counts that step the same way. A `claude -p` run, a command without a summarize step and a Batch row keep their times.
+- **A process killed while it refreshed its lock no longer blocks the next one.** A prompt hook, plain `queue notices`, the waiter and `tidegap install` rewrite their lock's pid line while they hold it. A kill at that moment could leave the lock empty, and an empty lock cannot name a dead holder, so the session's notices waited up to 10 seconds (an install up to 60) instead of the next process taking the lock over at once. The new pid line is now written over the old one, so a refresh never leaves the lock empty.
 
 ## [0.34.0] — 2026-12-24
 
