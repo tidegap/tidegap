@@ -100,7 +100,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func renderMenu() {
         let lines = MenuModel.build(.init(
             state: model.state, answer: model.menuAnswer, jobs: model.jobs, jobsSupported: model.jobsSupported,
-            launchAtLoginTitle: model.launchAtLogin.menuTitle, launchAtLoginOn: model.launchAtLogin.isOn
+            launchAtLoginTitle: model.launchAtLogin.menuTitle, launchAtLoginOn: model.launchAtLogin.isOn,
+            appVersion: model.appVersion, cliVersion: model.cliVersion
         ))
         MenuRenderer.apply(lines, to: menu, target: self, action: #selector(menuClicked(_:)))
     }
@@ -116,6 +117,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .appSettings: showSettings()
         case .launchAtLogin: toggleLaunchAtLogin()
         case .retry: model.retry()
+        case .updateApp(let app, let cli): showUpdateHint(app: app, cli: cli)
         case .quit: NSApp.terminate(nil)
         }
     }
@@ -180,6 +182,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     func toggleWindow() {
         if let window = mainWindow, window.isVisible, window.isKeyWindow, NSApp.isActive {
             window.orderOut(nil)
+            updatePresence()
         } else {
             model.showWindow()
         }
@@ -212,6 +215,24 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 // The next sheet starts after this one has left the window.
                 DispatchQueue.main.async { self?.showOfferOutcome(outcome, on: window) }
             }
+        }
+    }
+
+    /// How to update an app older than its CLI: a sheet on the page window, as the launch-at-login offer is,
+    /// so it never blocks Quit. "Copy command" puts the update command on the pasteboard.
+    private func showUpdateHint(app: String, cli: String) {
+        model.showWindow()
+        guard let window = mainWindow, window.attachedSheet == nil else { return }
+        let words = AppVersion.updateAlert(app: app, cli: cli)
+        let alert = NSAlert()
+        alert.messageText = words.title
+        alert.informativeText = words.body
+        alert.addButton(withTitle: "Copy command")
+        alert.addButton(withTitle: "OK").keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(AppVersion.updateCommand, forType: .string)
         }
     }
 
@@ -260,13 +281,35 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         window.styleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable]
         window.isReleasedWhenClosed = false
         if !resizable { window.center() }
+        // The window is kept for reuse, so this observer lives as long as the app.
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
+            [weak self, weak window] _ in
+            MainActor.assumeIsolated { self?.updatePresence(closing: window) }
+        }
         return window
     }
 
+    /// The policy comes first: the app owns the menu bar only after an
+    /// activation that follows the switch to `regular`.
     private func bringToFront(_ window: NSWindow) {
         if window.isMiniaturized { window.deminiaturize(nil) }
+        updatePresence(showing: window)
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The one place that sets the activation policy (`AppPresence`): a
+    /// regular app with a Dock icon, Cmd-Tab and its menu bar while the page
+    /// or settings window is open, the menu bar item alone otherwise. `showing`
+    /// counts as open before it is ordered front; `closing` counts as closed,
+    /// since it is still visible while it closes. The status item, and a sheet
+    /// that only exists on a visible window, are not affected by the switch.
+    private func updatePresence(showing: NSWindow? = nil, closing: NSWindow? = nil) {
+        let windows = [mainWindow, settingsWindow].compactMap { $0 }.filter { $0 !== closing }.map {
+            AppPresence.Window(isVisible: $0.isVisible || $0 === showing, isMiniaturized: $0.isMiniaturized)
+        }
+        let wanted: NSApplication.ActivationPolicy = AppPresence.policy(for: windows) == .regular ? .regular : .accessory
+        if NSApp.activationPolicy() != wanted { NSApp.setActivationPolicy(wanted) }
     }
 }
 

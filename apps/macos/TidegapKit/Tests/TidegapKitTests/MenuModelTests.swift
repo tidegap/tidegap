@@ -220,6 +220,69 @@ func find(_ lines: [MenuLine], _ id: String) -> MenuLine? {
         #expect(old[1].command == .retry)
     }
 
+    // MARK: Version and update hint
+
+    /// The menu from "Launch at Login" on, for an app and a CLI version.
+    func ending(app: String? = "0.34.1", cli: String?, state: ConnectionState? = nil) -> String {
+        let lines = MenuModel.build(.init(state: state ?? connected, answer: try? menuFixture("empty"), appVersion: app, cliVersion: cli))
+        let start = lines.firstIndex { $0.id == "launch-at-login" } ?? 0
+        return outline(Array(lines[start...]))
+    }
+
+    @Test func aNewerCliShowsUpdateTheAppAboveTheVersion() throws {
+        #expect(ending(cli: "0.34.2") == """
+            Launch at Login
+            --
+            Update the app…
+            Tidegap 0.34.1 · tidegap CLI 0.34.2 [grey]
+            --
+            Quit Tidegap ⌘Q
+            """)
+        let lines = MenuModel.build(.init(state: connected, appVersion: "0.34.9", cliVersion: "0.34.10"))
+        let update = try #require(find(lines, "update-app"))
+        #expect(update.enabled)
+        #expect(update.command == .updateApp(app: "0.34.9", cli: "0.34.10"))
+        #expect(ending(app: "0.35.0-rc.1", cli: "0.35.0").contains("Update the app…"))
+    }
+
+    @Test func anOlderCliNamesItsVersionWithoutTheUpdateLine() {
+        #expect(ending(app: "0.34.10", cli: "0.34.9") == """
+            Launch at Login
+            --
+            Tidegap 0.34.10 · tidegap CLI 0.34.9 [grey]
+            --
+            Quit Tidegap ⌘Q
+            """)
+        #expect(!ending(app: "0.35.0", cli: "0.35.0-rc.1").contains("Update"))
+    }
+
+    @Test func anEqualOrUnknownCliShowsOnlyTheAppsVersion() {
+        let plain = """
+            Launch at Login
+            --
+            Tidegap 0.34.1 [grey]
+            --
+            Quit Tidegap ⌘Q
+            """
+        #expect(ending(cli: "0.34.1") == plain)
+        #expect(ending(cli: nil) == plain)
+        // A text that is no version is named, never called newer.
+        #expect(ending(cli: "dev") == plain.replacingOccurrences(of: "Tidegap 0.34.1 [grey]", with: "Tidegap 0.34.1 · tidegap CLI dev [grey]"))
+        // No app version: no version line, the menu ends as before.
+        #expect(ending(app: nil, cli: "0.34.2") == "Launch at Login\n--\nQuit Tidegap ⌘Q")
+    }
+
+    @Test func aProblemMenuEndsWithTheVersionToo() {
+        #expect(ending(cli: "0.34.2", state: .revoked) == """
+            Launch at Login
+            --
+            Update the app…
+            Tidegap 0.34.1 · tidegap CLI 0.34.2 [grey]
+            --
+            Quit Tidegap ⌘Q
+            """)
+    }
+
     @Test func aServerThatIsNotRunningGetsOnePlainLine() {
         #expect(outline(MenuModel.build(.init(state: .offline(ConnectionState.unreachable)))) == """
             Tidegap's page is not reachable [grey]
