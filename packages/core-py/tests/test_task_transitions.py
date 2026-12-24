@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from tests.test_tick import _FutureTroughFeed
 from tidegap import Scheduler, TaskCancelledError, mock_grid_feed
 from tidegap.grid import GridFeed
 from tidegap.providers.base import (
@@ -1076,8 +1077,10 @@ def test_a_busy_ledger_is_told_by_its_extended_error_code() -> None:
 async def test_the_tick_does_not_plan_a_row_that_already_has_a_window_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A lone trough hours ahead: with ``mock_grid_feed()`` the random
+    tie-break could pick the current hour, and the tick then ran the row."""
     db = tmp_path / "queue.db"
-    async with Scheduler(feed=mock_grid_feed(), db_path=str(db)) as s:
+    async with Scheduler(feed=_FutureTroughFeed(), db_path=str(db)) as s:
         spec = ProviderCallSpec(provider="anthropic", model="m", prompt="hi")
         await s.enqueue_provider_call(spec, DeferOptions(deadline=_iso(timedelta(hours=40)), task_id=TASK))
         before = await s.load_persisted_task(TASK)
