@@ -1,6 +1,7 @@
 ---
 title: Nothing checked manifest versions against README/CHANGELOG, so npm, PyPI and git tags drifted apart unnoticed
 date: 2026-09-30
+last_updated: 2026-12-24
 category: tooling-decisions
 module: scripts/check-versions.mjs (preflight)
 problem_type: tooling_decision
@@ -53,6 +54,10 @@ Version drift across npm/PyPI/git tags/README/CHANGELOG is invisible until someo
 - Any time the version is bumped for a release, in any of the lockstep files `check-versions.mjs` lists.
 - Any time a new manifest or copy location that quotes the version is added — it needs to be added to `check-versions.mjs`'s `found` map or it becomes a new place drift can hide.
 - Before deciding the publish order for a release: merge the release-prep PR, then tag the merge commit `vX.Y.Z` (superseded 2026-10-16: the old order was publish from the PR head, merge after). `check-versions.mjs --tag vX.Y.Z` checks the tag.
+
+## A bump by text replace also moves a dependency range (#420)
+
+The 0.33.0 release bumped `0.32.0` to `0.33.0` by text replace. The SDK peer range `"@anthropic-ai/sdk": ">=0.32.0"` in `packages/core-ts/package.json` and `packages/cli/package.json` holds the same string, so it became `>=0.33.0`. CI's `pnpm install --frozen-lockfile` failed with `ERR_PNPM_OUTDATED_LOCKFILE`, because the lockfile still named the old range. The fix put the ranges back. Replace only the `"version"` fields (and the lockstep files `check-versions.mjs` lists), and read the diff for any change outside a version field before you push. Run `pnpm install --frozen-lockfile` locally after the bump: it fails the same way.
 
 ## Examples
 
