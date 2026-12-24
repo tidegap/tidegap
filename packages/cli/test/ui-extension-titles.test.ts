@@ -7,18 +7,18 @@
  * The mark is per request: two requests in flight each get their own answer.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { assessReadiness, DEFAULT_JOB_CAPS, mockGridFeed, Scheduler, TaskStore, type JobRecord, type Readiness, type TaskRecord } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { taskSummary } from "../src/commands/queue.js";
-import { handleApi, type ApiContext } from "../src/ui/api.js";
+import { runQueueList, runQueueShow, taskSummary } from "../src/commands/queue.js";
+import { handleApi, postBodyKind, type ApiContext } from "../src/ui/api.js";
 import { ClientRegistry } from "../src/ui/clients.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
-import { asExtension, shownJobTitle, shownTaskTitle } from "../src/ui/titles.js";
+import { asExtension, JOB_REFUSED, shownJobRefusal, shownJobTitle, shownTaskTitle } from "../src/ui/titles.js";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-12-05T13:08:00.000Z");
@@ -216,6 +216,70 @@ describe("an extension caller gets the server's words for every title that is no
     expect(asExtension(() => shownTaskTitle(r, "claude-code"))).toEqual({ title: null, display_title: "Claude Code task" });
   });
 
+  it("fails closed: only a stored source of exactly `typed` with a title shows it; a typed title that equals the prompt's first line shows too", () => {
+    const words = { title: null, display_title: "Claude Code task" };
+    for (const source of [undefined, null, "", "derived", "Typed", "typed ", " typed", 1, true]) {
+      const r = row("x", { titleSource: source as unknown as TaskRecord<unknown>["titleSource"] });
+      expect([source, asExtension(() => shownTaskTitle(r, "claude-code"))]).toEqual([source, words]);
+      expect([source, asExtension(() => shownJobTitle(job("j", { titleSource: source as unknown as JobRecord["titleSource"] })))]).toEqual([source, "Claude Code job"]);
+    }
+    // A record read without the column (a lean list that does not select it) has no source.
+    const { titleSource: _dropped, ...lean } = row("lean", { titleSource: "typed" });
+    expect(asExtension(() => shownTaskTitle(lean as TaskRecord<unknown>, "claude-code"))).toEqual(words);
+    expect(asExtension(() => shownTaskTitle(row("empty", { title: "", titleSource: "typed" }), "claude-code"))).toEqual(words);
+    // Known limit: a caller that types the prompt's first line as its title has typed it.
+    const same = `${CANARY} summarise the inbox`;
+    expect(asExtension(() => shownTaskTitle(row("same", { title: same, titleSource: "typed" }), "claude-code"))).toEqual({ title: same, display_title: same });
+  });
+
+  it("Run now on a job that paused itself: the page reads the failed run's error line, the extension only the state", () => {
+    const line = `job is paused after 3 failures: exit 127: sh: echo ${CANARY}: not found`;
+    expect(shownJobRefusal(line)).toBe(line);
+    expect(asExtension(() => shownJobRefusal(line))).toBe("job is paused after 3 failures");
+  });
+
+  it("a job refusal fails closed for an extension: only a sentence known to name no stored text passes", () => {
+    const known = [
+      'job "job_1a2b" not found',
+      "job was removed",
+      "job ended (its end date (2026-12-31) passed); add a new job",
+      "job ended (its end date (2026-12-31T22:00:00.000Z) passed); add a new job",
+      "job ended (its end date passed); add a new job",
+      "job ended (its runs are done); add a new job",
+      "job job-d has a corrupt template; remove it and create it again",
+      "job job-d changed meanwhile; try again",
+      "job changed meanwhile (revision 4); reload it and try again",
+      "job is already paused",
+      "job is not paused",
+      "job is paused",
+      "an occurrence is already running",
+      "a run is already starting at 14:05 (job-d~3)",
+      "a run is already starting at Thu 07:00 (job-d~4x)",
+    ];
+    for (const sentence of known) expect([sentence, asExtension(() => shownJobRefusal(sentence))]).toEqual([sentence, sentence]);
+    // A reworded or a new sentence, one that quotes stored text included: the fixed sentence; the page reads it as it is.
+    const unknown = [
+      `job is paused after three failures: exit 127: sh: echo ${CANARY}: not found`,
+      `job paused itself: ${CANARY}`,
+      `job ended (its end date (${CANARY}) passed); add a new job`,
+      `a run is already starting at 14:05 (${CANARY} summarise the inbox)`,
+      `job is paused (${CANARY})`,
+      "",
+    ];
+    for (const sentence of unknown) {
+      expect([sentence, asExtension(() => shownJobRefusal(sentence))]).toEqual([sentence, JOB_REFUSED]);
+      expect(shownJobRefusal(sentence)).toBe(sentence);
+    }
+  });
+
+  it("an extension request that fails leaves no scope behind", async () => {
+    const closed = new TaskStore({ dbPath: join(dir, "closed.db") });
+    closed.close();
+    await expect(handleApi({ ...ext, store: closed }, "GET", "/api/tasks", new URLSearchParams())).rejects.toThrow();
+    expect(taskSummary(store.get("derived")!).title).toBe(`${CANARY} summarise the inbox`);
+    expect((await get(page, "/api/tasks/derived")).title).toBe(`${CANARY} summarise the inbox`);
+  });
+
   it("two requests in flight at once, one page and one extension, each get their own answer", async () => {
     let release!: () => void;
     const gate = new Promise<void>((done) => (release = done));
@@ -280,5 +344,442 @@ describe("through the page server: the caller decides the scope, per request", (
     expect([ext.get("derived")!.display_title, ext.get("typed")!.display_title]).toEqual(["Claude Code task", "Mail triage"]);
     const mac = new Map((answers[6]!.tasks as Record<string, any>[]).map((t) => [t.task_id, t]));
     expect(mac.get("derived")!.title).toBe(`${CANARY} summarise the inbox`);
+  });
+});
+
+// ── The proof on every route (title-source U5) ──────────────────────────────
+
+/**
+ * {@link seed} plus a row of each other kind a writer makes (KTD3): a typed
+ * command, an MCP title, a closure with a title, a row the Python twin
+ * derived, a failed unread row, a finished row with a model answer, a typed
+ * and a derived finished parent with a reply under each, a series, a command
+ * job an older writer left with no source and its run, an ended job. Every
+ * prompt, command, error and answer carries {@link CANARY}.
+ */
+function sweepSeed(store: TaskStore): void {
+  seed(store);
+  const finished = (minutesAgo: number) => ({ status: "completed" as const, completedAt: iso(T0 - minutesAgo * MIN), scheduledFor: undefined });
+  store.upsert({ ...store.get("done")!, result: { text: `${CANARY} the answer` } });
+  store.upsert(row("typed-cmd", { title: "Back up the notes", titleSource: "typed", bodyJson: commandBody }));
+  store.upsert(row("mcp-typed", { title: "Inbox digest", titleSource: "typed", originHost: "mcp", bodyJson: body("anthropic") }));
+  store.upsert(row("closure-typed", { title: "Closure with a title", titleSource: "typed", bodyJson: undefined }));
+  store.upsert(row("py-derived", { bodyJson: body("openai") }));
+  store.upsert(row("failed", { status: "failed", completedAt: iso(T0 - 20 * MIN), scheduledFor: undefined, error: `exit 1: echo ${CANARY}` }));
+  store.upsert(row("typed-done", { title: "Weekly report", titleSource: "typed", ...finished(30), readAt: iso(T0 - 25 * MIN), result: { text: `${CANARY} the report` } }));
+  store.upsert(row("re-typed", { title: "Re: Weekly report", titleSource: "typed", parentTaskId: "typed-done", bodyJson: body("claude-code", `${CANARY} shorter, please`) }));
+  store.upsert(row("re-derived", { title: `Re: ${CANARY} summarise the inbox`, parentTaskId: "done", bodyJson: body("claude-code", `${CANARY} and the attachments`) }));
+  store.upsert(row("ser-1", { seriesId: "ser", repeat: "daily", ...finished(1440), readAt: iso(T0 - 1400 * MIN), deadline: iso(T0 - 1380 * MIN) }));
+  store.upsert(row("ser-2", { seriesId: "ser", repeat: "daily", deadline: iso(T0 + 60 * MIN) }));
+  const commandTemplate: JobRecord["template"] = { runner: "command", command: `echo ${CANARY}`, secrets: [], summarize: { prompt: `${CANARY} in one line`, provider: "anthropic" } };
+  store.insertJob(job("job-c", { title: `echo ${CANARY}`, titleSource: undefined, template: commandTemplate }));
+  store.insertJob(job("job-end", { status: "ended" }));
+  store.upsert(row("run-c", { jobId: "job-c", title: `echo ${CANARY}`, titleSource: undefined, bodyJson: commandBody, ...finished(10), result: { text: `${CANARY} printed` } }));
+  // A runner's stderr quotes the command: a failed command task, and a job that paused itself on such a line.
+  store.upsert(row("failed-cmd", { title: `echo ${CANARY}`, bodyJson: commandBody, status: "failed", completedAt: iso(T0 - 25 * MIN), scheduledFor: undefined, error: `exit 127: sh: echo ${CANARY}: not found` }));
+  store.insertJob(job("job-auto", { status: "paused", pauseReason: `auto: exit 127: sh: echo ${CANARY}: not found`, pausedAt: iso(T0 - 30 * MIN), consecutiveFailures: 3 }));
+}
+
+const SEED_IDS = [
+  "derived", "typed", "null-src", "other-src", "cmd", "odd-runner", "no-title", "closure", "done", "run", "run-d", "run-t",
+  "typed-cmd", "mcp-typed", "closure-typed", "py-derived", "failed", "typed-done", "re-typed", "re-derived", "ser-1", "ser-2", "run-c",
+  "failed-cmd",
+];
+const JOB_IDS = ["job-d", "job-t", "job-c", "job-end", "job-auto"];
+/** The typed titles of the seed: the extension gets each of them as it is. */
+const TYPED = ["Mail triage", "Back up the notes", "Inbox digest", "Closure with a title", "Weekly report", "Re: Weekly report", "Nightly report"];
+
+/**
+ * The routes `docs/spec/ui-client-api.md` names (every `GET /api/…` and
+ * `POST /api/…` in backticks, and one `GET /api/view/<name>` per row of its
+ * views table), and the ones it forbids an extension: the bullets under its
+ * scope matrix and its views rule. A route the spec adds later joins the
+ * sweep with no edit here.
+ */
+function specRoutes(spec: string) {
+  const declared = new Set([...spec.matchAll(/`(GET|POST) (\/api\/[^`\s[?]+)/g)].map((m) => `${m[1]} ${m[2]}`));
+  const views = spec.slice(spec.indexOf("| View | Answer |"));
+  for (const m of views.slice(0, views.indexOf("\n\n")).matchAll(/^\| `([a-z][a-z/<>-]*)` \|/gm)) declared.add(`GET /api/view/${m[1]}`);
+  declared.delete("GET /api/view/<name>");
+  const bullet = (label: string) => spec.split("\n").find((l) => l.startsWith(`- ${label}`)) ?? "";
+  // `GET /api/usage` with `spend=1`: only that query is refused, so a route followed by "with" is no rule.
+  const rules = ["Page-only:", "Page and Mac app:", "Not for an extension:"].flatMap((label) => [...bullet(label).matchAll(/`((?:GET |POST )?\/api\/[^`]*)`(?! with)/g)].map((m) => m[1]!));
+  const view = /an extension token \(or any token from an extension origin\) only `([a-z-]+)`/.exec(spec)?.[1];
+  const forbidden = (route: string): boolean => {
+    const [method, path] = route.split(" ") as [string, string];
+    if (path.startsWith("/api/view/")) return route !== `GET /api/view/${view}`;
+    return rules.some((rule) => {
+      const [m, p] = rule.includes(" ") ? (rule.split(" ") as [string, string]) : [undefined, rule];
+      if (m !== undefined && m !== method) return false;
+      return p.endsWith("*") ? path.startsWith(p.slice(0, -1)) : path === p;
+    });
+  };
+  const all = [...declared].sort();
+  return { rules, view, all, allowed: all.filter((r) => !forbidden(r)), forbidden: all.filter(forbidden) };
+}
+
+const SPEC = readFileSync(join(__dirname, "..", "..", "..", "docs", "spec", "ui-client-api.md"), "utf8");
+
+interface Req {
+  /** The spec's route this request calls. */
+  route: string;
+  method: "GET" | "POST";
+  path: string;
+  body?: unknown;
+  status: number;
+}
+const getReq = (route: string, path: string, status = 200): Req => ({ route, method: "GET", path, status });
+const postReq = (route: string, path: string, body: unknown, status: number): Req => ({ route, method: "POST", path, body, status });
+const TZ = "tz=Europe/Paris";
+
+/** The reads an extension may make: every list, every seeded task and job, and their error answers. */
+const SWEEP_READS: Req[] = [
+  getReq("GET /api/summary", `/api/summary?since=${iso(T0 - 60 * MIN)}&${TZ}`),
+  getReq("GET /api/summary", "/api/summary"),
+  getReq("GET /api/usage", "/api/usage"),
+  getReq("GET /api/usage", "/api/usage?spend=1", 403),
+  getReq("GET /api/tasks", `/api/tasks?states=1&${TZ}`),
+  getReq("GET /api/tasks", "/api/tasks?unread=1"),
+  getReq("GET /api/tasks", "/api/tasks?status=failed,completed"),
+  getReq("GET /api/tasks", "/api/tasks?status=nonsense", 400),
+  ...SEED_IDS.map((id) => getReq("GET /api/tasks/<id>", `/api/tasks/${id}?states=1&${TZ}`)),
+  getReq("GET /api/tasks/<id>", "/api/tasks/no-such-task", 404),
+  getReq("GET /api/forecast", "/api/forecast"),
+  getReq("GET /api/series/<id>", `/api/series/ser?${TZ}`),
+  getReq("GET /api/series/<id>", "/api/series/no-such-series", 404),
+  getReq("GET /api/jobs", `/api/jobs?states=1&${TZ}`),
+  getReq("GET /api/jobs", "/api/jobs?status=active,paused,removed,ended"),
+  ...JOB_IDS.map((id) => getReq("GET /api/jobs/<id>", `/api/jobs/${id}?states=1&${TZ}`)),
+  // A task's id asked as a job's.
+  getReq("GET /api/jobs/<id>", "/api/jobs/derived", 404),
+  ...JOB_IDS.map((id) => getReq("GET /api/jobs/<id>/history", `/api/jobs/${id}/history`)),
+  getReq("GET /api/jobs/<id>/history", "/api/jobs/job-d/history?limit=0", 400),
+  getReq("GET /api/view/words", "/api/view/words"),
+];
+
+/** Every act an extension may take, each once as it works and once refused. */
+const SWEEP_ACTS: Req[] = [
+  postReq("POST /api/summary", "/api/summary", undefined, 405),
+  postReq("POST /api/tasks/<id>/read", "/api/tasks/done/read", undefined, 204),
+  postReq("POST /api/tasks/<id>/unread", "/api/tasks/done/unread", undefined, 204),
+  postReq("POST /api/tasks/<id>/read", "/api/tasks/derived/read", undefined, 409),
+  postReq("POST /api/tasks/<id>/postpone", "/api/tasks/derived/postpone", { delay_minutes: 60 }, 200),
+  postReq("POST /api/tasks/<id>/postpone", "/api/tasks/derived/postpone", { preset: "soon" }, 400),
+  postReq("POST /api/tasks/<id>/reschedule", "/api/tasks/ser-2/reschedule", { deadline: "2099-01-01T00:00:00.000Z" }, 200),
+  postReq("POST /api/tasks/<id>/reschedule", "/api/tasks/done/reschedule", { deadline: "2099-01-01T00:00:00.000Z" }, 409),
+  postReq("POST /api/tasks/<id>/run-now", "/api/tasks/py-derived/run-now", undefined, 200),
+  postReq("POST /api/tasks/<id>/run-now", "/api/tasks/no-such-task/run-now", undefined, 404),
+  postReq("POST /api/tasks/<id>/retry", "/api/tasks/failed/retry", undefined, 200),
+  postReq("POST /api/tasks/<id>/retry", "/api/tasks/cmd/retry", undefined, 409),
+  postReq("POST /api/tasks/<id>/cancel", "/api/tasks/odd-runner/cancel", {}, 200),
+  postReq("POST /api/tasks/<id>/cancel", "/api/tasks/done/cancel", {}, 409),
+  postReq("POST /api/tasks/<id>/cancel", "/api/tasks/run/cancel", { waiting: true }, 409),
+  postReq("POST /api/tasks/<id>/cancel", "/api/tasks/cmd/cancel", { series: "yes" }, 400),
+  postReq("POST /api/jobs/<id>/pause", "/api/jobs/job-d/pause", undefined, 200),
+  postReq("POST /api/jobs/<id>/run-now", "/api/jobs/job-d/run-now", undefined, 409),
+  postReq("POST /api/jobs/<id>/resume", "/api/jobs/job-d/resume", undefined, 200),
+  // Its next run starts within the minute: the refusal names the run, never the command.
+  postReq("POST /api/jobs/<id>/run-now", "/api/jobs/job-c/run-now", undefined, 409),
+  postReq("POST /api/jobs/<id>/resume", "/api/jobs/job-end/resume", undefined, 409),
+  // The page's refusal names the failed run's error line; the extension's does not.
+  postReq("POST /api/jobs/<id>/run-now", "/api/jobs/job-auto/run-now", undefined, 409),
+  postReq("POST /api/jobs/<id>/pause", "/api/jobs/job-auto/pause", undefined, 409),
+  postReq("POST /api/jobs/<id>/resume", "/api/jobs/job-t/resume", undefined, 409),
+  postReq("POST /api/jobs/<id>/pause", "/api/jobs/no-such-job/pause", undefined, 404),
+];
+
+/** The routes a sweep has a request for (the event stream has its own test). */
+const SWEPT = new Set([...SWEEP_READS, ...SWEEP_ACTS].map((q) => q.route).concat("GET /api/events"));
+
+/** The spec's routes an extension may call that the sweep has no request for. */
+const unswept = (spec: string) => specRoutes(spec).allowed.filter((r) => !SWEPT.has(r));
+
+/** One request of each route the spec forbids an extension, `<id>` and `<n>` filled in. */
+function forbiddenReqs(): Req[] {
+  return specRoutes(SPEC).forbidden.map((route) => {
+    const [method, pattern] = route.split(" ") as ["GET" | "POST", string];
+    const path = pattern.replace("<id>", pattern.includes("/jobs/") || pattern.includes("/job/") ? "job-d" : "derived").replace("<n>", "1");
+    return { route, method, path, body: method === "POST" && postBodyKind(path) === "json" ? {} : undefined, status: 403 };
+  });
+}
+
+const EXT_ORIGIN = "chrome-extension://abcdefghijklmnop";
+
+interface Answer {
+  status: number;
+  text: string;
+  headers: string;
+}
+
+async function call(base: string, headers: Record<string, string>, q: Req): Promise<Answer> {
+  const json = q.body !== undefined;
+  const res = await fetch(`${base}${q.path.slice(1)}`, {
+    method: q.method,
+    headers: { ...headers, ...(json ? { "content-type": "application/json" } : {}) },
+    ...(json ? { body: JSON.stringify(q.body) } : {}),
+  });
+  return { status: res.status, text: await res.text(), headers: [...res.headers].map(([k, v]) => `${k}: ${v}`).join("\n") };
+}
+
+interface SweepServer {
+  ui: UiServer;
+  dir: string;
+  ext: Record<string, string>;
+  page: Record<string, string>;
+  mac: Record<string, string>;
+}
+
+/** A page server on a free loopback port over the sweep's seed, in a temp folder; `leak` is a test-only route answer, `extra` replaces options. */
+async function startSweepServer(leak?: () => unknown, extra: Partial<Parameters<typeof startUiServer>[0]> = {}): Promise<SweepServer> {
+  const dir = mkdtempSync(join(tmpdir(), "tidegap-ext-sweep-"));
+  const assetDir = join(dir, "ui");
+  mkdirSync(assetDir);
+  writeFileSync(join(assetDir, "index.html"), "<!doctype html><title>tidegap</title>");
+  const registry = new ClientRegistry(dir);
+  const extToken = registry.add({ name: "Chrome", kind: "extension" }).token;
+  const macToken = registry.add({ name: "Mac", kind: "macos" }).token;
+  const store = new TaskStore({ dbPath: join(dir, "queue.db") });
+  sweepSeed(store);
+  store.close();
+  const token = "ext-sweep-page-token-0123456789ab";
+  const ui = await startUiServer({
+    token,
+    dbPath: join(dir, "queue.db"),
+    stateDir: dir,
+    assetDir,
+    feed: mockGridFeed(() => NOW),
+    defaultRegion: "FR",
+    quota: () => ({}),
+    daemonStatus: () => "unknown",
+    jobSecretNames: () => [],
+    now: () => NOW,
+    // The running row holds the tick, so the summary's lines and tooltip quote a title.
+    readiness: async () => assessReadiness({ daemon: "loaded", lastTickAt: iso(T0 - 2 * MIN), runners: null, pendingByProvider: {}, now: NOW, oldestRun: { taskId: "run", startedAt: iso(T0 - 95 * MIN) } }),
+    usage: async () => (leak ? leak() : { schema: "usage/v1", claude: null }) as never,
+    ...extra,
+  });
+  return {
+    ui,
+    dir,
+    ext: { origin: EXT_ORIGIN, authorization: `Bearer ${extToken}` },
+    page: { authorization: `Bearer ${token}` },
+    mac: { authorization: `Bearer ${macToken}` },
+  };
+}
+
+/** Each request in order; the ones whose status, body or headers break the rule, as `path: what`. */
+async function sweep(s: SweepServer, reqs: readonly Req[]): Promise<{ answers: Map<string, Answer>; findings: string[] }> {
+  const answers = new Map<string, Answer>();
+  const findings: string[] = [];
+  for (const q of reqs) {
+    const a = await call(s.ui.url, s.ext, q);
+    answers.set(`${q.method} ${q.path}`, a);
+    if (a.status !== q.status) findings.push(`${q.method} ${q.path}: status ${a.status}, expected ${q.status} ${a.text.slice(0, 120)}`);
+    if (a.text.includes(CANARY)) findings.push(`${q.method} ${q.path}: body`);
+    if (a.headers.includes(CANARY)) findings.push(`${q.method} ${q.path}: headers`);
+  }
+  return { answers, findings };
+}
+
+describe("the route sweep: no extension answer carries text cut from a prompt or a command", () => {
+  let s: SweepServer | undefined;
+  afterEach(async () => {
+    await s?.ui.close();
+    if (s) rmSync(s.dir, { recursive: true, force: true });
+    s = undefined;
+  });
+
+  it("reads the routes from the spec: its scope bullets and its views rule parse", () => {
+    const spec = specRoutes(SPEC);
+    expect(spec.view).toBe("words");
+    expect(spec.rules).toEqual(expect.arrayContaining(["/api/clients*", "POST /api/tasks", "/api/settings*", "POST /api/tasks/<id>/reply", "/api/status"]));
+    expect(spec.rules).not.toContain("GET /api/usage");
+    expect(spec.allowed).toEqual(expect.arrayContaining(["GET /api/tasks", "GET /api/summary", "GET /api/usage", "GET /api/view/words", "POST /api/jobs/<id>/run-now"]));
+    expect(spec.forbidden).toEqual(expect.arrayContaining(["POST /api/tasks", "GET /api/view/agenda", "GET /api/view/task/<id>", "POST /api/jobs"]));
+  });
+
+  it("has a request for every route the spec lets an extension call, and none the spec does not name", () => {
+    expect(unswept(SPEC)).toEqual([]);
+    const { all, allowed, forbidden } = specRoutes(SPEC);
+    const moved = "the spec's routes changed: add a sweep request for each new allowed route, check the parse still reads the scope bullets, then update this count";
+    expect(allowed.length, moved).toBe(22);
+    expect(forbidden.length, moved).toBe(54);
+    expect([...SWEPT].filter((r) => !all.includes(r))).toEqual([]);
+    expect([...SWEPT].filter((r) => !allowed.includes(r))).toEqual([]);
+  });
+
+  it("fails on an allowed route the spec adds and the sweep has no request for", () => {
+    expect(unswept(`${SPEC}\n### \`GET /api/tasks/<id>/title\`\n`)).toEqual(["GET /api/tasks/<id>/title"]);
+    expect(unswept(`${SPEC}\n| \`POST /api/jobs/<id>/rename\` | page, client | none | 200 |\n`)).toEqual(["POST /api/jobs/<id>/rename"]);
+  });
+
+  it("every allowed route, read before and after every act: no canary in a body or a header; the typed titles and every row are there", async () => {
+    s = await startSweepServer();
+    const { answers, findings } = await sweep(s, [...SWEEP_READS, ...SWEEP_ACTS, ...SWEEP_READS]);
+    expect(findings).toEqual([]);
+    const json = (path: string) => JSON.parse(answers.get(`GET ${path}`)!.text) as Record<string, any>;
+    const list = json(`/api/tasks?states=1&${TZ}`);
+    expect((list.tasks as Record<string, any>[]).map((t) => t.task_id)).toEqual(expect.arrayContaining(SEED_IDS));
+    const text = [...answers.values()].map((a) => a.text).join("\n");
+    for (const title of TYPED) expect([title, text.includes(`"${title}"`)]).toEqual([title, true]);
+    expect(json(`/api/summary?since=${iso(T0 - 60 * MIN)}&${TZ}`).finished.length).toBeGreaterThan(0);
+    expect(json(`/api/series/ser?${TZ}`).occurrences).toHaveLength(2);
+    expect((json(`/api/jobs?status=active,paused,removed,ended`).jobs as Record<string, any>[]).map((j) => j.job_id).sort()).toEqual([...JOB_IDS].sort());
+    expect(json("/api/jobs/job-c/history").runs.length).toBeGreaterThan(0);
+    expect(json(`/api/tasks/run?states=1&${TZ}`).action_states.cancel.confirm.body).toMatch(/^“Claude Code task” is running now\./);
+    // Every job refusal core gives here is one the extension may read as it is: a reworded one shows up as the fixed sentence.
+    const refusals = [...answers].filter(([key, a]) => key.startsWith("POST /api/jobs/") && a.status >= 400).map(([key, a]) => [key, JSON.parse(a.text).error as string]);
+    expect(refusals.map(([, e]) => e)).toEqual(expect.arrayContaining(["job is already paused", "job is not paused", "job is paused after 3 failures", "job ended (its runs are done); add a new job"]));
+    expect(refusals.filter(([, e]) => e === JOB_REFUSED)).toEqual([]);
+  });
+
+  it("every route the spec forbids an extension answers 403, with no canary", async () => {
+    s = await startSweepServer();
+    const { findings } = await sweep(s, forbiddenReqs());
+    expect(forbiddenReqs().length).toBeGreaterThan(40);
+    expect(findings).toEqual([]);
+  });
+
+  it("the event stream an extension opens: a few events after a change, no canary", async () => {
+    s = await startSweepServer();
+    const res = await fetch(`${s.ui.url}api/events`, { headers: s.ext });
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    try {
+      const until = Date.now() + 3_000;
+      const readUntil = async (marker: string) => {
+        while (!buf.includes(marker) && Date.now() < until) {
+          const next = await Promise.race([reader.read(), new Promise<{ done: true; value: undefined }>((done) => setTimeout(() => done({ done: true, value: undefined }), Math.max(0, until - Date.now())))]);
+          if (next.done) break;
+          buf += decoder.decode(next.value);
+        }
+      };
+      await readUntil("event: hello");
+      expect((await call(s.ui.url, s.ext, postReq("POST /api/tasks/<id>/cancel", "/api/tasks/derived/cancel", {}, 200))).status).toBe(200);
+      await call(s.ui.url, s.ext, postReq("POST /api/jobs/<id>/pause", "/api/jobs/job-d/pause", undefined, 200));
+      await readUntil('"jobs":true');
+    } finally {
+      await reader.cancel();
+    }
+    expect(buf).toContain('"derived"');
+    expect(buf).toContain('"jobs":true');
+    expect(buf).not.toContain(CANARY);
+    expect([...res.headers].join("\n")).not.toContain(CANARY);
+  });
+
+  it("a reschedule that planning refuses names the carbon budget, never the task's stored error", async () => {
+    // Every hour is dirtier than the budget, so planning fails the task and core quotes `record.error` in its refusal.
+    const dirty = mockGridFeed(() => NOW);
+    const feed = Object.assign(Object.create(dirty) as typeof dirty, {
+      fetchForecast: async (region: string, hours: number) => {
+        const forecast = await dirty.fetchForecast(region, hours);
+        return { ...forecast, entries: forecast.entries.map((e) => ({ ...e, carbonIntensityGCo2PerKwh: 400 })) };
+      },
+    });
+    s = await startSweepServer(undefined, { feed, now: undefined });
+    const ledger = new TaskStore({ dbPath: join(s.dir, "queue.db") });
+    const at = Date.now();
+    ledger.upsert(row("budget", { bodyJson: body("anthropic"), carbonBudgetG: 0.01, error: `exit 1: echo ${CANARY}`, scheduledFor: iso(at + 60 * MIN), deadline: iso(at + 300 * MIN) }));
+    ledger.close();
+    const a = await call(s.ui.url, s.ext, postReq("POST /api/tasks/<id>/reschedule", "/api/tasks/budget/reschedule", { deadline: iso(at + 600 * MIN) }, 409));
+    expect(a.status).toBe(409);
+    expect(JSON.parse(a.text).error).toMatch(/^reschedule: task budget failed: No window inside the deadline keeps the task under [\d.]+ gCO2e\. Cheapest reachable window costs [\d.]+ gCO2e\.$/);
+  });
+
+  it("one slow readiness read shared by extension and page requests in flight: each gets its own titles", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((done) => (release = done));
+    let reads = 0;
+    const held = assessReadiness({ daemon: "loaded", lastTickAt: iso(T0 - 2 * MIN), runners: null, pendingByProvider: {}, now: NOW });
+    s = await startSweepServer(undefined, { readiness: async () => (reads++, await gate, held) });
+    const since = `since=${iso(T0 - 60 * MIN)}&${TZ}`;
+    const order: [Record<string, string>, string][] = [
+      [s.ext, `/api/summary?${since}`],
+      [s.page, `/api/summary?${since}`],
+      [s.ext, `/api/tasks?states=1&${TZ}`],
+      [s.page, `/api/jobs?states=1&${TZ}`],
+      [s.ext, `/api/jobs?states=1&${TZ}`],
+    ];
+    const pending = order.map(([h, path]) => call(s!.ui.url, h, getReq("", path)));
+    await new Promise((done) => setTimeout(done, 50));
+    release();
+    const answers = await Promise.all(pending);
+    // The page server's readiness cache gave every request the promise the first extension request made.
+    expect(reads).toBe(1);
+    answers.forEach((a, i) => expect([i, a.status, a.text.includes(CANARY)]).toEqual([i, 200, order[i]![0] === s!.page]));
+  });
+
+  it("can fail: a test-only route that answers a stored title as it is", async () => {
+    let raw: string | undefined;
+    s = await startSweepServer(() => ({ title: raw }));
+    const ledger = new TaskStore({ dbPath: join(s.dir, "queue.db") });
+    raw = ledger.get("derived")!.title;
+    ledger.close();
+    const { findings } = await sweep(s, SWEEP_READS);
+    expect(findings).toEqual(["GET /api/usage: body"]);
+  });
+});
+
+/** An answer without the fields that change with the ledger's change count or the clock. */
+function steady(text: string): string {
+  return JSON.stringify(JSON.parse(text), (key, value) => (key === "version" || key === "generated_at" || key === "as_of" ? undefined : value));
+}
+
+describe("the page, the Mac app and the CLI: every answer is the same whatever a title's stored source", () => {
+  let s: SweepServer;
+  afterEach(async () => {
+    await s.ui.close();
+    rmSync(s.dir, { recursive: true, force: true });
+  });
+
+  /** The reads that carry a title for the page and the Mac app: the extension's reads and the page's views. */
+  const PAGE_READS: Req[] = [
+    ...SWEEP_READS.filter((q) => q.status === 200 || q.path.includes("spend=1")).map((q) => ({ ...q, status: 200 })),
+    ...["agenda", "journal", "jobs", "needs-you", "menu", "timeline"].map((v) => getReq(`GET /api/view/${v}`, `/api/view/${v}?${TZ}`)),
+    ...SEED_IDS.map((id) => getReq("GET /api/view/task/<id>", `/api/view/task/${id}?${TZ}`)),
+    getReq("GET /api/view/move/<id>", `/api/view/move/derived?${TZ}`),
+    ...JOB_IDS.map((id) => getReq("GET /api/view/job/<id>", `/api/view/job/${id}?${TZ}`)),
+  ];
+
+  it("typed, derived or NULL in every row and job: byte-equal page, Mac app, `queue list --json` and `queue show --json`; extension requests first", async () => {
+    s = await startSweepServer();
+    const db = join(s.dir, "queue.db");
+    const read = async (): Promise<Map<string, string>> => {
+      // The extension asks first, so a scope left behind would show in the answers after it.
+      await sweep(s, SWEEP_READS);
+      const out = new Map<string, string>();
+      for (const [who, headers] of [["page", s.page], ["mac", s.mac]] as const) {
+        for (const q of PAGE_READS) {
+          const a = await call(s.ui.url, headers, q);
+          expect([who, q.path, a.status]).toEqual([who, q.path, 200]);
+          out.set(`${who} ${q.path}`, steady(a.text));
+        }
+      }
+      out.set("queue list --json", (await runQueueList({ db, json: true })).rendered);
+      for (const id of SEED_IDS) out.set(`queue show ${id} --json`, (await runQueueShow(id, { db, json: true, markRead: false, config: join(s.dir, "config") })).rendered);
+      return out;
+    };
+    const setSource = (value: string | null) => {
+      const store = new TaskStore({ dbPath: db });
+      try {
+        const raw = TaskStore.handleOf(store);
+        raw.prepare("UPDATE tasks SET title_source = ?").run(value);
+        raw.prepare("UPDATE jobs SET title_source = ?").run(value);
+      } finally {
+        store.close();
+      }
+    };
+    const seeded = await read();
+    expect(seeded.get(`page /api/tasks?states=1&${TZ}`)).toContain(`"${CANARY} summarise the inbox"`);
+    expect(seeded.get(`mac /api/jobs/job-c?states=1&${TZ}`)).toContain(`"echo ${CANARY}"`);
+    expect(seeded.get("queue list --json")).toContain(`${CANARY} summarise the inbox`);
+    for (const value of ["typed", "derived", null]) {
+      setSource(value);
+      const now = await read();
+      expect([...now.keys()]).toEqual([...seeded.keys()]);
+      for (const [key, text] of now) expect([value, key, text]).toEqual([value, key, seeded.get(key)]);
+    }
   });
 });

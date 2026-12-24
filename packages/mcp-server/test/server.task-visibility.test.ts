@@ -662,3 +662,35 @@ describe("readiness line and cancel_all read only pending rows, answers unchange
     expect(list.mock.results[0]!.value).toHaveLength((pending.queued ?? 0) + (pending.scheduled ?? 0));
   });
 });
+
+describe("check_queue_status shows every title as it is, whatever its stored source (title-source R4)", () => {
+  const CANARY = "canary-7f3a";
+  const prompt = (provider: string) => JSON.stringify({ type: "provider_call", provider, model: "m", prompt: `${CANARY} summarise the inbox\nsecond line` });
+
+  it("typed, derived or NULL in every row: the list and each task's answer stay byte-equal", async () => {
+    const { dbPath, configPath } = tmp();
+    const store = new TaskStore({ dbPath });
+    const base = { status: "scheduled" as const, enqueuedAt: "2026-12-05T03:08:00.000Z", scheduledFor: "2026-12-05T15:00:00.000Z", region: "FR", bodyJson: prompt("claude-code") };
+    store.upsert({ ...base, taskId: "derived", title: `${CANARY} summarise the inbox`, titleSource: "derived" });
+    store.upsert({ ...base, taskId: "typed", title: "Mail triage", titleSource: "typed", originHost: "mcp" });
+    store.upsert({ ...base, taskId: "no-title" });
+    store.upsert({ ...base, taskId: "cmd", title: `echo ${CANARY}`, titleSource: "derived", bodyJson: JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "", command: { run: `echo ${CANARY}`, cwd: "/w" } }) });
+    store.upsert({ ...base, taskId: "done", status: "completed", scheduledFor: undefined, completedAt: "2026-12-05T12:00:00.000Z", title: `${CANARY} summarise the inbox`, titleSource: "derived", result: { text: "done" } });
+    store.setMeta("last_tick_at", "2026-12-05T12:00:00.000Z");
+    store.close();
+    const { call } = await connect(dbPath, configPath);
+    const ids = ["derived", "typed", "no-title", "cmd", "done"];
+    const read = async () => [text(await call("check_queue_status", {})), text(await call("check_queue_status", { all: true })), ...(await Promise.all(ids.map(async (id) => text(await call("check_queue_status", { task_id: id })))))];
+    // The first read marks the finished task read; the rest compare against the second.
+    await read();
+    const seeded = await read();
+    expect(seeded[0]).toContain(`${CANARY} summarise the inbox`);
+    expect(seeded[2]).toMatch(new RegExp(`^title: ${CANARY} summarise the inbox$`, "m"));
+    for (const value of ["typed", "derived", null]) {
+      const raw = new TaskStore({ dbPath });
+      TaskStore.handleOf(raw).prepare("UPDATE tasks SET title_source = ?").run(value);
+      raw.close();
+      expect([value, await read()]).toEqual([value, seeded]);
+    }
+  });
+});
