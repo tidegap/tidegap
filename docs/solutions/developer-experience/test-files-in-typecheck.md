@@ -43,6 +43,10 @@ A test that passes for the wrong reason is worse than no test: it marks the beha
 - A test with type errors that "still passes": read the error before you cast it away.
 - A PR adds a test file before the package has a test config: check that file by hand and say so in the PR body (#209 did).
 
+## The site is outside the root typecheck (#435)
+
+The root `pnpm typecheck` runs `pnpm -r --filter=./packages/* typecheck`, so `apps/web` is not in it. The site's own `typecheck` (`tsc --noEmit`, strict with `noUncheckedIndexedAccess`, tests included) ran only inside the hosting build, and CI ran the site's tests but not its typecheck. A new site test with unchecked index access passed the gate and failed the preview build on the first push. CI now runs `pnpm --filter "@tidegap/web" typecheck` after `pnpm typecheck`. A change under `apps/web` runs that command locally before the push; a check that only the deploy platform runs is found by the first push, not by the gate.
+
 ## Examples
 
 ```json
