@@ -11,6 +11,7 @@
 import { BATCH_SUBMIT_INTERRUPTED_ERROR, isBatchLostError, isRepeating, JOB_AUTO_PAUSE_FAILURES, type JobRecord, jobRunTotals, runNowRefusal, taskActions, taskProvider, type TaskRecord, type TaskStore } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
+import { shownJobTitle } from "../titles.js";
 import { countText, machine, plainText, WORDS, type Formatter } from "./words.js";
 
 /** The words of a question asked before the action; `keep` is the way back. */
@@ -267,10 +268,10 @@ export function askedTaskStates(r: TaskRecord<unknown>, states: ActionStates): A
 }
 
 /** A job's states for a caller that asks first: Run now asks "Run “Nightly report” once more now?". */
-export function askedJobStates(title: string, states: ActionStates): ActionStates {
+export function askedJobStates(job: Pick<JobRecord, "title" | "titleSource" | "template">, states: ActionStates): ActionStates {
   const run = states.run_now;
   if (!run?.allowed || run.confirm) return states;
-  return { ...states, run_now: { ...run, confirm: { title: `Run “${plainText(title)}” once more now?`, body: "", keep: "Not now", go: "Yes, run now" } } };
+  return { ...states, run_now: { ...run, confirm: { title: `Run “${plainText(shownJobTitle(job))}” once more now?`, body: "", keep: "Not now", go: "Yes, run now" } } };
 }
 
 /** A task's buttons in the extension's popup, in its order, with their labels (the page's words). */
@@ -380,7 +381,7 @@ function removeConfirm(job: JobRecord, store: TaskStore): Confirm {
   const running = runningN === 0 ? "" : runningN === 1 ? "Its run that is running now is not stopped; it finishes." : `Its ${countText(runningN)} runs that are running now are not stopped; they finish.`;
   const kept = finished === 0 ? "" : finished === 1 ? "Its finished run stays in the Journal." : `Its ${countText(finished)} finished runs stay in the Journal.`;
   const body = [waiting, running, kept, "This cannot be undone."].filter(Boolean).join(" ");
-  return { title: `Remove the job “${plainText(job.title)}”?`, body, keep: KEEP, go: "Remove job" };
+  return { title: `Remove the job “${plainText(shownJobTitle(job))}”?`, body, keep: KEEP, go: "Remove job" };
 }
 
 /**

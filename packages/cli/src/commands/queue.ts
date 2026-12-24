@@ -16,7 +16,6 @@ import {
   buildDefaultGridFeed,
   carbonBudgetConfigPath,
   deadlineKindLabel,
-  displayTitle,
   endJobOfTask,
   formatTaskEvent,
   LAST_TICK_META_KEY,
@@ -85,6 +84,7 @@ import { attachmentExists, attachmentPath, attachmentsRoot } from "../jobs/attac
 import { defaultDbPath } from "./tick.js";
 import { tokenCountsText } from "./verify.js";
 import { regionGetter } from "../region.js";
+import { shownTaskTitle } from "../ui/titles.js";
 
 export const VALID_STATUSES: ReadonlySet<TaskStatus> = new Set([
   "queued",
@@ -224,8 +224,7 @@ export function taskSummary(r: TaskRecord<unknown>): Record<string, unknown> {
   const { provider, model } = taskProviderModel(r);
   return {
     task_id: r.taskId,
-    title: r.title ?? null,
-    display_title: displayTitle(r) ?? r.taskId,
+    ...shownTaskTitle(r, provider),
     status: r.status,
     origin_host: r.originHost ?? null,
     deadline: r.deadline ?? null,

@@ -138,7 +138,7 @@ async function needsYouItem(ctx: ApiContext, read: NeedsYouRead, fmt: Formatter,
     if (place === "failed") {
       const job = r.jobId ? jobs.get(r.jobId) : undefined;
       const jobRun = job ? jobRunNowState(ctx, job, now, fmt) : undefined;
-      const runJobNow = job && jobRun ? askedJobStates(job.title, { run_now: jobRun }).run_now : undefined;
+      const runJobNow = job && jobRun ? askedJobStates(job, { run_now: jobRun }).run_now : undefined;
       const at = Date.parse(r.completedAt ?? "");
       const line = rowLine(Number.isFinite(at) ? `failed ${shortWhen(fmt, at)}` : null, failureSentence(r.error, taskProvider(r)));
       return item(`task:${r.taskId}`, title, { line, dot: "danger", items: taskItems(r, states, { ...(runJobNow ? { runJobNow } : {}), moves: null }) });
