@@ -356,6 +356,24 @@ that must not show prompt text treats anything but `typed` as derived.
 The ledger's `jobs` table gets the column too when the Node core created
 that table; this package never writes it.
 
+### Result file (`output_path`)
+
+`ProviderCallSpec.output_path` follows the Node core's location rules
+([Result files](https://www.tidegap.com/docs#handoff-results)), with the same refusal
+sentences. The path must be absolute, with no `.` or `..` segment and no
+repeated or trailing `/`. Its folder must exist (this package no longer
+creates it) and be inside the temp folder, `/tmp`, the row's `origin_cwd`
+or its handoff folder (a task this package adds has neither, so its
+file goes below the temp folder or `/tmp`), with no name below that
+folder starting with `.`,
+and outside `~/.tidegap`, `~/.config`, `~/.claude`, `~/.ssh`, `~/.gnupg`,
+`~/.aws`, `~/Library` and `.git` folders. A file already there must be a
+regular file you own with one name; it is replaced. A link at the path is
+never followed. `enqueue_provider_call` refuses such a path with a
+`ValueError`; the tick checks it again before the write, and a refused
+write only logs a warning: the task completes and its result stays in the
+ledger.
+
 ### Task events
 
 This package writes to the same `task_events` table as the Node core:

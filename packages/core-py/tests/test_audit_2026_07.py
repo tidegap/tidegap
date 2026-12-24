@@ -899,6 +899,8 @@ def test_provider_call_spec_accepts_camel_output_path() -> None:
 
 async def test_output_path_written_on_success(tmp_path: Path) -> None:
     out = tmp_path / "inbox" / "result.json"
+    # The folder must exist, as in the Node core (tests/test_output_path_parity.py).
+    out.parent.mkdir()
     async with Scheduler(feed=mock_grid_feed()) as s:
         await s.enqueue_provider_call(
             ProviderCallSpec(

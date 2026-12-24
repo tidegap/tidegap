@@ -1,0 +1,205 @@
+{
+  "description": "The location rules of a task's result file (output_path), shared by the Node core (outputPathError and writeOutputFile) and the Python package (output_path_error and the tick's write). Each case makes its files under a fresh temp folder <tmp>: `root` and `home` always exist. `check` is the verdict of the rule function with home <tmp>/home and the one allowed temp folder <tmp>/root: null when allowed, else the exact sentence. `write` is what a tick does with a due row whose body carries the path (default folders, HOME=<tmp>/home): `written`, `refused` (a warning, the task completes, nothing under <tmp> changes) or `skipped` (no write, no warning). A path is `path` with <tmp> replaced, or `value` as is; `name_chars` appends a name of that many `a`. Setup steps: `dir`, `file` (with `text`), `symlink` and `hardlink` (to `to`), all below <tmp>. POSIX only. `skip` gives the reason a case cannot run on one machine; `needs: case-insensitive` runs a case only where the temp folder's disk ignores letter case (macOS); `platform` marks a case where the twins must differ (none today).",
+  "cases": [
+    {
+      "name": "a plain absolute path",
+      "path": "<tmp>/root/out.json",
+      "check": null,
+      "write": "written"
+    },
+    {
+      "name": "a relative path",
+      "path": "root/out.json",
+      "check": "output path must be an absolute path, got \"root/out.json\"",
+      "write": "refused"
+    },
+    {
+      "name": "a home-folder shorthand",
+      "path": "~/out.json",
+      "check": "output path must be an absolute path, got \"~/out.json\"",
+      "write": "refused"
+    },
+    {
+      "name": "a . segment",
+      "path": "<tmp>/root/./out.json",
+      "check": "output path \"<tmp>/root/./out.json\" must have no \".\" or \"..\" segments and no repeated or trailing \"/\"",
+      "write": "refused"
+    },
+    {
+      "name": "a .. segment that leaves its folder",
+      "setup": [{ "dir": "root/sub" }],
+      "path": "<tmp>/root/sub/../escape.json",
+      "check": "output path \"<tmp>/root/sub/../escape.json\" must have no \".\" or \"..\" segments and no repeated or trailing \"/\"",
+      "write": "refused"
+    },
+    {
+      "name": "a trailing slash",
+      "path": "<tmp>/root/out/",
+      "check": "output path \"<tmp>/root/out/\" must have no \".\" or \"..\" segments and no repeated or trailing \"/\"",
+      "write": "refused"
+    },
+    {
+      "name": "a repeated slash",
+      "path": "<tmp>/root//out.json",
+      "check": "output path \"<tmp>/root//out.json\" must have no \".\" or \"..\" segments and no repeated or trailing \"/\"",
+      "write": "refused"
+    },
+    {
+      "name": "an empty string",
+      "value": "",
+      "check": "output path must be an absolute path",
+      "write": "skipped"
+    },
+    {
+      "name": "a number",
+      "value": 5,
+      "check": "output path must be an absolute path",
+      "write": "refused"
+    },
+    {
+      "name": "a NUL byte",
+      "path": "<tmp>/root/a\u0000b.json",
+      "check": "output path must not contain control characters",
+      "write": "refused"
+    },
+    {
+      "name": "a path longer than 1024 characters",
+      "path": "<tmp>/root/",
+      "name_chars": 1100,
+      "check": "output path is longer than 1024 characters",
+      "write": "refused"
+    },
+    {
+      "name": "a name longer than the file system takes",
+      "path": "<tmp>/root/",
+      "name_chars": 300,
+      "check": null,
+      "write": "refused"
+    },
+    {
+      "name": "a link to a file",
+      "setup": [{ "file": "root/victim.txt", "text": "keep" }, { "symlink": "root/link.json", "to": "root/victim.txt" }],
+      "path": "<tmp>/root/link.json",
+      "check": "output path <tmp>/root/link.json exists and is not a regular file you own",
+      "write": "refused"
+    },
+    {
+      "name": "a link to a folder",
+      "setup": [{ "dir": "root/real" }, { "symlink": "root/linkdir", "to": "root/real" }],
+      "path": "<tmp>/root/linkdir",
+      "check": "output path <tmp>/root/linkdir exists and is not a regular file you own",
+      "write": "refused"
+    },
+    {
+      "name": "a folder at the path",
+      "setup": [{ "dir": "root/out.json" }],
+      "path": "<tmp>/root/out.json",
+      "check": "output path <tmp>/root/out.json exists and is not a regular file you own",
+      "write": "refused"
+    },
+    {
+      "name": "a parent folder that is a link inside the allowed folder",
+      "setup": [{ "dir": "root/real" }, { "symlink": "root/linkdir", "to": "root/real" }],
+      "path": "<tmp>/root/linkdir/out.json",
+      "check": null,
+      "write": "written"
+    },
+    {
+      "name": "a path spelled in another letter case than the folders on disk",
+      "needs": "case-insensitive",
+      "setup": [{ "dir": "root/sub" }],
+      "path": "<tmp>/ROOT/SUB/out.json",
+      "check": null,
+      "write": "written"
+    },
+    {
+      "name": "a parent folder that is a link out of the allowed folder",
+      "setup": [{ "dir": "outside" }, { "symlink": "root/away", "to": "outside" }],
+      "path": "<tmp>/root/away/out.json",
+      "check": "output path <tmp>/root/away/out.json must be inside one of these folders: <tmp>/root",
+      "write": "written"
+    },
+    {
+      "name": "a folder outside the allowed folder",
+      "setup": [{ "dir": "outside" }],
+      "path": "<tmp>/outside/out.json",
+      "check": "output path <tmp>/outside/out.json must be inside one of these folders: <tmp>/root",
+      "write": "written"
+    },
+    {
+      "name": "a file with two hard links",
+      "setup": [{ "file": "root/victim.txt", "text": "keep" }, { "hardlink": "root/hard.json", "to": "root/victim.txt" }],
+      "path": "<tmp>/root/hard.json",
+      "check": null,
+      "write": "refused"
+    },
+    {
+      "name": "an existing regular file",
+      "setup": [{ "file": "root/out.json", "text": "old" }],
+      "path": "<tmp>/root/out.json",
+      "check": null,
+      "write": "written"
+    },
+    {
+      "name": "a missing parent folder",
+      "path": "<tmp>/root/new/out.json",
+      "check": "output path <tmp>/root/new/out.json: the folder <tmp>/root/new does not exist; allowed folders: <tmp>/root",
+      "write": "refused"
+    },
+    {
+      "name": "a parent that is a file",
+      "setup": [{ "file": "root/f", "text": "keep" }],
+      "path": "<tmp>/root/f/out.json",
+      "check": "output path <tmp>/root/f/out.json: the folder <tmp>/root/f is not a folder you own; allowed folders: <tmp>/root",
+      "write": "refused"
+    },
+    {
+      "name": "a folder name below the allowed folder that starts with a dot",
+      "setup": [{ "dir": "root/.hidden" }],
+      "path": "<tmp>/root/.hidden/out.json",
+      "check": "output path <tmp>/root/.hidden/out.json: no folder or file name below the allowed folder may start with \".\"; allowed folders: <tmp>/root",
+      "write": "refused"
+    },
+    {
+      "name": "a file name that starts with a dot",
+      "path": "<tmp>/root/.out.json",
+      "check": "output path <tmp>/root/.out.json: no folder or file name below the allowed folder may start with \".\"; allowed folders: <tmp>/root",
+      "write": "refused"
+    },
+    {
+      "name": "a .git folder",
+      "setup": [{ "dir": "root/.git" }],
+      "path": "<tmp>/root/.git/out.json",
+      "check": "output path <tmp>/root/.git/out.json is inside a .git folder, a protected folder; allowed folders: <tmp>/root",
+      "write": "refused"
+    },
+    {
+      "name": "the home folder's .tidegap",
+      "setup": [{ "dir": "home/.tidegap" }],
+      "path": "<tmp>/home/.tidegap/out.json",
+      "check": "output path <tmp>/home/.tidegap/out.json is inside <tmp>/home/.tidegap, a protected folder; allowed folders: <tmp>/root",
+      "write": "refused"
+    },
+    {
+      "name": "the home folder's .TIDEGAP in another letter case",
+      "setup": [{ "dir": "home/.TIDEGAP" }],
+      "path": "<tmp>/home/.TIDEGAP/out.json",
+      "check": "output path <tmp>/home/.TIDEGAP/out.json is inside <tmp>/home/.tidegap, a protected folder; allowed folders: <tmp>/root",
+      "write": "refused"
+    },
+    {
+      "name": "a link in the allowed folder to the home folder's .tidegap",
+      "setup": [{ "dir": "home/.tidegap" }, { "symlink": "root/state", "to": "home/.tidegap" }],
+      "path": "<tmp>/root/state/out.json",
+      "check": "output path <tmp>/root/state/out.json is inside <tmp>/home/.tidegap, a protected folder; allowed folders: <tmp>/root",
+      "write": "refused"
+    },
+    {
+      "name": "a folder of another user",
+      "path": "<tmp>/root/other/out.json",
+      "skip": "needs a folder another user id owns; a test cannot make one without root",
+      "check": "output path <tmp>/root/other/out.json: the folder <tmp>/root/other is not a folder you own; allowed folders: <tmp>/root",
+      "write": "refused"
+    }
+  ]
+}
