@@ -149,6 +149,12 @@ for `mcp-publisher`, change `VERSION` and `SHA256` in
 A change under `.github/release-tools/` gets a human read of the
 lockfile diff before merge.
 
+A provider SDK update (`@anthropic-ai/sdk` or `openai` in
+`pnpm-lock.yaml`, a Dependabot group included) also sets
+`tidegap.testedSdks` in `packages/cli/package.json` to the exact
+versions the lockfile resolves; `pnpm check:sdks` names each package
+and both versions until they agree.
+
 ## Security
 
 If you discover a security issue (especially around the MCP server's

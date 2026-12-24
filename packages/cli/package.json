@@ -76,6 +76,12 @@
       "optional": true
     }
   },
+  "tidegap": {
+    "testedSdks": {
+      "@anthropic-ai/sdk": "0.137.0",
+      "openai": "7.80.0"
+    }
+  },
   "devDependencies": {
     "@types/node": "^22.20.8",
     "commander": "^12.1.0",

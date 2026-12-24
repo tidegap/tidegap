@@ -112,6 +112,8 @@ jobs:
       - name: Lockstep versions and tag
         if: steps.mode.outputs.publish == 'true'
         run: pnpm check:versions --tag "$GITHUB_REF_NAME"
+      - name: Tested SDK record
+        run: pnpm check:sdks
 
       - name: Tagged commit is on main
         if: steps.mode.outputs.publish == 'true'
