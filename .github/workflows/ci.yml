@@ -120,7 +120,7 @@ jobs:
       - run: node scripts/test/tmp-leak-guard.mjs snapshot "$RUNNER_TEMP/tmp-leak-guard.json"
       # The @ebb-ai/* 0.17.1 shims run against the built @tidegap/* packages.
       # The @vitalini/ebb ClawHub pointer needs no build.
-      - run: node --test compat/test/shims.test.mjs compat/test/clawhub-shim.test.mjs scripts/check-versions.test.mjs scripts/check-hygiene.test.mjs scripts/plugin-hooks.test.mjs scripts/qa/env.test.mjs scripts/qa/docs-drift-jobs.test.mjs scripts/qa/docs-drift-channels.test.mjs scripts/qa/docs-drift-plugin.test.mjs scripts/qa/docs-drift-receipts.test.mjs scripts/test/tmp-leak-guard.test.mjs
+      - run: node --test compat/test/shims.test.mjs compat/test/clawhub-shim.test.mjs scripts/check-versions.test.mjs scripts/check-hygiene.test.mjs scripts/check-changelog.test.mjs scripts/plugin-hooks.test.mjs scripts/qa/env.test.mjs scripts/qa/docs-drift-jobs.test.mjs scripts/qa/docs-drift-channels.test.mjs scripts/qa/docs-drift-plugin.test.mjs scripts/qa/docs-drift-receipts.test.mjs scripts/test/tmp-leak-guard.test.mjs
       - run: node scripts/test/tmp-leak-guard.mjs check "$RUNNER_TEMP/tmp-leak-guard.json"
 
   # The cron-guard differential (about 10 minutes: every shell with every awk
@@ -240,6 +240,34 @@ jobs:
       # assets/images.lock.json. CI does not render the images.
       - name: fail if generated images are stale
         run: node scripts/check-images.mjs
+
+  # A released CHANGELOG section must not change (a rebase over a release can
+  # move a PR's line into it). Pull requests only: a push to main or a tag was
+  # already checked as a PR. Its own small job: no install, no build, one run
+  # instead of one per Node version, so it reports in seconds.
+  changelog:
+    name: changelog dated sections frozen
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # The default checkout of a PR is its merge into the base: what would
+      # land. Depth 2 brings both parents; the first is the base it merged
+      # into. Comparing with HEAD^1, not the base branch's tip, compares the
+      # two sides of the same merge: a base that moved after GitHub built the
+      # merge cannot fail the run (a re-run checks out the same merge).
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: fail if a dated CHANGELOG section changed
+        run: |
+          git rev-parse --verify --quiet HEAD^2 > /dev/null || { echo "::error::HEAD is not the PR's merge commit"; exit 1; }
+          node scripts/check-changelog.mjs --base HEAD^1
 
   python:
     name: python (3.11 + 3.12 + 3.13)

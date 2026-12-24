@@ -85,7 +85,8 @@ and 22; PRs need it green before merge.
 ## Documentation
 
 - Update `CHANGELOG.md` under `[Unreleased]` for any user-visible
-  change.
+  change. A dated section never changes after its release:
+  `pnpm check:changelog` checks it, and CI runs it on every PR.
 - If you change the public API of `@tidegap/core` or `@tidegap/mcp`,
   update the relevant package README.
 - If you add a new example integration, add a `README.md` to its
@@ -101,7 +102,9 @@ registry token lives on a laptop or in GitHub secrets.
 
 1. Release-prep PR: bump every file `pnpm check:versions` lists, date
    the CHANGELOG heading (`## [X.Y.Z] — YYYY-MM-DD`), update the README
-   status line. Review it, wait for CI to pass, merge.
+   status line. The new dated section must sit directly under
+   `## [Unreleased]` (CI's `pnpm check:changelog` step checks it).
+   Review it, wait for CI to pass, merge.
 2. Wait for the CI run on the merge commit on `main` to pass, then
    tag that commit and push the tag:
    `git pull && git tag -a vX.Y.Z -m vX.Y.Z <merge sha> && git push origin vX.Y.Z`.
