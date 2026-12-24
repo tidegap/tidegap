@@ -2019,7 +2019,7 @@ A run in this session's project folder keeps the session's context (a copy of th
 - The file gets mode 0600. The tick writes it after the task completes, also for a task the Python core completed, and records a `result_file` event. A failed or cancelled task gets no file. A file that could not be written never fails the task.
 - The notice names the path, or says "result file not written". `queue wait` waits for the file and exits 1 when it was not written.
 
-`output_path` on the `schedule_task` MCP tool (a JSON copy of the result and receipt; `--output` on `queue add` since 0.29.0) follows the same folder rules. It may replace a regular file you own that has no second name (hard link).
+`output_path` on the `schedule_task` MCP tool (a JSON copy of the result and receipt; `--output` on `queue add` since 0.29.0) follows the same folder rules. It may replace a regular file you own that has no second name (hard link). The Python package applies the same rules to `output_path`.
 
 #### The guard
 

@@ -43,7 +43,6 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar
 
 import aiosqlite
@@ -70,6 +69,7 @@ from .errors import (
     TaskCancelledError,
 )
 from .grid import GridFeed, mock_grid_feed
+from .output_path import output_path_error, write_output_file
 from .routing import candidate_id, parse_candidates, score_candidates
 from .run_limits import (
     DurationValue,
@@ -539,26 +539,31 @@ async def _retry_with_backoff(
 
 
 async def _write_output_file(
-    path: str,
+    path: Any,
     task_id: str,
     result: Any,
     receipt: CarbonReceipt,
+    record: TaskRecord,
 ) -> None:
     """Write ``{taskId, result, receipt}`` as JSON to the spec's
-    ``output_path``. The receipt is emitted with camelCase keys so the
-    file is byte-compatible with the TS port's ``writeOutputFile``.
-    Failures are logged but never fail the task — the SQLite ledger is
-    the source of truth, the file is a convenience.
+    ``output_path``, after the location rules pass again
+    (:func:`tidegap.output_path.write_output_file`). The receipt is emitted
+    with camelCase keys so the file is byte-compatible with the TS port's
+    ``writeOutputFile``. Failures are logged but never fail the task — the
+    SQLite ledger is the source of truth, the file is a convenience.
     """
     try:
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "taskId": task_id,
             "result": result,
             "receipt": receipt.to_camel_dict(),
         }
-        target.write_text(json.dumps(payload, indent=2, default=repr))
+        write_output_file(
+            path,
+            json.dumps(payload, indent=2, default=repr),
+            cwd=_handoff_cwd(record.body_json),
+            origin_cwd=record.origin_cwd,
+        )
     except Exception as err:
         _log.warning(
             "[tidegap/scheduler] failed to write output_path=%s: %s; "
@@ -566,6 +571,16 @@ async def _write_output_file(
             path,
             err,
         )
+
+
+def _handoff_cwd(body_json: str | None) -> Any:
+    """The ``handoff.cwd`` of a stored body (a Node writer's), or ``None``:
+    one of the folders a result file may go in."""
+    try:
+        handoff = json.loads(body_json or "null").get("handoff")
+        return handoff.get("cwd") if isinstance(handoff, dict) else None
+    except (ValueError, AttributeError):
+        return None
 
 
 def _spec_model_from_body(body_json: str | None) -> str | None:
@@ -2773,6 +2788,10 @@ class Scheduler:
             raise ValueError("enqueue_provider_call: spec.model must be a non-empty string")
         if not isinstance(spec.prompt, str) or not spec.prompt:
             raise ValueError("enqueue_provider_call: spec.prompt must be a non-empty string")
+        if spec.output_path is not None:
+            refused = output_path_error(spec.output_path)
+            if refused:
+                raise ValueError(f"enqueue_provider_call: {refused}")
 
         opts = opts or DeferOptions()
         deadline = normalize_deadline(opts.deadline)
@@ -4938,7 +4957,7 @@ class Scheduler:
             return dropped
         if spec.output_path and receipt is not None:
             await _write_output_file(
-                spec.output_path, task_id, record.result, receipt
+                spec.output_path, task_id, record.result, receipt, record
             )
         return TickResultEntry(task_id=task_id, status="completed")
 
@@ -5364,7 +5383,7 @@ class Scheduler:
             return dropped
         if spec.output_path and receipt is not None:
             await _write_output_file(
-                spec.output_path, task_id, record.result, receipt
+                spec.output_path, task_id, record.result, receipt, record
             )
         return TickResultEntry(task_id=task_id, status="completed")
 
