@@ -14,7 +14,7 @@
 // the forecast is the synthetic mock and nothing reaches a real ledger.
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -25,6 +25,7 @@ const EXT_DIR = resolve(here, "../dist/chrome");
 const ROOT = resolve(here, "../../..");
 const CLI = join(ROOT, "packages/cli/dist/index.js");
 const CORE = join(ROOT, "packages/core-ts/dist/index.js");
+const MANIFEST = join(EXT_DIR, "manifest.json");
 
 const args = process.argv.slice(2);
 const outIdx = args.indexOf("--out");
@@ -86,6 +87,8 @@ function expect(cond, message) {
 
 let server = null;
 let context = null;
+// The dist manifest as built; step 3ac rewrites its version and puts this back.
+const manifestText = readFileSync(MANIFEST, "utf8");
 try {
   // Seed the ledger and start the server on a free port (47821 may be the real one).
   execFileSync(process.execPath, [join(ROOT, "scripts/ui-seed.mjs"), "--db", db], { env, stdio: "ignore" });
@@ -419,6 +422,32 @@ try {
     expect(light !== dark, `same background ${light} in both schemes`);
   });
 
+  // Updates plan U9 (KTD13): the popup reads its manifest from disk when it opens, so newer
+  // unpacked files show Reload before the browser loads them.
+  await step("3ac the popup shows its version; a newer manifest on disk shows Reload", async () => {
+    const built = JSON.parse(manifestText);
+    let p = await popupFor();
+    await p.waitForFunction(() => document.getElementById("version").textContent.length > 0, null, { timeout: 5_000 });
+    const shown = await p.textContent("#version");
+    expect(shown === `Extension ${built.version_name ?? built.version}`, `version line "${shown}"`);
+    expect(await p.isHidden("#reload"), "Reload shows with the same files on disk");
+    await p.close();
+    const parts = built.version.split(".").map(Number);
+    parts[parts.length - 1] += 1;
+    const newer = parts.join(".");
+    try {
+      writeFileSync(MANIFEST, `${JSON.stringify({ ...built, version: newer }, null, 2)}\n`);
+      p = await popupFor();
+      await p.waitForSelector("#reload:not([hidden])", { timeout: 5_000 });
+      const line = await p.textContent("#reload-line");
+      expect(line.includes(newer), `reload line "${line}"`);
+      await p.screenshot({ path: join(OUT, "reload.png") });
+      await p.close();
+    } finally {
+      writeFileSync(MANIFEST, manifestText);
+    }
+  });
+
   await step("3i a finished task sends one notification", async () => {
     const pick = activeList.find((t) => !used.has(t.task_id) && t.status === "scheduled") ?? activeList.find((t) => !used.has(t.task_id));
     const store = new TaskStore({ dbPath: db });
@@ -592,6 +621,7 @@ try {
 } finally {
   await context?.close().catch(() => {});
   server?.kill("SIGINT");
+  writeFileSync(MANIFEST, manifestText);
   rmSync(work, { recursive: true, force: true });
 }
 
@@ -599,7 +629,7 @@ if (failed.length) {
   console.log(`FAIL ${failed.join("; ")}`);
   process.exit(1);
 }
-for (const shot of ["options.png", "popup.png", "readiness.png", "later.png", "offline.png", "jobs.png", "many.png"]) {
+for (const shot of ["options.png", "popup.png", "readiness.png", "later.png", "offline.png", "jobs.png", "many.png", "reload.png"]) {
   if (!existsSync(join(OUT, shot))) {
     console.log(`FAIL missing screenshot ${shot}`);
     process.exit(1);
