@@ -3,7 +3,7 @@
  * temp HOME and ledger. No real `launchctl` or `systemctl` runs.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,7 @@ import { LAST_TICK_META_KEY, TaskStore, writeTickRunners, writeTickSleep } from 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { runStatus } from "../src/commands/status.js";
+import { UPDATE_WORDS } from "../src/update/sentence.js";
 
 const NOW = new Date("2026-10-20T12:00:00.000Z");
 
@@ -93,5 +94,53 @@ describe("tidegap status", () => {
     expect(parsed).toHaveProperty("ready", false);
     expect(parsed).toHaveProperty("problems");
     expect(parsed).toHaveProperty("line");
+  });
+});
+
+// Updates plan U6 (KTD14): status prints the summary's `lines.update` after its
+// last line, from the cache only. The cache is a file in the temp home.
+describe("tidegap status and the release check", () => {
+  const installed = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+  const cache = (latest: string | null) => {
+    mkdirSync(join(home, ".tidegap"), { recursive: true });
+    writeFileSync(join(home, ".tidegap", "update-check.json"), JSON.stringify({ checked_at: "2026-10-20T11:00:00.000Z", latest, error_at: null, error: null }));
+  };
+  const run = async (update: Record<string, unknown> = {}) => {
+    const text = (await runStatus(opts({ update: { env: {}, ...update } }))).rendered;
+    const json = JSON.parse((await runStatus(opts({ json: true, update: { env: {}, ...update } }))).rendered) as { update: Record<string, unknown> | null };
+    return { text, last: text.split("\n").slice(-2), field: json.update };
+  };
+
+  it("status with each state: newer prints the sentence last; current, off and unknown print no line; --json carries the field", async () => {
+    cache("99.0.0");
+    const newer = await run({ kind: "npm-global" });
+    expect(newer.last).toEqual(["", `Tidegap 99.0.0 is out. You have ${installed}. Run tidegap update.`]);
+    expect(newer.field).toMatchObject({ state: "newer", latest: "99.0.0", installed, command: "tidegap update", restart_needed: false });
+    // A copy with no one-step update: the sentence names no command.
+    expect((await run({ kind: "source" })).last).toEqual(["", `Tidegap 99.0.0 is out. You have ${installed}. Update it the way you installed it.`]);
+
+    const quiet = async (state: string, update: Record<string, unknown>) => {
+      const r = await run({ kind: "npm-global", ...update });
+      expect(r.field).toMatchObject({ state });
+      expect(r.text, state).not.toMatch(/Tidegap \S+ is out|release check|npm registry|newest release/);
+    };
+    await quiet("off", { env: { TIDEGAP_UPDATE_CHECK: "off" } });
+    cache(installed);
+    await quiet("current", {});
+    rmSync(join(home, ".tidegap", "update-check.json"));
+    await quiet("unknown", {});
+  });
+
+  it("status with restart_needed prints the restart sentence (the page's words)", async () => {
+    const r = await run({ running: "0.1.0", installed: () => "0.2.0" });
+    expect(r.last).toEqual(["", UPDATE_WORDS.restart.replace("{installed}", "0.2.0").replace("{running}", "0.1.0")]);
+  });
+
+  it("an off key in the env file under the home also turns it off", async () => {
+    cache("99.0.0");
+    mkdirSync(join(home, ".config", "tidegap"), { recursive: true });
+    writeFileSync(join(home, ".config", "tidegap", "env"), "DO_NOT_TRACK=1\n");
+    const res = await runStatus(opts({ json: true }));
+    expect((JSON.parse(res.rendered) as { update: { state: string } }).update.state).toBe("off");
   });
 });

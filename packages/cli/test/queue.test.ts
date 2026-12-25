@@ -575,6 +575,45 @@ describe("tidegap queue list --hook (Claude Code SessionStart)", () => {
     expect(existsSync(missing)).toBe(false);
   });
 
+  // Updates plan U6 (KTD14): the release check's line after the task lines, on a
+  // new session only, from the cache (an injected path); never the network.
+  describe("the release check's line", () => {
+    const cachePath = () => join(dir, "update-check.json");
+    const update = (extra: Record<string, unknown> = {}) => ({ cachePath: cachePath(), envFile: null, env: {}, kind: "npm-global" as const, installed: () => "1.0.0", ...extra });
+    const hook = (source: string | undefined, extra: Record<string, unknown> = {}, ledger = db) =>
+      runQueueList({ db: ledger, hook: true, hookInput: JSON.stringify({ session_id: "s-1", source }), update: update(extra) }).then((r) => r.rendered);
+    const NEWER = "Tidegap 99.0.0 is out. You have 1.0.0. Run tidegap update.";
+    beforeEach(() => writeFileSync(cachePath(), JSON.stringify({ checked_at: "2026-06-01T10:00:00.000Z", latest: "99.0.0", error_at: null, error: null })));
+
+    it("a new session gets the sentence once, after the unread line; resume, clear and compact get none", async () => {
+      seedDone(1);
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      for (const source of ["startup", undefined]) {
+        expect(await hook(source), String(source)).toBe(`1 unread Tidegap task, run \`tidegap ui\` to read them.\n${NEWER}`);
+      }
+      for (const source of ["resume", "clear", "compact"]) {
+        expect(await hook(source), source).toBe("1 unread Tidegap task, run `tidegap ui` to read them.");
+      }
+      // No hook input (the older hook's form) or input that is not JSON: no line.
+      expect((await runQueueList({ db, hook: true, update: update() })).rendered).not.toContain(NEWER);
+      expect((await runQueueList({ db, hook: true, hookInput: "not json", update: update() })).rendered).not.toContain(NEWER);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      fetchSpy.mockRestore();
+    });
+
+    it("with no ledger, the sentence alone; current, off and unknown print nothing", async () => {
+      const missing = join(dir, "nope", "queue.db");
+      expect(await hook("startup", {}, missing)).toBe(NEWER);
+      expect(existsSync(missing)).toBe(false);
+      expect(await hook("startup", { kind: "source" }, missing)).toBe("Tidegap 99.0.0 is out. You have 1.0.0. Update it the way you installed it.");
+      expect(await hook("startup", { env: { TIDEGAP_UPDATE_CHECK: "off" } }, missing)).toBe("");
+      writeFileSync(cachePath(), JSON.stringify({ checked_at: "2026-06-01T10:00:00.000Z", latest: "0.0.1", error_at: null, error: null }));
+      expect(await hook("startup", {}, missing)).toBe("");
+      rmSync(cachePath());
+      expect(await hook("startup", {}, missing)).toBe("");
+    });
+  });
+
   describe("hooks.json command", () => {
     const hooksFile = join(__dirname, "..", "..", "claude-code-plugin", "hooks", "hooks.json");
     const command = (

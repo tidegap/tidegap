@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { resolveTidegapHome } from "@tidegap/core";
 
 import { tryFileLock, writeFileAtomic, type FileLock } from "../atomic-file.js";
+import { envFilePath } from "../commands/env-file.js";
 import type { RegistryFetch } from "./check.js";
 import { runningCopy, updateCommand, type InstallKind } from "./install-kind.js";
 import { CHECK_PERIOD_MS, CHECK_TIMEOUT_MS, ERROR_PERIOD_MS, updateCheckOff, type UpdateCheckInputs } from "./settings.js";
@@ -276,4 +277,17 @@ export function updateSource(opts: UpdateSourceOptions): () => UpdateView {
     }
     return updateView({ cache: readUpdateCache(cachePath), running, installed: kept.installed, off: kept.off, kind });
   };
+}
+
+/**
+ * The `update` field for a one-shot command (`tidegap status`, the session
+ * hook) of the user whose home is `home`: one read of the cache, the env file
+ * and the package.json; never the network. Undefined when it cannot be read.
+ */
+export function updateFieldOnce(home?: string, opts: UpdateSourceOptions = {}): UpdateView | undefined {
+  try {
+    return updateSource({ cachePath: updateCachePath(resolveTidegapHome({ home })), envFile: envFilePath(home), ...opts })();
+  } catch {
+    return undefined;
+  }
 }

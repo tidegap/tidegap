@@ -6,7 +6,7 @@
  * entry (`pnpm build` first).
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -43,6 +43,22 @@ describe("thin entry", () => {
       expect(thin.status).toBe(0);
     });
   }
+
+  // Updates plan U6: `--version` stays one bare line (scripts parse it), even when the release check has a sentence to say.
+  it("--version is unchanged byte for byte with a newer release in the cache", () => {
+    const before = run([entry, "--version"]);
+    mkdirSync(join(home, ".tidegap"), { recursive: true });
+    const cache = join(home, ".tidegap", "update-check.json");
+    writeFileSync(cache, JSON.stringify({ checked_at: new Date().toISOString(), latest: "99.0.0", error_at: null, error: null }));
+    try {
+      const version = (JSON.parse(readFileSync(join(cliRoot, "package.json"), "utf8")) as { version: string }).version;
+      expect(before).toEqual({ stdout: `${version}\n`, stderr: "", status: 0 });
+      expect(run([entry, "--version"])).toEqual(before);
+      expect(viaProgram(["--version"])).toEqual(before);
+    } finally {
+      rmSync(cache);
+    }
+  });
 
   // The resident commands' help and parse errors stay the program's (test/resident-entry.test.ts has the routed shapes).
   for (const args of [["--version", "--json"], ["-V", "extra"], [], ["--help"], ["no-such-command"], ["ui", "--help"], ["ui", "--port", "x", "--bogus"], ["channels", "serve", "--help"], ["channels", "serve", "--bogus"]]) {

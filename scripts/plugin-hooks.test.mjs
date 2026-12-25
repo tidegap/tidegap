@@ -12,7 +12,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGIN = join(ROOT, "packages/claude-code-plugin");
@@ -1985,6 +1985,55 @@ test("R4: the plugin's notice hook and a settings copy of it, started at once, p
     }
   } finally {
     store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Updates plan U6 (KTD14): the SessionStart hook prints the release check's
+// sentence from the cache, once per session (a new session only), through
+// the CLI it already runs: no second process, and no network call. A preload
+// in NODE_OPTIONS records every socket connect and fetch the CLI makes.
+test("session-start.sh with the built CLI prints the update sentence once per session and makes no network call", { skip: !(existsSync(CLI_ENTRY) && existsSync(CORE_ENTRY)) && "needs the built CLI and core" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "tidegap-update-line-"));
+  const home = join(root, "home");
+  const bin = join(root, "bin");
+  const netLog = join(root, "net.log");
+  const preload = join(root, "net-guard.mjs");
+  for (const d of [bin, join(home, ".tidegap")]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(bin, "tidegap"), `#!/bin/sh\nexec '${sq(process.execPath)}' '${sq(CLI_ENTRY)}' "$@"\n`);
+  chmodSync(join(bin, "tidegap"), 0o755);
+  writeFileSync(join(home, ".tidegap", "update-check.json"), JSON.stringify({ checked_at: new Date().toISOString(), latest: "99.0.0", error_at: null, error: null }));
+  writeFileSync(
+    preload,
+    [
+      'import net from "node:net";',
+      'import { appendFileSync } from "node:fs";',
+      "const mark = (what) => appendFileSync(process.env.NET_LOG, `${what}\\n`);",
+      'mark("loaded");',
+      "const connect = net.Socket.prototype.connect;",
+      'net.Socket.prototype.connect = function (...args) { mark("connect"); return connect.apply(this, args); };',
+      "const f = globalThis.fetch;",
+      'globalThis.fetch = (...args) => { mark("fetch"); return f(...args); };',
+    ].join("\n"),
+  );
+  const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: home, NET_LOG: netLog, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` };
+  const run = (source) => spawnSync("/bin/sh", [START], { input: startInput(source), encoding: "utf8", env });
+  const { version } = JSON.parse(readFileSync(join(ROOT, "packages/cli/package.json"), "utf8"));
+  const SENTENCE = `Tidegap 99.0.0 is out. You have ${version}. Update it the way you installed it.`;
+  try {
+    for (const source of ["startup", undefined]) {
+      const r = run(source);
+      assert.deepEqual([r.status, r.stderr], [0, ""], String(source));
+      assert.equal(r.stdout.split("\n").filter((l) => l === SENTENCE).length, 1, `${source}: ${r.stdout}`);
+    }
+    for (const source of ["resume", "clear", "compact"]) {
+      const r = run(source);
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""], source);
+    }
+    const log = readFileSync(netLog, "utf8").split("\n").filter(Boolean);
+    assert.ok(log.includes("loaded"), "the preload ran in the CLI");
+    assert.deepEqual(log.filter((l) => l !== "loaded"), [], "no socket connect, no fetch");
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
