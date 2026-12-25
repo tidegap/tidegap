@@ -5,7 +5,7 @@
  * process, signals one, reaches the network or writes outside its temp root.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -542,6 +542,92 @@ describe("tidegap update: a rename that fails during the runtime swap", () => {
     expect(await runtimeRollback(service, resolveContext(w.ctx), db, hook)).toBe(1);
     expectWhole(LATEST);
     expect(w.err.at(-1)).toMatch(/^The swap stopped \(ENOENT.*\); the runtime folder holds 1\.1\.0\.$/);
+  });
+});
+
+/** The earlier backup (`cli.prev`) of a runtime folder updated before: a swap that fails keeps it (it waits as `cli.older`). */
+describe("tidegap update: the earlier cli.prev while a swap is not safe", () => {
+  const older = () => join(runtime, "cli.older");
+  beforeEach(() => writeCli(prev(), "0.9.0"));
+
+  it("a rename that fails keeps the earlier cli.prev", async () => {
+    const hook = (p: SwapPoint) => {
+      if (p === "after-first-rename") rmSync(fresh(), { recursive: true, force: true });
+    };
+    expect(await runUpdate(world({ ctx: { updateRuntime: (copy, c, d) => runtimeUpdate(copy, c, d, hook) } }).ctx)).toBe(1);
+    expectWhole(INSTALLED);
+    expect(versionAt(prev())).toBe("0.9.0");
+    expect(existsSync(older())).toBe(false);
+  });
+
+  it("a swapped-in version that does not start is swapped back, and the earlier cli.prev stays", async () => {
+    expect(await runUpdate(world({ brokenPostCheck: true }).ctx)).toBe(1);
+    expectWhole(INSTALLED);
+    expect(versionAt(prev())).toBe("0.9.0");
+    expect(existsSync(older())).toBe(false);
+  });
+
+  it("a crash after the first rename: --repair puts the old version and the earlier cli.prev back", async () => {
+    const w = world({ ctx: { updateRuntime: (copy, c, d) => runtimeUpdate(copy, c, d, crashAt("after-first-rename")) } });
+    await expect(runUpdate(w.ctx)).rejects.toThrow("crash at after-first-rename");
+    expect(await runRuntimeCommand(world().ctx, "repair")).toBe(0);
+    expectWhole(INSTALLED);
+    expect(versionAt(prev())).toBe("0.9.0");
+    expect(existsSync(older())).toBe(false);
+  });
+
+  for (const [name, cut] of [["after its swap back", () => {}], ["while it removed the failed version", () => rmSync(entry(prev()))]] as const) {
+    it(`an undo cut off ${name}: --repair drops the failed version and puts the earlier cli.prev back`, async () => {
+      renameSync(prev(), older());
+      writeCli(prev(), LATEST);
+      cut();
+      writeFileSync(join(runtime, SWAP_JOURNAL), JSON.stringify({ from: LATEST, to: INSTALLED, step: "rollback", started_at: "2026-12-24T12:00:00.000Z" }));
+      expect(await runRuntimeCommand(world().ctx, "repair")).toBe(0);
+      expectWhole(INSTALLED);
+      expect(versionAt(prev())).toBe("0.9.0");
+      expect(existsSync(older())).toBe(false);
+    });
+  }
+
+  it("a swap that passed its post-check replaces the earlier cli.prev", async () => {
+    expect(await runUpdate(world().ctx)).toBe(0);
+    expectWhole(LATEST);
+    expect(versionAt(prev())).toBe(INSTALLED);
+    expect(existsSync(older())).toBe(false);
+  });
+});
+
+describe("tidegap update: a swap back that stopped before its first rename", () => {
+  // The undo of a failed post-check wrote its journal, then its first rename failed: `cli` still holds the version that does not start.
+  const undoCutOff = () => writeFileSync(join(runtime, SWAP_JOURNAL), JSON.stringify({ from: LATEST, to: INSTALLED, step: "rollback", started_at: "2026-12-24T12:00:00.000Z" }));
+
+  it("--repair swaps the version that does not start out, and the sentence names the version on disk", async () => {
+    expect(await runUpdate(world().ctx)).toBe(0);
+    undoCutOff();
+    const w = world({ brokenPostCheck: true });
+    expect(await runRuntimeCommand(w.ctx, "repair")).toBe(0);
+    expectWhole(INSTALLED);
+    expect(w.out[0]).toBe(words.repaired(INSTALLED));
+    expect(await prints(w)).toBe(INSTALLED);
+  });
+
+  it("when the swap back fails again, --repair says so and never says Repaired", async () => {
+    expect(await runUpdate(world().ctx)).toBe(0);
+    undoCutOff();
+    rmSync(entry(prev()));
+    const w = world({ brokenPostCheck: true });
+    expect(await runRuntimeCommand(w.ctx, "repair")).toBe(1);
+    expect(w.err.at(-1)).toBe(words.swapBackFailed(cur()));
+    expect(w.out.join("\n")).not.toMatch(/Repaired/);
+  });
+
+  it("a cut-off --rollback whose version starts is left in place, and the sentence names it", async () => {
+    expect(await runUpdate(world().ctx)).toBe(0);
+    undoCutOff();
+    const w = world();
+    expect(await runRuntimeCommand(w.ctx, "repair")).toBe(0);
+    expectWhole(LATEST);
+    expect(w.out[0]).toBe(words.repaired(LATEST));
   });
 });
 

@@ -7,7 +7,7 @@
  * update, `--repair` or `--rollback` reads it first and leaves `runtime/cli`
  * as one whole version.
  *
- *   update:   cli -> cli.prev, cli.new -> cli
+ *   update:   cli.prev -> cli.older, cli -> cli.prev, cli.new -> cli
  *   rollback: cli -> cli.new, cli.prev -> cli, cli.new -> cli.prev
  */
 
@@ -43,6 +43,8 @@ export const SWAP_JOURNAL = "update-swap.json";
 const CUR = "cli";
 const NEW = "cli.new";
 const PREV = "cli.prev";
+/** The `cli.prev` of the swap before, kept while an update swap is not yet safe ({@link settleOlder}). */
+const OLDER = "cli.older";
 /** The npm staging prefix: inside the runtime folder, so the layout and the swap are renames on one file system. */
 const STAGE = "cli.stage";
 /** The entry the plist and unit name (KTD7: it never changes). */
@@ -89,6 +91,7 @@ function guardedSwap(runtime: string, swap: (onPoint: OnPoint) => void, onPoint:
     if (e instanceof HookThrow) throw e.error;
     repairSwap(runtime);
     remove(runtime, NEW);
+    settleOlder(runtime);
     return (e as Error)?.message ?? String(e);
   }
 }
@@ -117,12 +120,17 @@ const remove = (runtime: string, name: string) => rmSync(join(runtime, name), { 
 const move = (runtime: string, from: string, to: string) => renameSync(join(runtime, from), join(runtime, to));
 const postCheckLine = (wanted: string, after: string | undefined) => words.postCheckFailed(wanted, after ? `printed ${after}` : "it printed no version");
 
-/** The update swap: `cli.new` becomes `cli`, the old `cli` becomes `cli.prev` (an older `cli.prev` is removed first). */
+/**
+ * The update swap: `cli.new` becomes `cli`, the old `cli` becomes
+ * `cli.prev`. An older `cli.prev` waits as `cli.older` until the new version
+ * passes its post-check, so a swap that fails keeps it.
+ */
 function swapIn(runtime: string, j: SwapJournal, onPoint: OnPoint = noPoint): void {
-  remove(runtime, PREV);
   onPoint("before-journal");
   writeJournal(runtime, j);
   onPoint("after-journal");
+  remove(runtime, OLDER);
+  if (existsSync(join(runtime, PREV))) move(runtime, PREV, OLDER);
   move(runtime, CUR, PREV);
   onPoint("after-first-rename");
   move(runtime, NEW, CUR);
@@ -159,6 +167,12 @@ function repairSwap(runtime: string): SwapJournal | undefined {
   remove(runtime, NEW);
   removeJournal(runtime);
   return j;
+}
+
+/** `cli.older` goes back to `cli.prev` when the swap left none, else it goes: a swap that failed keeps the earlier backup. */
+function settleOlder(runtime: string): void {
+  if (!existsSync(join(runtime, PREV)) && existsSync(join(runtime, OLDER))) move(runtime, OLDER, PREV);
+  remove(runtime, OLDER);
 }
 
 /** Lay out `dest` from an npm prefix: `node_modules/@tidegap/cli` becomes `dest`, the other packages its `node_modules`. */
@@ -220,8 +234,10 @@ async function undoSwap(c: Resolved, node: string, runtime: string, failed: stri
   if (!whole(join(runtime, PREV))) return false;
   try {
     swapBack(runtime, { from: failed, to: version, step: "rollback", started_at: c.now().toISOString() });
-    removeJournal(runtime);
+    // The failed version goes while the journal is still on disk, so a crash here repairs to the earlier backup.
     remove(runtime, PREV);
+    removeJournal(runtime);
+    settleOlder(runtime);
   } catch {
     return false;
   }
@@ -243,6 +259,16 @@ async function recover(c: Resolved, s: UpdateSession, runtime: string, node: str
     if (j && j.step === "update" && j.from && versionIn(c, cur) === j.to && (await versionOf(c, node, join(cur, ENTRY))) !== j.to) {
       if (!(await undoSwap(c, node, runtime, j.to, j.from))) return c.err(words.swapBackFailed(cur)), 1;
     }
+    // A swap back that stopped before its first rename (an undo that failed, a cut-off --rollback): `cli` still holds the
+    // version it was to replace. When that version does not start, the swap back runs now.
+    const from = versionIn(c, cur);
+    if (j?.step === "rollback" && from && from !== j.to && versionIn(c, join(runtime, PREV)) === j.to && (await versionOf(c, node, join(cur, ENTRY))) !== from) {
+      if (!(await undoSwap(c, node, runtime, from, j.to))) return c.err(words.swapBackFailed(cur)), 1;
+    }
+    // An undo cut off after its swap back: `cli` holds the old version again and `cli.prev` the failed one (whole or
+    // partly removed). The earlier backup still waits as `cli.older`, so the failed version goes and the backup comes back.
+    if (j?.step === "rollback" && versionIn(c, cur) === j.to && existsSync(join(runtime, OLDER))) remove(runtime, PREV);
+    settleOlder(runtime);
     repaired = true;
     const version = versionIn(c, cur);
     if (version) c.out(words.repaired(version));
@@ -250,6 +276,7 @@ async function recover(c: Resolved, s: UpdateSession, runtime: string, node: str
   }
   remove(runtime, NEW);
   remove(runtime, STAGE);
+  settleOlder(runtime);
   return repaired;
 }
 
@@ -338,6 +365,7 @@ export async function runtimeUpdate(copy: Copy, c: Resolved, db: string, onPoint
           ? s.end("rolled_back", words.swappedBack(installed), 1)
           : s.end("failed", words.swapBackFailed(cur), 1);
       }
+      settleOlder(runtime);
       onPoint("before-journal-removed");
       removeJournal(runtime);
 
