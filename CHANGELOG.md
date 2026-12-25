@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.1] — 2026-12-25
+
 ### Fixed
 
 - **`tidegap update` no longer prints a failure when the update succeeds.** On a Node with no prebuilt `better-sqlite3` (Node 26), `npm rebuild` fails and the CLI uses the built-in SQLite. The update now says so in one line after the result and removes the failed compile's `build` folder (about 15 MB) from the new runtime folder. The rebuild's cause is printed only when the new version fails its check. A refusal while a tick holds its lock and no task runs now says "A tick is at work now. Nothing changed. Run tidegap update again in a minute."
@@ -2405,7 +2407,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.36.1...HEAD
+[0.36.1]: https://github.com/tidegap/tidegap/compare/v0.36.0...v0.36.1
 [0.36.0]: https://github.com/tidegap/tidegap/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/tidegap/tidegap/compare/v0.34.2...v0.35.0
 [0.34.2]: https://github.com/tidegap/tidegap/compare/v0.34.1...v0.34.2
