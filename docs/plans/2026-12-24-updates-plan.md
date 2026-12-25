@@ -59,7 +59,7 @@ A user on 0.34.1 does not know where to press Update, whether anything updates b
 **Privacy**
 
 - R5. The check sends no identifier: no install id, no `telemetry.key`, no version in a header, no ledger or task data. It is one anonymous HTTPS GET. The registry sees the IP address, the time and Node's default request headers.
-- R6. Only the CLI asker opens a connection on its own. The UI server, the page, the Mac app, the extension and the plugin read the cache or the `update` field and never ask the network. The connections of an update the user starts (npm to the registry, the CLI to GitHub Releases) are listed on the privacy page too.
+- R6. Only the CLI asker opens a connection on its own; it runs in the tick and once at the UI server's start (KTD3). The UI server's `update` field, the page, the Mac app, the extension and the plugin read the cache or the `update` field and never ask the network. The connections of an update the user starts (npm to the registry, the CLI to GitHub Releases) are listed on the privacy page too.
 - R7. The site privacy page lists the check, its period, its data and its off switch in the same PR that adds the check, with a new "last updated" date; each later PR that adds a user-started connection adds it there. `docs/claims.md` holds no network claim and needs no change.
 - R8. The check runs at most once per 24 hours, fails silently offline (the line then says nothing new), and stops completely with `TIDEGAP_UPDATE_CHECK=off` or `DO_NOT_TRACK=1`, in the environment or in the env file. The docs say that an export in a shell profile does not reach the background service; the env file does.
 
