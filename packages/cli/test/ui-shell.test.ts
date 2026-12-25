@@ -776,6 +776,18 @@ describe("status and the Claude limit", () => {
     expect(offline.querySelector("button")!.getAttribute("aria-disabled")).toBe("true");
   });
 
+  it("the update callout: the line as text with Dismiss; none without a line or once dismissed", () => {
+    const line = "Tidegap 0.35.0 is out. Run tidegap update. <i>x</i>";
+    const onDismiss = vi.fn();
+    expect(shell.updateCallout(null, { words, dismissed: null, onDismiss })).toBeNull();
+    const c = shell.updateCallout(line, { words, dismissed: null, onDismiss });
+    expect(texts(c)).toEqual([line, WORDS.acts.dismiss]);
+    expect(c.querySelector("i")).toBeNull();
+    c.querySelector("button")!.click();
+    expect(onDismiss).toHaveBeenCalledWith(line);
+    expect(shell.updateCallout(line, { words, dismissed: line, onDismiss })).toBeNull();
+  });
+
   it("test mode: the server's line as a plain notice; none on a real server", () => {
     expect(status.testModeBanner(STATUS_RUN)).toBeNull();
     const line = "Test mode: the background service is simulated.";
@@ -1053,6 +1065,22 @@ describe("the app", () => {
       for (const fn of win.listeners.beforeunload ?? []) fn(unload as Any);
       expect([unload.defaultPrevented, unload.returnValue]).toEqual([true, ""]);
     });
+  });
+
+  it("the needs-you view's update line shows once above the view; Dismiss hides it", async () => {
+    const line = "Tidegap 0.35.0 is out. Run tidegap update.";
+    fakeServer({ ...views(), "needs-you": { ...NEEDS, update_line: line } });
+    const root = await startApp();
+    expect(texts(root.querySelector(".notices")!).filter((t) => t === line)).toHaveLength(1);
+    root.querySelector('.notices [data-k="dismiss-update"]')!.click();
+    await flush();
+    expect(texts(root.querySelector(".notices")!)).not.toContain(line);
+  });
+
+  it("no update line, no callout", async () => {
+    fakeServer(views());
+    const root = await startApp();
+    expect(root.querySelector('.notices [data-k="dismiss-update"]')).toBeNull();
   });
 
   it("a refused Start it says so with the server's sentence; the status refetches after", async () => {

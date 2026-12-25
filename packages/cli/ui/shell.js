@@ -8,7 +8,7 @@
 // from the server's answers, the boot words cover the time before them.
 
 import { BOOT_WORDS } from "./boot-words.js";
-import { button, copyChip, count, errorCard, h, icon, kbd, loadingBlock, navLink, searchField, spinner } from "./kit.js";
+import { button, callout, copyChip, count, errorCard, h, icon, kbd, loadingBlock, navLink, searchField, spinner } from "./kit.js";
 
 /** The views, in the sidebar's order; the keys 1 to 4 open the first four. */
 export const VIEWS = ["agenda", "journal", "jobs", "timeline", "settings"];
@@ -151,6 +151,17 @@ export function expiredPage(root, { inApp, reload = () => globalThis.location.re
   root.replaceChildren(body);
   // The page changed under the reader: its heading says what happened.
   body.querySelector("[tabindex]")?.focus({ preventScroll: true });
+}
+
+/**
+ * The release check's callout above the view: the needs-you view's
+ * `update_line` (a newer release or a restart), with Dismiss; null without a line or
+ * once dismissed. The sentence is text, never markup.
+ */
+export function updateCallout(line, { words, dismissed, onDismiss }) {
+  if (!line || line === dismissed) return null;
+  const dismiss = button({ label: words.acts.dismiss, kind: "quiet", size: "sm", onClick: () => onDismiss(line), attrs: { "data-k": "dismiss-update" } });
+  return callout({ tone: "accent", body: [h("span", {}, line), " ", dismiss] });
 }
 
 /**

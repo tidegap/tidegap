@@ -91,7 +91,7 @@ A user on 0.34.1 does not know where to press Update, whether anything updates b
   - **Covers:** R1, R2, R6
   - **Given:** 0.34.1 is installed; the cache holds `latest: 0.35.0` from 3 hours ago.
   - **When:** the user opens Settings › General.
-  - **Then:** the Version row shows `tidegap 0.34.1` and a line "Tidegap 0.35.0 is out. Run tidegap update." No request leaves the machine.
+  - **Then:** the Version row shows `tidegap 0.34.1` and a line "Tidegap 0.35.0 is out. You have 0.34.1. Run tidegap update." No request leaves the machine.
 - AE2. Offline
   - **Covers:** R8
   - **Given:** the cache is 30 hours old; the network is down.

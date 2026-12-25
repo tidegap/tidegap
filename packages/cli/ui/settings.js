@@ -190,6 +190,7 @@ function drawGeneral(body, { section: g, words, ctx, state, redraw, reload }) {
     keyValues(
       [
         g.version && { label: g.version.label, value: g.version.value },
+        g.update && { label: g.update.label, value: g.update.text },
         g.this_page && { label: g.this_page.label, value: g.this_page.text },
         g.help && { label: g.help.label, value: helpLinks(g.help.links ?? []) },
       ].filter(Boolean),
