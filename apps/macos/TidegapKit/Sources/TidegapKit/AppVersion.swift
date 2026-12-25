@@ -19,12 +19,14 @@ public enum AppVersion {
         return aPre.compare(bPre, options: .numeric) == .orderedDescending
     }
 
-    /// The alert of "Update the app…": the two versions, then where the app comes from and the command.
+    /// The alert of "Update the app…" (a server without `POST /api/update` for the app): the two
+    /// versions, then the folder to run the copied command in, since its path is relative to it.
     public static func updateAlert(app: String, cli: String) -> (title: String, body: String) {
         (
             "Update the app",
             "This app is Tidegap \(app), and the tidegap CLI is \(cli). "
-                + "The app is built from the Tidegap repository: run git pull in your checkout, then apps/macos/scripts/install.sh."
+                + "This tidegap ui cannot update the app. If you built the app from the Tidegap repository, "
+                + "run this command in the root folder of your checkout: \(updateCommand)"
         )
     }
 

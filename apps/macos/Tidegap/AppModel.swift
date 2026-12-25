@@ -23,11 +23,13 @@ final class AppModel {
     @ObservationIgnored private var menuRequest = 0
     /// Shows the page window; set by the app delegate to the status item's window.
     @ObservationIgnored var onShowWindow: () -> Void = {}
-    /// The view the page window should show; set by "Integrations…" or "Edit on page".
-    /// One-shot: cleared once the page applied it, by "Open Tidegap", and when the
-    /// connection drops, so a recreated window opens the Agenda, not an old view.
-    private(set) var viewRequest: PageViewRequest?
-    @ObservationIgnored private var viewRequestCount = 0
+    /// The view the page window should show; set by "Integrations…", "Edit on page" or a
+    /// notification. It waits across a reopen until the page applied it (`ViewRequestSlot`);
+    /// "Open Tidegap" and a dropped connection clear it, so a recreated window opens the Agenda.
+    private var viewSlot = ViewRequestSlot<PageView>()
+    var viewRequest: PageViewRequest? { viewSlot.request }
+    /// A click on "Update Tidegap" is on its way to the server.
+    private(set) var updateStarting = false
     /// The page's own load in the window, fed by the web view (U44).
     private(set) var page = PageWindow()
     /// A new value loads the page link again (Reload, Retry, a recovery after a failed load).
@@ -56,6 +58,8 @@ final class AppModel {
     @ObservationIgnored private var askedForNotifications = false
     /// The Settings "Launch at login" toggle; off until the user turns it on.
     @ObservationIgnored let launchAtLogin = LaunchAtLogin(service: MainAppLoginItem())
+    /// The menu line after an update that turned launch at login off; a `-home` run keeps no flag.
+    @ObservationIgnored let loginItemLapse: LoginItemLapse
 
     init(paths: AppPaths = .current) {
         self.paths = paths
@@ -68,6 +72,8 @@ final class AppModel {
             discovery: discovery,
             homeOverride: paths.homeOverride
         )
+        launcher.updateLock = UpdateLock(tidegapHome: paths.tidegapHome)
+        loginItemLapse = LoginItemLapse(defaults: paths.homeOverride == nil ? .standard : nil)
         controller = ConnectionController(
             store: TokenStore(directory: paths.support),
             launcher: launcher
@@ -90,6 +96,8 @@ final class AppModel {
             self?.recoverPage()
         }
         controller.onChange = { [weak self] in self?.sync() }
+        launchAtLogin.onUserSet = { [loginItemLapse] on in loginItemLapse.userSet(on: on) }
+        launchAtLogin.onRefresh = { [loginItemLapse] status in loginItemLapse.observed(status: status) }
         themeReader = ThemeReader(mark: themeMark) { [weak self] theme in self?.themeChanged(theme) }
     }
 
@@ -264,15 +272,21 @@ final class AppModel {
         if let view { showView(view) } else { showWindow() }
     }
 
+    /// Shows the page window; a view request still waiting stays.
     func showWindow() {
-        viewRequest = nil
+        onShowWindow()
+    }
+
+    /// "Open Tidegap": the window on the page's start, without a view still waiting.
+    func openTidegap() {
+        viewSlot.clear()
         onShowWindow()
     }
 
     /// The page window applied request `id` (or gave up on it): forget it. A
     /// newer request keeps waiting.
     func viewApplied(_ id: Int) {
-        if viewRequest?.id == id { viewRequest = nil }
+        viewSlot.applied(id)
     }
 
     /// Opens the page window on Settings → Integrations (KTD9).
@@ -286,9 +300,48 @@ final class AppModel {
     }
 
     private func show(_ view: PageView) {
-        viewRequestCount += 1
-        viewRequest = PageViewRequest(view: view, id: viewRequestCount)
+        viewSlot.ask(view)
         onShowWindow()
+    }
+
+    /// What a click on "Update Tidegap" leads to, when it is more than the run's progress in the menu.
+    enum UpdateReply: Equatable {
+        case message(String)
+        /// A server that cannot update the app: the hint for an app built from a checkout.
+        case hint(app: String, cli: String)
+    }
+
+    /// `POST /api/update` for `target`. Nil when the worker started (the menu shows its steps),
+    /// else what to show: the server's sentence, or the old hint from a server without the route.
+    func startUpdate(_ target: UpdateTarget) async -> UpdateReply? {
+        guard !updateStarting else { return nil }
+        guard let client = controller.client() else { return .message(Self.unreachable) }
+        updateStarting = true
+        let result = await client.startUpdate(target)
+        // The item stays disabled until the summary carries the run.
+        await controller.refresh()
+        updateStarting = false
+        switch result {
+        case .ok(.started): return nil
+        case .ok(.printed(let line)), .ok(.refused(let line)): return .message(line)
+        case .ok(.unsupported(let line)):
+            let update = summary?.update?.value
+            if target == .app, let app = appVersion, let cli = update?.installed ?? cliVersion { return .hint(app: app, cli: cli) }
+            return .message(line ?? summary?.lines?.value?.update ?? Self.noUpdateRoute)
+        case .offline: return .message(Self.unreachable)
+        case .unpaired: return .message(Self.revoked)
+        case .error(let line): return .message(line)
+        }
+    }
+
+    static let noUpdateRoute = "This tidegap ui cannot start an update. Run tidegap update in a terminal."
+
+    /// `app-process.json`, so `tidegap update --app` finds this process. Once per launch.
+    func writeProcessFile() {
+        guard let version = appVersion,
+              let record = AppProcessFile.record(pid: getpid(), bundlePath: Bundle.main.bundleURL.path, version: version)
+        else { return }
+        try? AppProcessFile(directory: paths.support).write(record)
     }
 
     func reconnect() {
@@ -379,7 +432,7 @@ final class AppModel {
         }
         if wasConnected && !state.isConnected && viewRequest != nil {
             // The page goes away: the next connection opens the Agenda.
-            viewRequest = nil
+            viewSlot.clear()
         }
         if !state.isConnected {
             // Drop any jobs answer still in flight from the last connection.
@@ -497,7 +550,4 @@ struct PageView: Equatable {
 }
 
 /// One request to show a view; `id` tells a repeated request from the last one.
-struct PageViewRequest: Equatable {
-    let view: PageView
-    let id: Int
-}
+typealias PageViewRequest = ViewRequestSlot<PageView>.Request

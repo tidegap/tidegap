@@ -26,6 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         termination = TerminationSignals([SIGTERM], queue: .main) {
             MainActor.assumeIsolated { NSApp.terminate(nil) }
         }
+        // `tidegap update --app` finds this process by this file, and waits for a new one after it opened a new bundle.
+        model.writeProcessFile()
+        model.loginItemLapse.launched(version: model.appVersion, status: model.launchAtLogin.status)
         let statusItem = StatusItemController(model: model)
         self.statusItem = statusItem
         addMissingMenus(settingsTarget: statusItem)
@@ -70,6 +73,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             markAnswered: { defaults.set(true, forKey: SettingsKey.launchAtLoginOffered) }
         )
         if offer.isDue() { statusItem.offerLaunchAtLogin(offer) }
+    }
+
+    /// A quit is never held back, so the quit an update asks for (`tidegap update --app`) goes
+    /// through at once: no question, no wait on the server.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        .terminateNow
     }
 
     /// Quit or SIGTERM stops only the server this app started (AE5).

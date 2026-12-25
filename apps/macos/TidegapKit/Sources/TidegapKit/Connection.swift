@@ -177,7 +177,8 @@ public final class ConnectionController {
         }
     }
 
-    /// At most once per `versionCheckInterval`: when the server's ui.json
+    /// Never while an update runs (`ServerLauncher.replacementHeld`). At most once per
+    /// `versionCheckInterval`: when the server's ui.json
     /// `cli_version` differs from `tidegap --version`, attach again, which
     /// vets the server and replaces it. One restart per new version, and none
     /// within `restartCooldown` of the last, so a `--version` that flaps
@@ -185,7 +186,7 @@ public final class ConnectionController {
     /// ui.json pid afterwards) counts: when the vetting in `attach` cannot
     /// tell the version and keeps the server, the next check tries again.
     private func restartIfRuntimeChanged(token: String) async {
-        guard let attached else { return }
+        guard let attached, !launcher.replacementHeld else { return }
         let time = now()
         if let last = lastVersionCheck, time.timeIntervalSince(last) < versionCheckInterval { return }
         lastVersionCheck = time
@@ -278,6 +279,7 @@ public final class ConnectionController {
         case .ok(let summary):
             failedPolls = 0
             self.summary = summary
+            launcher.updateRunning = summary.update?.value?.run?.isRunning == true
             startFailure = nil
             state = .connected(port: port, ownsServer: attached?.owns ?? false)
             onSummary?(summary)

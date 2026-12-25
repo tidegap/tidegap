@@ -58,6 +58,12 @@ public final class LaunchAtLogin {
     /// One line under the toggle: the approval hint or the last error.
     public private(set) var message: String?
 
+    /// Called after each toggle by the person with whether it is on now (registered, or waiting for
+    /// approval), so the app remembers that the person wanted it (`LoginItemLapse`).
+    @ObservationIgnored public var onUserSet: ((Bool) -> Void)?
+    /// Called after each read of the system state with the status read (`LoginItemLapse`).
+    @ObservationIgnored public var onRefresh: ((LoginItemStatus) -> Void)?
+
     @ObservationIgnored private let service: LoginItemService
     /// The last toggle's failure line and the status it was set at. A
     /// refresh keeps the line until the status changes.
@@ -77,6 +83,7 @@ public final class LaunchAtLogin {
         isOn = status == .enabled
         if failure?.status != status { failure = nil }
         message = status == .requiresApproval ? Self.approvalHint : failure?.line
+        onRefresh?(status)
     }
 
     /// Registers or unregisters the app. When the system state does not
@@ -99,6 +106,7 @@ public final class LaunchAtLogin {
             failure = (line, status)
             message = line
         }
+        onUserSet?(isOn || status == .requiresApproval)
     }
 
     public func openSystemSettings() { service.openSystemSettings() }
@@ -188,5 +196,59 @@ public final class LaunchAtLoginOffer {
         case .notRegistered, .notFound:
             return .failed(launchAtLogin.message ?? "Could not turn launch at login on.")
         }
+    }
+}
+
+/// After an update macOS may drop the login item of the new bundle. On a launch of a new
+/// version, when launch at login was on before and is off now, the menu shows one line; the
+/// app never registers again by itself. "Was on" lives in the app's defaults, set when the
+/// person turns it on (or a launch finds it on) and cleared when they turn it off or the line
+/// was shown. A `-home` run (nil defaults) reads and writes nothing.
+@MainActor
+public final class LoginItemLapse {
+    public static let wasOnKey = "launchAtLoginWasOn"
+    public static let versionKey = "lastLaunchedVersion"
+    public nonisolated static let title = "Launch at Login went off with the update"
+    public nonisolated static let hint = "Turn it on again below if you want it."
+
+    private let defaults: UserDefaults?
+    /// True from a launch that found the lapse until launch at login is on again.
+    public private(set) var showsLine = false
+    /// Set by `launched`; reads before it are the launch's own and change nothing.
+    private var launchSeen = false
+
+    public init(defaults: UserDefaults?) {
+        self.defaults = defaults
+    }
+
+    /// Once per launch, with the app's version and the system's status of the login item.
+    public func launched(version: String?, status: LoginItemStatus) {
+        guard let defaults else { return }
+        defer { launchSeen = true }
+        let last = defaults.string(forKey: Self.versionKey)
+        if let version { defaults.set(version, forKey: Self.versionKey) }
+        if status == .enabled || status == .requiresApproval {
+            defaults.set(true, forKey: Self.wasOnKey)
+            return
+        }
+        guard let last, let version, last != version, defaults.bool(forKey: Self.wasOnKey) else { return }
+        defaults.set(false, forKey: Self.wasOnKey)
+        showsLine = true
+    }
+
+    /// A read of the system state after the launch (menu, Settings). Turned off in System
+    /// Settings, it forgets "was on", so the next update shows no false line; on again, it
+    /// remembers it and hides the line.
+    public func observed(status: LoginItemStatus) {
+        guard launchSeen, let defaults else { return }
+        let on = status == .enabled || status == .requiresApproval
+        defaults.set(on, forKey: Self.wasOnKey)
+        if on { showsLine = false }
+    }
+
+    /// The person turned launch at login on or off.
+    public func userSet(on: Bool) {
+        defaults?.set(on, forKey: Self.wasOnKey)
+        showsLine = false
     }
 }
