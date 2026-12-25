@@ -86,6 +86,7 @@ import { runUsage, runUsageHook, runUsageInstallHook } from "./commands/usage.js
 import { hookLauncher, offerStatuslineInteractive } from "./commands/statusline-setup.js";
 import { runVerify } from "./commands/verify.js";
 import type { ChannelsServeOptions } from "./entries/channels-serve.js";
+import type { UpdateCommandOptions } from "./entries/update.js";
 import type { UiServerOptions } from "./entries/ui-server.js";
 import { UsageError } from "./handoff/session.js";
 import { runWakeWaiter } from "./handoff/waiter.js";
@@ -110,6 +111,8 @@ function readHookInput(source: unknown): string | undefined {
 
 /** The install code, for the page server's "Start it with the Mac": it loads this file on the first click instead of carrying a copy. */
 export { InstallBusyError, launcherProblem, runInstall } from "./commands/install.js";
+/** The ledger and tick code `tidegap update` needs: its bundle loads this file at run time instead of carrying a copy. */
+export { updateHost } from "./update/host.js";
 
 /**
  * CLI version — read from this package's own `package.json` so there is
@@ -862,6 +865,15 @@ export function buildProgram(): Command {
     .option("--no-open", "Print the URL without opening a browser")
     // The page server's code, node:http with it, lives in its own entry and loads only for this command.
     .action(async (opts: UiServerOptions) => (await import("./entries/ui-server.js")).uiAction(opts, CLI_VERSION));
+
+  program
+    .command("update")
+    .description("Update the copy the services run (npm or pnpm global, or the runtime folder), or print the step for any other install")
+    .option("--check", "Ask the registry now and print whether a newer version exists; installs nothing")
+    .option("--rollback", "Swap the runtime folder's earlier version (cli.prev) back in")
+    .option("--repair", "Finish or undo an interrupted update of the runtime folder; installs nothing")
+    // The update code lives in its own entry and loads only for this command.
+    .action(async (opts: UpdateCommandOptions) => (await import("./entries/update.js")).updateAction(opts, CLI_VERSION));
 
   /** Run one clients command: print its output, or the error and exit 1. */
   const clientsCommand = (run: () => string) => {

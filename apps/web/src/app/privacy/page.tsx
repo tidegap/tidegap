@@ -92,6 +92,20 @@ export default function PrivacyPage() {
             or <code>DO_NOT_TRACK=1</code> in your environment or in{" "}
             <code>~/.config/tidegap/env</code>. A shell export does not reach the background service; the env file does.
           </li>
+          <li>
+            <strong>An update you start.</strong> <code>tidegap update</code> runs only when you run
+            it. For an npm or pnpm global install and for the runtime folder{" "}
+            (<code>~/.tidegap/runtime</code>) it asks the npm registry for the newest version, then
+            downloads and installs it through your own <code>npm</code> or <code>pnpm</code>, with
+            your registry settings; <code>npm audit signatures</code> checks the download against
+            the registry&apos;s signatures. After that check, the install scripts of the downloaded
+            packages run; the SQLite fallback module (<code>better-sqlite3</code>), when npm installs
+            it, may download a prebuilt binary from GitHub. Your provider keys and Tidegap secrets are
+            left out of the environment of these runs. <code>tidegap update --check</code> sends the
+            same request as the daily check, at once. A backup of the installed version is kept in{" "}
+            <code>~/.tidegap/update-backup</code> (the runtime folder keeps it as{" "}
+            <code>cli.prev</code>), and the progress in <code>~/.tidegap/update-run.json</code>.
+          </li>
         </ul>
         <p>Nothing else is sent. Tidegap contains no telemetry and no crash reporting.</p>
       </Block>

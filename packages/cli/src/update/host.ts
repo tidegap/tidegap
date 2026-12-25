@@ -1,0 +1,64 @@
+/**
+ * What `tidegap update` needs from the program's own code: the busy test,
+ * the tick lock's rule, the ledger meta and the process probes. The program
+ * re-exports it, and the update's bundle (`entries/update.js`) imports the
+ * program at run time, so the ledger and tick code are not bundled twice and
+ * the update code stays out of the program's start-up.
+ */
+
+import { existsSync } from "node:fs";
+
+import { defaultDbPath, TaskStore } from "@tidegap/core";
+
+import { RELOAD_PENDING_FILE, taskRunning } from "../commands/install.js";
+import { processStartedAt, TICK_LOCK_STALE_MS, tickRunning } from "../commands/tick.js";
+import { defaultExec } from "../platform/probe.js";
+import type { DispatcherRecord } from "./services.js";
+
+/** The ledger meta key the page writes for a dispatcher it started (`ui/dispatcher.ts`). */
+const UI_DISPATCHER_META_KEY = "ui_dispatcher";
+
+export interface UpdateHost {
+  /** True when the ledger has a running task row (never creates the ledger). */
+  taskRunning: (db: string) => boolean;
+  /** True while a tick holds the ledger's tick lock. */
+  tickRunning: (db: string) => boolean;
+  tickLockStaleMs: number;
+  defaultDbPath: () => string;
+  /** The macOS marker of a tick agent reload still owed (`tidegap install`). */
+  reloadPendingFile: string;
+  /** The `ui_dispatcher` meta of the ledger, or undefined (never creates the ledger). */
+  dispatcher: (db: string) => DispatcherRecord | undefined;
+  /** A process's start time (ISO) through `ps`. */
+  startedAt: (pid: number) => string | undefined;
+  /** A process's command line through `ps`. */
+  args: (pid: number) => string | undefined;
+}
+
+function dispatcher(db: string): DispatcherRecord | undefined {
+  if (!existsSync(db)) return undefined;
+  let store: TaskStore | undefined;
+  try {
+    store = new TaskStore({ dbPath: db });
+    const m = JSON.parse(store.getMeta(UI_DISPATCHER_META_KEY) ?? "null") as Partial<DispatcherRecord> | null;
+    return m && typeof m.pid === "number" && typeof m.started_at === "string" ? { pid: m.pid, started_at: m.started_at } : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    store?.close();
+  }
+}
+
+export const updateHost: UpdateHost = {
+  taskRunning,
+  tickRunning: (db) => tickRunning(db),
+  tickLockStaleMs: TICK_LOCK_STALE_MS,
+  defaultDbPath,
+  reloadPendingFile: RELOAD_PENDING_FILE,
+  dispatcher,
+  startedAt: (pid) => processStartedAt(pid),
+  args: (pid) => {
+    const out = defaultExec("ps", ["-ww", "-o", "args=", "-p", String(pid)]);
+    return out.status === 0 ? out.stdout?.trim() || undefined : undefined;
+  },
+};

@@ -116,6 +116,8 @@ export interface UpdateCheckOptions extends UpdateCheckInputs {
   now?: () => Date;
   /** Default: {@link CHECK_TIMEOUT_MS}. */
   timeoutMs?: number;
+  /** Ask even when the cache is fresh (`tidegap update --check`). The off switches and the lock still hold. */
+  force?: boolean;
 }
 
 /** What one call did: off, fresh (no request), busy (another asker holds the lock), checked or failed. */
@@ -137,7 +139,7 @@ export async function checkForUpdateWhenStale(
     const path = opts.cachePath ?? updateCachePath();
     const now = opts.now ?? (() => new Date());
     if (updateCheckOff({ ...opts, envFile: null })) return "off";
-    if (!updateCacheStale(readUpdateCache(path), now())) return "fresh";
+    if (!opts.force && !updateCacheStale(readUpdateCache(path), now())) return "fresh";
     if (updateCheckOff(opts)) return "off";
     const { askRegistry, latestUrl } = await load();
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -146,7 +148,7 @@ export async function checkForUpdateWhenStale(
     try {
       // Another asker may have written the cache between the read and the lock.
       const cache = readUpdateCache(path);
-      if (!updateCacheStale(cache, now())) return "fresh";
+      if (!opts.force && !updateCacheStale(cache, now())) return "fresh";
       const answer = await askRegistry({
         fetch: opts.fetch ?? globalThis.fetch,
         url: latestUrl(opts.env),
