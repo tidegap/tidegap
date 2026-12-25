@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The browser extension's popup shows its version, the update sentence and Reload.** The popup ends with `Extension 0.34.2`. When the page server's `update` field says a newer release exists, one sentence names it, the installed version and the update step. When newer unpacked files are on disk, "Newer files are ready" and a **Reload** button reload the extension. The popup asks no new host and no new permission; a server without the field shows the version only.
+
 ## [0.34.2] — 2026-12-24
 
 ### Added

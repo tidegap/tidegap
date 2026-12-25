@@ -127,7 +127,8 @@ function withoutStates(item, url) {
 
 /**
  * Starts the server on a free port. `readiness` and `limits` are the
- * summary's objects of those names (undefined: the field is left out).
+ * summary's objects of those names (undefined: the field is left out), and
+ * so is `update` (the release check; undefined plays a CLI older than it).
  * `jobs` undefined plays a server older than the job routes: no `jobs`
  * summary counts and 404 on `/api/jobs*`. `next` plays a server newer than
  * 0.32: `{ needs_you, badge, tooltip, lines, words, failed }` are the
@@ -142,6 +143,7 @@ export async function startFakeServer({
   limits,
   jobs,
   next,
+  update,
 } = {}) {
   const state = {
     tasks: new Map(tasks.map((t) => [t.task_id, structuredClone(t)])),
@@ -152,6 +154,7 @@ export async function startFakeServer({
     requests: [],
     readiness,
     limits,
+    update,
     next: next ? structuredClone(next) : null,
   };
   const send = (res, status, body) => {
@@ -187,6 +190,7 @@ export async function startFakeServer({
       };
       if (state.readiness !== undefined) body.readiness = state.readiness;
       if (state.limits !== undefined) body.limits = state.limits;
+      if (state.update !== undefined) body.update = state.update;
       if (state.jobs) {
         const all = [...state.jobs.values()];
         body.jobs = {

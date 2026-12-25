@@ -16,6 +16,7 @@ import {
   statusFor,
   wordsFrom,
 } from "./model.js";
+import { reloadOffer, updateLine, versionText } from "./version.js";
 
 const $ = (id) => document.getElementById(id);
 let settings = null;
@@ -40,6 +41,10 @@ const menuAt = new Map();
 const laterButtons = new Map();
 /** True while an action request is in flight; every action button is disabled then. */
 let busy = false;
+/** The loaded manifest's version; the disk read of this open (a version or null); the CLI on disk. */
+let loaded = null;
+let diskRead = null;
+let installed = null;
 
 const jobKey = (row) => `job:${row.id}`;
 const SECTIONS = ["needs", "queue", "jobs", "limits", "readiness"];
@@ -97,6 +102,38 @@ function showStatus(result) {
   $("loading").hidden = true;
   $("window").textContent = "";
   document.querySelector("footer").hidden = true;
+}
+
+/** The version line, the update sentence (null hides it) and the Reload offer. */
+function renderAbout(line, disk) {
+  const show = (id, value) => {
+    $(id).hidden = !value;
+    $(id).textContent = value ?? "";
+  };
+  if (line !== undefined) show("update-line", line);
+  const offer = reloadOffer({
+    loaded,
+    disk,
+    installed,
+    canReload: typeof ext.runtime?.reload === "function",
+  });
+  show("reload-line", offer?.line);
+  show("reload-hint", offer?.hint);
+  $("reload").hidden = !offer?.button;
+  $("about").hidden = !$("version").textContent && !offer && $("update-line").hidden;
+}
+
+/** The manifest on disk (an unpacked extension's new files); null when it cannot be read. */
+async function readDiskVersion() {
+  try {
+    const url = ext.runtime?.getURL?.("manifest.json");
+    if (!url) return null;
+    const res = await fetch(url, { cache: "no-store" });
+    const v = res.ok ? (await res.json())?.version : null;
+    return typeof v === "string" ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 function message(text, bad = false, id = "action-msg") {
@@ -467,6 +504,9 @@ async function refresh({ keepMessage = false } = {}) {
     message("");
     message("", false, "jobs-msg");
   }
+  const u = summary.body.update;
+  installed = typeof u?.installed === "string" ? u.installed : null;
+  renderAbout(updateLine(summary.body), await diskRead);
   const top = headerFrom(summary.body, words);
   $("window").textContent = top.window;
   $("readiness").hidden = !top.readiness;
@@ -490,6 +530,13 @@ async function init() {
   $("options").addEventListener("click", () => ext.runtime.openOptionsPage());
   $("open").addEventListener("click", () => openPage());
   $("more").addEventListener("click", () => openPage());
+  // Reload loads the files on disk; for an unpacked extension Chrome treats it as an update.
+  $("reload").addEventListener("click", () => ext.runtime.reload());
+  const manifest = ext.runtime?.getManifest?.();
+  loaded = typeof manifest?.version === "string" ? manifest.version : null;
+  $("version").textContent = versionText(manifest);
+  diskRead = readDiskVersion();
+  diskRead.then((disk) => renderAbout(undefined, disk));
   // Refresh the badge too; the popup does not wait for it.
   ext.runtime.sendMessage({ type: "poll" }).catch(() => {});
   // The page's words: once per open; a server without the view keeps the labels of 0.32.

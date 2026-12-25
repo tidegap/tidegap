@@ -465,6 +465,34 @@ main {
   width: 60%;
 }
 
+/* Version: the update sentence, the Reload offer, the extension's own version. */
+.xv {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-15) var(--sp-35);
+  border-top: 1px solid var(--line);
+  flex: none;
+}
+
+.xv-line {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.xv .hint {
+  margin: 0;
+}
+
+.xv-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-15);
+}
+
 .xf {
   display: flex;
   gap: var(--sp-15);
