@@ -5,7 +5,7 @@
  * process, signals one, reaches the network or writes outside its temp root.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -56,6 +56,13 @@ function writeSdk(dir: string, version: string): void {
   writeFileSync(join(dir, "package.json"), JSON.stringify({ version }));
 }
 
+/** A folder outside the staging folder (a link's target). */
+function outside(): string {
+  const dir = join(root, "outside-sqlite");
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 /** `runtime/cli` is one whole version: its package, entry and core all at `version`, no `cli.new`, no journal. */
 function expectWhole(version: string): void {
   expect(versionAt(cur())).toBe(version);
@@ -94,6 +101,10 @@ interface Options {
   noRecord?: boolean;
   /** Importing a kept SDK from the new folder fails. */
   sdkImportFails?: boolean;
+  /** `npm rebuild` exits 1 as npm does when better-sqlite3 does not compile; with a binary, the module keeps one. */
+  rebuildFails?: "no-binary" | "with-binary" | "no-package";
+  /** The staged better-sqlite3 folder, or its `build` folder, is a link to a folder outside the staging folder. */
+  sqliteLink?: "module" | "build";
   taskRunning?: boolean;
   /** The host's tick test reads the real tick lock. */
   tickLockSeen?: boolean;
@@ -130,6 +141,15 @@ function world(o: Options = {}): World {
         writeFileSync(entry(join(modules, "@tidegap", "cli")), "");
         writeSdk(join(modules, "@tidegap", "core"), version);
         writeSdk(join(modules, "undici"), "7.30.5");
+        const sqlite = o.sqliteLink === "module" ? outside() : join(modules, "better-sqlite3");
+        writeSdk(sqlite, "11.10.0");
+        if (o.sqliteLink === "module") symlinkSync(sqlite, join(modules, "better-sqlite3"));
+        if (o.sqliteLink === "build") {
+          writeFileSync(join(outside(), "kept"), "");
+          symlinkSync(outside(), join(sqlite, "build"));
+        }
+        else mkdirSync(join(sqlite, "build", "Release"), { recursive: true });
+        if (o.rebuildFails === "with-binary") writeFileSync(join(sqlite, "build", "Release", "better_sqlite3.node"), "");
         mkdirSync(join(modules, ".bin"), { recursive: true });
         writeFileSync(join(modules, ".package-lock.json"), "{}");
       } else writeSdk(join(modules, name), version);
@@ -141,7 +161,12 @@ function world(o: Options = {}): World {
     if (a === "view") return ok(`${b === "@tidegap/cli" ? latest : b!.split("@").pop()}\n`);
     if (a === "install" && b === "--prefix") return stageInstall(args[2]!, args.slice(3).filter((x) => !x.startsWith("--")));
     if (a === "audit") return { status: o.audit ?? 0, stdout: o.audit ? "" : "audited 9 packages in 1s\n\n9 packages have verified registry signatures\n", stderr: o.audit ? "1 package has an invalid signature" : "" };
-    if (a === "rebuild") return ok();
+    if (a === "rebuild") {
+      if (!o.rebuildFails) return ok();
+      if (o.rebuildFails === "no-package") return { status: 1, stdout: "", stderr: `npm error code ENOENT\nnpm error enoent Could not read ${join(args[2]!, "package.json")}\n` };
+      const path = join(args[2]!, "node_modules", "better-sqlite3");
+      return { status: 1, stdout: "", stderr: `npm error code 1\nnpm error path ${path}\nnpm error command failed\n` };
+    }
     return { status: 1, stdout: "", stderr: `unexpected npm ${args.join(" ")}` };
   };
   const exec: UpdateExec = async (cmd, args, opts) => {
@@ -257,7 +282,7 @@ describe("tidegap update: the runtime folder", () => {
     try {
       const w = world({ tickLockSeen: true });
       expect(await runUpdate(w.ctx)).toBe(1);
-      expect(w.err).toEqual([words.taskRunning]);
+      expect(w.err).toEqual([words.tickBusy]);
       expect(w.calls).toHaveLength(0);
       expectWhole(INSTALLED);
     } finally {
@@ -271,7 +296,7 @@ describe("tidegap update: the runtime folder", () => {
     const w = world({ duringSelfTest: () => (tick = tryFileLock(`${db}.tick`, 60_000)) });
     try {
       expect(await runUpdate(w.ctx)).toBe(1);
-      expect(w.err.at(-1)).toBe(words.taskRunning);
+      expect(w.err.at(-1)).toBe(words.tickBusy);
       expectWhole(INSTALLED);
       expect(existsSync(prev())).toBe(false);
       expect(runFile().state).toBe("failed");
@@ -308,6 +333,48 @@ describe("tidegap update: the runtime folder", () => {
     expect(w.err.at(-1)).toBe(words.runtimeKept(INSTALLED));
     expect(runFile().state).toBe("rolled_back");
     expect(await prints(w)).toBe(INSTALLED);
+  });
+
+  it("a failed rebuild with a passing self-test: exit 0, no failure line, one calm line, no build leftover", async () => {
+    const w = world({ rebuildFails: "no-binary" });
+    expect(await runUpdate(w.ctx)).toBe(0);
+    expectWhole(LATEST);
+    const lines = [...w.out, ...w.err];
+    expect(lines.filter((l) => /failure|failed|cli\.stage/.test(l))).toEqual([]);
+    expect(w.err).toEqual([]);
+    expect(w.out.slice(0, 2)).toEqual([words.runtimeUpdated(LATEST, INSTALLED), words.sqliteBuiltIn]);
+    expect(existsSync(join(cur(), "node_modules", "better-sqlite3", "package.json"))).toBe(true);
+    expect(existsSync(join(cur(), "node_modules", "better-sqlite3", "build"))).toBe(false);
+  });
+
+  it("a failed rebuild of a module with a binary keeps its build folder and says nothing", async () => {
+    const w = world({ rebuildFails: "with-binary" });
+    expect(await runUpdate(w.ctx)).toBe(0);
+    expect(existsSync(join(cur(), "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node"))).toBe(true);
+    expect(w.out).not.toContain(words.sqliteBuiltIn);
+    expect([...w.out, ...w.err].filter((l) => /rebuild|cli\.stage/.test(l))).toEqual([]);
+  });
+
+  it.each(["module", "build"] as const)("a failed rebuild never removes through a link (%s): the folder outside the staging folder stays", async (sqliteLink) => {
+    const w = world({ rebuildFails: "no-binary", sqliteLink });
+    expect(await runUpdate(w.ctx)).toBe(0);
+    expect(existsSync(join(outside(), sqliteLink === "module" ? join("build", "Release") : "kept"))).toBe(true);
+    expect(w.out.includes(words.sqliteBuiltIn)).toBe(sqliteLink === "build");
+  });
+
+  it("a failed rebuild with a failing self-test: the failure names the rebuild's cause", async () => {
+    const w = world({ rebuildFails: "no-binary", brokenTarball: true });
+    expect(await runUpdate(w.ctx)).toBe(1);
+    expectWhole(INSTALLED);
+    expect(w.err).toEqual([words.selfTestFailed("queue add", "Cannot find module 'better-sqlite3'"), words.rebuildPackage("better-sqlite3"), words.runtimeKept(INSTALLED)]);
+    expect(w.err.filter((l) => l.includes("cli.stage"))).toEqual([]);
+  });
+
+  it("a failed rebuild that names no package: the failure gives npm's line without the staging path", async () => {
+    const w = world({ rebuildFails: "no-package", brokenTarball: true });
+    expect(await runUpdate(w.ctx)).toBe(1);
+    expect(w.err[1]).toBe(words.rebuildFailed(`npm error enoent Could not read ${join("the staging folder", "package.json")}`));
+    expect(w.err.filter((l) => l.includes("cli.stage"))).toEqual([]);
   });
 
   it("a staging audit exit 1 swaps nothing", async () => {

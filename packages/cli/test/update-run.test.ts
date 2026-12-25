@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { tryFileLock } from "../src/atomic-file.js";
 import { updateAction } from "../src/commands/update.js";
 
 import {
@@ -372,6 +373,18 @@ describe("tidegap update: the services (KTD9)", () => {
     const w = world({ listenerLoaded: false });
     expect(await runUpdate(w.ctx)).toBe(0);
     expect(w.calls.some((c) => c.args[0] === "kickstart")).toBe(false);
+  });
+
+  it("a tick lock held after staging refuses the install with the tick sentence", async () => {
+    mkdirSync(dirname(db), { recursive: true });
+    const tick = tryFileLock(`${db}.tick`, 60_000)!;
+    try {
+      const w = world();
+      expect(await runUpdate(w.ctx)).toBe(1);
+      expect(w.err.at(-1)).toBe(words.tickBusy);
+    } finally {
+      tick.release();
+    }
   });
 
   it("a vetted dispatcher pid gets SIGTERM after the install, while the tick lock is held", async () => {

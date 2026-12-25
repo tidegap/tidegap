@@ -43,6 +43,7 @@ export const words = {
   notNewer: (installed: string, latest: string) => `Tidegap ${installed} is installed; the newest version is ${latest}. Nothing to install.`,
   notVisible: (version: string) => `npm cannot see ${CLI}@${version} with your npm settings (registry or mirror). Nothing was installed.`,
   taskRunning: "A task is running. Run tidegap update again after it ends.",
+  tickBusy: "A tick is at work now. Nothing changed. Run tidegap update again in a minute.",
   packFailed: (version: string, error: string) => `Could not keep a backup of ${version} (npm pack: ${error}). Nothing was installed.`,
   stageFailed: (error: string) => `The new version did not install in a staging folder (${error}). Nothing was installed.`,
   auditFailed: (error: string) => `npm audit signatures failed for the new version (${error}). Nothing was installed.`,
@@ -63,7 +64,9 @@ export const words = {
   sdkNoRecord: (sdk: string, version: string) =>
     `The runtime has ${sdk}, but ${CLI} ${version} records no tested version of it (tidegap.testedSdks). Nothing was changed. Keep this version until a release records it, or reinstall the runtime folder with the Mac app's installer or the install script.`,
   layoutFailed: (error: string) => `Could not lay out the new runtime folder (${error}). Nothing was changed.`,
-  rebuildFailed: (error: string) => `npm rebuild reported a failure (${error}); the self-test decides whether the new version runs.`,
+  rebuildFailed: (error: string) => `npm rebuild failed before the check (${error}).`,
+  rebuildPackage: (pkg: string) => `npm rebuild could not build ${pkg} before the check.`,
+  sqliteBuiltIn: "An optional native module was not built for this Node; Tidegap uses the built-in SQLite.",
   sdkFailed: (sdk: string, error: string) => `The new version failed its check: import ${sdk} (${error}).`,
   runtimeKept: (version: string) => `The runtime folder keeps ${version}; tidegap --version prints ${version}.`,
   runtimeUpdated: (version: string, old: string) => `Updated the runtime folder to ${version}; ${old} stays as cli.prev (tidegap update --rollback swaps it back).`,

@@ -367,6 +367,8 @@ export interface UpdateSession {
   step: (s: string, line?: string) => void;
   /** The run file's end state; prints the line; returns the code. */
   end: (state: UpdateRun["state"], line: string, code: number) => number;
+  /** The refusal of a busy test or a lock not taken: a running task, else a tick at work. */
+  busyLine: () => string;
   /** Take the tick lock (touched while held), then the busy test; false = a tick holds it or a task runs. */
   takeTickLock: () => boolean;
   /** Release the tick lock (before the listener restarts). */
@@ -402,6 +404,7 @@ export async function withUpdateSession(c: Resolved, db: string, body: (s: Updat
   };
   const session: UpdateSession = {
     busy: () => c.host.taskRunning(db) || c.host.tickRunning(db),
+    busyLine: () => (c.host.taskRunning(db) ? words.taskRunning : words.tickBusy),
     begin: (target, step) => write({ state: "running", target, step, line: "", started_at: c.now().toISOString(), ended_at: null }),
     step: (s, line = "") => {
       if (run) write({ ...run, step: s, line });
@@ -483,11 +486,11 @@ async function installGlobal(c: Resolved, copy: Copy, db: string, hasService: bo
   try {
     return await withUpdateSession(c, db, async (s) => {
       // A running task refuses before anything is asked or written (AE4).
-      if (s.busy()) return c.err(words.taskRunning), 1;
+      if (s.busy()) return c.err(s.busyLine()), 1;
       const installed = versionIn(c, pkgRoot) ?? c.running;
       const latest = await targetVersion(c, installed, npm);
       if (typeof latest === "number") return latest;
-      if (s.busy()) return c.err(words.taskRunning), 1;
+      if (s.busy()) return c.err(s.busyLine()), 1;
 
       s.begin(latest, "backup");
       // The MCP server is packed at its own installed version: it may lag behind the CLI.
@@ -514,7 +517,7 @@ async function installGlobal(c: Resolved, copy: Copy, db: string, hasService: bo
       const audit = auditFailure(await npm(["audit", "signatures", "--prefix", stage]));
       if (audit) return s.end("failed", words.auditFailed(audit), 1);
 
-      if (!s.takeTickLock()) return s.end("failed", words.taskRunning, 1);
+      if (!s.takeTickLock()) return s.end("failed", s.busyLine(), 1);
 
       s.step("install");
       // A global install stopped halfway can leave no working copy; the line names the way back first.
