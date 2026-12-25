@@ -115,6 +115,52 @@ public struct APIClient: Sendable {
         return await send(req, as: Ignored.self, allowNotFound: false).map { _ in () }
     }
 
+    /// `POST /api/update` on the person's click, with the confirm header the route asks for.
+    /// Each answer keeps the server's sentence; a 404 or 501 is a server that cannot update `target`.
+    public func startUpdate(_ target: UpdateTarget) async -> APIResult<UpdateStart> {
+        var req = request(baseURL.appendingPathComponent("api/update"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("update", forHTTPHeaderField: "X-Tidegap-Confirm")
+        req.httpBody = Data(#"{"target":"\#(target.rawValue)"}"#.utf8)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await transport(req)
+        } catch let error as URLError where Self.offlineCodes.contains(error.code) {
+            return .offline
+        } catch {
+            return .error(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else { return .error("not an HTTP response") }
+        let body = try? JSONDecoder().decode(UpdateAnswer.self, from: data)
+        switch http.statusCode {
+        case 401: return .unpaired
+        case 404: return .ok(.unsupported(nil))
+        case 501: return .ok(.unsupported(body?.error))
+        case 200..<300:
+            if body?.state == "printed", let line = body?.line { return .ok(.printed(line)) }
+            return .ok(.started)
+        default: return .ok(.refused(body?.error ?? "HTTP \(http.statusCode)"))
+        }
+    }
+
+    /// The keys of a `POST /api/update` answer the app shows; each read on its own.
+    private struct UpdateAnswer: Decodable {
+        var state: String?
+        var line: String?
+        var error: String?
+
+        enum CodingKeys: String, CodingKey { case state, line, error }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            state = try? c.decodeIfPresent(String.self, forKey: .state)
+            line = try? c.decodeIfPresent(String.self, forKey: .line)
+            error = try? c.decodeIfPresent(String.self, forKey: .error)
+        }
+    }
+
     /// `POST /api/jobs/<id>/pause`, no body: cancels the pending run.
     public func pauseJob(_ jobId: String) async -> APIResult<Job> {
         await jobAction(jobId, .pause)

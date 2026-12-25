@@ -95,6 +95,7 @@ import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
 import { guardedLinkError, type GuardOptions } from "../providers/macos-privacy.js";
 import type { UpdateView } from "../update/cache.js";
 import { pageWords } from "../update/page-words.js";
+import type { UpdateTarget } from "../update/run-file.js";
 
 /** How the page server's shared readiness read asks for one answer (see `cachedReadiness`). */
 export interface ReadinessRead {
@@ -1192,9 +1193,9 @@ function restartNeeded(ctx: ApiContext): boolean {
 }
 
 /**
- * `POST /api/update`: an empty body or `{target}`, nothing else. The CLI
- * (the copy the services run) updates here; the app and the extension come
- * in a later release (501). The update code loads from disk: a server older
+ * `POST /api/update`: an empty body or `{target}`, nothing else: the CLI
+ * (the copy the services run), the Mac app or the extension files, each by
+ * the same detached worker. The update code loads from disk: a server older
  * than that code refuses.
  */
 async function updateAction(ctx: ApiContext, body: Body): Promise<ApiResponse> {
@@ -1202,10 +1203,9 @@ async function updateAction(ctx: ApiContext, body: Body): Promise<ApiResponse> {
   if (extra) return error(400, extra);
   const target = body.target ?? "cli";
   if (typeof target !== "string" || !UPDATE_TARGETS.includes(target)) return error(400, "target must be cli, app or extension");
-  if (target !== "cli") return { status: 501, body: { error: pageWords.pageNotYet, code: "not_yet" } };
   if (!ctx.updater) return error(404, "not found");
   if (restartNeeded(ctx)) return { status: 409, body: { error: RESTART_NEEDED, code: "restart_needed" } };
-  return ctx.updater.start();
+  return ctx.updater.start(target as UpdateTarget);
 }
 
 // ── Connected apps (native clients, page token only) ─────────────────────

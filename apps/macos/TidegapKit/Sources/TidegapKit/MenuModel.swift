@@ -8,8 +8,12 @@ public enum MenuCommand: Equatable, Sendable {
     case send(MenuSend, confirm: MenuConfirm?)
     /// A job act of the menu for a server without `GET /api/view/menu`.
     case job(String, JobAction)
-    /// The update hint for an app older than the CLI it runs.
+    /// The update hint for an app older than the CLI it runs, on a server without the `update` field.
     case updateApp(app: String, cli: String)
+    /// `POST /api/update` for this target.
+    case update(UpdateTarget)
+    /// The last update's sentence in full.
+    case updateResult(String)
     case openTidegap, notifications, appSettings, launchAtLogin, retry, quit
 }
 
@@ -91,11 +95,20 @@ public enum MenuModel {
         public var appVersion: String?
         /// The `cli_version` of the server the app is attached to, nil while unknown.
         public var cliVersion: String?
+        /// The summary's `update` field; nil from a server without it.
+        public var update: UpdateField?
+        /// `lines.update`: the restart sentence while the server must restart.
+        public var updateLine: String?
+        /// A click on "Update Tidegap" is on its way to the server.
+        public var updateStarting: Bool
+        /// Launch at login was on before this update and is off now (`LoginItemLapse`).
+        public var loginItemLapsed: Bool
 
         public init(
             state: ConnectionState, answer: MenuAnswer? = nil, jobs: [Job] = [], jobsSupported: Bool = false,
             launchAtLoginTitle: String = "Launch at Login", launchAtLoginOn: Bool = false,
-            now: Date = Date(), timeZone: TimeZone = .current, appVersion: String? = nil, cliVersion: String? = nil
+            now: Date = Date(), timeZone: TimeZone = .current, appVersion: String? = nil, cliVersion: String? = nil,
+            update: UpdateField? = nil, updateLine: String? = nil, updateStarting: Bool = false, loginItemLapsed: Bool = false
         ) {
             self.state = state
             self.answer = answer
@@ -107,6 +120,10 @@ public enum MenuModel {
             self.timeZone = timeZone
             self.appVersion = appVersion
             self.cliVersion = cliVersion
+            self.update = update
+            self.updateLine = updateLine
+            self.updateStarting = updateStarting
+            self.loginItemLapsed = loginItemLapsed
         }
     }
 
@@ -120,8 +137,8 @@ public enum MenuModel {
             }
             return tidy([
                 MenuLine(id: "problem", title: problem.title, line: problem.hint, enabled: false), fix,
-                .separator("--launch"), launchAtLogin(input),
-            ] + ending(input))
+                .separator("--launch"),
+            ] + launchAtLogin(input) + ending(input))
         }
         var lines: [MenuLine]
         switch input.state {
@@ -141,8 +158,7 @@ public enum MenuModel {
             .separator("--app"),
             MenuLine(id: "notifications", title: "Notifications and Grid…", command: .notifications),
             MenuLine(id: "app-settings", title: "App Settings…", command: .appSettings, key: ","),
-            launchAtLogin(input),
-        ] + ending(input)
+        ] + launchAtLogin(input) + ending(input)
         return tidy(lines)
     }
 
@@ -228,13 +244,18 @@ public enum MenuModel {
         MenuLine(id: "jobs", title: "Jobs", children: tidy(children))
     }
 
-    /// The last lines: "Update the app…" when the CLI is newer than the app, the grey version line, Quit.
+    /// The last lines: the update lines (`UpdateMenu`) while connected (an earlier summary's
+    /// `update` field is no state to act on), or on a server without the `update` field
+    /// "Update the app…" when the CLI is newer than the app; the grey version line, Quit.
     static func ending(_ input: Input) -> [MenuLine] {
         var lines: [MenuLine] = [.separator("--version")]
+        if input.state.isConnected, let update = input.update {
+            lines += UpdateMenu.lines(update, line: input.updateLine, appVersion: input.appVersion, starting: input.updateStarting)
+        }
         if let app = input.appVersion {
             var title = "Tidegap " + app
             if let cli = input.cliVersion, cli != app {
-                if AppVersion.isNewer(cli, than: app) {
+                if input.update == nil, AppVersion.isNewer(cli, than: app) {
                     lines.append(MenuLine(id: "update-app", title: "Update the app…", command: .updateApp(app: app, cli: cli)))
                 }
                 title += " · tidegap CLI " + cli
@@ -244,8 +265,11 @@ public enum MenuModel {
         return lines + [.separator("--quit"), quit]
     }
 
-    static func launchAtLogin(_ input: Input) -> MenuLine {
-        MenuLine(id: "launch-at-login", title: input.launchAtLoginTitle, command: .launchAtLogin, checked: input.launchAtLoginOn)
+    /// "Launch at Login", after the one line that says the update turned it off.
+    static func launchAtLogin(_ input: Input) -> [MenuLine] {
+        let item = MenuLine(id: "launch-at-login", title: input.launchAtLoginTitle, command: .launchAtLogin, checked: input.launchAtLoginOn)
+        guard input.loginItemLapsed, !input.launchAtLoginOn else { return [item] }
+        return [MenuLine(id: "login-item-lapsed", title: LoginItemLapse.title, line: LoginItemLapse.hint, enabled: false), item]
     }
 
     /// No separator first, last or next to another.

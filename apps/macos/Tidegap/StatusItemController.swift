@@ -15,6 +15,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private var menuOpen = false
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    /// Sheets asked for while another is on the page window; each shows when the one before ends.
+    private var sheets = SheetQueue<AppSheet>()
 
     init(model: AppModel) {
         self.model = model
@@ -63,7 +65,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             renderMenu()
         } else {
             // Track the menu's answers too, so a redraw follows them once the menu is open.
-            _ = (model.menuAnswer, model.jobs, model.jobsSupported)
+            _ = (model.menuAnswer, model.jobs, model.jobsSupported, model.updateStarting)
         }
     }
 
@@ -101,7 +103,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let lines = MenuModel.build(.init(
             state: model.state, answer: model.menuAnswer, jobs: model.jobs, jobsSupported: model.jobsSupported,
             launchAtLoginTitle: model.launchAtLogin.menuTitle, launchAtLoginOn: model.launchAtLogin.isOn,
-            appVersion: model.appVersion, cliVersion: model.cliVersion
+            appVersion: model.appVersion, cliVersion: model.cliVersion,
+            update: model.summary?.update?.value, updateLine: model.summary?.lines?.value?.update,
+            updateStarting: model.updateStarting, loginItemLapsed: model.loginItemLapse.showsLine
         ))
         MenuRenderer.apply(lines, to: menu, target: self, action: #selector(menuClicked(_:)))
     }
@@ -112,12 +116,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .open(let view): model.showView(view)
         case .send(let act, let confirm): send(act, asking: confirm)
         case .job(let jobId, let action): perform(action, jobId: jobId)
-        case .openTidegap: model.showWindow()
+        case .openTidegap: model.openTidegap()
         case .notifications: model.showIntegrations()
         case .appSettings: showSettings()
         case .launchAtLogin: toggleLaunchAtLogin()
         case .retry: model.retry()
-        case .updateApp(let app, let cli): showUpdateHint(app: app, cli: cli)
+        case .updateApp(let app, let cli): present(.updateHint(app: app, cli: cli))
+        case .update(let target): startUpdate(target)
+        case .updateResult(let line): present(.message(line))
         case .quit: NSApp.terminate(nil)
         }
     }
@@ -218,19 +224,47 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
-    /// How to update an app older than its CLI: a sheet on the page window, as the launch-at-login offer is,
-    /// so it never blocks Quit. "Copy command" puts the update command on the pasteboard.
-    private func showUpdateHint(app: String, cli: String) {
+    /// One click, one `POST /api/update`. A started worker shows its steps in the menu; any other
+    /// answer is a sheet, never `runModal`, so the quit the update asks for always goes through.
+    private func startUpdate(_ target: UpdateTarget) {
+        Task { @MainActor [weak self, model] in
+            switch await model.startUpdate(target) {
+            case nil: break
+            case .message(let line): self?.present(.message(line))
+            case .hint(let app, let cli): self?.present(.updateHint(app: app, cli: cli))
+            }
+        }
+    }
+
+    /// A sheet on the page window; while another sheet is on it, this one waits for it (`SheetQueue`).
+    private func present(_ sheet: AppSheet) {
         model.showWindow()
-        guard let window = mainWindow, window.attachedSheet == nil else { return }
-        let words = AppVersion.updateAlert(app: app, cli: cli)
+        guard let window = mainWindow, let now = sheets.ask(sheet, windowHasSheet: window.attachedSheet != nil) else { return }
+        begin(now, on: window)
+    }
+
+    /// The next waiting sheet, after the one on the window ended.
+    private func presentNext(on window: NSWindow) {
+        guard let next = sheets.next(windowHasSheet: window.attachedSheet != nil) else { return }
+        begin(next, on: window)
+    }
+
+    private func begin(_ sheet: AppSheet, on window: NSWindow) {
         let alert = NSAlert()
-        alert.messageText = words.title
-        alert.informativeText = words.body
-        alert.addButton(withTitle: "Copy command")
-        alert.addButton(withTitle: "OK").keyEquivalent = "\u{1b}"
+        switch sheet {
+        case .message(let line):
+            alert.messageText = line
+        case .updateHint(let app, let cli):
+            // How to update an app older than its CLI on a server without the app's update.
+            // "Copy command" puts the command the sentence names on the pasteboard.
+            let words = AppVersion.updateAlert(app: app, cli: cli)
+            alert.messageText = words.title
+            alert.informativeText = words.body
+            alert.addButton(withTitle: "Copy command")
+            alert.addButton(withTitle: "OK").keyEquivalent = "\u{1b}"
+        }
         alert.beginSheetModal(for: window) { response in
-            guard response == .alertFirstButtonReturn else { return }
+            guard case .updateHint = sheet, response == .alertFirstButtonReturn else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(AppVersion.updateCommand, forType: .string)
         }
@@ -263,6 +297,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         window.subtitle = subtitle
         // Before the window is first drawn: its first frame has the theme (U46).
         paintTheme(window)
+        // A waiting sheet starts once the one before has left the window; the window lives as long as the app.
+        NotificationCenter.default.addObserver(forName: NSWindow.didEndSheetNotification, object: window, queue: .main) {
+            [weak self, weak window] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { if let window { self?.presentNext(on: window) } } }
+        }
         return window
     }
 
@@ -311,6 +350,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let wanted: NSApplication.ActivationPolicy = AppPresence.policy(for: windows) == .regular ? .regular : .accessory
         if NSApp.activationPolicy() != wanted { NSApp.setActivationPolicy(wanted) }
     }
+}
+
+/// A sheet of the page window that `SheetQueue` may hold.
+enum AppSheet: Equatable {
+    /// One sentence, worded by the server or the app.
+    case message(String)
+    /// "Update the app…" on a server that cannot update the app.
+    case updateHint(app: String, cli: String)
 }
 
 /// Draws `MenuLine`s into an `NSMenu` and updates it in place: an item keeps

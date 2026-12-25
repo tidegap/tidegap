@@ -128,6 +128,10 @@ public struct Summary: Codable, Equatable, Sendable {
     public var notices: Lenient<Notices>? = nil
     /// `classic` or `next`: the page the server serves. Nil from a 0.32.0 server, which serves the old page.
     public var page: Lenient<String>? = nil
+    /// The release check and the last update's progress. Nil from a 0.34.1 server: the menu shows the old hint.
+    public var update: Lenient<UpdateField>? = nil
+    /// The server's sentences; only `lines.update` is read.
+    public var lines: Lenient<SummaryLines>? = nil
 
     /// The page this server serves, for the route of a view link.
     public var servedPage: ServedPage { ServedPage(summaryField: page?.value) }

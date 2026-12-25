@@ -30,7 +30,7 @@ import { underTest } from "../env.js";
 import type { UpdateRun } from "../update/cache.js";
 import type { UpdateContext } from "../update/run.js";
 import type { ProcessProbe } from "../update/services.js";
-import { readUpdateRun, UPDATE_LOCK_FILE, UPDATE_LOCK_STALE_MS, writeUpdateRunFile } from "../update/run-file.js";
+import { readUpdateRun, UPDATE_LOCK_FILE, UPDATE_LOCK_STALE_MS, writeUpdateRunFile, type UpdateTarget } from "../update/run-file.js";
 import { NOT_FOR_TOOLS } from "../update/tool-env.js";
 import type { PagePlan } from "../update/worker.js";
 import { pageWords as words } from "../update/page-words.js";
@@ -83,8 +83,8 @@ export interface PageUpdaterOptions {
   /** The version this server runs. */
   running: () => string;
   tidegapHome: string;
-  /** The plan: default the update code's, loaded on the first click. */
-  plan?: () => Promise<PagePlan>;
+  /** The plan of a target: default the update code's, loaded on the first click. */
+  plan?: (target: UpdateTarget) => Promise<PagePlan>;
   /** Test seams of the update code (host, exec, the service reader). */
   update?: Partial<UpdateContext>;
   spawn?: WorkerSpawner;
@@ -109,13 +109,13 @@ export class PageUpdater {
     return readUpdateRun(this.opts.tidegapHome, { now: () => this.now(), ...(this.opts.probe ? { probe: this.opts.probe } : {}) });
   }
 
-  private plan(): Promise<PagePlan> {
-    if (this.opts.plan) return this.opts.plan();
-    return import("../entries/update.js").then((m) => m.pageUpdatePlan(this.opts.running(), { tidegapHome: this.opts.tidegapHome, ...this.opts.update }));
+  private plan(target: UpdateTarget): Promise<PagePlan> {
+    if (this.opts.plan) return this.opts.plan(target);
+    return import("../entries/update.js").then((m) => m.pageUpdatePlan(this.opts.running(), { tidegapHome: this.opts.tidegapHome, ...this.opts.update }, target));
   }
 
-  /** One click. */
-  async start(): Promise<ApiResponse> {
+  /** One click on the Update of `target`. */
+  async start(target: UpdateTarget = "cli"): Promise<ApiResponse> {
     const home = this.opts.tidegapHome;
     const live = this.run();
     if (live?.state === "running") return { status: 409, body: { error: words.updateBusy, code: "busy", run: live } };
@@ -127,7 +127,7 @@ export class PageUpdater {
     const timer = setInterval(() => lock.touch(), LOCK_TOUCH_MS);
     timer.unref();
     try {
-      const plan = await this.plan();
+      const plan = await this.plan(target);
       switch (plan.kind) {
         case "busy":
           return { status: 409, body: { error: words.pageBusy, code: "task_running" } };

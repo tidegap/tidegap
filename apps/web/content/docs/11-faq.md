@@ -35,7 +35,7 @@ The absolute paths work when Claude Code starts without your login shell's `PATH
 ### Does it send my data anywhere?
 
 <!-- source: apps/web/public/install.md; apps/web/src/app/docs/page.tsx v2 paths ("telemetry.key ... never sent") -->
-Nothing goes to Tidegap's authors. Tasks and receipts stay in `~/.tidegap/queue.db` on your machine. Tidegap fetches grid forecasts from public grid feeds, and a task's prompt goes only to the AI provider you configured, when the task runs.
+Nothing goes to Tidegap's authors. Tasks and receipts stay in `~/.tidegap/queue.db` on your machine. Tidegap fetches grid forecasts from public grid feeds, and a task's prompt goes only to the AI provider you configured, when the task runs. `tidegap update --app` and `tidegap update --extension` download a release archive from GitHub Releases, only when you run them.
 
 ### Do I need an account?
 

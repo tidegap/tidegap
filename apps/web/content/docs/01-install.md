@@ -37,6 +37,10 @@ In Claude Code, run `/tidegap:plan --by 24h`: it shows the chosen window and que
 }
 ```
 
+### Update {#update}
+
+Run `tidegap update`. It updates the copy the tick daemon runs and names the next step for the Mac app and the browser extension when they are installed. `tidegap update --app` (macOS) replaces the Mac app with the release archive of the same version, and `tidegap update --extension` replaces the unpacked extension files in `~/.tidegap/extension/chrome`. Both download from GitHub Releases and check the archive against the SHA-256 the CLI package records. After an app update, macOS may ask again for the app's permissions (notifications, launch at login). After an extension update, open the popup and press Reload. Until a release attaches the archives and their hashes, both commands say that this version carries no archive hashes, and replace nothing.
+
 ### Libraries {#libraries}
 
 Call the scheduler from your own code instead of an agent host:

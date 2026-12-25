@@ -740,15 +740,14 @@ describe("POST /api/update: the page and the Mac app only", () => {
     expect((await post("/api/update", { target: "cli" }, { origin: EXT_ORIGIN })).status).toBe(403);
   });
 
-  it("the page token and a macos token with the confirm header get 501 not_yet for the app and the extension; nothing on disk changes", async () => {
+  it("the app and extension targets keep the CLI's gates: an extension token 403, no confirm header 403; nothing on disk changes", async () => {
     // The client-token use record is written by every client request; the route itself writes nothing.
     const files = () => readdirSync(dir, { recursive: true }).filter((f) => !String(f).startsWith("ui-clients")).sort();
     const before = files();
-    for (const call of [{}, { token: mac }]) {
-      for (const target of ["app", "extension"]) {
-        const res = await post("/api/update", { target }, { ...call, headers: CONFIRM });
-        expect(res.status).toBe(501);
-        expect(res.body.code).toBe("not_yet");
+    for (const target of ["app", "extension"]) {
+      expect(await post("/api/update", { target }, { token: ext, headers: CONFIRM })).toEqual({ status: 403, body: { error: "forbidden" } });
+      for (const call of [{}, { token: mac }]) {
+        expect(await post("/api/update", { target }, call)).toEqual({ status: 403, body: { error: "missing confirm header", code: "confirm_header" } });
       }
     }
     expect(files()).toEqual(before);

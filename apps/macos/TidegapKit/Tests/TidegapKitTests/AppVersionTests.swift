@@ -34,7 +34,10 @@ import Testing
         let words = AppVersion.updateAlert(app: "0.34.1", cli: "0.34.2")
         #expect(words.title == "Update the app")
         #expect(words.body == "This app is Tidegap 0.34.1, and the tidegap CLI is 0.34.2. "
-            + "The app is built from the Tidegap repository: run git pull in your checkout, then apps/macos/scripts/install.sh.")
+            + "This tidegap ui cannot update the app. If you built the app from the Tidegap repository, "
+            + "run this command in the root folder of your checkout: git pull && apps/macos/scripts/install.sh")
+        // The copied command runs only where the sentence says: the checkout's root folder.
+        #expect(words.body.hasSuffix("root folder of your checkout: " + AppVersion.updateCommand))
         #expect(AppVersion.updateCommand == "git pull && apps/macos/scripts/install.sh")
     }
 }

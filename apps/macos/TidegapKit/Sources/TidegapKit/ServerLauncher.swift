@@ -96,6 +96,22 @@ public final class ServerLauncher {
     public var commandOverride: [String]?
     /// Settings override; nil lets `tidegap ui` pick its default port.
     public var port: Int?
+    /// `<tidegap home>/update.lock`; nil reads as free.
+    public var updateLock: UpdateLock?
+    /// The summary's `update.run` is running; set by the connection after each summary. It
+    /// counts for `updateHoldLimit` after the last summary that said so: a server that stops
+    /// answering in the middle of an update cannot hold replacements for ever.
+    public var updateRunning: Bool {
+        get { updateSeenRunningAt.map { (0..<Self.updateHoldLimit).contains(now().timeIntervalSince($0)) } ?? false }
+        set { updateSeenRunningAt = newValue ? now() : nil }
+    }
+    /// The longest an update counts as running without a summary that says so again.
+    public static let updateHoldLimit: TimeInterval = 900
+    private var updateSeenRunningAt: Date?
+
+    /// While an update runs or holds its lock, no server is replaced for its version: the
+    /// code on disk is changing, and the update itself restarts what it must.
+    public var replacementHeld: Bool { updateRunning || updateLock?.isHeld == true }
 
     /// The login shell's last answer that had a `PATH`.
     private var shell: (path: String?, tidegap: String?)?
@@ -259,9 +275,9 @@ public final class ServerLauncher {
         if let port { argv += ["--port", String(port)] }
         if let child, child.isRunning, childArgv == argv,
            let record = discovery.read(), record.pid == child.pid, discovery.isAlive(record.pid) {
-            // A runtime update since the spawn leaves the child on old code.
+            // A runtime update since the spawn leaves the child on old code; it stays while an update runs.
             let version = await currentVersion()
-            if version == nil || record.cliVersion == version {
+            if version == nil || record.cliVersion == version || replacementHeld {
                 return DiscoveredServer(pid: record.pid, port: record.port)
             }
         }
@@ -386,6 +402,11 @@ public final class ServerLauncher {
         switch verdict {
         case .reuse: return found
         case .foreign: return nil
+        case .replace(let reason) where replacementHeld:
+            if loggedHeldPids.insert(record.pid).inserted {
+                notice("Kept tidegap ui pid \(record.pid) (\(reason)): an update is running")
+            }
+            return found
         case .replace(let reason):
             // A clock set back makes the time since negative: that ends the hold.
             if let lastReplaceAt, (0..<Self.replaceHoldInterval).contains(now().timeIntervalSince(lastReplaceAt)) {
