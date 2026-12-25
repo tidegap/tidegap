@@ -126,6 +126,7 @@ describe("two ticks at once", () => {
       OLLAMA_HOST: host,
       TIDEGAP_CLAUDE_CODE: "0",
       TIDEGAP_NO_NOTIFY: "1",
+      TIDEGAP_UPDATE_CHECK: "off",
       NO_COLOR: "1",
     };
     const run = () =>

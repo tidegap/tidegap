@@ -86,7 +86,7 @@ describe("daemon mode and unit-started ticks only", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  const env = () => ({ PATH: process.env.PATH ?? "", HOME: dir });
+  const env = () => ({ PATH: process.env.PATH ?? "", HOME: dir, TIDEGAP_UPDATE_CHECK: "off" });
 
   it("tick --daemon stamps its start and tick lines; tick --once prints none", async () => {
     const db = join(dir, "q.db");

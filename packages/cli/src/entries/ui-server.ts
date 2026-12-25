@@ -7,6 +7,7 @@
  */
 
 import { runUi } from "../commands/ui.js";
+import { checkForUpdateWhenStale } from "../update/cache.js";
 
 export interface UiServerOptions {
   db?: string;
@@ -15,10 +16,19 @@ export interface UiServerOptions {
   open?: boolean;
 }
 
-/** The command's action: serve until SIGINT or SIGTERM, then exit; a start error prints its message and exits 1. */
-export async function uiAction(opts: UiServerOptions, cliVersion: string): Promise<void> {
+/**
+ * The command's action: serve until SIGINT or SIGTERM, then exit; a start
+ * error prints its message and exits 1. A stale update cache is refreshed
+ * once, beside the start (KTD3): the server never waits on the registry.
+ */
+export async function uiAction(
+  opts: UiServerOptions,
+  cliVersion: string,
+  deps: { run?: typeof runUi; updateCheck?: () => Promise<unknown> } = {},
+): Promise<void> {
+  void (deps.updateCheck ?? (() => checkForUpdateWhenStale({ guard: {} })))();
   try {
-    const code = await runUi({ db: opts.db, port: opts.port, region: opts.region, open: opts.open !== false, cliVersion });
+    const code = await (deps.run ?? runUi)({ db: opts.db, port: opts.port, region: opts.region, open: opts.open !== false, cliVersion });
     process.exit(code);
   } catch (err) {
     // eslint-disable-next-line no-console

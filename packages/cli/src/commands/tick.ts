@@ -100,6 +100,7 @@ import { refreshDeliveryScripts } from "../delivery/scripts.js";
 import { noticeSweep, wakeSweep } from "../handoff/notices.js";
 import { resultFileSweep } from "../handoff/results.js";
 import { rotateOwnLog } from "../logs/rotate.js";
+import { checkForUpdateWhenStale, type UpdateCheckOptions } from "../update/cache.js";
 
 export interface TickCommandOptions {
   db?: string;
@@ -140,6 +141,8 @@ export interface TickCommandOptions {
   exit?: (code: number) => void;
   /** Runs `ps` for the process start times of the tick lock rule (tests); default {@link defaultExec}. */
   exec?: ProbeExec;
+  /** The update check's inputs (tests); default the Tidegap home's cache, this env and the env file. */
+  updateCheck?: UpdateCheckOptions;
 }
 
 /** Who started a tick: the unit (launchd, systemd, a `tick --daemon` loop) or a person. */
@@ -964,6 +967,11 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
 
 const TICK_LOGS = ["tick.log", "ui-tick.log"] as const;
 
+/** KTD3: after the tick's work and its line, a stale cache asks the registry; it never throws. */
+function updateCheckAfterTick(opts: TickCommandOptions): Promise<unknown> {
+  return checkForUpdateWhenStale({ ...(opts.envFile !== undefined ? { envFile: opts.envFile } : {}), ...opts.updateCheck });
+}
+
 export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
   if (opts.daemon) {
     const interval = Math.max(1, opts.interval ?? 60);
@@ -1010,6 +1018,8 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
         const result = await runTickOnce({ ...opts, signal: stop.signal });
         // eslint-disable-next-line no-console
         console.log(result.message);
+        // Not awaited: the next tick never waits on the registry; the lock keeps two checks apart.
+        void updateCheckAfterTick(opts);
         await delay(interval * 1000, undefined, { signal: stop.signal }).catch(() => undefined);
       }
     } finally {
@@ -1025,5 +1035,7 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
   const result = await runTickOnce(opts);
   // eslint-disable-next-line no-console
   console.log(result.message);
+  // Awaited, so the process does not exit under the request; it ends within the check's timeout.
+  await updateCheckAfterTick(opts);
   return result.exitCode;
 }

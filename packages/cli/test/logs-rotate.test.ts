@@ -404,6 +404,7 @@ describe("the CLI rotates its default log (built CLI, temp HOME)", () => {
       HOME: root,
       XDG_CONFIG_HOME: join(root, ".config"),
       TIDEGAP_USAGE: "off",
+      TIDEGAP_UPDATE_CHECK: "off",
       TIDEGAP_NO_NOTIFY: "1",
       NODE_DISABLE_COMPILE_CACHE: "1",
       ...extra,
