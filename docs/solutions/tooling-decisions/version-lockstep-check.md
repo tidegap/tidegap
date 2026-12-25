@@ -90,3 +90,4 @@ check-versions: expected 0.16.0 (from packages/core-ts/package.json)
 ## Related
 
 - `trusted-publishing-release-workflow.md` (the current release path)
+- `pnpm-dependency-refresh-workflow.md`, "The lockfile resolves a package once per importer (#439)": the tested SDK record that release verify checks
