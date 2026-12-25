@@ -5,13 +5,28 @@
  * spawns a process, signals one or reaches the network.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { runUpdate, runUpdateCheck, UPDATE_RUN_FILE, type UpdateContext, type UpdateExec, why } from "../src/update/run.js";
+import { updateAction } from "../src/commands/update.js";
+
+import {
+  auditFailure,
+  globalPrefixArgs,
+  manualReinstall,
+  resolveContext,
+  restartServices,
+  runUpdate,
+  runUpdateCheck,
+  UPDATE_RUN_FILE,
+  type UpdateContext,
+  type UpdateExec,
+  type UpdateSession,
+  why,
+} from "../src/update/run.js";
 import type { RegistryFetch } from "../src/update/check.js";
 import type { UpdateHost } from "../src/update/host.js";
 import type { ServiceLaunch } from "../src/update/service-copy.js";
@@ -104,9 +119,9 @@ function world(o: Options = {}): World {
       for (const s of args.slice(1).filter((x) => x.startsWith("@"))) writeFileSync(join(dest, `${s.slice(1).replace("/", "-").replace(/@(?=\d)/, "-")}.tgz`), "");
       return { status: 0, stdout: "", stderr: "" };
     }
-    if (a === "audit") return { status: o.audit ?? 0, stdout: "", stderr: o.audit ? "1 package has an invalid signature" : "" };
+    if (a === "audit") return { status: o.audit ?? 0, stdout: o.audit ? "" : "audited 9 packages in 1s\n\n9 packages have verified registry signatures\n", stderr: o.audit ? "1 package has an invalid signature" : "" };
     if (a === "install" && b === "--prefix") return { status: 0, stdout: "", stderr: "" };
-    if (a === "install" && b === "-g") return globalInstall(args.slice(2).filter((x) => !x.startsWith("--")));
+    if (a === "install" && b === "-g") return globalInstall(args.slice(2).filter((x, i, all) => !x.startsWith("--") && all[i - 1] !== "--prefix"));
     return { status: 1, stdout: "", stderr: `unexpected npm ${args.join(" ")}` };
   };
   const exec: UpdateExec = async (cmd, args) => {
@@ -226,6 +241,84 @@ describe("tidegap update: npm global", () => {
     expect(runFile().state).toBe("rolled_back");
   });
 
+  it("before the global install, the exact reinstall command of the backup is printed", async () => {
+    const w = world();
+    expect(await runUpdate(w.ctx)).toBe(0);
+    const tgz = join(tidegapHome, "update-backup", "tidegap-cli-1.0.0.tgz");
+    expect(w.out[0]).toBe(words.backupKept(INSTALLED, `npm install -g --prefix ${join(root, "prefix")} ${tgz}`));
+  });
+
+  it("a rollback that cannot reinstall offline names the exact command for each tarball", async () => {
+    writePkg(mcpDir(), INSTALLED);
+    const w = world({ brokenSelfTest: true });
+    const exec = w.ctx.exec!;
+    w.ctx.exec = async (cmd, args, opts) =>
+      args.includes("--offline") ? { status: 1, stdout: "", stderr: "ENOTCACHED request to the registry failed" } : exec(cmd, args, opts);
+    expect(await runUpdate(w.ctx)).toBe(1);
+    const backup = join(tidegapHome, "update-backup");
+    const command = `npm install -g --prefix ${join(root, "prefix")} ${join(backup, "tidegap-cli-1.0.0.tgz")} ${join(backup, "tidegap-mcp-1.0.0.tgz")}`;
+    expect(w.err.at(-1)).toBe(words.rollbackFailed(INSTALLED, command));
+    expect(runFile().state).toBe("failed");
+  });
+
+  it("an @tidegap/mcp behind the CLI is packed at its own installed version", async () => {
+    writePkg(mcpDir(), "0.9.0");
+    const w = world();
+    expect(await runUpdate(w.ctx)).toBe(0);
+    const pack = w.calls.find((c) => c.args[1] === "pack")!.args;
+    expect(pack).toContain("@tidegap/mcp@0.9.0");
+    expect(pack).not.toContain("@tidegap/mcp@1.0.0");
+  });
+
+  it("npm runs without the provider and Tidegap keys; npm's own settings stay", async () => {
+    const env = {
+      PATH: "/usr/bin",
+      ANTHROPIC_API_KEY: "k1",
+      OPENAI_API_KEY: "k2",
+      TIDEGAP_TELEGRAM_BOT_TOKEN: "k3",
+      CLAUDE_CODE_OAUTH_TOKEN: "k4",
+      STRIPE_SECRET_KEY: "k5",
+      WATTTIME_USERNAME: "k6",
+      WATTTIME_PASSWORD: "k7",
+      CLAUDE_CODE_MESSAGING_TOKEN: "k8",
+      GEMINI_API_KEY: "k9",
+      AWS_SECRET_ACCESS_KEY: "k10",
+      NPM_TOKEN: "npm",
+      npm_config_registry: "https://registry.example/",
+      npm_config_userconfig: "/home/u/.npmrc",
+      HTTPS_PROXY: "http://proxy.example:8080",
+      https_proxy: "http://proxy.example:8080",
+      NO_PROXY: "localhost",
+      NODE_EXTRA_CA_CERTS: "/etc/ca.pem",
+      HOME: "/home/u",
+    };
+    const seen: NodeJS.ProcessEnv[] = [];
+    const w = world({ ctx: { env } });
+    const exec = w.ctx.exec!;
+    w.ctx.exec = async (cmd, args, opts) => {
+      if (args[0] === npmCli && opts?.env) seen.push(opts.env);
+      return exec(cmd, args, opts);
+    };
+    expect(await runUpdate(w.ctx)).toBe(0);
+    expect(seen.length).toBeGreaterThan(3);
+    for (const e of seen) {
+      expect(Object.keys(e).sort()).toEqual(["HOME", "HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "NO_PROXY", "NPM_TOKEN", "PATH", "https_proxy", "npm_config_registry", "npm_config_userconfig"]);
+      expect(e.PATH).toBe(`${dirname(node)}:/usr/bin`);
+    }
+  });
+
+  it("an error thrown mid-update marks the run file failed, then goes on to the caller", async () => {
+    const w = world();
+    const exec = w.ctx.exec!;
+    w.ctx.exec = async (cmd, args, opts) => {
+      if (args[1] === "audit") throw new Error("EACCES: permission denied");
+      return exec(cmd, args, opts);
+    };
+    await expect(runUpdate(w.ctx)).rejects.toThrow("EACCES");
+    expect(runFile()).toMatchObject({ state: "failed", line: words.stopped("audit", "EACCES: permission denied") });
+    expect(existsSync(join(tidegapHome, "update.lock"))).toBe(false);
+  });
+
   it("a running task refuses: nothing asked, installed or written", async () => {
     const w = world({ taskRunning: true });
     expect(await runUpdate(w.ctx)).toBe(1);
@@ -300,6 +393,14 @@ describe("tidegap update: the services (KTD9)", () => {
     expect(w.kills.filter(([, s]) => s !== 0)).toEqual([]);
     expect(w.out).toContain(words.dispatcherOld(4242));
   });
+
+  it("on Windows, it says that no service was restarted", async () => {
+    const w = world({ ctx: { platform: "win32" } });
+    const session = { releaseTickLock: () => {} } as unknown as UpdateSession;
+    const lines = await restartServices(resolveContext(w.ctx), session, db, false);
+    expect(lines).toEqual([words.tickNext, words.windowsServices]);
+    expect(w.calls).toHaveLength(0);
+  });
 });
 
 describe("tidegap update: the service copy", () => {
@@ -319,6 +420,16 @@ describe("tidegap update: the service copy", () => {
     expect(w.err).toEqual([words.serviceRefused(words.copyLine("source", service), stepFor("source"))]);
     expect(w.calls).toHaveLength(0);
     expect(versionAt(cliDir())).toBe(INSTALLED);
+  });
+
+  it("a service node that links to this process's node is one copy, not two", async () => {
+    const link = join(root, "brew", "bin", "node");
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(node, link);
+    const w = world({ service: { unit: "launchd", node: link, script: script(), db } });
+    expect(await runUpdate(w.ctx)).toBe(0);
+    expect(w.out.some((l) => l.startsWith("This command runs"))).toBe(false);
+    expect(versionAt(cliDir())).toBe(LATEST);
   });
 });
 
@@ -402,6 +513,28 @@ describe("tidegap update --check", () => {
 });
 
 
+describe("tidegap update: the command", () => {
+  it("an error the update throws prints one sentence with the way out and exit 1, no stack trace", async () => {
+    const w = world();
+    const written: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => (written.push(String(chunk)), true));
+    const before = process.exitCode;
+    try {
+      await updateAction({}, INSTALLED, {
+        ...w.ctx,
+        readService: () => {
+          throw new Error("EACCES: permission denied");
+        },
+      });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      spy.mockRestore();
+      process.exitCode = before;
+    }
+    expect(written).toEqual([`${words.crashed("EACCES: permission denied")}\n`]);
+  });
+});
+
 describe("tidegap update: why a command failed", () => {
   it("names npm's cause line, never its code or log path line", () => {
     const stderr = [
@@ -415,5 +548,45 @@ describe("tidegap update: why a command failed", () => {
     expect(why({ status: 1, stdout: "", stderr: audit })).toBe("npm error found no dependencies to audit that were installed from a supported registry");
     expect(why({ status: 1, stdout: "", stderr: "pnpm: no such package\n" })).toBe("pnpm: no such package");
     expect(why({ status: null, stdout: "", stderr: "" })).toBe("did not run");
+  });
+});
+
+describe("tidegap update: the audit, the prefix and the printed command", () => {
+  it("the audit passes only on exit 0 with npm's verified signatures line", () => {
+    const real = "audited 41 packages in 1s\n\n41 packages have verified registry signatures\n\n6 packages have verified attestations\n";
+    expect(auditFailure({ status: 0, stdout: real, stderr: "" })).toBeUndefined();
+    expect(auditFailure({ status: 0, stdout: "1 package has a verified registry signature\n", stderr: "" })).toBeUndefined();
+    // An npm older than 8.13 runs a plain `npm audit` for `audit signatures` and can exit 0.
+    expect(auditFailure({ status: 0, stdout: "found 0 vulnerabilities\n", stderr: "" })).toMatch(/no verified registry signatures/);
+    expect(auditFailure({ status: 1, stdout: "", stderr: "npm error found no installed dependencies to audit\n" })).toBe("npm error found no installed dependencies to audit");
+  });
+
+  it("an npm audit that exits 0 without verifying signatures installs nothing", async () => {
+    const w = world();
+    const exec = w.ctx.exec!;
+    w.ctx.exec = async (cmd, args, opts) => (args[1] === "audit" ? { status: 0, stdout: "found 0 vulnerabilities\n", stderr: "" } : exec(cmd, args, opts));
+    expect(await runUpdate(w.ctx)).toBe(1);
+    expect(installs(w)).toHaveLength(0);
+    expect(versionAt(cliDir())).toBe(INSTALLED);
+  });
+
+  it("the global install and its rollback name the copy's own prefix (npx sets npm_config_prefix to its own)", async () => {
+    const w = world({ brokenSelfTest: true, ctx: { env: { PATH: "/usr/bin", npm_config_prefix: "/elsewhere" } } });
+    expect(await runUpdate(w.ctx)).toBe(1);
+    for (const call of installs(w)) expect(call.args.slice(2, 5)).toEqual(["-g", "--prefix", join(root, "prefix")]);
+  });
+
+  it("finds the prefix of npm's global folder on each platform, or none for another shape", () => {
+    expect(globalPrefixArgs("darwin", "/opt/homebrew/lib/node_modules")).toEqual(["--prefix", "/opt/homebrew"]);
+    expect(globalPrefixArgs("linux", "/x/node_modules")).toEqual([]);
+    expect(globalPrefixArgs("win32", "C:/Users/u/AppData/Roaming/npm/node_modules")).toEqual(["--prefix", "C:/Users/u/AppData/Roaming/npm"]);
+  });
+
+  it("quotes each word of the printed command for the shell when it needs it", () => {
+    expect(manualReinstall("darwin", "npm-global", ["/h/a b/c.tgz", "/h/it's$x.tgz"], ["--prefix", "/p"])).toBe(
+      "npm install -g --prefix /p '/h/a b/c.tgz' '/h/it'\\''s$x.tgz'",
+    );
+    expect(manualReinstall("win32", "npm-global", ["C:\\Users\\a b\\c.tgz"])).toBe('npm install -g "C:\\Users\\a b\\c.tgz"');
+    expect(manualReinstall("linux", "pnpm-global", ["/h/c.tgz"])).toBe("pnpm add -g /h/c.tgz");
   });
 });

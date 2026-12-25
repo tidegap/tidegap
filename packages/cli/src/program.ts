@@ -868,8 +868,10 @@ export function buildProgram(): Command {
 
   program
     .command("update")
-    .description("Update the copy the services run (npm or pnpm global), or print the step for any other install")
+    .description("Update the copy the services run (npm or pnpm global, or the runtime folder), or print the step for any other install")
     .option("--check", "Ask the registry now and print whether a newer version exists; installs nothing")
+    .option("--rollback", "Swap the runtime folder's earlier version (cli.prev) back in")
+    .option("--repair", "Finish or undo an interrupted update of the runtime folder; installs nothing")
     // The update code lives in its own entry and loads only for this command.
     .action(async (opts: UpdateCommandOptions) => (await import("./entries/update.js")).updateAction(opts, CLI_VERSION));
 

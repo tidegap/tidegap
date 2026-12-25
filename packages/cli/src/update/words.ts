@@ -46,11 +46,33 @@ export const words = {
   installFailed: (error: string) => `The install failed (${error}).`,
   selfTestFailed: (check: string, error: string) => `The new version failed its check: ${check} (${error}).`,
   rolledBack: (version: string) => `Reinstalled ${version} from the backup; tidegap --version prints ${version}.`,
-  rollbackFailed: (version: string, folder: string) =>
-    `The backup of ${version} did not reinstall. Install it by hand from the tarballs in ${folder}: npm install -g <file>.`,
+  backupKept: (version: string, command: string) => `Kept a backup of ${version}. If the install stops halfway, reinstall it with: ${command}`,
+  rollbackFailed: (version: string, command: string) => `The backup of ${version} did not reinstall. Reinstall it with the network on: ${command}`,
+  stopped: (step: string, error: string) => `The update stopped at the ${step} step (${error}).`,
+  crashed: (error: string) => `tidegap update stopped with an error (${error}). Run tidegap update --repair, then tidegap update again.`,
   installed: (version: string, packages: string) => `Installed ${packages} ${version}.`,
   servicesMoved: (old: string, now: string) =>
     `The services still start ${old}; the new copy is ${now}. Run tidegap install once to point them at the new copy.`,
+
+  // The runtime folder (KTD7)
+  noRuntime: (folder: string) => `No runtime folder at ${folder}; nothing to update or repair.`,
+  notRuntime: (copy: string) => `--rollback and --repair work on the runtime folder; the services run ${copy}.`,
+  sdkNoRecord: (sdk: string, version: string) =>
+    `The runtime has ${sdk}, but ${CLI} ${version} records no tested version of it (tidegap.testedSdks). Nothing was changed. Keep this version until a release records it, or reinstall the runtime folder with the Mac app's installer or the install script.`,
+  layoutFailed: (error: string) => `Could not lay out the new runtime folder (${error}). Nothing was changed.`,
+  rebuildFailed: (error: string) => `npm rebuild reported a failure (${error}); the self-test decides whether the new version runs.`,
+  sdkFailed: (sdk: string, error: string) => `The new version failed its check: import ${sdk} (${error}).`,
+  runtimeKept: (version: string) => `The runtime folder keeps ${version}; tidegap --version prints ${version}.`,
+  runtimeUpdated: (version: string, old: string) => `Updated the runtime folder to ${version}; ${old} stays as cli.prev (tidegap update --rollback swaps it back).`,
+  postCheckFailed: (version: string, error: string) => `The swapped-in ${version} did not start (${error}).`,
+  swapFailed: (error: string, version: string) => `The swap stopped (${error}); the runtime folder holds ${version}.`,
+  swappedBack: (version: string) => `Swapped ${version} back into the runtime folder; tidegap --version prints ${version}.`,
+  swapBackFailed: (folder: string) => `The runtime folder could not be swapped back. Run npx -y ${CLI} update --repair, or reinstall the runtime folder at ${folder}.`,
+  noPrevious: "No earlier version is kept in the runtime folder (cli.prev); nothing to roll back.",
+  rolledBackRuntime: (version: string, other: string) => `Rolled the runtime folder back to ${version}; ${other} stays as cli.prev (tidegap update --rollback swaps again).`,
+  repaired: (version: string) => `Repaired an interrupted update: the runtime folder holds ${version}.`,
+  nothingToRepair: (version: string) => `Nothing to repair: the runtime folder holds ${version}.`,
+  runtimeBroken: (folder: string) => `The runtime folder at ${folder} is not whole and no kept copy can replace it. Reinstall it with the Mac app's installer or the install script.`,
 
   // The services (KTD9)
   tickNext: "The tick loads this version on its next run.",
@@ -61,6 +83,7 @@ export const words = {
   uiRestart: "A running tidegap ui serves the old version until it restarts; the Mac app replaces it by itself.",
   mcpRestart: "Restart each MCP host (Claude Code, Cursor, Claude Desktop) to load the new @tidegap/mcp.",
   reloadPending: "launchd still runs an older tick agent: run tidegap install after the running task ends.",
+  windowsServices: "Windows has no Tidegap service unit, so nothing was restarted. A scheduled tick loads the new version on its next run; restart a running tidegap channels serve by hand.",
 };
 
 /** The kind's name in a sentence. */
@@ -90,7 +113,7 @@ export function stepFor(kind: InstallKind): string {
     case "npx":
       return `Run npx -y ${CLI}@latest.`;
     case "runtime":
-      return "Reinstall the runtime folder with the Mac app's installer or the install script.";
+      return "Run tidegap update.";
     case "source":
       return "Run git pull && pnpm build in the checkout.";
     case "unknown":

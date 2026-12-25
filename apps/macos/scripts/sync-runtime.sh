@@ -2,6 +2,9 @@
 # Installs this checkout's CLI build into the runtime that the launchd units
 # run, then restarts the channels listener. The tick is started, never killed.
 #   apps/macos/scripts/sync-runtime.sh [runtime-dir]
+# This is the developer path, from a source checkout. A user who installed the
+# runtime from npm releases updates it with `tidegap update` instead (staging,
+# signature audit, self-test, swap by rename; `tidegap update --rollback`).
 # The runtime dir is the argument, else TIDEGAP_RUNTIME_DIR, else
 # ~/.tidegap/runtime. Under it the script reads only cli/package.json and
 # cli/node_modules/@tidegap/core/package.json. It writes only cli/dist, cli/ui,
