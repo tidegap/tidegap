@@ -13,6 +13,7 @@ export interface UpdateFacts {
   latest?: string | null;
   restart_needed?: boolean;
   command?: string | null;
+  run?: { state: string; target: string; step: string; line: string } | null;
 }
 
 /** The release check's sentences: Settings › General, the page's callout, `lines.update` and `tidegap status` say the same words. */
@@ -24,6 +25,11 @@ export const UPDATE_WORDS = {
   off: "The release check is off: TIDEGAP_UPDATE_CHECK or DO_NOT_TRACK is set. To turn it on, remove that key from the environment and from ~/.config/tidegap/env.",
   unknown: "Tidegap could not reach the npm registry yet, so it cannot tell whether a newer release is out. It asks once a day.",
   restart: "Tidegap {installed} is installed, but this page server still runs {running}. Restart it: quit and reopen tidegap ui or the Mac app.",
+  // Settings › General's Update button and the progress of a live run.
+  button: "Update",
+  buttonBusy: "Updating\u2026",
+  progress: "Updating to {target}: {step}.",
+  progressStarting: "Updating.",
 } as const;
 
 const fill = (text: string, values: Record<string, string>): string => text.replace(/\{(\w+)\}/g, (_, k: string) => values[k] ?? "");

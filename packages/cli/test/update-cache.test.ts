@@ -20,6 +20,7 @@ import {
   writeUpdateCache,
   UPDATE_CHECK_LOCK_STALE_MS,
   type UpdateCache,
+  type UpdateRun,
 } from "../src/update/cache.js";
 import { CHECK_TIMEOUT_MS, updateCheckOff } from "../src/update/settings.js";
 
@@ -270,6 +271,21 @@ describe("updateSource", () => {
     expect(read()).toMatchObject({ state: "newer", installed: "1.2.3" });
     now = new Date(NOW.getTime() + 60_000);
     expect(read()).toMatchObject({ state: "current", installed: "1.3.0", restart_needed: true });
+    expect(reads).toBe(2);
+  });
+
+  it("an update that ends is followed at once: the installed version is read again and the answer asks for a restart", () => {
+    let installed = "1.2.3";
+    let reads = 0;
+    let run: UpdateRun | null = { state: "running", target: "1.3.0", step: "swap", line: "", started_at: NOW.toISOString(), ended_at: null };
+    writeUpdateCache(path, cache({ latest: "1.3.0" }));
+    const read = updateSource({ running: "1.2.3", cachePath: path, kind: "runtime", env: {}, envFile: null, installed: () => (reads++, installed), now: () => NOW, run: () => run });
+    expect(read()).toMatchObject({ state: "newer", restart_needed: false });
+    installed = "1.3.0";
+    expect(read()).toMatchObject({ restart_needed: false });
+    run = { ...run!, state: "done", ended_at: NOW.toISOString() };
+    expect(read()).toMatchObject({ state: "current", installed: "1.3.0", restart_needed: true });
+    expect(read()).toMatchObject({ restart_needed: true });
     expect(reads).toBe(2);
   });
 

@@ -68,9 +68,9 @@ export async function get(path, init) {
   return answer(await request(path, init));
 }
 
-/** POST, with a JSON body when one is given. */
-export async function post(path, body) {
-  return answer(await request(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) }));
+/** POST, with a JSON body when one is given, and extra headers (the Update button's confirm header). */
+export async function post(path, body, headers) {
+  return answer(await request(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body), headers }));
 }
 
 /** The address of view `name` with the page's zone and `params`. */

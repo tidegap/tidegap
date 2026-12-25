@@ -75,6 +75,7 @@ import { summaryParts, type CleanWindow, type ForecastPoint } from "./summary.js
 import type { DispatcherControl } from "./dispatcher.js";
 import type { Appearance } from "./appearance.js";
 import type { ServiceInstaller } from "./service-install.js";
+import type { PageUpdater } from "./update-route.js";
 import { channelPostBodyKind, TELEGRAM_POST_ROUTES, type Integrations } from "./integrations.js";
 import { currentRegion, REGION_RE, type RegionViewInputs } from "../region.js";
 import { envGuardedReason, handleSettings } from "./settings.js";
@@ -93,6 +94,7 @@ import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
 import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
 import { guardedLinkError, type GuardOptions } from "../providers/macos-privacy.js";
 import type { UpdateView } from "../update/cache.js";
+import { pageWords } from "../update/page-words.js";
 
 /** How the page server's shared readiness read asks for one answer (see `cachedReadiness`). */
 export interface ReadinessRead {
@@ -189,6 +191,8 @@ export interface ApiContext {
   appearance?: Appearance;
   /** The `update` field of the summary and the status, read from the update check's cache; absent = no field. */
   update?: () => UpdateView;
+  /** The Update button (`POST /api/update`); absent = no such route. */
+  updater?: PageUpdater;
 }
 
 /** The job secret names; throws the `guarded_folder` refusal instead of opening a guarded file. */
@@ -1181,18 +1185,27 @@ async function status(ctx: ApiContext): Promise<ApiResponse> {
 const UPDATE_TARGETS: readonly string[] = ["cli", "app", "extension"];
 
 /** The sentence of a route refused because this server runs older code than the copy on disk. */
-export const RESTART_NEEDED = "Tidegap was updated while this page server ran. Restart it (quit and reopen tidegap ui or the Mac app), then try again.";
+export const RESTART_NEEDED = pageWords.pageRestartNeeded;
 
 function restartNeeded(ctx: ApiContext): boolean {
   return updateOf(ctx)?.restart_needed === true;
 }
 
-/** `POST /api/update`: the body is checked; the update worker arrives in a later release, so the route answers 501. */
-function updateAction(body: Body): ApiResponse {
+/**
+ * `POST /api/update`: an empty body or `{target}`, nothing else. The CLI
+ * (the copy the services run) updates here; the app and the extension come
+ * in a later release (501). The update code loads from disk: a server older
+ * than that code refuses.
+ */
+async function updateAction(ctx: ApiContext, body: Body): Promise<ApiResponse> {
   const extra = onlyKeys(body, ["target"]);
   if (extra) return error(400, extra);
-  if (typeof body.target !== "string" || !UPDATE_TARGETS.includes(body.target)) return error(400, "target must be cli, app or extension");
-  return { status: 501, body: { error: "Updating from the page is not available in this version of Tidegap.", code: "not_yet" } };
+  const target = body.target ?? "cli";
+  if (typeof target !== "string" || !UPDATE_TARGETS.includes(target)) return error(400, "target must be cli, app or extension");
+  if (target !== "cli") return { status: 501, body: { error: pageWords.pageNotYet, code: "not_yet" } };
+  if (!ctx.updater) return error(404, "not found");
+  if (restartNeeded(ctx)) return { status: 409, body: { error: RESTART_NEEDED, code: "restart_needed" } };
+  return ctx.updater.start();
 }
 
 // ── Connected apps (native clients, page token only) ─────────────────────
@@ -1290,7 +1303,7 @@ async function routeApi(ctx: ApiContext, method: string, pathname: string, param
     // The install loads the CLI's program code from disk: a server older than that code refuses.
     return restartNeeded(ctx) ? { status: 409, body: { error: RESTART_NEEDED, code: "restart_needed" } } : ctx.serviceInstall.install();
   }
-  if (route.length === 1 && route[0] === "update") return method === "POST" ? updateAction(body) : error(405, "method not allowed");
+  if (route.length === 1 && route[0] === "update") return method === "POST" ? updateAction(ctx, body) : error(405, "method not allowed");
   if (route.length === 2 && route[0] === "settings" && route[1] === "appearance") {
     return ctx.appearance ? ctx.appearance.handle(method, body, ctx.now?.().getTime()) : error(404, "not found");
   }

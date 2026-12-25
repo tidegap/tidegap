@@ -18,6 +18,10 @@
  *     Mac", which installs the background service) and `POST /api/update` answer the page token and a `macos` client token only,
  *     and never an extension origin, whatever the token (403). A caller that
  *     cannot reply gets `actions.reply: false`;
+ *   - `POST /api/update` (the Update button) also needs the header
+ *     `X-Tidegap-Confirm: update` (403 without it): a cross-site form cannot
+ *     send a custom header. The route takes no version, package, path or
+ *     command, and starts at most 3 updates per 10 minutes (`update-route.ts`);
  *   - `GET /api/tasks/<id>/attachments/<n>` (a run's stored file) answers
  *     the page token and a `macos` client token only, never an extension;
  *     `n` is a number, the file comes from the stored list, and the answer
@@ -61,7 +65,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-import { ATTACHMENT_TYPES, LAST_TICK_META_KEY, taskAttachments, TaskStore, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, type Readiness } from "@tidegap/core";
+import { ATTACHMENT_TYPES, LAST_TICK_META_KEY, resolveTidegapHome, taskAttachments, TaskStore, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, type Readiness } from "@tidegap/core";
 
 import { resolveLauncher } from "../commands/install.js";
 import { claudeSettingsPath } from "../claude-settings.js";
@@ -79,6 +83,7 @@ import { TaskEvents, type SettingsSection } from "./events.js";
 import { Integrations, type IntegrationsConfig } from "./integrations.js";
 import { rateLimited, SlidingWindowLimiter } from "./rate-limit.js";
 import { ServiceInstaller } from "./service-install.js";
+import { PageUpdater, UPDATE_CONFIRM_HEADER, UPDATE_CONFIRM_VALUE } from "./update-route.js";
 
 /** Largest POST body read, in bytes. */
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -568,7 +573,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
   // Read once at start, as the static files are: serving `/` then only stats the config file.
   appearance.theme();
   const readiness = opts.readiness ? cachedReadiness(opts.readiness, store, () => (opts.now?.() ?? new Date()).getTime()) : undefined;
-  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, appearance, page: "next", ...(readiness ? { readiness } : {}) };
+  // The Update button updates the copy the services run, for the user of this Tidegap home.
+  const updater = opts.updater ?? new PageUpdater({ running: () => opts.update?.().running ?? "0.0.0", tidegapHome: opts.stateDir ?? resolveTidegapHome() });
+  const ctx: ApiContext = { ...opts, store, scheduler, dispatcher, clients, integrations, statusline, serviceInstall, updater, appearance, page: "next", ...(readiness ? { readiness } : {}) };
   const assets = new StaticAssets(opts.assetDir ?? defaultAssetDir(), STATIC_FILES);
   const tokenDigest = digest(opts.token);
   /** Replies per minute, per token (the key is a digest, never the token). */
@@ -671,6 +678,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
           (method === "POST" && segments[0] === "view");
         if (pageOrMacOnly && !pageOrMac) {
           return send(res, 403, { error: "forbidden" });
+        }
+        if (method === "POST" && isApiRoute(url.pathname, "update") && req.headers[UPDATE_CONFIRM_HEADER] !== UPDATE_CONFIRM_VALUE) {
+          return send(res, 403, { error: "missing confirm header", code: "confirm_header" });
         }
         if (isAttachmentRoute(segments)) return sendAttachment(res, method, store, opts.dbPath, segments[1]!, segments[3]!);
         const limiter = isTaskReplyRoute(method, url.pathname)

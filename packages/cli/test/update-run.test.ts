@@ -31,6 +31,7 @@ import type { RegistryFetch } from "../src/update/check.js";
 import type { UpdateHost } from "../src/update/host.js";
 import type { ServiceLaunch } from "../src/update/service-copy.js";
 import { stepFor, words } from "../src/update/words.js";
+import { runUpdateWorker } from "../src/update/worker.js";
 
 const INSTALLED = "1.0.0";
 const LATEST = "1.1.0";
@@ -588,5 +589,44 @@ describe("tidegap update: the audit, the prefix and the printed command", () => 
     );
     expect(manualReinstall("win32", "npm-global", ["C:\\Users\\a b\\c.tgz"])).toBe('npm install -g "C:\\Users\\a b\\c.tgz"');
     expect(manualReinstall("linux", "pnpm-global", ["/h/c.tgz"])).toBe("pnpm add -g /h/c.tgz");
+  });
+});
+
+describe("tidegap update --worker: the run the page started always ends", () => {
+  /** The run file the route writes before it starts this process as the worker. */
+  const pageRun = (pid = process.pid) => {
+    mkdirSync(tidegapHome, { recursive: true });
+    writeFileSync(join(tidegapHome, UPDATE_RUN_FILE), JSON.stringify({ state: "running", target: "", step: "starting", line: words.pageStarting, started_at: STARTED, ended_at: null, worker: { pid, at: STARTED } }));
+  };
+  const file = () => JSON.parse(readFileSync(join(tidegapHome, UPDATE_RUN_FILE), "utf8")) as Record<string, unknown>;
+
+  it("the update's own session takes over the file and ends it done, with no worker field", async () => {
+    pageRun();
+    const w = world();
+    expect(await runUpdateWorker(w.ctx)).toBe(0);
+    expect(versionAt(cliDir())).toBe(LATEST);
+    expect(file()).toMatchObject({ state: "done", target: LATEST });
+    expect(file()).not.toHaveProperty("worker");
+  });
+
+  it("a refusal before the update begins (a task started meanwhile) ends the file failed with the refusal", async () => {
+    pageRun();
+    const w = world({ taskRunning: true });
+    expect(await runUpdateWorker(w.ctx)).toBe(1);
+    expect(file()).toEqual({ state: "failed", target: "", step: "starting", line: words.taskRunning, started_at: STARTED, ended_at: "2026-12-24T12:00:00.000Z" });
+  });
+
+  it("a throw ends the file failed with the crash sentence", async () => {
+    pageRun();
+    const w = world({ ctx: { readService: () => { throw new Error("boom"); } } });
+    expect(await runUpdateWorker(w.ctx)).toBe(1);
+    expect(file()).toMatchObject({ state: "failed", line: words.crashed("boom") });
+  });
+
+  it("a file another worker owns is left as it is", async () => {
+    pageRun(process.pid + 100_000);
+    const w = world({ taskRunning: true });
+    expect(await runUpdateWorker(w.ctx)).toBe(1);
+    expect(file()).toMatchObject({ state: "running", worker: { pid: process.pid + 100_000 } });
   });
 });

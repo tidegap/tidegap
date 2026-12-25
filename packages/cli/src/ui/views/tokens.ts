@@ -16,6 +16,9 @@ import { createRequire } from "node:module";
 import type { ApiContext, ApiResponse } from "../api.js";
 import { CLIENT_NAME_MAX, ClientRegistryError, type ClientInfo, type ClientKind, type ClientUse } from "../clients.js";
 import type { ActionState, Confirm } from "./actions.js";
+import { runningCopy } from "../../update/install-kind.js";
+import type { UpdateFacts } from "../../update/sentence.js";
+import { stepFor } from "../../update/page-words.js";
 import { updateOf } from "./needs-you.js";
 import { countText, formatterFor, machine, TYPED_DISCARD, UPDATE_WORDS, updateSentence, type Formatter } from "./words.js";
 
@@ -189,6 +192,25 @@ export function tokensView(ctx: ApiContext, params: URLSearchParams): ApiRespons
   };
 }
 
+/**
+ * The Update row of Settings › General: the release check's sentence, the
+ * last run's progress or result, and the Update button where the copy has an
+ * update step (grey while a run is live). A copy with none gets its step.
+ */
+function updateRow(u: UpdateFacts, text: string): Record<string, unknown> {
+  const run = u.run;
+  const live = run?.state === "running";
+  const progress = live && run.target ? UPDATE_WORDS.progress.replace("{target}", () => run.target).replace("{step}", () => run.step) : run?.line;
+  const newer = u.state === "newer" && !u.restart_needed;
+  return {
+    label: UPDATE_WORDS.label,
+    text,
+    run: run ? { state: run.state, text: progress || UPDATE_WORDS.progressStarting } : null,
+    button: newer && u.command ? { label: UPDATE_WORDS.button, busy: UPDATE_WORDS.buttonBusy, disabled: live } : null,
+    step: newer && !u.command ? stepFor(runningCopy().kind) : null,
+  };
+}
+
 /** Settings › General: the theme, the version and the release check, this page and help. */
 export function generalSection(ctx: ApiContext): Record<string, unknown> {
   const where = machine();
@@ -207,7 +229,7 @@ export function generalSection(ctx: ApiContext): Record<string, unknown> {
           : null,
     // The copy on disk: after an update it is newer than this server, and the Update row says to restart.
     version: { label: "Version", value: `tidegap ${update?.installed ?? cliVersion()}` },
-    update: sentence ? { label: UPDATE_WORDS.label, text: sentence } : null,
+    update: sentence ? updateRow(update!, sentence) : null,
     this_page: {
       label: "This page",
       text: mac

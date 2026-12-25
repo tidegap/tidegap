@@ -65,9 +65,10 @@ interface Call {
   json?: unknown;
   type?: string;
   method?: string;
+  headers?: Record<string, string>;
 }
 async function api(path: string, call: Call = {}): Promise<{ status: number; body: Record<string, any> }> {
-  const headers: Record<string, string> = { authorization: `Bearer ${call.token ?? PAGE}` };
+  const headers: Record<string, string> = { authorization: `Bearer ${call.token ?? PAGE}`, ...call.headers };
   if (call.origin) headers.origin = call.origin;
   let body: string | undefined;
   if (call.json !== undefined) {
@@ -731,6 +732,7 @@ describe("job changes on the stream", () => {
 });
 
 describe("POST /api/update: the page and the Mac app only", () => {
+  const CONFIRM = { "x-tidegap-confirm": "update" };
   it("an extension token, an extension origin or a macos token from an extension origin gets 403; the page token from an extension origin gets 403", async () => {
     for (const call of [{ token: ext }, { token: ext, origin: EXT_ORIGIN }, { token: mac, origin: EXT_ORIGIN }]) {
       expect(await post("/api/update", { target: "cli" }, call)).toEqual({ status: 403, body: { error: "forbidden" } });
@@ -738,13 +740,13 @@ describe("POST /api/update: the page and the Mac app only", () => {
     expect((await post("/api/update", { target: "cli" }, { origin: EXT_ORIGIN })).status).toBe(403);
   });
 
-  it("the page token and a macos token pass the checks and get 501 not_yet until the update worker ships; nothing on disk changes", async () => {
+  it("the page token and a macos token with the confirm header get 501 not_yet for the app and the extension; nothing on disk changes", async () => {
     // The client-token use record is written by every client request; the route itself writes nothing.
     const files = () => readdirSync(dir, { recursive: true }).filter((f) => !String(f).startsWith("ui-clients")).sort();
     const before = files();
     for (const call of [{}, { token: mac }]) {
-      for (const target of ["cli", "app", "extension"]) {
-        const res = await post("/api/update", { target }, call);
+      for (const target of ["app", "extension"]) {
+        const res = await post("/api/update", { target }, { ...call, headers: CONFIRM });
         expect(res.status).toBe(501);
         expect(res.body.code).toBe("not_yet");
       }
@@ -753,18 +755,18 @@ describe("POST /api/update: the page and the Mac app only", () => {
   });
 
   it("a foreign origin or no Authorization header gets the refusal every route gets", async () => {
-    expect(await post("/api/update", { target: "cli" }, { origin: "https://evil.example" })).toEqual({ status: 403, body: { error: "forbidden origin" } });
-    expect(await post("/api/update", { target: "cli" }, { token: mac, origin: "https://evil.example" })).toEqual({ status: 403, body: { error: "forbidden origin" } });
-    const res = await fetch(`${ui.url}api/update`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ target: "cli" }) });
+    expect(await post("/api/update", { target: "cli" }, { origin: "https://evil.example", headers: CONFIRM })).toEqual({ status: 403, body: { error: "forbidden origin" } });
+    expect(await post("/api/update", { target: "cli" }, { token: mac, origin: "https://evil.example", headers: CONFIRM })).toEqual({ status: 403, body: { error: "forbidden origin" } });
+    const res = await fetch(`${ui.url}api/update`, { method: "POST", headers: { "content-type": "application/json", ...CONFIRM }, body: JSON.stringify({ target: "cli" }) });
     expect([res.status, await res.json()]).toEqual([401, { error: "unauthorized" }]);
   });
 
-  it("the body rules of every write route: no token 401, text/plain 415, an unknown key or target 400, GET 405", async () => {
-    expect((await post("/api/update", { target: "cli" }, { token: "no-such-token" })).status).toBe(401);
-    expect((await post("/api/update", { target: "cli" }, { type: "text/plain" })).status).toBe(415);
-    expect(await post("/api/update", { target: "cli", version: "9.9.9" })).toEqual({ status: 400, body: { error: "unknown field version" } });
-    expect((await post("/api/update", { target: "daemon" })).status).toBe(400);
-    expect((await post("/api/update", {})).status).toBe(400);
+  it("the body rules of every write route: no token 401, no confirm header 403, text/plain 415, an unknown key or target 400, GET 405", async () => {
+    expect((await post("/api/update", { target: "cli" }, { token: "no-such-token", headers: CONFIRM })).status).toBe(401);
+    expect(await post("/api/update", { target: "cli" })).toEqual({ status: 403, body: { error: "missing confirm header", code: "confirm_header" } });
+    expect((await post("/api/update", { target: "cli" }, { type: "text/plain", headers: CONFIRM })).status).toBe(415);
+    expect(await post("/api/update", { target: "cli", version: "9.9.9" }, { headers: CONFIRM })).toEqual({ status: 400, body: { error: "unknown field version" } });
+    expect((await post("/api/update", { target: "daemon" }, { headers: CONFIRM })).status).toBe(400);
     expect((await api("/api/update")).status).toBe(405);
   });
 
