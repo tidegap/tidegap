@@ -1,6 +1,6 @@
 /** The shared lock and atomic write of the env file and `channel-secrets.json` (S2 review follow-up). */
 
-import { existsSync, lstatSync, lutimesSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, lutimesSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,22 @@ describe("atomic-file", () => {
     dir = mkdtempSync(join(tmpdir(), "tidegap-atomic-"));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  // A stale lock in a folder this user may not write cannot be moved: the takeover used to retry forever.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("tryFileLock: a stale lock that cannot be moved gives up, it never spins", () => {
+    const ro = join(dir, "ro");
+    mkdirSync(ro);
+    const target = join(ro, "update-check.json");
+    writeFileSync(`${target}.lock`, "");
+    const old = new Date(Date.now() - 70_000);
+    utimesSync(`${target}.lock`, old, old);
+    chmodSync(ro, 0o500);
+    try {
+      expect(tryFileLock(target, 60_000)).toBeUndefined();
+    } finally {
+      chmodSync(ro, 0o700);
+    }
+  });
 
   it("tryFileLock: a touched lock stays fresh past staleMs; an untouched one is taken over; release deletes it", () => {
     const target = join(dir, "queue.db.tick");

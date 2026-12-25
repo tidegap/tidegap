@@ -701,7 +701,7 @@ describe("the route sweep: no extension answer carries text cut from a prompt or
     const { all, allowed, forbidden } = specRoutes(SPEC);
     const moved = "the spec's routes changed: add a sweep request for each new allowed route, check the parse still reads the scope bullets, then update this count";
     expect(allowed.length, moved).toBe(22);
-    expect(forbidden.length, moved).toBe(54);
+    expect(forbidden.length, moved).toBe(55);
     expect([...SWEPT].filter((r) => !all.includes(r))).toEqual([]);
     expect([...SWEPT].filter((r) => !allowed.includes(r))).toEqual([]);
   });

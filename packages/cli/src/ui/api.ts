@@ -92,6 +92,7 @@ import { asExtension, shownJobTitle, shownReadiness, shownTaskRefusal } from "./
 import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
 import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
 import { guardedLinkError, type GuardOptions } from "../providers/macos-privacy.js";
+import type { UpdateView } from "../update/cache.js";
 
 /** How the page server's shared readiness read asks for one answer (see `cachedReadiness`). */
 export interface ReadinessRead {
@@ -186,6 +187,8 @@ export interface ApiContext {
   testMode?: string;
   /** The stored theme (`/api/settings/appearance`); absent = no such route. */
   appearance?: Appearance;
+  /** The `update` field of the summary and the status, read from the update check's cache; absent = no field. */
+  update?: () => UpdateView;
 }
 
 /** The job secret names; throws the `guarded_folder` refusal instead of opening a guarded file. */
@@ -225,6 +228,7 @@ export function postBodyKind(pathname: string): "json" | "none" | undefined {
   if (route.length === 2 && route[0] === "integrations" && route[1] === "digest") return "json";
   if (route.length === 2 && route[0] === "settings" && (route[1] === "region" || route[1] === "limits" || route[1] === "appearance")) return "json";
   if (route.length === 2 && route[0] === "service" && route[1] === "install") return "none";
+  if (route.length === 1 && route[0] === "update") return "json";
   if (route.length === 2 && route[0] === "view" && (route[1] === "bulk" || route[1] === "limits" || route[1] === "telegram-events")) return "json";
   if (route.length === 3 && route[0] === "view" && route[1] === "job-form" && route[2] === "check") return "json";
   if (route[0] === "jobs") return jobsPostBodyKind(route);
@@ -1015,8 +1019,10 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
     // Redesign KTD4, after every older field: what needs the person, the badge and the tooltip.
     ...appendedFields(() => needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region })),
   };
+  // After every other field: the release check's answer, read from its cache.
+  const update = updateField(ctx);
   // The extension's summary is built from the fields it reads: a failed task's error line can quote a command or a folder.
-  if (ctx.caller === "extension") return { status: 200, body: extensionSummary(common) };
+  if (ctx.caller === "extension") return { status: 200, body: extensionSummary({ ...common, ...update }) };
   return {
     status: 200,
     body: {
@@ -1028,8 +1034,19 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
       }),
       // Redesign U44, last: which page the server serves, so the Mac app maps its links to that page's routes.
       ...(ctx.page ? { page: ctx.page } : {}),
+      ...update,
     },
   };
+}
+
+/**
+ * `{update}` when the server has the update field, else nothing; a failed
+ * read leaves it out. A key whose value is null is left out: every client
+ * polls the summary, and a client reads an absent key as null.
+ */
+function updateField(ctx: ApiContext): Record<string, unknown> {
+  const read = ctx.update;
+  return read ? appendedFields(() => ({ update: Object.fromEntries(Object.entries(read()).filter(([, v]) => v !== null)) })) : {};
 }
 
 /** {@link EXTENSION_FIELDS} of a summary, each finished task cut to its listed fields. */
@@ -1153,8 +1170,28 @@ async function status(ctx: ApiContext): Promise<ApiResponse> {
         next_reset: nextQuotaReset(s, now).toISOString(),
         margin_h: s.marginH,
       })),
+      ...updateField(ctx),
     },
   };
+}
+
+// ── Updates (page and Mac app only) ───────────────────────────────────────
+
+const UPDATE_TARGETS: readonly string[] = ["cli", "app", "extension"];
+
+/** The sentence of a route refused because this server runs older code than the copy on disk. */
+export const RESTART_NEEDED = "Tidegap was updated while this page server ran. Restart it (quit and reopen tidegap ui or the Mac app), then try again.";
+
+function restartNeeded(ctx: ApiContext): boolean {
+  return (updateField(ctx).update as Partial<UpdateView> | undefined)?.restart_needed === true;
+}
+
+/** `POST /api/update`: the body is checked; the update worker arrives in a later release, so the route answers 501. */
+function updateAction(body: Body): ApiResponse {
+  const extra = onlyKeys(body, ["target"]);
+  if (extra) return error(400, extra);
+  if (typeof body.target !== "string" || !UPDATE_TARGETS.includes(body.target)) return error(400, "target must be cli, app or extension");
+  return { status: 501, body: { error: "Updating from the page is not available in this version of Tidegap.", code: "not_yet" } };
 }
 
 // ── Connected apps (native clients, page token only) ─────────────────────
@@ -1248,8 +1285,11 @@ async function routeApi(ctx: ApiContext, method: string, pathname: string, param
   if (route[0] === "view") return handleView(ctx, method, route.slice(1), params, body);
   if (route.length === 2 && route[0] === "service" && route[1] === "install") {
     if (method !== "POST") return error(405, "method not allowed");
-    return ctx.serviceInstall ? ctx.serviceInstall.install() : error(404, "not found");
+    if (!ctx.serviceInstall) return error(404, "not found");
+    // The install loads the CLI's program code from disk: a server older than that code refuses.
+    return restartNeeded(ctx) ? { status: 409, body: { error: RESTART_NEEDED, code: "restart_needed" } } : ctx.serviceInstall.install();
   }
+  if (route.length === 1 && route[0] === "update") return method === "POST" ? updateAction(body) : error(405, "method not allowed");
   if (route.length === 2 && route[0] === "settings" && route[1] === "appearance") {
     return ctx.appearance ? ctx.appearance.handle(method, body, ctx.now?.().getTime()) : error(404, "not found");
   }
