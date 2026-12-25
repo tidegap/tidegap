@@ -1,7 +1,7 @@
 ---
 title: Deterministic tests for killing a process group and for async races
 date: 2026-10-17
-last_updated: 2026-12-23
+last_updated: 2026-12-25
 category: developer-experience
 module: packages/cli/test (claude-code-adapter.test.ts, jobs-runner.test.ts, jobs-tick.test.ts, channel-setup.test.ts, fixtures/fake-sink.ts), apps/macos/TidegapKit/Tests/TidegapKitTests/ServerLauncherTests.swift
 problem_type: developer_experience
@@ -17,7 +17,9 @@ applies_when:
   - "A test waits for a file that another process writes"
   - "A test frees a port and expects it to stay free while other tests run"
   - "A test passes a pid, a shell or a stderr text that depends on the machine it runs on"
-tags: [flaky-test, process-group, kill, polling, ci, signals, daemon, race, forced-exit, fake-timers, pid-file, ephemeral-port, swift-testing, made-up-pid, test-count, node-warning, revert-proof]
+  - "Code walks up a path, or retries a lock or an open in a loop"
+  - "A test run of a few files takes minutes, or an agent runs a test or QA command"
+tags: [flaky-test, process-group, kill, polling, ci, signals, daemon, race, forced-exit, fake-timers, pid-file, ephemeral-port, swift-testing, made-up-pid, test-count, node-warning, revert-proof, endless-loop, path-walk, dirname, lock-retry, hard-limit, alarm]
 ---
 
 # Process-group kill tests and async race tests
@@ -125,3 +127,10 @@ Three CI failures in two PRs came from a test that read the machine it ran on. E
 - **The per-test timeout cannot stop `spawnSync`.** Vitest's timeout fires on the event loop, and a synchronous child call blocks that loop. A `spawnSync` with no `timeout` in a test that waits on a child that never ends holds the worker until the CI job ends. One `build + test (node 20)` job of #416 ran to GitHub's 6-hour limit and kept no log. The review found no definite cause, only unbounded synchronous calls in the new tests: `exitedPid()` and the `ps -p 1` probe in `packages/core-ts/test/closure-dead-owner.test.ts`, `psStartedAt` in `closure-owner.test.ts`, and a child polling loop in `packages/cli/test/tick-lock.test.ts`. Each now has a 10 s bound (`timeout: 10_000`, or the child exits on its own) and fails with a clear text. Rule: every `spawnSync`, `execSync` and child loop in a test gets its own `timeout`.
 - **A per-call timeout is not a budget.** The tick's `ps` read has a 5 s limit (`PROBE_TIMEOUT_MS` in `packages/cli/src/platform/probe.ts`), but a tick reads one `ps` per live owner pid. N slow reads of 5 s could outlive `TICK_LOCK_STALE_MS` (60 s); the timer that touches the lock cannot fire during `spawnSync`, so a second tick would take the lock. The reads of one tick now share 10 s (`OWNER_PS_BUDGET_MS` in `ownerProbe`, `packages/core-ts/src/scheduler.ts`; Python `_OWNER_PS_BUDGET_S`); an owner not read in that time is "unknown" and its row stays. When a loop makes synchronous calls, bound the loop's total, not only each call.
 - **CI jobs get `timeout-minutes`.** #417 set one on every job of `ci.yml`, `extension.yml` and `codeql.yml`, at about 3 times the longest of 20 runs, so a hang fails in minutes and keeps its log. On `macos.yml` the limit sits on the steps, not the job: a macOS job that waits for a runner is cancelled by GitHub after about 15 minutes with no step run (it happened with and without a job limit). That cancel is a capacity note, not a test failure; re-run once, and read the job's step list (0 steps) before you look at the code. A step limit never counts the wait for a runner.
+
+## A loop that never ends, and a test run that can wait for ever (#443, #446)
+
+- **A walk up the folders must end for every input shape.** #443 added a walk from the running script up to a source checkout (`sourceCheckout` in `packages/cli/src/update/install-kind.ts`). It stopped at the root, where `dirname(dir) === dir`. On an empty or relative path it never got there: `dirname(".")` is `.`, and `dirname("")` is `.` too, so the walk did not move and did not stop. A run of two test files "ran" for 46 minutes before anyone saw it. Fix: the walk takes absolute paths only (`isAbsolute`, else `unknown`), and ends where `dirname` stops moving. `update-install-kind.test.ts` feeds the bad shapes: empty, relative, `/`, `//`, a trailing separator, `C:\`, `C:`, a UNC path, 4,000 segments and a symlink loop. Rule: for each loop over a path, name the input shapes that end it, and test the ones that do not look like a path.
+- **A retry loop needs a count, even when each step "cannot fail twice".** The review of #443 read every loop in the diff and in the code it called, and found a second hang in older code: `tryFileLock` in `packages/cli/src/atomic-file.ts` took over a stale lock with a `for (;;)`. In a folder this user may not write, the open failed with `EEXIST` and the rename of the stale lock with `EACCES`, so it spun for ever. It now stops after `MAX_LOCK_ATTEMPTS` (8) and returns no lock. Test: atomic-file.test.ts "a stale lock that cannot be moved gives up, it never spins". Without the bound, that test hangs, so it can only run under a hard limit.
+- **A per-test timeout cannot stop a synchronous loop.** Both hangs were plain loops with no `await`, so vitest's timeout never fired (see the section above for `spawnSync`). Only a limit outside the process ends them.
+- **An agent runs each test and QA command under a hard limit.** `perl -e 'alarm N; exec @ARGV' pnpm …` sends SIGALRM to the command after N seconds (exit 142). #443 ran its tests under `alarm 300`. Pick N for a loaded machine, not for an idle one: in #446 a 600 s limit ended the `pnpm qa ui` wrapper (exit 142) while its child `ui-flows.mjs` ran on, finished and closed its own browser. A limit that is too short orphans the suite's children and reports a failure that is not one. Read the suite's own output before you call it failed, and never kill the orphan by name (`../workflow-issues/end-processes-by-recorded-pid-only.md`).
