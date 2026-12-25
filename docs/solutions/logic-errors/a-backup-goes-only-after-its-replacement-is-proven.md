@@ -2,7 +2,7 @@
 title: "A folder swap with a journal: a backup goes only after its replacement is proven, and the sentence says what is on disk"
 date: 2026-12-25
 category: logic-errors
-module: packages/cli/src/update/runtime-swap.ts (swapIn, swapBack, repairSwap, settleOlder, undoSwap, recover), packages/cli/src/update/words.ts
+module: packages/cli/src/update/runtime-swap.ts (swapIn, swapBack, repairSwap, settleOlder, undoSwap, recover), packages/cli/src/update/words.ts, packages/cli/src/update/app.ts (removeQuietly, prepareSwap), packages/cli/src/update/extension.ts
 problem_type: logic_error
 component: tooling
 severity: high
@@ -11,7 +11,8 @@ applies_when:
   - "A journal or marker file lets a later run repair a cut-off swap"
   - "A repair or undo prints a result line"
   - "Reviewing crash safety of any multi-step change on disk"
-tags: [atomic-swap, rename, journal, backup, crash-safety, repair, rollback, runtime-folder, update]
+  - "A cleanup (a remove, a finally block) runs after the outcome of a run is decided"
+tags: [atomic-swap, rename, journal, backup, crash-safety, repair, rollback, runtime-folder, update, cleanup, finally, outcome]
 ---
 
 # A folder swap with a journal: the backup goes last
@@ -37,8 +38,15 @@ tags: [atomic-swap, rename, journal, backup, crash-safety, repair, rollback, run
 
 List every point where the process can die, including inside the undo and inside the repair, and for each point write two things: what is on disk, and what the next repair does with it. A crash-point table that only covers the main swap proves the main swap. The three defects sat in the undo path and in the order of a removal, so the table had to grow by the undo's own points (`packages/cli/test/update-runtime.test.ts`: "the earlier cli.prev while a swap is not safe", "a swap back that stopped before its first rename"). The same review step on a result line: read it next to the disk state of each point and ask whether it is still true.
 
+## After the outcome is decided, a cleanup cannot change it (#455)
+
+- **The wrong belief: a cleanup that throws is an error of the run.** In the first version of `tidegap update --app` and `--extension`, the removes of the backup before the earlier version (`.Tidegap.app.older`; for the extension, the temp folder that holds it) and of the temp folder ran after the swap and its proof, and a remove that threw made the run end "failed". The user read "failed" over an update that had finished: the new app ran, and the backup was in place. Review round 2 found it (P1).
+- **The rule now.** Once the outcome is decided, nothing after it can change it. Removes after the outcome go through `removeQuietly` (`packages/cli/src/update/app.ts`: `settle`, `discard` and the temp folder in `finally`) or a `try` with an empty `catch` (`extension.ts`). A leftover sits in a folder the update owns, and the next update removes it: `prepareSwap` drops a leftover `.older` next to a backup, or makes it the backup again when there is none.
+- **Where to look.** Any `finally`, any "settle" or "cleanup" step after the success line, any remove after a post-check. Ask of each: when it throws, what does the user read, and is that still true? The same holds the other way: a remove that the outcome depends on (a stale `.Tidegap.app.update` before the new bundle moves there) still fails the step, before anything is replaced.
+
 ## Related
 
+- `../best-practices/replacing-an-app-bundle-from-a-downloaded-archive.md`: the app and extension swap, staged before the quit.
 - `../best-practices/running-npm-to-update-the-cli.md`: the staging install and audit before the swap.
 - `../best-practices/channels-one-step-connect-secrets-file-and-atomic-lock.md`: the lock rules the update lock reuses, and a two-syscall write that left an empty lock.
 - `../best-practices/a-success-line-needs-the-receiving-side.md`: a success line is a claim about state.

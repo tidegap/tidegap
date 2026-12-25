@@ -98,6 +98,10 @@ The belief was "an `LSUIElement` app is used through its status item only". A us
 
 The review could not prove these without a real session, so they are QA steps on the installed copy: a silent launch at a real login; the menu bar after Cmd-W and then a status item click, when the app is still active at the switch to `regular` (a stale menu bar is possible and not fixed; `NSApp.deactivate()` was rejected because Apple says not to call it normally); the menus after a reopen; the Finder click itself. `lsappinfo info -only ApplicationType` reads `Foreground` with the window open and `UIElement` after Cmd-W. Tests: `AppPresence` and `LaunchWindowRule` cases in TidegapKit; the app-target wiring (`updatePresence`, the menu additions, the Apple event read) has no test.
 
+## A line that states a cause checks the cause (#455)
+
+After an update, the menu shows "Launch at Login went off with the update" when launch at login was on before the new version and is off now (`LoginItemLapse` in `LaunchAtLogin.swift`). The first version showed it also when the user had turned the setting off himself, so the line blamed the update for his own choice. Now "was on" is cleared when the user turns it off, in the app or in System Settings, and the line shows only when the app can tell the update caused it. A user-facing line that names a cause must check that cause, not only the effect.
+
 ## Open
 
 - **Does a registration survive `install.sh`?** Not known as of 2026-10-30. `install.sh` deletes `~/Applications/Tidegap.app` and copies a new ad-hoc build to the same path, with the same bundle id `com.tidegap.mac`. An ad-hoc build has no team identifier and gets a new signature on each build. It is not documented whether the login-item record follows the bundle id, the path or the signature. How to check, after launch at login is on:
