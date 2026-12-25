@@ -2,7 +2,7 @@
 title: "Running npm to update the CLI: a check passes on proof that it ran, the install names its own prefix, and npm gets a scrubbed environment"
 date: 2026-12-25
 category: best-practices
-module: packages/cli/src/update (run.ts: auditFailure, globalPrefixArgs, manualReinstall, toolEnv; tool-env.ts; runtime-swap.ts), packages/cli/src/ui/update-route.ts (workerEnv)
+module: packages/cli/src/update (run.ts: auditFailure, globalPrefixArgs, manualReinstall, toolEnv; tool-env.ts; runtime-swap.ts: rebuildCause, dropUnbuiltSqlite), packages/cli/src/ui/update-route.ts (workerEnv)
 problem_type: best_practice
 component: tooling
 severity: high
@@ -11,7 +11,9 @@ applies_when:
   - "A security check runs through another tool and the product reads its exit code"
   - "The product runs npm install -g, or prints a command for the user to run by hand"
   - "A child process that runs third-party code inherits the product's environment"
-tags: [npm, update, audit-signatures, exit-code, npx, prefix, environment, deny-list, install-scripts, shell-quoting]
+  - "A command that installs is about to reach users for the first time"
+  - "Code removes a folder under an install path that a package can shape (node_modules)"
+tags: [npm, update, audit-signatures, exit-code, npx, prefix, environment, deny-list, install-scripts, shell-quoting, real-run, optional-native-module, better-sqlite3, realpath, symlink]
 ---
 
 # Running npm to update the CLI
@@ -39,8 +41,17 @@ tags: [npm, update, audit-signatures, exit-code, npx, prefix, environment, deny-
 - **A deny list here, an allow list for jobs.** Command jobs start from a short allow list (`channels-url-policy-and-child-process-rules.md`). npm cannot: an `.npmrc` may read any variable (`${NPM_TOKEN}`), and npm reads its registry, proxy and CA settings from the environment. An allow list would break the user's own registry setup without a message. Choose by what the child legitimately reads: a program you call with a fixed contract gets an allow list; a tool that reads arbitrary user configuration gets a deny list of what is yours.
 - **The page's worker uses the same list** (`workerEnv` in `packages/cli/src/ui/update-route.ts`) and keeps two Tidegap keys the update code reads: the release check's off switch and the runtime folder. It keeps no QA variable (`test-only-seam-in-a-published-package.md`, Rules).
 
+## What the first real run showed (#453)
+
+- **The wrong belief: two review rounds, fakes and a local-registry dry run show what a user will see.** They did not. The first run against the real registry, on a current Node, in a throwaway home, took 17 seconds and found three things none of them showed. A SUCCESSFUL update printed "npm rebuild reported a failure (…/cli.stage/node_modules/better-sqlite3)". `better-sqlite3` is optional: it has no prebuilt binary for that Node, its compile fails, and the CLI uses `node:sqlite` instead. The sentence read as an error. It also named `cli.stage`, a folder that was already gone. And the failed compile left about 25 MB in the installed copy. The fakes returned exit codes. Only the real registry and the real Node produced the module that does not build.
+- **The rule: try a command that installs once, end to end, against the real thing, before a user gets it.** Use the real registry, a current runtime and a throwaway `HOME` (`scripts/qa/env.mjs`). Read its whole output as a user reads it, not only the exit code. Then check the size of what it left on disk.
+- **Say a tool's failure only when it changes the outcome.** The build step (`runtime-swap.ts`) now keeps the rebuild's cause and prints it only when the self-test fails; then it names the package npm named, or npm's line with the staging path replaced by "the staging folder" (`rebuildCause`). When the self-test passes and the SQLite module has no `.node` file, the update prints one calm line after the result (`words.sqliteBuiltIn`). That line is true because the code can tell: the core uses `node:sqlite` first, and with no binary and no `node:sqlite` the self-test fails and the update rolls back. An optional step that failed gets one calm line, and only a line the code can prove.
+- **A remove on an install path is bounded by the real path, not by how the path was built.** The cleanup of the failed compile (`dropUnbuiltSqlite`) removes `<stage>/node_modules/better-sqlite3/build`. The path is built from constants, and the first version still followed a link: when the module folder was a link out of the staging folder, the remove went to the link's target. The fix compares `realpath` of the module folder with `<realpath of stage>/node_modules/better-sqlite3` first and does nothing when they differ. `rmSync` on a `build` that is itself a link removes the link only. A module that has a `.node` keeps every file. A remove that fails is ignored: the swap goes on with the leftover.
+- Tests: `packages/cli/test/update-runtime.test.ts` ("a failed rebuild with a passing self-test: exit 0, no failure line, one calm line, no build leftover", and the three cases after it).
+
 ## Related
 
+- `measure-the-installed-product-before-optimizing.md`: the same lesson for cost: the installed product, not the plan.
 - `test-only-seam-in-a-published-package.md`: the rules for a QA variable that ships.
 - `../logic-errors/a-backup-goes-only-after-its-replacement-is-proven.md`: the runtime folder swap that follows the audit.
 - `loopback-web-ui-hardening.md`: the route that starts the worker.

@@ -2,7 +2,7 @@
 title: Vetting a process named only by a pid before reuse or signal (Mac app)
 date: 2026-10-20
 category: best-practices
-module: apps/macos/TidegapKit/Sources/TidegapKit/ServerVetting.swift, ServerLauncher.swift, Connection.swift, TerminationSignals.swift, apps/macos/scripts/install.sh, packages/cli/src/session/capture.ts (psStartTime, readCapture), packages/cli/src/handoff/session.ts, packages/cli/src/update/run-file.ts
+module: apps/macos/TidegapKit/Sources/TidegapKit/ServerVetting.swift, ServerLauncher.swift, Connection.swift, TerminationSignals.swift, apps/macos/scripts/install.sh, packages/cli/src/session/capture.ts (psStartTime, readCapture), packages/cli/src/handoff/session.ts, packages/cli/src/update/run-file.ts, apps/macos/TidegapKit/Sources/TidegapKit/UpdateLock.swift
 problem_type: best_practice
 component: tooling
 severity: high
@@ -15,6 +15,7 @@ applies_when:
   - "A record keyed by a pid (a capture file, a lock) names which session or holder that process is"
   - "A reader decides that a recorded process is gone and frees what it left (a closure row, a tick lock, a running row)"
   - "A state file says a long run is in progress, and the process that writes it can die without a last write"
+  - "A guard holds an action while another process reports that it is busy"
 tags: [macos, pid, sysctl, sigterm, ui-json, orphan, pid-reuse, quit, osascript, sigkill, dispatch-source, two-instances, replace-hold, settle-test, lstart, locale, session-identity, capture-file]
 ---
 
@@ -122,6 +123,14 @@ A tick frees what a dead process left: a closure row whose owner ended (`ownerGo
 - **The start time is the identity, the command line confirms it.** A pid alone matches any later process that got the same number. The route records the time right after the spawn from the real clock, not a test clock, so the `ps` compare is meaningful.
 - **A "no" about a live pid is final; remember it.** The first version asked `ps` twice (start time, then args) on every read of a reused pid, and the page reads the run on every status call for the 24 hours a finished run is shown. A live pid with a different start time is another process for good, so `workerAlive` now remembers `pid@at` per probe and skips `ps` on later reads. Cache only the answer that cannot change; "unknown" and "alive and ours" are asked again.
 - **The pid never leaves the module.** The field the page and the Mac app read has the run's state, step and line, not the worker.
+
+## A guard that waits for someone else's state needs its own end (Mac app, #455)
+
+The Mac app replaces its server when the CLI on disk is newer than the server that runs. During `tidegap update` the code on disk changes and the update restarts what it must, so the app holds every replacement while an update runs (`replacementHeld` in `ServerLauncher.swift`): while `update.lock` is held by the CLI's own rule (`UpdateLock.swift`: the holder's pid alive and the reading at most 60 s old), or while the server's last summary said `update.run` is running.
+
+- **The wrong belief: "the last summary said running" is a state the app can wait on.** The flag came only from the server. A server that stopped answering in the middle of an update sent no later summary, so the flag stayed true, and the app never replaced the server again: the guard blocked for ever on the one process that was broken. Review round 2 found it.
+- **The rule now.** `updateRunning` records when a summary last said running, and counts it for `updateHoldLimit` (900 s, 15 minutes) after that. The lock keeps its own staleness rule and guards the swap itself. A held guard now ends on its own clock even when the side that should clear it is gone.
+- **General rule.** Every hold that waits on state another process reports needs its own end: a time after the last report, a liveness check of the reporter, or both. List what happens when the reporter dies at each point, as for a state file that says "running" above.
 
 ## Open follow-ups
 
