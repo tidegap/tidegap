@@ -1,6 +1,7 @@
 ---
 title: "A test-only seam that ships in a published package: off by default, refused in a real home, deaf to the settings file, and loud when on"
 date: 2026-12-15
+last_updated: 2026-12-25
 category: best-practices
 module: packages/cli/src/ui/qa-service-manager.ts, packages/cli/src/commands/ui.ts (startUi), packages/cli/src/ui/api.ts, packages/cli/src/ui/views/status.ts
 problem_type: best_practice
@@ -33,6 +34,7 @@ The browser flows of the page click "Start it" and install the background servic
 - It refuses the one environment where its fake would do harm (here, the real home). Check that environment from a source the caller cannot set.
 - It reads only the environment of the process start, never a settings file that persists across starts. When the program loads a settings file into its environment, read the seam first.
 - It says, on every surface that reports the state it fakes, that the state is faked.
+- It never rides along into a production child process. The page's update worker first kept the seam's variable in its environment; the update code does not read it, and the worker runs the real service manager. The review of #450 removed it (`workerEnv` in `packages/cli/src/ui/update-route.ts` keeps only the keys the update reads). A child's environment keeps a variable only when code under it reads that variable.
 - A size budget measured with the seam on says so. The perf harness runs the page server on the fake, so its `statusBytes` budget includes the 125-byte `test_mode` line, which a real server never sends (`scripts/perf/budgets/ui-views.json`).
 
 ## Not done

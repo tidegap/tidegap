@@ -2,11 +2,11 @@
 title: Vetting a process named only by a pid before reuse or signal (Mac app)
 date: 2026-10-20
 category: best-practices
-module: apps/macos/TidegapKit/Sources/TidegapKit/ServerVetting.swift, ServerLauncher.swift, Connection.swift, TerminationSignals.swift, apps/macos/scripts/install.sh, packages/cli/src/session/capture.ts (psStartTime, readCapture), packages/cli/src/handoff/session.ts
+module: apps/macos/TidegapKit/Sources/TidegapKit/ServerVetting.swift, ServerLauncher.swift, Connection.swift, TerminationSignals.swift, apps/macos/scripts/install.sh, packages/cli/src/session/capture.ts (psStartTime, readCapture), packages/cli/src/handoff/session.ts, packages/cli/src/update/run-file.ts
 problem_type: best_practice
 component: tooling
 severity: high
-last_updated: 2026-12-24
+last_updated: 2026-12-25
 applies_when:
   - "A program finds a pid in a file (ui.json) and must decide to attach to it, kill it, or ignore it"
   - "The process may be old code, an orphan, or a pid the kernel gave to another program"
@@ -14,6 +14,7 @@ applies_when:
   - "Two copies of the app (or two launchers) can each decide to replace the other's server"
   - "A record keyed by a pid (a capture file, a lock) names which session or holder that process is"
   - "A reader decides that a recorded process is gone and frees what it left (a closure row, a tick lock, a running row)"
+  - "A state file says a long run is in progress, and the process that writes it can die without a last write"
 tags: [macos, pid, sysctl, sigterm, ui-json, orphan, pid-reuse, quit, osascript, sigkill, dispatch-source, two-instances, replace-hold, settle-test, lstart, locale, session-identity, capture-file]
 ---
 
@@ -112,6 +113,15 @@ A tick frees what a dead process left: a closure row whose owner ended (`ownerGo
 - **"Unknown keeps" needs a bound.** With the one-sided rule, a reused pid on Linux reads unknown. `freeDeadTickRuns` kept every unknown row, so a dead tick's one-off row stayed `running` for ever; on the code before #417 the two-sided compare had freed it. When you make a check stricter, look for the row the old, wrong answer used to clean up, and give that row another way out.
 - **A time bound must count the real maximum.** The way out is the job sweep's time rule: an undecided row with a tick fact is freed once its run is older than its limits plus a grace (`oneOffPastLimits` in `packages/core-ts/src/jobs.ts`). The first version counted the LLM limit once. A second reviewer found that `retryWithBackoff` sends one call up to 4 times, each with the full limit, so that bound would free a live run that is resending and lose a billed call. `runTimeAllowance` now adds the LLM limit 3 more times plus the 21 s of waits for a one-off row (`oneOff`). Derive a time bound from the retries in the code, not from the one limit a setting names.
 - **Count the resends where the runner really resends, and only there (#429).** The job sweep's own call kept the single count after #417, so a live API job on its second send was failed and its slot ran again: a double send. The rule now adds the resends for a job run that has a `dispatched` event and is not `claude-code` (an API job: 15 min to 45 min 21 s; a command with a summarize step: 45 min to 75 min 21 s). It does not add them where nothing is sent again: a job's `claude-code` run is sent once, and a polled Batch row has no `dispatched` event and counts from its deadline. Adding the resends everywhere would only keep a dead run's slot longer; leaving them out anywhere a call can resend is a double send. When a time rule stands in for "is it alive", list each runner with its real longest legitimate run before you choose one number.
+
+## A state file that says "running" proves nothing (CLI, #450)
+
+`update-run.json` in the Tidegap home holds the progress of the last update: the page's route writes the first state with the worker's pid and start time, and the update writes each step. After a SIGKILL, a power loss or a crash before the last write, the file still says `running`, and the page would show a spinner for ever.
+
+- **"Running" needs a live process that continues it.** `readUpdateRun` (`packages/cli/src/update/run-file.ts`) believes `running` only while the update lock is held and fresh (`holderStaleness`: the holder's pid is alive and the lock was touched in the last 60 s; the update touches it every 5 s), or while the recorded worker is the process the page started: pid above 1, alive, started when the route recorded it, and running `update --worker`. Otherwise the run reads as failed, `ended_at` null, with the step it stopped at and "Run tidegap update in a terminal to finish it."
+- **The start time is the identity, the command line confirms it.** A pid alone matches any later process that got the same number. The route records the time right after the spawn from the real clock, not a test clock, so the `ps` compare is meaningful.
+- **A "no" about a live pid is final; remember it.** The first version asked `ps` twice (start time, then args) on every read of a reused pid, and the page reads the run on every status call for the 24 hours a finished run is shown. A live pid with a different start time is another process for good, so `workerAlive` now remembers `pid@at` per probe and skips `ps` on later reads. Cache only the answer that cannot change; "unknown" and "alive and ours" are asked again.
+- **The pid never leaves the module.** The field the page and the Mac app read has the run's state, step and line, not the worker.
 
 ## Open follow-ups
 
