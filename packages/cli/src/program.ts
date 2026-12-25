@@ -28,7 +28,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { AGENT_HOSTS, stripControlChars } from "@tidegap/core";
-import { Command, Help } from "commander";
+import { Command, Help, Option } from "commander";
 import {
   EXIT,
   kindFieldOptions,
@@ -872,6 +872,8 @@ export function buildProgram(): Command {
     .option("--check", "Ask the registry now and print whether a newer version exists; installs nothing")
     .option("--rollback", "Swap the runtime folder's earlier version (cli.prev) back in")
     .option("--repair", "Finish or undo an interrupted update of the runtime folder; installs nothing")
+    // The page's Update button starts the update detached with this flag; it records the end in update-run.json.
+    .addOption(new Option("--worker").hideHelp())
     // The update code lives in its own entry and loads only for this command.
     .action(async (opts: UpdateCommandOptions) => (await import("./entries/update.js")).updateAction(opts, CLI_VERSION));
 

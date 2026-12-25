@@ -15,6 +15,7 @@ import { tryFileLock, writeFileAtomic, type FileLock } from "../atomic-file.js";
 import { envFilePath } from "../commands/env-file.js";
 import type { RegistryFetch } from "./check.js";
 import { runningCopy, updateCommand, type InstallKind } from "./install-kind.js";
+import { readUpdateRun } from "./run-file.js";
 import { CHECK_PERIOD_MS, CHECK_TIMEOUT_MS, ERROR_PERIOD_MS, updateCheckOff, type UpdateCheckInputs } from "./settings.js";
 
 export const UPDATE_CACHE_FILE = "update-check.json";
@@ -35,7 +36,7 @@ export interface UpdateCache {
 
 export type UpdateState = "current" | "newer" | "unknown" | "off";
 
-/** The progress of an update the user started; written by the update worker (a later release). */
+/** The progress of the last update that began to install (`update-run.json`, read by `run-file.ts`). */
 export interface UpdateRun {
   state: "running" | "done" | "failed" | "rolled_back";
   target: string;
@@ -259,25 +260,32 @@ export interface UpdateSourceOptions extends UpdateCheckInputs {
   /** Default: the running copy's package.json. */
   installed?: () => string | undefined;
   now?: () => Date;
+  /** Default: `update-run.json` next to the cache, read on each call. */
+  run?: () => UpdateRun | null;
 }
 
 /**
  * The `update` field for a long-lived process (the page server): the cache
- * on each call, the installed version and the off switch at most once a
- * minute. It never asks the network.
+ * and the run on each call, the installed version and the off switch at most
+ * once a minute, and again as soon as the run's state changes: the answer
+ * right after an update ends already says to restart, so the routes that
+ * load code from disk refuse at once.
  */
 export function updateSource(opts: UpdateSourceOptions): () => UpdateView {
   const cachePath = opts.cachePath ?? updateCachePath();
   const kind = opts.kind ?? runningCopy().kind;
   const readInstalled = opts.installed ?? packageVersion;
   const running = opts.running ?? readInstalled() ?? "0.0.0";
-  let kept: { at: number; installed: string; off: boolean } | undefined;
+  const readRun = opts.run ?? (() => readUpdateRun(dirname(cachePath), opts.now ? { now: opts.now } : {}));
+  let kept: { at: number; installed: string; off: boolean; run: string } | undefined;
   return () => {
     const at = (opts.now?.() ?? new Date()).getTime();
-    if (!kept || at < kept.at || at - kept.at >= UPDATE_REREAD_MS) {
-      kept = { at, installed: readInstalled() ?? running, off: updateCheckOff(opts) };
+    const run = readRun();
+    const runKey = run ? `${run.state} ${run.ended_at}` : "";
+    if (!kept || at < kept.at || at - kept.at >= UPDATE_REREAD_MS || runKey !== kept.run) {
+      kept = { at, installed: readInstalled() ?? running, off: updateCheckOff(opts), run: runKey };
     }
-    return updateView({ cache: readUpdateCache(cachePath), running, installed: kept.installed, off: kept.off, kind });
+    return updateView({ cache: readUpdateCache(cachePath), running, installed: kept.installed, off: kept.off, kind, run });
   };
 }
 

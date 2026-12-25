@@ -107,8 +107,23 @@ describe("the page's answers", () => {
   it("newer → the Version row, the Update row and the callout", async () => {
     const g = await general();
     expect(g.version).toEqual({ label: "Version", value: "tidegap 0.34.1" });
-    expect(g.update).toEqual({ label: "Update", text: "Tidegap 0.35.0 is out. You have 0.34.1. Run tidegap update." });
+    expect(g.update).toEqual({ label: "Update", text: "Tidegap 0.35.0 is out. You have 0.34.1. Run tidegap update.", run: null, button: { label: "Update", busy: "Updating\u2026", disabled: false }, step: null });
     expect(await calloutLine()).toBe("Tidegap 0.35.0 is out. You have 0.34.1. Run tidegap update.");
+  });
+
+  it("a live run greys the button and shows its step; an ended run shows its line; no command → the step and no button", async () => {
+    field = { ...NEWER, run: { state: "running", target: "0.35.0", step: "install", line: "", started_at: CHECKED, ended_at: null } };
+    expect(await general()).toMatchObject({ update: { run: { state: "running", text: "Updating to 0.35.0: install." }, button: { disabled: true } } });
+    field = { ...NEWER, run: { state: "running", target: "", step: "starting", line: "Starting the update.", started_at: CHECKED, ended_at: null } };
+    expect((await general()).update.run.text).toBe("Starting the update.");
+    field = { ...NEWER, run: { state: "failed", target: "0.35.0", step: "install", line: "npm failed.", started_at: CHECKED, ended_at: CHECKED } };
+    expect((await general()).update).toMatchObject({ run: { state: "failed", text: "npm failed." }, button: { disabled: false } });
+    field = { ...NEWER, command: null };
+    const printed = (await general()).update;
+    expect(printed.button).toBeNull();
+    expect(typeof printed.step).toBe("string");
+    field = CURRENT;
+    expect((await general()).update).toMatchObject({ button: null, step: null });
   });
 
   it("current → the row only, no callout", async () => {

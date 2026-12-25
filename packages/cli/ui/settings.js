@@ -16,7 +16,11 @@
 //
 // General: the theme (System, Light, Dark) saves on click through
 // `POST /api/settings/appearance`; the page repaints at once and follows the
-// server's answer. The version, this page, help, and what is where.
+// server's answer. The version, the Update row, this page, help, and what is
+// where. Update starts only on a click (`POST /api/update` with its confirm
+// header); while a run is live the button is grey and the view asks again
+// every few seconds for its progress. A copy with no update step shows the
+// step and no button, and so does a click the server answers with one.
 
 import { ApiError, SessionExpired } from "./api.js";
 import { BOOT_WORDS } from "./boot-words.js";
@@ -176,13 +180,17 @@ export function render(root, words, ctx) {
   };
 }
 
-/** General: the theme, the version, this page, help, and what is where. */
+/** How often the view asks again while an update runs. */
+const UPDATE_POLL_MS = 2_000;
+
+/** General: the theme, the version, the Update row, this page, help, and what is where. */
 function drawGeneral(body, { section: g, words, ctx, state, redraw, reload }) {
   if (!g) {
     body.append(h("p", { class: ["hint", "snb"] }, words.not_built));
     return null;
   }
   state.saving ??= null;
+  state.update ??= { posting: false, printed: null, error: null };
   const a = g.appearance;
   const parts = [];
   if (a) parts.push(appearanceField(a));
@@ -190,7 +198,7 @@ function drawGeneral(body, { section: g, words, ctx, state, redraw, reload }) {
     keyValues(
       [
         g.version && { label: g.version.label, value: g.version.value },
-        g.update && { label: g.update.label, value: g.update.text },
+        g.update && { label: g.update.label, value: updateValue(g.update) },
         g.this_page && { label: g.this_page.label, value: g.this_page.text },
         g.help && { label: g.help.label, value: helpLinks(g.help.links ?? []) },
       ].filter(Boolean),
@@ -202,7 +210,55 @@ function drawGeneral(body, { section: g, words, ctx, state, redraw, reload }) {
     h("div", { class: "form" }, parts),
     g.what_is_where ? callout({ title: g.what_is_where.label, body: g.what_is_where.text }) : null,
   );
-  return null;
+  // A live run: its progress comes from the next answers.
+  const poll = g.update?.run?.state === "running" ? setTimeout(reload, UPDATE_POLL_MS) : null;
+  return poll ? { leave: () => clearTimeout(poll) } : null;
+
+  /** The release check's sentence, the run's progress or result, and the Update button or the step. */
+  function updateValue(u) {
+    const st = state.update;
+    const parts = [h("span", {}, u.text)];
+    if (st.printed) {
+      parts.push(h("span", { class: "hint", role: "status" }, st.printed.line), h("code", { "data-k": "update-step" }, st.printed.command));
+      return h("span", { class: "upd" }, parts);
+    }
+    if (u.run) parts.push(h("span", { class: u.run.state === "failed" ? "err" : "hint", role: "status", "data-k": "update-run" }, u.run.text));
+    if (u.button) {
+      const grey = st.posting || u.button.disabled;
+      parts.push(button({ label: grey ? u.button.busy : u.button.label, size: "sm", onClick: () => void startUpdate(u), attrs: { "data-k": "update", disabled: grey } }));
+    } else if (u.step) {
+      parts.push(h("code", { "data-k": "update-step" }, u.step));
+    }
+    if (st.error) parts.push(h("span", { class: "err", role: "alert" }, icon("alert", "s"), st.error));
+    return h("span", { class: "upd" }, parts);
+  }
+
+  /** One click: the server decides what it does; nothing starts without it. */
+  async function startUpdate(u) {
+    const st = state.update;
+    if (st.posting || u.button?.disabled || ctx.offline?.()) return;
+    st.posting = true;
+    st.error = null;
+    redraw();
+    try {
+      const res = await ctx.api.post("/api/update", { target: "cli" }, { "x-tidegap-confirm": "update" });
+      if (res?.state === "printed") st.printed = { line: String(res.line ?? ""), command: String(res.command ?? "") };
+      // 202: the run is live from now on, so the button stays grey until the next answer shows its progress.
+      else if (res?.run) {
+        u.run = { state: "running", text: String(res.run.line ?? "") };
+        if (u.button) u.button.disabled = true;
+      }
+    } catch (err) {
+      if (err instanceof SessionExpired) {
+        st.posting = false;
+        return ctx.refused(u.label, err);
+      }
+      st.error = err instanceof ApiError && err.message ? err.message : BOOT_WORDS.network_error;
+    }
+    st.posting = false;
+    redraw();
+    reload();
+  }
 
   function appearanceField(ap) {
     const labId = uid("lab");

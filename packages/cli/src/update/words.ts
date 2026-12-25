@@ -4,10 +4,14 @@
  */
 
 import type { InstallKind } from "./install-kind.js";
+import { pageWords } from "./page-words.js";
+
+export { stepFor } from "./page-words.js";
 
 const CLI = "@tidegap/cli";
 
 export const words = {
+  ...pageWords,
   // `tidegap update --check`
   checkOff: "The update check is off (TIDEGAP_UPDATE_CHECK=off or DO_NOT_TRACK=1). Run tidegap update to ask npm for the newest version.",
   checkBusy: "Another update check is running. Try again in a few seconds.",
@@ -38,7 +42,6 @@ export const words = {
   noTarget: (error: string) => `npm could not tell the newest version (${error}). Check the network and npm's registry setting, then try again.`,
   notNewer: (installed: string, latest: string) => `Tidegap ${installed} is installed; the newest version is ${latest}. Nothing to install.`,
   notVisible: (version: string) => `npm cannot see ${CLI}@${version} with your npm settings (registry or mirror). Nothing was installed.`,
-  updateBusy: "Another Tidegap update is running (in a terminal or the page). Wait for it to end, then try again.",
   taskRunning: "A task is running. Run tidegap update again after it ends.",
   packFailed: (version: string, error: string) => `Could not keep a backup of ${version} (npm pack: ${error}). Nothing was installed.`,
   stageFailed: (error: string) => `The new version did not install in a staging folder (${error}). Nothing was installed.`,
@@ -83,6 +86,9 @@ export const words = {
   uiRestart: "A running tidegap ui serves the old version until it restarts; the Mac app replaces it by itself.",
   mcpRestart: "Restart each MCP host (Claude Code, Cursor, Claude Desktop) to load the new @tidegap/mcp.",
   reloadPending: "launchd still runs an older tick agent: run tidegap install after the running task ends.",
+  // The page's Update button and its worker (`tidegap update --worker`)
+  workerDone: "The update ended.",
+  workerFailed: "The update failed. Run tidegap update in a terminal to see why.",
   windowsServices: "Windows has no Tidegap service unit, so nothing was restarted. A scheduled tick loads the new version on its next run; restart a running tidegap channels serve by hand.",
 };
 
@@ -104,19 +110,3 @@ function kindName(kind: InstallKind): string {
   }
 }
 
-/** The one step that updates a copy of this kind. */
-export function stepFor(kind: InstallKind): string {
-  switch (kind) {
-    case "npm-global":
-    case "pnpm-global":
-      return "Run tidegap update.";
-    case "npx":
-      return `Run npx -y ${CLI}@latest.`;
-    case "runtime":
-      return "Run tidegap update.";
-    case "source":
-      return "Run git pull && pnpm build in the checkout.";
-    case "unknown":
-      return "Update it with the tool that installed it.";
-  }
-}

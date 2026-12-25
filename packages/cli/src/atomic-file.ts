@@ -187,6 +187,30 @@ export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS, sta
   return undefined;
 }
 
+/** The stale rule of {@link tryFileLock} for the lock file at `path`: its text first (with `staleness`), else its mtime. Throws when it is missing. */
+function lockFileStale(path: string, staleMs: number, staleness?: LockStaleness): boolean {
+  const st = lstatSync(path);
+  if (staleness && st.isFile()) {
+    let verdict: boolean | undefined;
+    try {
+      verdict = staleness.isStale(readFileSync(path, "utf8"));
+    } catch {
+      // unreadable: the mtime decides
+    }
+    if (verdict !== undefined) return verdict;
+  }
+  return Date.now() - st.mtimeMs > staleMs;
+}
+
+/** True while a live holder has `<target>.lock` by the rules of {@link tryFileLock}; takes nothing. */
+export function fileLockHeld(target: string, staleMs: number = STALE_LOCK_MS, staleness?: LockStaleness): boolean {
+  try {
+    return !lockFileStale(`${target}.lock`, staleMs, staleness);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Delete `lock` when it is stale; true when the caller should try the open
  * again at once. The lock is first renamed to a name only this writer knows,
@@ -197,19 +221,7 @@ export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS, sta
  * "released" forever.
  */
 function takeOverStale(lock: string, staleMs: number, staleness?: LockStaleness): boolean {
-  const isStale = (path: string) => {
-    const st = lstatSync(path);
-    if (staleness && st.isFile()) {
-      let verdict: boolean | undefined;
-      try {
-        verdict = staleness.isStale(readFileSync(path, "utf8"));
-      } catch {
-        // unreadable: the mtime decides
-      }
-      if (verdict !== undefined) return verdict;
-    }
-    return Date.now() - st.mtimeMs > staleMs;
-  };
+  const isStale = (path: string) => lockFileStale(path, staleMs, staleness);
   try {
     if (!isStale(lock)) return false;
   } catch {

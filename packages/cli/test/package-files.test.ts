@@ -92,10 +92,10 @@ describe("published files", () => {
 
   for (const b of BUNDLES) {
     it(`${b} reads no tsc file of the program at run time`, () => {
-      // Its relative imports: the core's own providers file, by URL (see scripts/bundle.mjs); for the program the entries' bundles; for the page server ("Start it with the Mac") and `tidegap update` (the ledger and tick code) the program's bundle.
+      // Its relative imports: the core's own providers file, by URL (see scripts/bundle.mjs); for the program the entries' bundles; for the page server ("Start it with the Mac") and `tidegap update` (the ledger and tick code) the program's bundle; for the page server also the update entry, on an Update click.
       const bundle = readFileSync(join(cliRoot, b), "utf8");
       const relative = [...bundle.matchAll(/(?:from|import)\s*\(?\s*["'](\.\.?\/[^"']+)["']/g)].map((m) => posix.normalize(posix.join(posix.dirname(b), m[1]!)));
-      const allowed = b === BUNDLES[0] ? BUNDLES.slice(1) : b === BUNDLES[2] || b === BUNDLES[3] ? [BUNDLES[0]!] : [];
+      const allowed = b === BUNDLES[0] ? BUNDLES.slice(1) : b === BUNDLES[2] ? [BUNDLES[0]!, BUNDLES[3]!] : b === BUNDLES[3] ? [BUNDLES[0]!] : [];
       expect(relative.filter((f) => !allowed.includes(f))).toEqual([]);
     });
   }

@@ -12,23 +12,22 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync 
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 
-import { holderStaleness, tryFileLock, writeFileAtomic, type FileLock } from "../atomic-file.js";
+import { holderStaleness, tryFileLock, type FileLock } from "../atomic-file.js";
 import { underTest } from "../env.js";
 import type { ExecResult } from "../platform/index.js";
 import { checkForUpdateWhenStale, isNewerVersion, readUpdateCache, updateCachePath, type UpdateRun } from "./cache.js";
 import type { RegistryFetch } from "./check.js";
 import type { UpdateHost } from "./host.js";
 import { installKindOf, npmGlobalRoot, npmRootFromBinLink, pnpmGlobalDir, type InstallKind, type InstallKindRoots } from "./install-kind.js";
+import { UPDATE_LOCK_FILE, UPDATE_LOCK_STALE_MS, writeUpdateRunFile } from "./run-file.js";
 import { dispatcherLauncher, readServiceLaunch, type ServiceLaunch } from "./service-copy.js";
 import { restartListener, stopDispatcher, vetDispatcher, type ProcessProbe } from "./services.js";
 import { updateCheckOff } from "./settings.js";
+import { NOT_FOR_TOOLS } from "./tool-env.js";
 import { stepFor, words } from "./words.js";
 
 /** The progress of the update, in the Tidegap home; the page reads it (KTD4). */
-export const UPDATE_RUN_FILE = "update-run.json";
-/** `update.lock` in the Tidegap home, with the `install.lock` rules: the holder's pid and clock, touched while held. */
-export const UPDATE_LOCK_FILE = "update";
-const UPDATE_LOCK_STALE_MS = 60_000;
+export { UPDATE_LOCK_FILE, UPDATE_RUN_FILE } from "./run-file.js";
 const UPDATE_LOCK_TOUCH_MS = 5_000;
 /** As the tick touches its own lock (`commands/tick.ts`). */
 const TICK_LOCK_TOUCH_MS = 10_000;
@@ -201,17 +200,6 @@ export function npmNextTo(c: Resolved, node: string): string[] | undefined {
     c.platform === "win32" ? join(dirname(node), "node_modules", "npm", "bin", "npm-cli.js") : realOr(c, join(dirname(node), "npm"));
   return isAbsolute(node) && c.exists(node) && c.exists(cli) ? [node, cli] : undefined;
 }
-
-/**
- * The provider and Tidegap keys a package manager never needs: the keys the
- * CLI reads (`env.ts`, `claude-code.ts`) and the usual key and secret names.
- * A deny list, not an allow list: an `.npmrc` may read any variable (a
- * registry token as `${NPM_TOKEN}`), and npm reads its settings, the proxy
- * and the CA file from the environment. Install scripts of third-party
- * packages run with this environment, so these keys stay out.
- */
-const NOT_FOR_TOOLS =
-  /^(TIDEGAP_|ANTHROPIC_|OPENAI_|GEMINI_|CLAUDE_CODE_|TELEGRAM_|WATTTIME_|ENTSOE_|ELECTRICITY_MAPS_|EIA_)|_API_KEY$|_SECRET(_ACCESS)?(_KEY)?$|_PASSWORD$/;
 
 /** The environment of a package manager run: the user's without the provider and Tidegap keys, with the service's `node` first on PATH. */
 export const toolEnv = (c: Resolved, node: string): NodeJS.ProcessEnv => ({
@@ -410,7 +398,7 @@ export async function withUpdateSession(c: Resolved, db: string, body: (s: Updat
   let run: UpdateRun | undefined;
   const write = (next: UpdateRun) => {
     run = next;
-    writeFileAtomic(join(c.tidegapHome, UPDATE_RUN_FILE), `${JSON.stringify(run)}\n`);
+    writeUpdateRunFile(c.tidegapHome, run);
   };
   const session: UpdateSession = {
     busy: () => c.host.taskRunning(db) || c.host.tickRunning(db),

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Update from the page.** When a newer release is out, Settings › General shows an **Update** button. A click updates the copy the tick unit runs, as `tidegap update` does, in a background process that keeps going when the page server stops; the row shows its step and then its result, and a server started later shows the same result (for 24 hours). An update that a stopped process cut off shows as failed, with the step it reached, never as running for ever. Nothing starts without the click. The button is refused while a task or a tick runs or another update runs, after 3 attempts in 10 minutes, and after an update the page server has not restarted for; the row asks for that restart as soon as the update ends. npx, a source checkout and an unknown install show their update step and no button. The route `POST /api/update` takes no version, package, path or command; it needs the header `X-Tidegap-Confirm: update` and the page or the Mac app's token, never the extension's.
+
 ## [0.35.0] — 2026-12-25
 
 ### Added

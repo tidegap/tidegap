@@ -8,6 +8,7 @@
 import { join } from "node:path";
 
 import type { ExecResult } from "../platform/index.js";
+import { startedAsRecorded, type ProcessProbe } from "./process-probe.js";
 import { words } from "./words.js";
 
 /** The `ui_dispatcher` ledger meta the page writes when it starts a dispatcher. */
@@ -16,21 +17,7 @@ export interface DispatcherRecord {
   started_at: string;
 }
 
-/** What the vetting reads about a pid; every reader is injected in tests. */
-export interface ProcessProbe {
-  alive: (pid: number) => boolean;
-  /** The process's start time (ISO), or undefined. */
-  startedAt: (pid: number) => string | undefined;
-  /** The process's command line, or undefined. */
-  args: (pid: number) => string | undefined;
-}
-
-/**
- * The page writes `started_at` right after the spawn, and `ps` reads the
- * start to the second: a start up to this long before the record (or within
- * the second after) is the same process.
- */
-export const DISPATCHER_START_SLACK_MS = 5_000;
+export type { ProcessProbe } from "./process-probe.js";
 
 /**
  * True when `record` names a live dispatcher of the ledger `db` that this
@@ -40,11 +27,7 @@ export const DISPATCHER_START_SLACK_MS = 5_000;
  */
 export function vetDispatcher(record: DispatcherRecord, db: string, probe: ProcessProbe, selfPid: number = process.pid): boolean {
   const { pid } = record;
-  if (!Number.isInteger(pid) || pid <= 1 || pid === selfPid || !probe.alive(pid)) return false;
-  const recorded = Date.parse(record.started_at);
-  const started = Date.parse(probe.startedAt(pid) ?? "");
-  if (!Number.isFinite(recorded) || !Number.isFinite(started)) return false;
-  if (started > recorded + 1_000 || recorded - started > DISPATCHER_START_SLACK_MS) return false;
+  if (pid === selfPid || !startedAsRecorded(pid, record.started_at, probe)) return false;
   const args = probe.args(pid);
   if (args === undefined || !args.includes(" tick --daemon")) return false;
   return args.endsWith(` --db ${db}`) || args.includes(` --db ${db} `);
