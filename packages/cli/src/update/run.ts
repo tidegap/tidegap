@@ -16,6 +16,7 @@ import { holderStaleness, tryFileLock, type FileLock } from "../atomic-file.js";
 import { underTest } from "../env.js";
 import type { ExecResult } from "../platform/index.js";
 import { checkForUpdateWhenStale, isNewerVersion, readUpdateCache, updateCachePath, type UpdateRun } from "./cache.js";
+import type { AssetFetch } from "./archive.js";
 import type { RegistryFetch } from "./check.js";
 import type { UpdateHost } from "./host.js";
 import { installKindOf, npmGlobalRoot, npmRootFromBinLink, pnpmGlobalDir, type InstallKind, type InstallKindRoots } from "./install-kind.js";
@@ -101,6 +102,12 @@ export interface UpdateContext {
   readService?: () => ServiceLaunch | undefined;
   /** The runtime folder's update (`runtime-swap.ts`; the command sets it). Default: print the manual step, exit 0. */
   updateRuntime?: (copy: Copy, ctx: Resolved, db: string) => Promise<number>;
+  /** The release archives' download (`archive.ts`). Default: Node's fetch. */
+  fetchAsset?: AssetFetch;
+  /** This CLI package's `package.json` (its `tidegap.assets`). Default: the file next to the running code. */
+  cliManifest?: string;
+  /** The waits of the Mac app's quit and relaunch. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** One copy of the CLI: its kind, its entry script (real path) and the `node` that runs it. */
@@ -111,8 +118,8 @@ export interface Copy {
 }
 
 /** The context with every default filled. */
-export type Resolved = Required<Omit<UpdateContext, "fetch" | "envFile" | "updateRuntime">> &
-  Pick<UpdateContext, "fetch" | "envFile" | "updateRuntime">;
+type Optional = "fetch" | "envFile" | "updateRuntime" | "fetchAsset" | "cliManifest" | "sleep";
+export type Resolved = Required<Omit<UpdateContext, Optional>> & Pick<UpdateContext, Optional>;
 
 /** Fill every default of the context. */
 export function resolveContext(ctx: UpdateContext): Resolved {
@@ -231,8 +238,8 @@ async function kindOf(c: Resolved, path: string, node: string, linkRoot?: string
   return installKindOf(path, { ...roots, npmGlobalRoot: [realOr(c, root)] });
 }
 
-/** The probes the dispatcher's vetting reads. */
-const probe = (c: Resolved): ProcessProbe => ({
+/** The probes the dispatcher's and the Mac app's vetting read. */
+export const probe = (c: Resolved): ProcessProbe => ({
   alive: (pid) => {
     try {
       c.kill(pid, 0);

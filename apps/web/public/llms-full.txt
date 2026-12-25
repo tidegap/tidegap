@@ -402,6 +402,13 @@ npx -y @tidegap/cli ui --no-open
   first with `npm install -g @tidegap/cli`. The app then starts
   `tidegap ui` and pairs itself on first launch. No token to copy.
 
+To update them later, run `tidegap update --app` (macOS: the Mac app)
+or `tidegap update --extension` (the unpacked extension files in
+`~/.tidegap/extension/chrome`, which the user loads unpacked once). Each
+downloads the release archive of the CLI's own version from GitHub
+Releases and checks its SHA-256 before it replaces anything. A plain
+`tidegap update` names these steps and installs neither.
+
 To see or remove paired clients:
 
 ```text
@@ -533,6 +540,10 @@ In Claude Code, run `/tidegap:plan --by 24h`: it shows the chosen window and que
 }
 ```
 
+### Update
+
+Run `tidegap update`. It updates the copy the tick daemon runs and names the next step for the Mac app and the browser extension when they are installed. `tidegap update --app` (macOS) replaces the Mac app with the release archive of the same version, and `tidegap update --extension` replaces the unpacked extension files in `~/.tidegap/extension/chrome`. Both download from GitHub Releases and check the archive against the SHA-256 the CLI package records. After an app update, macOS may ask again for the app's permissions (notifications, launch at login). After an extension update, open the popup and press Reload. Until a release attaches the archives and their hashes, both commands say that this version carries no archive hashes, and replace nothing.
+
 ### Libraries
 
 Call the scheduler from your own code instead of an agent host:
@@ -604,7 +615,7 @@ In Claude Code, after `/plugin install tidegap`:
 | `tidegap verify [task-id]` | Check a receipt signature. `--file <path>` for a receipt file. |
 | `tidegap register-wake <task-id>` | Add a macOS wake event 30 s before a task's window. |
 | `tidegap ui` | Open the local task page on 127.0.0.1. See [UI & apps](#apps). |
-| `tidegap update` | Update the copy the tick unit runs (else the copy you ran). An npm or pnpm global install is updated in place: it is refused while a task runs, backs up the installed version, checks the new one with `npm audit signatures`, runs a self-test, and puts the backup back when the self-test fails. Then it restarts the channels listener and stops the page's dispatcher. The runtime folder (`~/.tidegap/runtime/cli`) is built anew next to the old one: the new version and each provider SDK the old folder had (at the version the release was tested with) install in a staging folder, `npm audit signatures` checks them, and a self-test runs with the service's `node`; only then the new folder replaces the old one by two renames, and the old one stays as `cli.prev`. A failed check leaves the old folder in place. Any other install (npx, a source checkout, an unknown one) and the plugins and the Python package get the command to run, and nothing is installed. `--check` asks the registry now and prints whether a newer version exists; it installs nothing. `--rollback` swaps the runtime folder's `cli.prev` back in. `--repair` finishes or undoes a runtime folder update that was cut off (a crash, a power loss) and installs nothing; any later `tidegap update` repairs it first too, and `npx -y @tidegap/cli update --repair` works when the runtime folder cannot start. |
+| `tidegap update` | Update the copy the tick unit runs (else the copy you ran). An npm or pnpm global install is updated in place: it is refused while a task runs, backs up the installed version, checks the new one with `npm audit signatures`, runs a self-test, and puts the backup back when the self-test fails. Then it restarts the channels listener and stops the page's dispatcher. The runtime folder (`~/.tidegap/runtime/cli`) is built anew next to the old one: the new version and each provider SDK the old folder had (at the version the release was tested with) install in a staging folder, `npm audit signatures` checks them, and a self-test runs with the service's `node`; only then the new folder replaces the old one by two renames, and the old one stays as `cli.prev`. A failed check leaves the old folder in place. Any other install (npx, a source checkout, an unknown one) and the plugins and the Python package get the command to run, and nothing is installed. `--check` asks the registry now and prints whether a newer version exists; it installs nothing. `--rollback` swaps the runtime folder's `cli.prev` back in. `--repair` finishes or undoes a runtime folder update that was cut off (a crash, a power loss) and installs nothing; any later `tidegap update` repairs it first too, and `npx -y @tidegap/cli update --repair` works when the runtime folder cannot start. After an update, it names `--app` and `--extension` as the next step when the Mac app or the extension folder is there, and installs neither. `--app` (macOS) downloads the release's Mac app archive of this version from GitHub, checks it against the SHA-256 this package records, asks the running app to quit, swaps the bundle (the earlier one stays as `Tidegap.app.prev`), opens it and waits up to 30 seconds for the new version; otherwise the earlier app goes back. `--extension` does the same for the unpacked extension files in `~/.tidegap/extension/chrome` (and `firefox` when that folder exists): the folder is replaced by renames, the earlier files stay as `chrome.prev`, and the browser is not touched (the popup offers Reload). A hash that does not match, an archive not attached yet, or an app that does not quit in 10 seconds stops the update, and nothing is replaced. `--app` replaces only a Tidegap bundle (bundle id `com.tidegap.mac`) that you own, in a folder you can write. A new app that runs but does not report stays in place, and the sentence names the backup. A CLI package with no archive hashes (0.36.1, each release before the first one that attaches the archives, and a source checkout) says so and downloads nothing. |
 | `tidegap channels add <kind>` | Set up a notification channel in one step: it checks the values, sends a test message, then saves. Kinds: `webhook`, `slack`, `discord`, `ntfy`, `pushover`, `email`, `shortcuts` (macOS), `command`, and `telegram` (pairs a chat; see [Telegram](/docs#telegram)). Steps and fields per kind: [Notifications](/docs#notifications). Flags mirror the card's fields; secrets come from `--secrets-stdin` (one JSON object) or a hidden prompt, never from flags. |
 | `tidegap channels kinds` | List each kind's flags, secrets and presets on this computer. `--json` for JSON. |
 | `tidegap channels connect <id>` / `test <id>` / `disconnect <id>` | Connect again with the stored settings, send a test message, or stop sending and keep the settings. |
@@ -1968,7 +1979,7 @@ The absolute paths work when Claude Code starts without your login shell's `PATH
 
 ### Does it send my data anywhere?
 
-Nothing goes to Tidegap's authors. Tasks and receipts stay in `~/.tidegap/queue.db` on your machine. Tidegap fetches grid forecasts from public grid feeds, and a task's prompt goes only to the AI provider you configured, when the task runs.
+Nothing goes to Tidegap's authors. Tasks and receipts stay in `~/.tidegap/queue.db` on your machine. Tidegap fetches grid forecasts from public grid feeds, and a task's prompt goes only to the AI provider you configured, when the task runs. `tidegap update --app` and `tidegap update --extension` download a release archive from GitHub Releases, only when you run them.
 
 ### Do I need an account?
 

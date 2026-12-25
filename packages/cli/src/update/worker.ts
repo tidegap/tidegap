@@ -10,7 +10,9 @@
  * which the next reader reads as interrupted (`run-file.ts`).
  */
 
-import { readUpdateRunFile, writeUpdateRunFile } from "./run-file.js";
+import { runAppUpdate } from "./app.js";
+import { runExtensionUpdate } from "./extension.js";
+import { readUpdateRunFile, writeUpdateRunFile, type UpdateTarget } from "./run-file.js";
 import { resolveContext, runUpdate, serviceCopies, type UpdateContext } from "./run.js";
 import { stepFor, words } from "./words.js";
 
@@ -25,14 +27,22 @@ export type PagePlan =
   /** Start the worker with this argv: the service copy's `node` and script. */
   | { kind: "worker"; argv: string[] };
 
-/** The worker's argv after the copy's `node` and script. */
-export const WORKER_ARGS = ["update", "--worker"] as const;
+/** The worker's argv after the copy's `node` and script: constant per target. */
+export function workerArgs(target: UpdateTarget): string[] {
+  return target === "cli" ? ["update", "--worker"] : ["update", "--worker", `--${target}`];
+}
 
-/** The route's decision: the copies and the busy test of `tidegap update`, nothing written. */
-export async function planPageUpdate(ctx: UpdateContext): Promise<PagePlan> {
+/**
+ * The route's decision: the copies and the busy test of `tidegap update`,
+ * nothing written. The Mac app and the extension come from the release
+ * archives of the copy the services run, whatever its kind; a running task
+ * does not hold them back.
+ */
+export async function planPageUpdate(ctx: UpdateContext, what: UpdateTarget = "cli"): Promise<PagePlan> {
   const c = resolveContext(ctx);
   const { running, service, db } = await serviceCopies(c);
   const target = service ?? running;
+  if (what !== "cli") return { kind: "worker", argv: [target.node, target.path, ...workerArgs(what)] };
   const installs = target.kind === "npm-global" || target.kind === "pnpm-global" || target.kind === "runtime";
   if (!installs) {
     if (service !== undefined && service !== running) return { kind: "refused", line: words.serviceRefused(words.copyLine(target.kind, target.path), stepFor(target.kind)), command: stepFor(target.kind) };
@@ -40,7 +50,7 @@ export async function planPageUpdate(ctx: UpdateContext): Promise<PagePlan> {
     return { kind: "printed", line, command: stepFor(target.kind) };
   }
   if (c.host.taskRunning(db) || c.host.tickRunning(db)) return { kind: "busy" };
-  return { kind: "worker", argv: [target.node, target.path, ...WORKER_ARGS] };
+  return { kind: "worker", argv: [target.node, target.path, ...workerArgs("cli")] };
 }
 
 /**
@@ -50,7 +60,7 @@ export async function planPageUpdate(ctx: UpdateContext): Promise<PagePlan> {
  * the file still holds the route's first state with this pid: the worker
  * writes the end with the last line printed.
  */
-export async function runUpdateWorker(ctx: UpdateContext): Promise<number> {
+export async function runUpdateWorker(ctx: UpdateContext, what: UpdateTarget = "cli"): Promise<number> {
   let last = { out: "", err: "" };
   const out = (l: string) => {
     last = { ...last, out: l };
@@ -62,7 +72,7 @@ export async function runUpdateWorker(ctx: UpdateContext): Promise<number> {
   };
   let code: number;
   try {
-    code = await runUpdate({ ...ctx, out, err });
+    code = await (what === "app" ? runAppUpdate : what === "extension" ? runExtensionUpdate : runUpdate)({ ...ctx, out, err });
   } catch (e) {
     err(words.crashed((e as Error)?.message ?? String(e)));
     code = 1;

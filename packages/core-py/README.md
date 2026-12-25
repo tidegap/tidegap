@@ -88,6 +88,10 @@ pip install -e "packages/core-py[dev,anthropic,openai]"
 Python 3.11+. The core library only requires `httpx` and `aiosqlite`;
 the Anthropic and OpenAI extras pull in the official vendor SDKs.
 
+To update this package, run `pip install -U tidegap`. The Node CLI's
+`tidegap update` (with `--app` and `--extension` for the Mac app and the
+browser extension files) never updates it.
+
 ---
 
 ## Quick start

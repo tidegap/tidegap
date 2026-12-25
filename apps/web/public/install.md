@@ -402,6 +402,13 @@ npx -y @tidegap/cli ui --no-open
   first with `npm install -g @tidegap/cli`. The app then starts
   `tidegap ui` and pairs itself on first launch. No token to copy.
 
+To update them later, run `tidegap update --app` (macOS: the Mac app)
+or `tidegap update --extension` (the unpacked extension files in
+`~/.tidegap/extension/chrome`, which the user loads unpacked once). Each
+downloads the release archive of the CLI's own version from GitHub
+Releases and checks its SHA-256 before it replaces anything. A plain
+`tidegap update` names these steps and installs neither.
+
 To see or remove paired clients:
 
 ```text

@@ -106,6 +106,14 @@ export default function PrivacyPage() {
             <code>~/.tidegap/update-backup</code> (the runtime folder keeps it as{" "}
             <code>cli.prev</code>), and the progress in <code>~/.tidegap/update-run.json</code>.
           </li>
+          <li>
+            <strong>An app or extension update you start.</strong> <code>tidegap update --app</code>{" "}
+            and <code>tidegap update --extension</code> run only when you run them, or press Update
+            in the Mac app. Each downloads one release archive of the installed CLI&apos;s version
+            from GitHub Releases (<code>github.com/tidegap/tidegap/releases</code>), with no
+            credentials and no headers of yours, and checks it against the SHA-256 the CLI package
+            records before it replaces anything. The earlier copy stays as a backup next to it.
+          </li>
         </ul>
         <p>Nothing else is sent. Tidegap contains no telemetry and no crash reporting.</p>
       </Block>

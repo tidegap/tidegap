@@ -41,7 +41,10 @@ export interface UpdateRunFile extends UpdateRun {
 }
 
 const STATES: readonly string[] = ["running", "done", "failed", "rolled_back"];
-const WORKER_ARGS = /\supdate --worker$/;
+const WORKER_ARGS = /\supdate --worker(?: --app| --extension)?$/;
+
+/** What `POST /api/update` and the worker update: the CLI, the Mac app or the extension files. */
+export type UpdateTarget = "cli" | "app" | "extension";
 
 export const updateRunPath = (tidegapHome: string): string => join(tidegapHome, UPDATE_RUN_FILE);
 
@@ -83,7 +86,7 @@ const notWorkers = new WeakMap<ProcessProbe, Set<string>>();
 /**
  * True when `worker` is the process the page started: pid above 1, alive,
  * started when the route recorded it (as the dispatcher record is vetted)
- * and running `update --worker`.
+ * and running `update --worker` (with its target's flag).
  */
 export function workerAlive(worker: UpdateWorker, probe: ProcessProbe): boolean {
   const seen = notWorkers.get(probe) ?? new Set<string>();

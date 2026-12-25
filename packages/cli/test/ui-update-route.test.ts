@@ -197,17 +197,17 @@ describe("POST /api/update: who may click", () => {
     expect(plan).toHaveBeenCalledTimes(1);
   });
 
-  it("the body names nothing but the target: a version, a package, a path or a command is 400; app and extension are 501; {} is the CLI", async () => {
+  it("the body names nothing but the target: a version, a package, a path or a command is 400; {} is the CLI; app and extension reach their plan", async () => {
     const plan = vi.fn(async (): Promise<PagePlan> => ({ kind: "busy" }));
     await serve({ updater: new PageUpdater({ running: () => INSTALLED, tidegapHome, plan, spawn: fakeSpawn }) });
     for (const key of ["version", "package", "path", "command", "argv"]) {
       expect(await click({ body: JSON.stringify({ target: "cli", [key]: "x" }) })).toEqual({ status: 400, body: { error: `unknown field ${key}` } });
     }
     expect((await click({ body: JSON.stringify({ target: "daemon" }) })).status).toBe(400);
-    for (const target of ["app", "extension"]) expect((await click({ body: JSON.stringify({ target }) })).body.code).toBe("not_yet");
     expect(plan).not.toHaveBeenCalled();
     expect((await click({ body: "{}" })).status).toBe(409);
-    expect(plan).toHaveBeenCalledTimes(1);
+    for (const target of ["app", "extension"]) expect((await click({ body: JSON.stringify({ target }) })).status).toBe(409);
+    expect(plan.mock.calls.map((c) => (c as unknown[])[0])).toEqual(["cli", "app", "extension"]);
   });
 });
 
@@ -266,6 +266,28 @@ describe("POST /api/update: what a click does", () => {
     expect(second.status).toBe(409);
     expect(second.body).toMatchObject({ error: words.updateBusy, code: "busy", run: { state: "running", step: "starting" } });
     expect(spawned).toHaveLength(1);
+  });
+
+  it("app and extension targets: the worker starts with a constant argv, 202; a second click while it runs gets 409; the extension token gets 403", async () => {
+    const copy = npmGlobal();
+    for (const [target, flag] of [["app", "--app"], ["extension", "--extension"]] as const) {
+      const probe: ProcessProbe = { alive: (pid) => pid === 4242, startedAt: () => runFile().worker.at, args: () => `node /x/dist/index.js update --worker ${flag}` };
+      await serve({ updater: updater(copy, { probe }) });
+      expect((await click({ token: ext, body: JSON.stringify({ target }) })).status).toBe(403);
+      // A running task holds back the CLI, not the archives.
+      taskRunning = true;
+      const res = await click({ body: JSON.stringify({ target }) });
+      taskRunning = false;
+      expect(res.status).toBe(202);
+      expect(spawned.at(-1)!.argv).toEqual([copy.node, copy.script, "update", "--worker", flag]);
+      const second = await click({ token: mac, body: JSON.stringify({ target }) });
+      expect(second.status).toBe(409);
+      expect(second.body).toMatchObject({ code: "busy", run: { state: "running" } });
+      await ui?.close();
+      ui = undefined;
+      rmSync(join(tidegapHome, UPDATE_RUN_FILE), { force: true });
+    }
+    expect(spawned).toHaveLength(2);
   });
 
   it(`at most ${UPDATE_STARTS_PER_WINDOW} attempts per 10 minutes reach the update code; the next gets 429 until the window moves`, async () => {

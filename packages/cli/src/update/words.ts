@@ -89,6 +89,55 @@ export const words = {
   uiRestart: "A running tidegap ui serves the old version until it restarts; the Mac app replaces it by itself.",
   mcpRestart: "Restart each MCP host (Claude Code, Cursor, Claude Desktop) to load the new @tidegap/mcp.",
   reloadPending: "launchd still runs an older tick agent: run tidegap install after the running task ends.",
+  // The release archives: the Mac app and the extension (KTD10-KTD13)
+  noHashes: (version: string) =>
+    `Tidegap ${version} carries no SHA-256 hashes of the release archives, so it cannot check a download. Nothing was replaced. Releases that attach the archives carry the hashes: when tidegap update installs one, run this command again.`,
+  archiveNoUrl: (version: string) => `Tidegap ${version} is not a release version, so it has no release archives. Nothing was replaced.`,
+  notAttached: (what: string, version: string) => `The ${what} archive for ${version} is not attached to the GitHub release yet. Nothing was replaced. Try again later.`,
+  downloadFailed: (what: string, detail: string) => `The download of the ${what} archive failed (${detail}). Nothing was replaced. Try again later.`,
+  hashMismatch: (what: string) =>
+    `The ${what} archive does not match the SHA-256 that this Tidegap package records. Nothing was replaced. Do not install it by hand; report it at https://github.com/tidegap/tidegap/issues.`,
+  archiveBad: (what: string, reason: string) => `The ${what} archive is not safe to install (${reason}). Nothing was replaced.`,
+  unpackFailed: (what: string, error: string) => `The ${what} archive did not unpack (${error}). Nothing was replaced.`,
+  wrongVersion: (what: string, found: string, version: string) => `The ${what} archive holds version ${found}, not ${version}. Nothing was replaced.`,
+  // The Mac app
+  appMacOnly: "The Mac app updates only on macOS. Nothing changed. Run tidegap update --app on the Mac.",
+  noApp: (bundle: string, backup: boolean) =>
+    backup
+      ? `No Mac app at ${bundle}, but an earlier update left the app at ${bundle}.prev. Nothing was replaced. Rename ${bundle}.prev to ${bundle}, then run tidegap update --app again.`
+      : `No Mac app at ${bundle}. Nothing was replaced. Install the app first; after that, tidegap update --app updates it.`,
+  appNotYours: (bundle: string) =>
+    `Tidegap can replace only an app that you own, in a folder that you can write, and ${bundle} is not one. Nothing was replaced. Move the app to ~/Applications, open it once, then run tidegap update --app again.`,
+  notTheApp: (bundle: string) => `${bundle} is not the Tidegap app (its bundle id is not com.tidegap.mac). Nothing was replaced.`,
+  quarantined: (path: string) =>
+    `macOS marks ${path} as downloaded (the com.apple.quarantine attribute), so the app would ask before it opens. Tidegap does not remove that mark. Nothing was replaced. Install the app with the steps of the Mac app's README.`,
+  appCannotTell: (bundle: string) => `Tidegap could not tell whether the app at ${bundle} runs (ps did not answer). Nothing was replaced. Quit the app, then try again.`,
+  appRunningUnrecorded: (bundle: string) =>
+    `The app at ${bundle} runs but did not record its process (an app older than this update). Nothing was replaced. Quit the app from its menu, then run tidegap update --app again.`,
+  appDidNotQuit: (pid: number) => `The Mac app (pid ${pid}) did not quit within 10 seconds. Nothing was replaced. Quit it from its menu, then run tidegap update --app again.`,
+  appStageFailed: (error: string, dir: string) => `Tidegap could not move the new app into ${dir} (${error}). Nothing was replaced, and the app was not quit.`,
+  appSwapFailed: (error: string, bundle: string, opened: boolean) =>
+    `The swap of the Mac app stopped (${error}). Nothing was replaced: ${bundle} holds the earlier app${opened ? ", and it is open again" : ""}. Run tidegap update --app again later.`,
+  appSwapBroken: (error: string, bundle: string, backup: string) =>
+    `The swap of the Mac app stopped (${error}) and the earlier app did not go back. It is at ${backup}: rename it to ${bundle}, then open it.`,
+  appUnproven: (version: string, bundle: string, backup: string) =>
+    `The new app ${version} at ${bundle} runs but did not report its version within 30 seconds, so Tidegap left it in place. The earlier app stays at ${backup}. If the new app does not work, quit it, rename ${backup} to ${bundle} and open it.`,
+  appRestored: (version: string, bundle: string, opened: boolean) =>
+    `The new app ${version} did not report its version within 30 seconds, so the earlier app is back at ${bundle}${opened ? " and open again" : ""}. To install ${version} by hand, follow the Mac app's README.`,
+  appUpdated: (version: string, bundle: string, backup: string, opened: boolean) =>
+    `Updated the Mac app at ${bundle} to ${version}${opened ? " and opened it" : ""}; the earlier app stays at ${backup}. macOS may ask again for the app's permissions (notifications, launch at login), because each update is new code to macOS.`,
+  // The extension
+  extensionUpdated: (browser: string, version: string, dir: string) =>
+    `Updated the ${browser} extension files at ${dir} to ${version}; the earlier files stay at ${dir}.prev. The browser was not touched: open the Tidegap popup, which says "Newer files are ready", and press Reload.`,
+  extensionPlaced: (version: string, dir: string) =>
+    `Placed the Chrome extension ${version} at ${dir}. Load it once: open chrome://extensions (or edge://extensions), turn on Developer mode, click Load unpacked and pick that folder. Later updates replace the files there, and the popup offers Reload.`,
+  extensionSwapFailed: (error: string, dir: string) => `The swap of the extension files stopped (${error}). ${dir} holds the earlier files.`,
+  extensionSwapBroken: (error: string, dir: string, kept: string) =>
+    `The swap of the extension files stopped (${error}) and the earlier files did not go back. Run tidegap update --extension again; a copy stays in ${kept}.`,
+  // After a plain `tidegap update`
+  appNext: "Mac app: run tidegap update --app to update it to the same version.",
+  extensionNext: "Browser extension files: run tidegap update --extension to update them to the same version.",
+
   // The page's Update button and its worker (`tidegap update --worker`)
   workerDone: "The update ended.",
   workerFailed: "The update failed. Run tidegap update in a terminal to see why.",
