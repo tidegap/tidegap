@@ -279,6 +279,20 @@ describe("Settings: General", () => {
     expect([docs.getAttribute("href"), docs.getAttribute("target"), docs.getAttribute("rel")]).toEqual(["https://www.tidegap.com/docs", "_blank", "noopener"]);
   });
 
+  it("the Update row under Version: the server's sentence as text, never markup; no row without one", async () => {
+    const line = "Tidegap 0.35.0 is out. Run tidegap update. <b>not bold</b>";
+    const withUpdate = answer();
+    withUpdate.general.update = { label: "Update", text: line };
+    const { root } = setup({ answers: [withUpdate] });
+    await flush();
+    const t = texts(root.querySelector(".sbody")!);
+    expect(t.slice(t.indexOf("Version"), t.indexOf("Version") + 4)).toEqual(["Version", "tidegap 0.31.0", "Update", line]);
+    expect(root.querySelector(".sbody dd b")).toBeNull();
+    const without = setup();
+    await flush();
+    expect(texts(without.root.querySelector(".sbody")!)).not.toContain("Update");
+  });
+
   it("the Keyboard shortcuts link opens the shortcuts dialog", async () => {
     const { root, shortcuts } = setup();
     await flush();

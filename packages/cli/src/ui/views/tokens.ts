@@ -16,7 +16,8 @@ import { createRequire } from "node:module";
 import type { ApiContext, ApiResponse } from "../api.js";
 import { CLIENT_NAME_MAX, ClientRegistryError, type ClientInfo, type ClientKind, type ClientUse } from "../clients.js";
 import type { ActionState, Confirm } from "./actions.js";
-import { countText, formatterFor, machine, TYPED_DISCARD, type Formatter } from "./words.js";
+import { updateOf } from "./needs-you.js";
+import { countText, formatterFor, machine, TYPED_DISCARD, UPDATE_WORDS, updateSentence, type Formatter } from "./words.js";
 
 /** A use this recent reads "in use now". */
 const IN_USE_MS = 2 * 60_000;
@@ -188,9 +189,11 @@ export function tokensView(ctx: ApiContext, params: URLSearchParams): ApiRespons
   };
 }
 
-/** Settings › General: the theme, the version, this page and help. */
+/** Settings › General: the theme, the version and the release check, this page and help. */
 export function generalSection(ctx: ApiContext): Record<string, unknown> {
   const where = machine();
+  const update = updateOf(ctx);
+  const sentence = updateSentence(update);
   const appearance = ctx.appearance?.handle("GET", {});
   const mac = ctx.caller === "macos";
   return {
@@ -202,7 +205,9 @@ export function generalSection(ctx: ApiContext): Record<string, unknown> {
         : appearance
           ? { label: "Appearance", blocked: (appearance.body as { error?: string }).error ?? "Tidegap cannot read the theme." }
           : null,
-    version: { label: "Version", value: `tidegap ${cliVersion()}` },
+    // The copy on disk: after an update it is newer than this server, and the Update row says to restart.
+    version: { label: "Version", value: `tidegap ${update?.installed ?? cliVersion()}` },
+    update: sentence ? { label: UPDATE_WORDS.label, text: sentence } : null,
     this_page: {
       label: "This page",
       text: mac

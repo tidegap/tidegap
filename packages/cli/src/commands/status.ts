@@ -1,8 +1,10 @@
 /**
  * `tidegap status` (coherence U4, R4): will queued tasks run? One line per
  * fact (daemon, last tick, runners, pending tasks), then the readiness
- * line. Exit 0 when ready, 1 when not. Works with no `~/.tidegap` and no
- * ledger, and never creates either.
+ * line, then the release check's line when a newer release is out (updates
+ * plan KTD14). Exit 0 when ready, 1 when not. Works with no `~/.tidegap` and
+ * no ledger, and never creates either. Never asks the network: the release
+ * check comes from its cache.
  */
 
 import { existsSync } from "node:fs";
@@ -12,6 +14,8 @@ import { pendingProvidersFromStore, problemLine, TaskStore, type DaemonFact, typ
 import { deliveryReport, statusDeliveryLine, type DeliveryOptions, type DeliveryReport } from "./delivery.js";
 import { gatherReadiness, type GatherReadinessOptions } from "../readiness.js";
 import { listenerUnitStatus, type DaemonStatus } from "../platform/index.js";
+import { updateFieldOnce, type UpdateSourceOptions } from "../update/cache.js";
+import { updateLine } from "../update/sentence.js";
 import { defaultDbPath } from "./tick.js";
 
 export interface StatusCommandOptions extends GatherReadinessOptions {
@@ -20,6 +24,8 @@ export interface StatusCommandOptions extends GatherReadinessOptions {
   json?: boolean;
   /** The delivery report's inputs; default the user's home (`home`) and `process.env`. */
   delivery?: DeliveryOptions;
+  /** The release check's inputs (tests); default the cache, the env file and the package.json under `home`. */
+  update?: UpdateSourceOptions;
 }
 
 export interface StatusResult {
@@ -83,8 +89,8 @@ export function channelsLine(paired: number, unit: DaemonStatus): string | null 
   return `Channels:   telegram ${paired} paired; ${listener}`;
 }
 
-/** The status lines for a readiness result. */
-export function renderStatus(r: Readiness, pending: Record<string, number>, now: Date, channels: string | null = null, delivery: string | null = null): string {
+/** The status lines for a readiness result; `update` (the summary's `lines.update`) goes last. */
+export function renderStatus(r: Readiness, pending: Record<string, number>, now: Date, channels: string | null = null, delivery: string | null = null, update: string | null = null): string {
   const lines: string[] = [];
   lines.push(`Daemon:     ${DAEMON_TEXT[r.ticker.daemon]}`);
   lines.push(`Last tick:  ${r.ticker.last_tick_at ? `${tickAge(r.ticker.last_tick_at, r.ticker.slept_s, now)} (${r.ticker.last_tick_at})` : "never"}`);
@@ -106,6 +112,7 @@ export function renderStatus(r: Readiness, pending: Record<string, number>, now:
       lines.push(problemLine(p));
     }
   }
+  if (update) lines.push("", update);
   return lines.join("\n");
 }
 
@@ -123,14 +130,16 @@ export async function runStatus(opts: StatusCommandOptions = {}): Promise<Status
   const dbPath = opts.db ?? opts.dbPath ?? defaultDbPath();
   const readiness = await gatherReadiness({ ...opts, dbPath, now });
   const delivery = deliveryOf({ home: opts.home, ...opts.delivery });
+  const update = updateFieldOnce(opts.home, opts.update);
   const rendered = opts.json
-    ? JSON.stringify({ ...readiness, delivery: delivery ?? null }, null, 2)
+    ? JSON.stringify({ ...readiness, delivery: delivery ?? null, update: update ?? null }, null, 2)
     : renderStatus(
         readiness,
         pendingByProvider(dbPath),
         now,
         channelsLine(telegramChannels(dbPath), listenerUnitStatus(opts.platform, opts.home)),
         delivery ? statusDeliveryLine(delivery) : null,
+        updateLine(update),
       );
   return { exitCode: readiness.ready ? 0 : 1, rendered, readiness };
 }

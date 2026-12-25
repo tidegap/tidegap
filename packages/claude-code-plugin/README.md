@@ -97,7 +97,9 @@ task through Tidegap instead of dispatching synchronously.
   finished tasks nobody has read. For the tasks this session queued, it
   names their ids, status, whether they ran in a copy of the session or
   fresh, and the command that opens the copy. It never prints a task's
-  title, prompt or reply. Silent when nothing is unread. When no CLI is
+  title, prompt or reply. Silent when nothing is unread. When a newer
+  Tidegap release is out, a new session also gets the update sentence of
+  `tidegap status`, read from the CLI's cached check (no network call). When no CLI is
   found (see "Where the hooks find the CLI"), a new session gets one line
   that says task notices and wakes are off and how to fix it.
 - **At session start and end:** `hooks/session-capture.sh` keeps

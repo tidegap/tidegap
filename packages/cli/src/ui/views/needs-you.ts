@@ -28,7 +28,7 @@ import { dueAt, jobsNeedYouCount } from "./job-rules.js";
 
 /** The due rule lives with the jobs rule, which reads no other view module; its readers import it from here. */
 export { dueAt };
-import { countText, durationText, formatterFor, machine, type Formatter } from "./words.js";
+import { countText, durationText, formatterFor, machine, updateLine, type Formatter, type UpdateFacts } from "./words.js";
 
 /** Seconds between two checks when the readiness does not say: the background service's interval. */
 const DEFAULT_CHECK_S = 300;
@@ -102,6 +102,15 @@ export function holdingTask(store: TaskStore, readiness: Readiness | undefined):
   let since: string | null = null;
   for (let i = events.length - 1; i >= 0 && since === null; i--) if (events[i]!.kind === "dispatched") since = events[i]!.at;
   return { task_id: id, title: String(taskSummary(row).display_title), since, row };
+}
+
+/** The server's `update` field, or undefined without one or when its read fails (a failure never fails the answer). */
+export function updateOf(ctx: ApiContext): UpdateFacts | undefined {
+  try {
+    return ctx.update?.();
+  } catch {
+    return undefined;
+  }
 }
 
 export function plural(n: number, one: string, many: string): string {
@@ -290,10 +299,13 @@ export interface SummaryLines {
   /** "Claude 5h 72% · resets 16:30 · tasks run", or null without a reading. */
   limits: string | null;
   queue: string;
+  /** The release check's line (a newer release, or a restart is needed); absent otherwise, as an absent key reads as null. */
+  update?: string;
 }
 
-export function summaryLines(input: Parameters<typeof tooltipLines>[0]): SummaryLines {
+export function summaryLines(input: Parameters<typeof tooltipLines>[0] & { update?: UpdateFacts }): SummaryLines {
   const limits = limitsLine(input.limits, input.fmt);
+  const update = updateLine(input.update);
   return {
     readiness: input.readinessLine,
     window: windowLine(input.window, input.forecastOk, input.region, input.fmt),
@@ -301,6 +313,7 @@ export function summaryLines(input: Parameters<typeof tooltipLines>[0]): Summary
     // The readiness sentence says why tasks do not run; without one they run.
     limits: limits && !input.readinessLine && !input.checking ? `${limits} · tasks run` : limits,
     queue: queueLine(input.needs, input.waiting),
+    ...(update ? { update } : {}),
   };
 }
 
@@ -428,6 +441,7 @@ export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Pr
   const version = ctx.store.ledgerChangeCount();
   const read = await readNeedsYou(ctx, now);
   const more = Math.max(0, read.counts.failed - read.failures.length);
+  const update = updateLine(updateOf(ctx));
   return {
     status: 200,
     body: {
@@ -440,6 +454,8 @@ export async function needsYouView(ctx: ApiContext, params: URLSearchParams): Pr
       failed_more_line: failedMoreLine(more),
       late_groups: lateGroups(read.due, read.causes, read.holding, fmt, now),
       jobs_need_you: jobsNeedYouCount(ctx, now),
+      // The page's callout when a newer release is out or a restart is needed; absent otherwise.
+      ...(update ? { update_line: update } : {}),
     },
   };
 }

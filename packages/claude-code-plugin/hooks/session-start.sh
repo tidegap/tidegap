@@ -5,7 +5,10 @@
 # this session queued (`tidegap queue list --unread --hook`, which reads the
 # hook input on stdin; an older tidegap gets the form without
 # --hook-input; a 0.17 install gets the `ebb` command). Silent when nothing
-# is unread.
+# is unread. On a new session the same CLI call also prints the release
+# check's sentence when a newer release is out, read from the cache the CLI
+# keeps (it never asks the network here, and no other process starts); a
+# CLI without that line prints nothing more.
 #
 # The CLI is `tidegap` on PATH, else node with the runtime CLI under
 # ~/.tidegap/runtime (find-cli.sh). When neither nor `ebb` is found and the

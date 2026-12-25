@@ -82,12 +82,12 @@ import { EXTENSION_FIELDS, handleJobs, jobsPostBodyKind, jobsSummary, picked, ty
 import { ASKED, askedTaskStates, commandOf, taskActionStates } from "./views/actions.js";
 import { askedJobRouteStates, jobRouteStates } from "./views/jobs.js";
 import { checkingLine } from "../readiness.js";
-import { badgeOf, holdingTask, menuBarOf, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, summaryLines, tooltipLines } from "./views/needs-you.js";
+import { badgeOf, holdingTask, menuBarOf, needsYouCounts, notReadyLine, readinessOrNone, serviceOff, summaryLines, tooltipLines, updateOf } from "./views/needs-you.js";
 import { cleanNotice, taskNotices } from "./views/notices.js";
 import { handleView } from "./views/router.js";
 import { popupRowWords } from "./views/rows.js";
 import { createdTitle, NAME_REFUSED } from "./views/tokens.js";
-import { formatterFor } from "./views/words.js";
+import { formatterFor, type UpdateFacts } from "./views/words.js";
 import { asExtension, shownJobTitle, shownReadiness, shownTaskRefusal } from "./titles.js";
 import { attachmentExists, attachmentsRoot } from "../jobs/attachments.js";
 import { jobSecretsPath, listJobSecretNames } from "../jobs/secrets.js";
@@ -1010,6 +1010,8 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
   }
   const { body, pending, finished } = summaryParts({ store: ctx.store, region: region.region, now, points, ...(since ? { since } : {}) });
   const readiness = ctx.readiness ? await ctx.readiness() : undefined;
+  // The release check, read once: `lines.update` and the `update` field say the same.
+  const updateRead = updateOf(ctx);
   const common: Record<string, unknown> = {
     ...body,
     ...jobsSummary(ctx.store),
@@ -1017,10 +1019,10 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
     ...(readiness ? { readiness: shownReadiness(readiness) } : {}),
     ...(limits !== undefined ? { limits } : {}),
     // Redesign KTD4, after every older field: what needs the person, the badge and the tooltip.
-    ...appendedFields(() => needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region })),
+    ...appendedFields(() => needsYouFields(ctx, params, { body, pending, readiness, limits, now, region: region.region, update: updateRead })),
   };
   // After every other field: the release check's answer, read from its cache.
-  const update = updateField(ctx);
+  const update = updateField(ctx, updateRead);
   // The extension's summary is built from the fields it reads: a failed task's error line can quote a command or a folder.
   if (ctx.caller === "extension") return { status: 200, body: extensionSummary({ ...common, ...update }) };
   return {
@@ -1044,9 +1046,8 @@ async function summary(ctx: ApiContext, params: URLSearchParams): Promise<ApiRes
  * read leaves it out. A key whose value is null is left out: every client
  * polls the summary, and a client reads an absent key as null.
  */
-function updateField(ctx: ApiContext): Record<string, unknown> {
-  const read = ctx.update;
-  return read ? appendedFields(() => ({ update: Object.fromEntries(Object.entries(read()).filter(([, v]) => v !== null)) })) : {};
+function updateField(ctx: ApiContext, view: UpdateFacts | undefined = updateOf(ctx)): Record<string, unknown> {
+  return view ? { update: Object.fromEntries(Object.entries(view).filter(([, v]) => v !== null)) } : {};
 }
 
 /** {@link EXTENSION_FIELDS} of a summary, each finished task cut to its listed fields. */
@@ -1073,7 +1074,7 @@ function appendedFields(read: () => Record<string, unknown>): Record<string, unk
 function needsYouFields(
   ctx: ApiContext,
   params: URLSearchParams,
-  read: { body: Record<string, unknown>; pending: TaskTimes[]; readiness: Readiness | undefined; limits: unknown; now: Date; region: string },
+  read: { body: Record<string, unknown>; pending: TaskTimes[]; readiness: Readiness | undefined; limits: unknown; now: Date; region: string; update: UpdateFacts | undefined },
 ): Record<string, unknown> {
   const { body, readiness, now } = read;
   const counts = body.counts as Record<string, number>;
@@ -1096,7 +1097,7 @@ function needsYouFields(
     needs_you: needs,
     badge: badgeOf(needs.count, readiness?.ready, window, now),
     tooltip: tooltipLines(input),
-    lines: summaryLines(input),
+    lines: summaryLines({ ...input, update: read.update }),
     menu_bar: menuBarOf(needs.count, readiness?.ready, input.running),
   };
 }
@@ -1183,7 +1184,7 @@ const UPDATE_TARGETS: readonly string[] = ["cli", "app", "extension"];
 export const RESTART_NEEDED = "Tidegap was updated while this page server ran. Restart it (quit and reopen tidegap ui or the Mac app), then try again.";
 
 function restartNeeded(ctx: ApiContext): boolean {
-  return (updateField(ctx).update as Partial<UpdateView> | undefined)?.restart_needed === true;
+  return updateOf(ctx)?.restart_needed === true;
 }
 
 /** `POST /api/update`: the body is checked; the update worker arrives in a later release, so the route answers 501. */

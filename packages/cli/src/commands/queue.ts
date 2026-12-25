@@ -82,6 +82,8 @@ import { openable, type GuardOptions } from "../providers/macos-privacy.js";
 import { envFilePath, loadEnvFileIntoProcess } from "./env-file.js";
 import { attachmentExists, attachmentPath, attachmentsRoot } from "../jobs/attachments.js";
 import { defaultDbPath } from "./tick.js";
+import { updateFieldOnce, type UpdateSourceOptions } from "../update/cache.js";
+import { updateLine } from "../update/sentence.js";
 import { tokenCountsText } from "./verify.js";
 import { regionGetter } from "../region.js";
 import { shownTaskTitle } from "../ui/titles.js";
@@ -117,6 +119,8 @@ export interface QueueListOptions {
    * that session's finished unread tasks get their own block.
    */
   hookInput?: string;
+  /** Tests: the release check's inputs for the hook's update line; default the cache under this user's home. */
+  update?: UpdateSourceOptions;
   /** Only the occurrences of this series, oldest first (ui v2). */
   series?: string;
   /** Only the tasks queued from this Claude Code session: an id or `current`. */
@@ -332,7 +336,30 @@ export function renderSessionHookBlock(rows: readonly TaskRecord<unknown>[]): st
   return lines.map((l) => stripControlChars(l).slice(0, HOOK_LINE_MAX_CHARS)).join("\n");
 }
 
+/** True when the hook input is a new session's: `source` is `startup` or absent. No input, or input that is not JSON: false. */
+function hookNewSession(input: string | undefined): boolean {
+  if (!input) return false;
+  try {
+    const source = (JSON.parse(input) as { source?: unknown } | null)?.source;
+    return source === undefined || source === "startup";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The SessionStart hook's output: this session's finished tasks, the unread
+ * line, then the release check's line (updates plan KTD14) on a new session
+ * only, so it shows once per session. The line comes from the cache, never
+ * the network, and starts nothing.
+ */
 function runQueueHook(opts: QueueListOptions): QueueListResult {
+  const tasks = queueHookTasks(opts);
+  const update = hookNewSession(opts.hookInput) ? updateLine(updateFieldOnce(undefined, opts.update)) : null;
+  return { rows: tasks.rows, rendered: [tasks.rendered, update].filter(Boolean).join("\n") };
+}
+
+function queueHookTasks(opts: QueueListOptions): QueueListResult {
   const dbPath = opts.db ?? defaultDbPath();
   // Do not create a ledger just to report that it is empty.
   if (dbPath !== ":memory:" && !existsSync(dbPath)) return { rows: [], rendered: "" };

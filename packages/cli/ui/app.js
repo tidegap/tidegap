@@ -25,7 +25,7 @@ import * as journal from "./journal.js";
 import { bindKeys, shortcutsContent } from "./keys.js";
 import { applyTheme, button, confirmDialog, focusables, h, openDialog, openPopover, toastHost, uid } from "./kit.js";
 import * as settings from "./settings.js";
-import { bootFrame, buildShell, expiredPage, mainKey, parseRoute, routeHash, VIEWS } from "./shell.js";
+import { bootFrame, buildShell, expiredPage, mainKey, parseRoute, routeHash, updateCallout, VIEWS } from "./shell.js";
 import { createState } from "./state.js";
 import { FIX_POSTS, offlineBanner, readinessContent, refreshBanner, statusBanner, statusPill, statusRailDot, statusSidebar, testModeBanner, usagePanel, usagePill, usageSidebar } from "./status.js";
 import * as taskPane from "./task-pane.js";
@@ -53,6 +53,8 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
   let countdown = null;
   /** The link state the open view last heard of. */
   let wasOffline = false;
+  // The update callout's sentence the person dismissed: it stays away until the sentence changes.
+  let dismissedUpdate = null;
   /** What each part of the frame was last drawn from: a part redraws only when it changed. */
   const drawn = new Map();
   /** The control that opened the pane: focus goes back to it when the pane closes. */
@@ -448,14 +450,16 @@ export async function start(root, token, { win = globalThis, doc = globalThis.do
     swap(shell.topStatus, [statusPill(status, { onOpen: openReadiness })], JSON.stringify([status?.title, status?.tone]));
     swap(shell.railStatus, [statusRailDot(status, { onOpen: openReadiness })], JSON.stringify([status?.title, status?.tone]));
     swap(shell.topUsage, [usagePill(usage, { onOpen: openUsage })], JSON.stringify([usageKey, usage?.control?.short]));
+    const updateLine = s.answers["needs-you"]?.update_line ?? null;
     swap(
       shell.notices,
       [
         testModeBanner(status),
         offline() ? offlineBanner(words, { asOf: s.asOf, onRetry: () => store.retryNow() }) : s.refreshFailed ? refreshBanner({ onRetry: () => store.reloadAll() }) : null,
         statusBanner(status, { offline: offline(), onFix: runFix, onWhy: openReadiness }),
+        updateCallout(updateLine, { words, dismissed: dismissedUpdate, onDismiss: (line) => ((dismissedUpdate = line), drawShell()) }),
       ],
-      JSON.stringify([status?.test_mode, offline(), s.asOf, s.refreshFailed, status?.tone, status?.banner, status?.dialog?.problems?.[0]?.tone]),
+      JSON.stringify([status?.test_mode, offline(), s.asOf, s.refreshFailed, status?.tone, status?.banner, status?.dialog?.problems?.[0]?.tone, updateLine === dismissedUpdate ? null : updateLine]),
     );
     const pill = s.pending > 0 ? mounted.handle?.pill?.(s.pending) : null;
     swap(shell.pill, pill ? [h("div", { class: "livep" }, pill.text, button({ label: pill.show, kind: "quiet", size: "sm", onClick: () => store.showPending() }))] : [], JSON.stringify(pill ? [pill.text, pill.show] : null));
