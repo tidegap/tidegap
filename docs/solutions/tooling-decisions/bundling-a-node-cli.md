@@ -1,7 +1,7 @@
 ---
 title: "Start-up of a Node CLI: a thin entry, lazy imports, a bundle with V8's compile cache, and separate bundles for the resident processes; the packing, cache-folder, licence and routing traps"
 date: 2026-12-05
-last_updated: 2026-12-06
+last_updated: 2026-12-25
 category: tooling-decisions
 module: packages/cli (src/index.ts, src/program.ts, src/entries/, scripts/bundle.mjs, package.json files), packages/core-ts/src/providers/http.ts
 problem_type: tooling_decision
@@ -15,7 +15,8 @@ applies_when:
   - "Adding or changing an option of `tidegap ui` or `tidegap channels serve`, or a global option"
   - "A size budget (moduleBytes, tarball bytes) fails by a few percent after an import change"
   - "Adding a devDependency that a production dependency names as an optional peer"
-tags: [cli, start-up, esbuild, bundle, compile-cache, lazy-import, undici, pnpm-pack, npm-pack, files-field, third-party-notices, esm-hoisting, resident-entry, argv-routing, build-stamp, getBuiltinModule, bundle-placement, lazy-import-from-program, latin-1, two-byte-strings, devOptional, omit-dev]
+  - "Adding a lazy `import()` of a module that itself imports shared code"
+tags: [cli, start-up, esbuild, bundle, compile-cache, lazy-import, undici, pnpm-pack, npm-pack, files-field, third-party-notices, esm-hoisting, resident-entry, argv-routing, build-stamp, getBuiltinModule, bundle-placement, lazy-import-from-program, latin-1, two-byte-strings, devOptional, omit-dev, lazy-init-wrapper]
 ---
 
 # Bundling a Node CLI
@@ -63,6 +64,7 @@ The two processes that stay up all day, the Telegram listener (`channels serve`)
 - **One import pulls a whole module tree into a bundle, and the size gate shows it only as a small rise.** The redesign's server words and action states (`packages/cli/src/ui/views/`) belong to the page server. In #358 `packages/cli/src/commands/jobs.ts` imported the views directly, so the CLI program (`status` and every other command) carried the view code too. The only signal was `ui-commit@20k moduleBytes` +1.9 % over budget, and the first proposal was to raise the budget. Review traced it to that import: after the fix `program.js` was 5 KB smaller. Before you raise a size budget, find which bundle grew and through which import (esbuild's metafile names the importer).
 - **Pin the placement with a content test, not with a size budget.** Since #362 `package-files.test.ts` checks one fixed sentence from each view module: present in `dist/entries/ui-server.js`, absent from `dist/program.js` and `dist/entries/channels-serve.js`. A budget moves for many reasons; a missing or present sentence names the leak.
 - **Code that belongs to the program and is used rarely by a resident process: import it lazily from the program's bundle.** The page's "Start it with the Mac" button runs the CLI's install code. A static import would copy it into the page server's bundle (about 11 KB, and two copies of one action). `service-install.ts` does `await import("../program.js")` on the first click, and `bundle.mjs` keeps that path external; the test above checks the install text is in the program only and the page server holds the dynamic import.
+- **A lazy `import()` of a module that statically imports shared code makes every bundle bigger, not smaller.** In #445 the daily version check was a lazily loaded module, so that a fresh cache loads no network code. Its first version also held the stale test, the lock and the cache write, so it imported shared modules that the program imports statically too. esbuild keeps one copy of a module in a bundle; when that module is reached both statically and through a dynamic `import()`, it wraps the module and everything it reaches in a lazy-init function. That added about 15 kB to every bundle, and the size gate showed it only as a rise of under 2 %. Fix: the stale test, the lock and the cache write sit next to the caller (`checkForUpdateWhenStale` in `packages/cli/src/update/cache.ts`), and the lazy module (`packages/cli/src/update/check.ts`) imports nothing at run time; its types come through `import type`, which esbuild drops. Rule: a module behind a lazy `import()` is a leaf: it takes what it needs as arguments. Its header says so, so the next change does not add an import to it.
 
 ## Latin-1-only bundles (#361)
 

@@ -1,7 +1,7 @@
 ---
 title: "A review pass costs per reviewer, not per finding: cap the reviewers and pick them by risk; a wait in an agent brief needs a bound and a fallback"
 date: 2026-10-30
-last_updated: 2026-12-22
+last_updated: 2026-12-25
 category: workflow-issues
 module: development workflow (ce-code-review passes, implementation agent briefs)
 problem_type: workflow_issue
@@ -14,7 +14,8 @@ applies_when:
   - "Writing a brief for an agent that merges a PR"
   - "Running a batch one agent at a time"
   - "A background agent has sent no completion notice long after its usual run time"
-tags: [code-review, subagents, token-cost, parallel-batch, agent-briefs, machine-load, bounded-wait, merge-brief, single-stream]
+  - "Writing a brief for one unit of a written plan"
+tags: [code-review, subagents, token-cost, parallel-batch, agent-briefs, machine-load, bounded-wait, merge-brief, single-stream, brief-vs-plan]
 ---
 
 # Review fan-out cost and bounded waits in agent briefs
@@ -41,6 +42,8 @@ Batch 25 ran three PRs in parallel (#194, #195, #196), each with one review pass
 **A merge brief names the delegation.** A dispatched agent can carry standing rules of its own, from instructions outside the repo, for example that only the owner merges. In batches 27 to 29 a merge agent on the smallest model stopped at such a rule and merged nothing, which was the right call for that agent. A brief that asks an agent to merge states who delegated the merge and under which conditions: the review pass is done, CI is green, no blocker is open, and publishes or releases are not included. A brief without that costs a dispatch and a retry.
 
 **One agent at a time drops the load wait.** When the owner asks for a single stream, one agent runs and the rest wait in the queue. A brief then has no load wait and no load check: nothing else runs, so a wait only adds time. `pnpm qa ui` still runs alone, as always.
+
+**A brief points at the plan's decision; it does not reword it.** A brief that restates a plan rule in its own words can narrow it. In #446 the brief said the page's update callout shows for a newer version; the plan said a newer version or a needed restart. The work agent followed the brief and flagged the difference, the next unit restored the plan's rule, and the review confirmed it. Name the plan's decision by its id and section, and quote it when the brief must carry it.
 
 ## Why This Matters
 
