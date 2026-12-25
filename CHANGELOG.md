@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] — 2026-12-25
+
 ### Added
 
 - **`tidegap update` and `tidegap update --check`.** `tidegap update` updates the copy the tick unit runs, and names both copies when it is not the one you ran. An npm or pnpm global install is updated in place: refused while a task runs, a packed backup of the installed version first, the new version installed in a staging folder and checked with `npm audit signatures`, then installed and self-tested with the service's `node` (`--version`, a queue write and read in an empty home). A failed self-test reinstalls the backup with the network off; the exact command to reinstall the backup by hand is printed before the install. npm runs without your provider keys and Tidegap secrets in its environment. Afterwards the channels listener restarts and the page's dispatcher stops (only a process that is still the one the page started); the tick loads the new version on its next run. A version lower than the installed one installs nothing. npx, a source checkout and an unknown install get their command printed, with the plugin and Python package steps; nothing runs. `--check` asks the registry now, even when the daily check is fresh, and prints the answer; it installs nothing. The runtime folder (`~/.tidegap/runtime/cli`, the Mac app's install) is updated too: the new version, plus each provider SDK the old folder had at the version the release was tested with, installs in a staging folder and is checked with `npm audit signatures`; the new folder passes a self-test with the service's `node` (including an import of each kept SDK), then replaces the old one by two renames under the tick lock, and the old one stays as `cli.prev`. A failed check leaves the old version in place. A journal written before the first rename lets the next `tidegap update`, or `tidegap update --repair` (also as `npx -y @tidegap/cli update --repair`), finish or undo a swap that a crash cut off. `tidegap update --rollback` swaps `cli.prev` back in.
@@ -2389,7 +2391,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.34.2...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/tidegap/tidegap/compare/v0.34.2...v0.35.0
 [0.34.2]: https://github.com/tidegap/tidegap/compare/v0.34.1...v0.34.2
 [0.34.1]: https://github.com/tidegap/tidegap/compare/v0.34.0...v0.34.1
 [0.34.0]: https://github.com/tidegap/tidegap/compare/v0.33.0...v0.34.0
