@@ -61,14 +61,17 @@ const keepModuleUrls = (outDir) => ({
 
 /**
  * The program imports a resident entry's bundle at run time (only its command needs that code), so the entries stay out of the program's file;
- * the page server imports the program at run time for "Start it with the Mac" (`ui/service-install.js`), so the install code stays out of the page server's file.
+ * the page server imports the program at run time for "Start it with the Mac" (`ui/service-install.js`), so the install code stays out of the page server's file;
+ * `tidegap update` imports it for the ledger and tick code (`commands/update.js`), so that code is not carried twice.
  */
+/** The files that import the program's bundle at run time: the page server's install, and `tidegap update` (its ledger and tick code, `updateHost`). */
+const PROGRAM_AT_RUN_TIME = [join(cliDist, "ui", "service-install.js"), join(cliDist, "commands", "update.js")];
 const entriesAtRunTime = (outDir) => ({
   name: "entries-at-run-time",
   setup(b) {
     b.onResolve({ filter: /^\.\/entries\/[\w-]+\.js$/ }, (args) => (args.importer === join(cliDist, "program.js") ? { path: args.path, external: true } : undefined));
     b.onResolve({ filter: /^\.\.\/program\.js$/ }, (args) => {
-      if (args.importer !== join(cliDist, "ui", "service-install.js")) return undefined;
+      if (!PROGRAM_AT_RUN_TIME.includes(args.importer)) return undefined;
       const rel = posix(relative(outDir, join(cliDist, "program.js")));
       return { path: rel.startsWith(".") ? rel : `./${rel}`, external: true };
     });
@@ -77,12 +80,12 @@ const entriesAtRunTime = (outDir) => ({
 
 /**
  * The program, then one bundle per resident entry; each replaces its tsc file,
- * whose map no longer describes it. Nothing is written until all three are
- * built, and each carries the same stamp: a hash of every file the three read,
+ * whose map no longer describes it. Nothing is written until all four are
+ * built, and each carries the same stamp: a hash of every file the four read,
  * so the same sources give the same bundles and a bundle left from another
  * build has another stamp (`test/package-files.test.ts`).
  */
-const BUNDLES = ["program.js", "entries/channels-serve.js", "entries/ui-server.js"];
+const BUNDLES = ["program.js", "entries/channels-serve.js", "entries/ui-server.js", "entries/update.js"];
 const inlined = new Map();
 const outputs = [];
 const inputs = new Set();

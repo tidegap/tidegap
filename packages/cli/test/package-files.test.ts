@@ -11,7 +11,7 @@ import { DELIVERY_SCRIPTS } from "../src/delivery/scripts.js";
 const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(cliRoot, "dist");
 /** The files `scripts/bundle.mjs` writes: the program and the entries of the resident processes. */
-const BUNDLES = ["dist/program.js", "dist/entries/channels-serve.js", "dist/entries/ui-server.js"];
+const BUNDLES = ["dist/program.js", "dist/entries/channels-serve.js", "dist/entries/ui-server.js", "dist/entries/update.js"];
 
 /** The build stamp on a bundle's first line, or undefined. */
 const stampOf = (text: string) => /^\/\/ @tidegap\/cli build ([0-9a-f]{16})\n/.exec(text)?.[1];
@@ -92,17 +92,17 @@ describe("published files", () => {
 
   for (const b of BUNDLES) {
     it(`${b} reads no tsc file of the program at run time`, () => {
-      // Its relative imports: the core's own providers file, by URL (see scripts/bundle.mjs); for the program the entries' bundles; for the page server the program's bundle ("Start it with the Mac").
+      // Its relative imports: the core's own providers file, by URL (see scripts/bundle.mjs); for the program the entries' bundles; for the page server ("Start it with the Mac") and `tidegap update` (the ledger and tick code) the program's bundle.
       const bundle = readFileSync(join(cliRoot, b), "utf8");
       const relative = [...bundle.matchAll(/(?:from|import)\s*\(?\s*["'](\.\.?\/[^"']+)["']/g)].map((m) => posix.normalize(posix.join(posix.dirname(b), m[1]!)));
-      const allowed = b === BUNDLES[0] ? BUNDLES.slice(1) : b === BUNDLES[2] ? [BUNDLES[0]!] : [];
+      const allowed = b === BUNDLES[0] ? BUNDLES.slice(1) : b === BUNDLES[2] || b === BUNDLES[3] ? [BUNDLES[0]!] : [];
       expect(relative.filter((f) => !allowed.includes(f))).toEqual([]);
     });
   }
 
   it("the program loads the resident entries' bundles only when their command runs", () => {
     const program = readFileSync(join(cliRoot, BUNDLES[0]!), "utf8");
-    expect([...program.matchAll(/import\(\s*"(\.\/entries\/[^"]+)"\s*\)/g)].map((m) => m[1]).sort()).toEqual(["./entries/channels-serve.js", "./entries/ui-server.js"]);
+    expect([...program.matchAll(/import\(\s*"(\.\/entries\/[^"]+)"\s*\)/g)].map((m) => m[1]).sort()).toEqual(["./entries/channels-serve.js", "./entries/ui-server.js", "./entries/update.js"]);
     expect(program).not.toMatch(/from\s*"node:http"/);
   });
 
@@ -111,6 +111,14 @@ describe("published files", () => {
     expect(readFileSync(join(cliRoot, BUNDLES[0]!), "utf8")).toContain(marker);
     expect(readFileSync(join(cliRoot, BUNDLES[2]!), "utf8")).not.toContain(marker);
     expect(readFileSync(join(cliRoot, BUNDLES[2]!), "utf8")).toMatch(/import\(\s*"\.\.\/program\.js"\s*\)/);
+  });
+
+  it("the update code is in its own entry only: the program loads it when `tidegap update` runs, and it takes the ledger code from the program", () => {
+    const marker = "Run tidegap update again after it ends.";
+    const update = readFileSync(join(cliRoot, BUNDLES[3]!), "utf8");
+    expect(update).toContain(marker);
+    for (const b of BUNDLES.slice(0, 3)) expect(readFileSync(join(cliRoot, b), "utf8")).not.toContain(marker);
+    expect(update).toMatch(/import\(\s*"\.\.\/program\.js"\s*\)/);
   });
 
   it("the page's view code is in the page server's entry only, never in the program or the channels listener", () => {

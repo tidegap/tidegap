@@ -80,6 +80,15 @@ describe("the stale gate (KTD3)", () => {
     expect(fetch.calls).toHaveLength(0);
   });
 
+  it("force (tidegap update --check): a fresh cache still asks; the off switch still holds", async () => {
+    seed({ checked_at: ago(H), latest: "1.2.3" });
+    const fetch = registry();
+    expect(await checkForUpdateWhenStale({ ...on, force: true, cachePath, fetch, now })).toBe("checked");
+    expect(fetch.calls).toHaveLength(1);
+    expect(await checkForUpdateWhenStale({ env: { TIDEGAP_UPDATE_CHECK: "off" }, envFile: null, force: true, cachePath, fetch, now })).toBe("off");
+    expect(fetch.calls).toHaveLength(1);
+  });
+
   it("stale cache: one fetch, the asker module loaded once", async () => {
     seed({ checked_at: ago(25 * H), latest: "1.2.3" });
     const load = vi.fn(async () => checkModule);

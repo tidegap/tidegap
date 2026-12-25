@@ -324,7 +324,7 @@ export function readOr(path: string): string | null {
 }
 
 /** True when the ledger has a `running` row (never creates the ledger). */
-function taskRunning(dbPath: string): boolean {
+export function taskRunning(dbPath: string): boolean {
   if (!existsSync(dbPath)) return false;
   let store: TaskStore | undefined;
   try {
