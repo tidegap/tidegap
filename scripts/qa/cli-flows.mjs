@@ -161,6 +161,9 @@ await step("S1.23", "stats and stats --json match the seeded receipts", () => {
 await step("S1.17", "queue later: every form moves later, never earlier", async () => {
   const id = await schedule({ prompt: "later target", title: "qa later", deadline: inHours(96) });
   const at = () => Date.parse(showJson(id).scheduledFor ?? "");
+  // A reset three hours ahead: a fixed HH:MM can pass between the CLI's parse and the scheduler's check.
+  const ahead = new Date(Date.now() + 3 * 3_600_000);
+  const resetAt = `${String(ahead.getHours()).padStart(2, "0")}:${String(ahead.getMinutes()).padStart(2, "0")}`;
   const forms = [
     ["--until", "+2h"],
     ["--until", "tonight"],
@@ -168,15 +171,18 @@ await step("S1.17", "queue later: every form moves later, never earlier", async 
     ["--until", "23:30"],
     ["--preset", "1h"],
     ["--delay", "30"],
-    ["--until", "after-limit-reset", "--reset-at", "23:45"],
-    ["--preset", "after_limit_reset", "--reset-at", "23:45"],
+    ["--until", "after-limit-reset", "--reset-at", resetAt],
+    ["--preset", "after_limit_reset", "--reset-at", resetAt],
   ];
   const bad = [];
   for (const f of forms) {
     const before = at();
+    const hour = new Date().getHours();
     const r = cli(["queue", "later", id, ...f]);
     const after = at();
-    const refused = /already planned for/i.test(r.stdout + r.stderr);
+    // Two correct refusals: a target not later than the planned start, and `tonight` between 05:00 and 06:00 local.
+    const lastHour = f[1] === "tonight" && (hour === 5 || new Date().getHours() === 5);
+    const refused = /already planned for/i.test(r.stdout + r.stderr) || (lastHour && /less than one hour of tonight is left/i.test(r.stdout + r.stderr));
     if (after < before) bad.push(`${f.join(" ")} moved earlier`);
     else if (r.code !== 0 && !refused) bad.push(`${f.join(" ")} exit ${r.code}: ${(r.stderr || r.stdout).trim().split("\n")[0]}`);
     else if (!noStack(r)) bad.push(`${f.join(" ")} stack trace`);
