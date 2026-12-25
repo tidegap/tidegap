@@ -1,6 +1,7 @@
 ---
 title: Launch at login in a menu bar app; offer once as a sheet, show every SMAppService status, test without real login items
 date: 2026-10-30
+last_updated: 2026-12-24
 category: best-practices
 module: apps/macos/TidegapKit/Sources/TidegapKit/LaunchAtLogin.swift, apps/macos/Tidegap (TidegapApp.swift, StatusItemController.swift, SettingsView.swift, AppModel.swift)
 problem_type: best_practice
@@ -11,7 +12,9 @@ applies_when:
   - "Code registers the app with SMAppService.mainApp, reads its status or opens Login Items"
   - "A test must cover login-item or defaults behavior without touching the real ones"
   - "A script replaces an app bundle that may be registered as a login item"
-tags: [macos, smappservice, login-item, launch-at-login, lsuielement, nsalert, sheet, sigterm]
+  - "A menu bar app is opened from the Finder, Launchpad, Spotlight or the Dock while it runs, or opens a window"
+  - "An ad-hoc signed app is updated in place and must keep its permissions"
+tags: [macos, smappservice, login-item, launch-at-login, lsuielement, nsalert, sheet, sigterm, reopen, activation-policy, tcc, ad-hoc]
 ---
 
 # Launch at login in a menu bar app
@@ -84,6 +87,17 @@ case .notRegistered, .notFound:
 
 Tests: `LaunchAtLoginTests` (`statusMapsEverySystemValue`, `menuClickInApprovalOpensSystemSettingsOnly`, `menuClickReadsTheStateFirst`, `registerThatLeavesTheItemOffSaysSo`, and others) and `LaunchAtLoginOfferTests` (`isolatedLaunchNeverOffersNorWrites` for all four statuses, `requiresApprovalAtLaunchRecordsTheOfferWithoutAsking`, `refusedRegisterReturnsTheReasonAndStillRecords`, and others).
 
+## A menu bar app is still opened like any app (#437)
+
+The belief was "an `LSUIElement` app is used through its status item only". A user clicked the app in the Finder while it ran, and nothing happened. macOS sends a running app a reopen event on a Finder, Launchpad, Spotlight or Dock click, and the app had no `applicationShouldHandleReopen`. With the page window open, the app also stayed an accessory: no Dock icon, no Cmd-Tab entry, and the menu bar showed the name of the app behind it. To the user the app looked invisible.
+
+- **Answer the reopen.** `applicationShouldHandleReopen` shows the page window, as a left click on the status item does, and returns `false`.
+- **Run as a regular app while a window is open.** `AppPresence.policy(for:)` in TidegapKit is a pure function with tests: `regular` while the page or the settings window is visible or miniaturized (its Dock tile holds it), `accessory` otherwise. `StatusItemController.updatePresence` is the one place that applies it. A window being shown counts as open before it is ordered front, and a closing window counts as closed. Set the policy BEFORE `NSApp.activate()`, so the activation goes to a regular app.
+- **Tell a login launch from a user launch.** `LaunchWindowRule.showsWindow` reads the launch Apple event: `kAEOpenApplication` with `keyAEPropData` = `keyAELaunchedAsLogInItem` is a login launch and stays silent (no window, and no launch-at-login offer either; the review found that the offer still opened at login). Read the event in `applicationDidFinishLaunching`, while it is still the current Apple event. No event at all counts as a user launch, the safe side.
+- **A regular app needs a main menu.** SwiftUI builds its own main menu; the app adds its missing items (Settings…, Reload) into those menus by action, idempotently.
+
+The review could not prove these without a real session, so they are QA steps on the installed copy: a silent launch at a real login; the menu bar after Cmd-W and then a status item click, when the app is still active at the switch to `regular` (a stale menu bar is possible and not fixed; `NSApp.deactivate()` was rejected because Apple says not to call it normally); the menus after a reopen; the Finder click itself. `lsappinfo info -only ApplicationType` reads `Foreground` with the window open and `UIElement` after Cmd-W. Tests: `AppPresence` and `LaunchWindowRule` cases in TidegapKit; the app-target wiring (`updatePresence`, the menu additions, the Apple event read) has no test.
+
 ## Open
 
 - **Does a registration survive `install.sh`?** Not known as of 2026-10-30. `install.sh` deletes `~/Applications/Tidegap.app` and copies a new ad-hoc build to the same path, with the same bundle id `com.tidegap.mac`. An ad-hoc build has no team identifier and gets a new signature on each build. It is not documented whether the login-item record follows the bundle id, the path or the signature. How to check, after launch at login is on:
@@ -92,6 +106,7 @@ Tests: `LaunchAtLoginTests` (`statusMapsEverySystemValue`, `menuClickInApprovalO
   3. The right-click **Launch at login** has a checkmark, and Settings > App shows the toggle on. Both read `SMAppService.mainApp.status`, so this is the status after the reinstall.
   4. Restart and log in: the menu bar item appears without a click.
   A lost checkmark means the reinstall dropped the registration. Then the "register at every launch when the stored choice is on" option, rejected in the plan, needs a new look. Record the result here.
+- **An ad-hoc update does not keep privacy grants (partly settled 2026-12-24).** The first draft of the updates plan assumed that replacing the bundle keeps the app's permissions. Its recheck corrected that: macOS records the designated requirement with each privacy grant, and the designated requirement of ad-hoc signed code is tied to that version of the code (Apple TN3127). Each ad-hoc build is a new identity to the privacy database, so a grant keyed to it is asked again; only a stable signing identity (a Developer ID) keeps it. See `docs/plans/2026-12-24-updates-plan.md`, KTD12 and "Unverified claims". Still not verified: whether notification permission and the login item follow the bundle id, the path or the designated requirement, and whether `open` of a replaced bundle starts the new code. The check above stays the way to find out; a CI runner holds no grant, so it runs on a real Mac.
 - **Quit with the offer sheet open** (plan U5 step 2): expected to go through, not yet checked on a real Mac.
 - `NSApp.activate(ignoringOtherApps:)` before the menu alerts is deprecated on macOS 14 (review P3, not fixed). It matches the other alerts in `StatusItemController`, and the build shows no warning from it.
 

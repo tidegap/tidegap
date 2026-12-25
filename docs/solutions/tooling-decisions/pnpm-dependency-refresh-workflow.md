@@ -1,7 +1,7 @@
 ---
 title: How to refresh pnpm dependencies here without pnpm update -r side effects or an open override range
 date: 2026-09-27
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 category: tooling-decisions
 module: dependency management
 problem_type: tooling_decision
@@ -11,7 +11,8 @@ applies_when:
   - "Bumping dependency versions or pnpm.overrides ranges in this repo's root package.json or pnpm-lock.yaml"
   - "Deciding whether a Dependabot PR already covers a security advisory"
   - "An override targets an auto-installed peer, or must cross a major of a transitive package"
-tags: [pnpm, overrides, lockfile, dependabot, semver, peer-dependency, esm-only, require-esm, engines, npm-overrides]
+  - "A check or a record names one resolved version of a package that several workspace importers resolve"
+tags: [pnpm, overrides, lockfile, dependabot, semver, peer-dependency, esm-only, require-esm, engines, npm-overrides, importers, tested-sdks]
 ---
 
 # How to refresh pnpm dependencies here without pnpm update -r side effects or an open override range
@@ -51,6 +52,15 @@ The security pass of PR #400 closed four advisories with overrides and found thr
 
 **A package outside the workspace needs its own override.** The release tools folder has its own npm lockfile, and `clawhub` pins `semver` exactly, so `npm update semver` did nothing. An npm `overrides` entry with the exact patched version fixed it; check it from a scratch copy with an isolated `HOME` and npm cache (`npm ci --ignore-scripts`, `npm ls semver`, `npm audit`).
 
+## The lockfile resolves a package once per importer (#439)
+
+`pnpm-lock.yaml` resolves each package per importer, not once for the workspace. #439 records the provider SDK versions a release is tested with (`tidegap.testedSdks` in `packages/cli/package.json`) and first read them from the `packages/core-ts` importer's devDependencies. The review found the `packages/cli` importer resolving `openai` at 7.65.0, as an auto-installed peer under `dependencies`, while core-ts had 7.80.0. The CLI's own tests and its bundle load the SDK from the CLI's location, so they ran on 7.65.0, and the record named a version the CLI suite had not run on.
+
+- **"The tested version" is the one the tests' importer resolves.** When several importers resolve the same package, each of them is a version that some suite or bundle runs. Read every importer before you name one version.
+- **The fix:** set the CLI importer's line to 7.80.0, then `pnpm install --lockfile-only --fix-lockfile`, which pruned the 7.65.0 entries. `scripts/check-tested-sdks.mjs` (`pnpm check:sdks`) now reads every importer over `dependencies`, `devDependencies` and `optionalDependencies`, and fails on a second version; the message names the importer and the fix.
+- **A text parser of the lockfile must fail closed.** It fails when it finds no entry for a package it expects, and when `lockfileVersion` is not the major it was written for (9.x here). A parser that finds nothing and reports nothing passes on any lockfile.
+- **Left open:** a Dependabot SDK bump moves the core-ts devDependency and leaves the CLI's auto-installed peer behind. `check:sdks` then fails with the fix in its message (a lockfile line by hand). Listing the SDKs as CLI devDependencies too would let pnpm move both; that is an open decision.
+
 ## Why This Matters
 
 A manifest-wide diff from `pnpm update -r` makes the real change (the security-relevant bump) hard to find in review. An open-ended override range converts a targeted patch into an unbounded one that can pull in a major the rest of the tree doesn't support — exactly the nanoid/fast-uri failure this refresh had to unwind. Trusting a grouped Dependabot PR's version number instead of the advisory's floor can leave a repo believing an advisory is closed when it isn't.
@@ -78,3 +88,4 @@ pnpm update -r --no-save
 
 - `docs/plans/2026-09-27-2059-chore-models-deps-refresh-plan.md`, R17 and the health-audit-sourced ranges in the Sources section
 - `package.json` `pnpm.overrides` — current state of these ranges
+- `scripts/check-tested-sdks.mjs` (`pnpm check:sdks`): the tested SDK record, checked against every importer (#439).
