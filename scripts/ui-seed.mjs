@@ -333,6 +333,8 @@ async function main() {
     Object.entries(process.env).filter(([k]) => !/API_KEY|TOKEN|SECRET|PASSWORD|WATTTIME|ELECTRICITY|EIA_|OLLAMA|EBB_|TIDEGAP_/i.test(k)),
   );
   env.HOME = join(dir, "home");
+  // The filter above drops TIDEGAP_*: the page server must still not ask the npm registry for a newer version.
+  env.TIDEGAP_UPDATE_CHECK = "off";
   mkdirSync(env.HOME, { recursive: true });
   const argv = [cliEntry, "ui", "--no-open", "--db", dbPath, "--region", "FR"];
   if (option("--port")) argv.push("--port", option("--port"));

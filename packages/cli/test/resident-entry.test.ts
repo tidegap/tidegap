@@ -72,6 +72,7 @@ function envFor(h: string, extra: Record<string, string> = {}): Record<string, s
     XDG_CONFIG_HOME: join(h, ".config"),
     NO_COLOR: "1",
     TIDEGAP_USAGE: "off",
+    TIDEGAP_UPDATE_CHECK: "off",
     TIDEGAP_NO_NOTIFY: "1",
     NODE_DISABLE_COMPILE_CACHE: "1",
     ...extra,

@@ -238,7 +238,7 @@ export async function startUi(
       guard: PAGE_GUARD,
       // Start dispatcher spawns this same binary: `<launcher> tick --daemon`.
       launcher,
-      // The release check's cache, read only: this server never asks the network.
+      // The release check's cache, read only: the field never asks the network (the entry asks once at start when the cache is stale).
       update: updateSource({ ...(opts.cliVersion ? { running: opts.cliVersion } : {}), cachePath: updateCachePath(stateDir), guard: PAGE_GUARD }),
       ...(qa ? { serviceInstall: new ServiceInstaller({ launcher, dbPath, guard: PAGE_GUARD, install: { exec: qa.exec, mode: "laptop" } }), testMode: QA_TEST_MODE_LINE } : {}),
     },

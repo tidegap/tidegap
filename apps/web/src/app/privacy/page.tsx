@@ -25,7 +25,7 @@ export default function PrivacyPage() {
       <p className="type-eyebrow">Privacy</p>
       <h1 className="mt-2 text-3xl font-semibold text-fg">Privacy policy</h1>
       <p className="mt-3 text-fg-muted">
-        Last updated 2026-10-19. Tidegap runs on your computer. The Tidegap project has no
+        Last updated 2026-12-25. Tidegap runs on your computer. The Tidegap project has no
         server that receives your tasks, prompts, results or tokens, and it collects no
         analytics from the software.
       </p>
@@ -77,6 +77,20 @@ export default function PrivacyPage() {
             Telegram Bot API with your bot token. It sends task notifications and replies
             to your chat. Telegram handles those messages under its own
             policy.
+          </li>
+          <li>
+            <strong>The daily version check.</strong> Once a day, Tidegap asks the npm registry
+            for the newest version of <code>@tidegap/cli</code>: one <code>GET</code> of{" "}
+            <code>https://registry.npmjs.org/@tidegap%2fcli/latest</code>, or of your own{" "}
+            <code>npm_config_registry</code>. The tick asks after its work, and{" "}
+            <code>tidegap ui</code> asks once when it starts, only when the last check is older
+            than 24 hours (6 hours after a failure). The request carries no identifier, no Tidegap
+            header and not your installed version. The registry sees your IP address and the time,
+            as with any <code>npm</code> call, and the default request headers of Node.js. The answer
+            is kept in <code>~/.tidegap/update-check.json</code>. Tidegap installs nothing by itself.
+            The check is on by default. To turn it off, set <code>TIDEGAP_UPDATE_CHECK=off</code>{" "}
+            or <code>DO_NOT_TRACK=1</code> in your environment or in{" "}
+            <code>~/.config/tidegap/env</code>. A shell export does not reach the background service; the env file does.
           </li>
         </ul>
         <p>Nothing else is sent. Tidegap contains no telemetry and no crash reporting.</p>

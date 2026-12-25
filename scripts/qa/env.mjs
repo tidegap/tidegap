@@ -319,6 +319,8 @@ export function createQaEnv({ stream, portBase, baseDir = join(tmpdir(), "tidega
     PATH: `${shimDir}:${process.env.PATH ?? ""}`,
     QA_SHIM_LOG: shimLog,
     TIDEGAP_USAGE: "off",
+    // The tick and the page server never ask the npm registry for a newer version.
+    TIDEGAP_UPDATE_CHECK: "off",
     TIDEGAP_NO_NOTIFY: "1",
     TIDEGAP_TELEGRAM_API_BASE: `http://127.0.0.1:${ports.tg}`,
     TIDEGAP_PUSHOVER_API_BASE: `http://127.0.0.1:${ports.sink}`,

@@ -3,7 +3,7 @@ id: config
 label: Config
 ---
 
-<!-- source: apps/web/src/app/docs/page.tsx (v2 paths and ENVS), QUICKSTART.md step 4; Grid region: packages/core-ts/src/region.ts, packages/cli/src/region.ts, packages/mcp-server/src/server.ts, packages/openclaw-plugin/src/index.ts; Run limits: packages/core-ts/src/run-limits.ts, packages/cli/src/limits.ts; Notice language: packages/core-ts/src/notice-language.ts, packages/cli/src/language.ts -->
+<!-- source: apps/web/src/app/docs/page.tsx (v2 paths and ENVS), QUICKSTART.md step 4; Grid region: packages/core-ts/src/region.ts, packages/cli/src/region.ts, packages/mcp-server/src/server.ts, packages/openclaw-plugin/src/index.ts; Run limits: packages/core-ts/src/run-limits.ts, packages/cli/src/limits.ts; Notice language: packages/core-ts/src/notice-language.ts, packages/cli/src/language.ts; Version check: packages/cli/src/update/settings.ts, packages/cli/src/update/check.ts, packages/cli/src/update/cache.ts -->
 Tidegap works with no keys and no config. Keys unlock live grid data for more regions and let the tick send tasks to a provider.
 
 ### Paths {#paths}
@@ -19,6 +19,7 @@ Tidegap works with no keys and no config. Keys unlock live grid data for more re
 | `~/.tidegap/sessions/` | Files of the Claude Code plugin (folder `0700`, files `0600`): `claude-<pid>.json`, which session a running Claude Code process is in, and `notices/<session_id>`, present while that session has finished tasks it was not told about. See [Agent handoff](#handoff-notices). |
 | `~/.tidegap/cache/node-compile-cache/` | V8's compile cache for the CLI program (Node 22.1 and later), so a later start skips compiling it. Node checks each entry against the file's content and the Node version. Made only when `~/.tidegap` exists; safe to delete. `NODE_DISABLE_COMPILE_CACHE=1` turns it off, and a `NODE_COMPILE_CACHE` you set wins. |
 | `~/.tidegap/config` | Settings as `KEY=value` lines. `tidegap region set` writes `TIDEGAP_DEFAULT_REGION` here, `tidegap limits set` the [run limits](#limits), and `tidegap language set` `TIDEGAP_NOTICE_LANGUAGE` (the [notice language](#language)). |
+| `~/.tidegap/update-check.json` | The last [version check](#update-check): `checked_at`, `latest`, `error_at` and `error`. A short-lived `update-check.json.lock` sits next to it while a check runs. Safe to delete: the next check writes it again. |
 | `~/.config/tidegap/env` | Keys and secrets as `KEY=value` lines (`0600`). The CLI reads it; the MCP server does not. A variable in the real environment wins over the file. |
 | `~/.config/tidegap/channel-secrets.json` | The secret fields of the notification channels (`0600`): webhook URLs, passwords, ntfy topics, Pushover keys. `tidegap channels remove <id>` deletes a channel's entry. There is no uninstall command: delete this file and the env file by hand. See [Notifications](#notify-security). |
 
@@ -40,6 +41,22 @@ Set these in `~/.config/tidegap/env` for the tick and the CLI, which the Claude 
 | `TIDEGAP_VERBOSE` | `1`: a one-off CLI command (`queue add`, `jobs add` and the like) also prints the "no EIA API key" line. The tick, the page, the MCP server and the OpenClaw plugin print it once per process anyway. | - |
 
 Without a grid key, a region other than GB uses a deterministic mock curve. Without a provider key, tasks are queued but not sent.
+
+### Version check {#update-check}
+
+Tidegap checks once a day for a newer version of `@tidegap/cli`. The check is on by default. It is the first network request that Tidegap makes without your asking.
+
+- **When.** After a tick, and once when `tidegap ui` starts. It asks only when the last check is stale: 24 hours after a success, 6 hours after a failure. A `checked_at` in the future counts as stale.
+- **What.** One `GET` of `https://registry.npmjs.org/@tidegap%2fcli/latest`, or of the same path on the `npm_config_registry` in the environment when that is an `http` or `https` URL. Only the scheme, host and path of that URL are used: a user name, a password, a query or a fragment in it is dropped. A registry set only in `.npmrc` is not used. The request has no Tidegap header, no identifier and not your installed version, and it follows no redirect. The registry sees your IP address, the time and the default request headers of Node.js.
+- **Failure.** The request gives up after 5 seconds. A failure prints nothing; the cache keeps the last good `latest` and records the error.
+- **Result.** It goes to `~/.tidegap/update-check.json`. Tidegap installs nothing by itself.
+
+| Variable | Turns the check off |
+| --- | --- |
+| `TIDEGAP_UPDATE_CHECK` | `0`, `false`, `off` or `no`, in any case. An empty or other value keeps the check on. |
+| `DO_NOT_TRACK` | `1`, `true`, `on` or `yes`, in any case. |
+
+Set the key in `~/.config/tidegap/env`: the tick and `tidegap ui` read it there. An `export` in a shell profile does not reach the background service; the env file does. An off value in the environment or in the env file wins over an on value in the other.
 
 ### OpenClaw plugin config {#openclaw-config}
 

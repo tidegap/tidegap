@@ -1,16 +1,18 @@
 /**
  * The update check's cache, `update-check.json` in the user's Tidegap home,
  * and the `update` field every surface reads from it. One asker writes the
- * cache; the page server, the CLI and the clients only read it, so no
- * surface but the asker ever opens a network connection.
+ * cache (`check.ts`, started by the tick after its work and by the page
+ * server's entry at start, only when the cache is stale); the `update` field,
+ * the CLI and the clients only read it and never open a network connection.
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { resolveTidegapHome } from "@tidegap/core";
 
 import { tryFileLock, writeFileAtomic, type FileLock } from "../atomic-file.js";
+import type { RegistryFetch } from "./check.js";
 import { runningCopy, updateCommand, type InstallKind } from "./install-kind.js";
 import { CHECK_PERIOD_MS, CHECK_TIMEOUT_MS, ERROR_PERIOD_MS, updateCheckOff, type UpdateCheckInputs } from "./settings.js";
 
@@ -103,6 +105,67 @@ export function updateCacheStale(cache: UpdateCache | undefined, now: Date): boo
     return ms <= t && t - ms < period;
   };
   return !fresh(cache.checked_at, CHECK_PERIOD_MS) && !fresh(cache.error_at, ERROR_PERIOD_MS);
+}
+
+export interface UpdateCheckOptions extends UpdateCheckInputs {
+  /** Default: the Tidegap home's `update-check.json`. */
+  cachePath?: string;
+  /** Default: the global `fetch`. */
+  fetch?: RegistryFetch;
+  now?: () => Date;
+  /** Default: {@link CHECK_TIMEOUT_MS}. */
+  timeoutMs?: number;
+}
+
+/** What one call did: off, fresh (no request), busy (another asker holds the lock), checked or failed. */
+export type UpdateCheckOutcome = "off" | "fresh" | "busy" | "checked" | "failed";
+
+/**
+ * KTD3, the asker in the tick and the page server's entry. Off in the
+ * environment or a fresh cache costs at most one file read and loads no
+ * network code; a stale cache reads the env file's off keys, and only then
+ * loads the request (`check.ts`), takes the lock (two askers never ask at
+ * once), asks once and writes the cache: a success replaces `latest`, a
+ * failure keeps it and records `error_at` and one word. Never throws.
+ */
+export async function checkForUpdateWhenStale(
+  opts: UpdateCheckOptions = {},
+  load: () => Promise<typeof import("./check.js")> = () => import("./check.js"),
+): Promise<UpdateCheckOutcome> {
+  try {
+    const path = opts.cachePath ?? updateCachePath();
+    const now = opts.now ?? (() => new Date());
+    if (updateCheckOff({ ...opts, envFile: null })) return "off";
+    if (!updateCacheStale(readUpdateCache(path), now())) return "fresh";
+    if (updateCheckOff(opts)) return "off";
+    const { askRegistry, latestUrl } = await load();
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const lock = tryUpdateCheckLock(path);
+    if (!lock) return "busy";
+    try {
+      // Another asker may have written the cache between the read and the lock.
+      const cache = readUpdateCache(path);
+      if (!updateCacheStale(cache, now())) return "fresh";
+      const answer = await askRegistry({
+        fetch: opts.fetch ?? globalThis.fetch,
+        url: latestUrl(opts.env),
+        timeoutMs: opts.timeoutMs ?? CHECK_TIMEOUT_MS,
+        valid: (v) => parseSemver(v) !== undefined,
+      });
+      const at = now().toISOString();
+      writeUpdateCache(
+        path,
+        "latest" in answer
+          ? { checked_at: at, latest: answer.latest, error_at: null, error: null }
+          : { checked_at: cache?.checked_at ?? null, latest: cache?.latest ?? null, error_at: at, error: answer.error },
+      );
+      return "latest" in answer ? "checked" : "failed";
+    } finally {
+      lock.release();
+    }
+  } catch {
+    return "failed";
+  }
 }
 
 interface Semver {

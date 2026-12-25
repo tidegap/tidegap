@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **The browser extension's popup shows its version, the update sentence and Reload.** The popup ends with `Extension 0.34.2`. When the page server's `update` field says a newer release exists, one sentence names it, the installed version and the update step. When newer unpacked files are on disk, "Newer files are ready" and a **Reload** button reload the extension. The popup asks no new host and no new permission; a server without the field shows the version only.
+- **A daily version check, on by default.** This is the first network request that Tidegap makes without your asking. Once a day, the tick (after its work) and `tidegap ui` (once at its start) ask the npm registry for the newest `@tidegap/cli`: one anonymous `GET` of its `latest`, 24 hours after a success and 6 hours after a failure. The request carries no identifier, no Tidegap header and not your version; the registry sees your IP address, the time and Node.js's default headers. The answer goes to `~/.tidegap/update-check.json`; Tidegap installs nothing by itself. To turn the check off, set `TIDEGAP_UPDATE_CHECK=off` or `DO_NOT_TRACK=1` in the environment or in `~/.config/tidegap/env` (a shell export does not reach the background service). See the privacy page and the config docs.
 
 ## [0.34.2] — 2026-12-24
 
