@@ -11,7 +11,7 @@
  *   rollback: cli -> cli.new, cli.prev -> cli, cli.new -> cli.prev
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { writeFileAtomic } from "../atomic-file.js";
@@ -51,6 +51,8 @@ const STAGE = "cli.stage";
 const ENTRY = join("dist", "index.js");
 const CLI = "@tidegap/cli";
 const EXACT = /^\d+\.\d+\.\d+$/;
+/** The optional native SQLite module of the core; without its `.node` binary the CLI uses node:sqlite. */
+const SQLITE = "better-sqlite3";
 /** The provider SDKs a runtime folder may hold (KTD8). */
 const PROVIDER_SDKS = ["@anthropic-ai/sdk", "openai"];
 
@@ -229,6 +231,38 @@ async function sdkImports(c: Resolved, node: string, dir: string, sdks: string[]
   return undefined;
 }
 
+/** The sentence of a failed `npm rebuild`: the package npm names, else npm's line (the staging path is never printed). */
+function rebuildCause(line: string, stage: string): string {
+  const pkg = /node_modules[\\/]((?:@[^\\/\s]+[\\/])?[^\\/\s]+)[\\/]?\s*$/.exec(line)?.[1];
+  return pkg ? words.rebuildPackage(pkg) : words.rebuildFailed(line.replaceAll(stage, "the staging folder"));
+}
+
+/**
+ * After a failed rebuild: true when the staged SQLite module has no `.node`
+ * binary, and then its `build` folder (the failed compile, about 15 MB) goes.
+ * A module with a binary keeps every file. A remove that fails is ignored.
+ */
+function dropUnbuiltSqlite(stage: string): boolean {
+  const dir = join(stage, "node_modules", SQLITE);
+  let names: string[];
+  try {
+    // Only a real folder of the staging folder: a link on the path is never followed out of it.
+    if (realpathSync(dir) !== join(realpathSync(stage), "node_modules", SQLITE)) return false;
+    // A recursive read does not follow a link to a folder, so it ends.
+    names = readdirSync(dir, { recursive: true, encoding: "utf8" });
+  } catch {
+    return false;
+  }
+  if (names.some((name) => name.endsWith(".node"))) return false;
+  try {
+    // A `build` that is a link loses the link only, never its target.
+    rmSync(join(dir, "build"), { recursive: true, force: true });
+  } catch {
+    // The swap goes on with the leftover.
+  }
+  return true;
+}
+
 /** Swap the failed new version out again and drop it. True when `cli` prints `version` afterwards. */
 async function undoSwap(c: Resolved, node: string, runtime: string, failed: string, version: string): Promise<boolean> {
   if (!whole(join(runtime, PREV))) return false;
@@ -252,7 +286,7 @@ async function undoSwap(c: Resolved, node: string, runtime: string, failed: stri
 async function recover(c: Resolved, s: UpdateSession, runtime: string, node: string, db: string): Promise<number | boolean> {
   let repaired = false;
   if (readJournal(runtime)) {
-    if (!s.takeTickLock()) return c.err(words.taskRunning), 1;
+    if (!s.takeTickLock()) return c.err(s.busyLine()), 1;
     const j = repairSwap(runtime);
     // A swap that reached `cli` but not its post-check gets the post-check now.
     const cur = join(runtime, CUR);
@@ -302,14 +336,14 @@ export async function runtimeUpdate(copy: Copy, c: Resolved, db: string, onPoint
   try {
     return await withUpdateSession(c, db, async (s) => {
       // A running task refuses before anything is asked or written (AE4).
-      if (s.busy()) return c.err(words.taskRunning), 1;
+      if (s.busy()) return c.err(s.busyLine()), 1;
       const recovered = await recover(c, s, runtime, copy.node, db);
       if (typeof recovered === "number") return recovered;
       if (!whole(cur)) return c.err(words.runtimeBroken(cur)), 1;
       const installed = versionIn(c, cur) ?? c.running;
       const latest = await targetVersion(c, installed, npm);
       if (typeof latest === "number") return latest;
-      if (s.busy()) return c.err(words.taskRunning), 1;
+      if (s.busy()) return c.err(s.busyLine()), 1;
 
       // KTD7 steps 1-3, outside the tick lock: stage, audit, lay out, self-test.
       s.begin(latest, "staging");
@@ -327,8 +361,10 @@ export async function runtimeUpdate(copy: Copy, c: Resolved, db: string, onPoint
       if (audit) return s.end("failed", words.auditFailed(audit), 1);
       // Install scripts (a native SQLite module for the service's node) run only after the audit.
       s.step("build");
+      // A failed rebuild is said only when the self-test fails: on a Node with no prebuilt SQLite module the CLI uses node:sqlite.
       const rebuilt = await npm(["rebuild", "--prefix", stage], INSTALL_MS);
-      if (rebuilt.status !== 0) c.out(words.rebuildFailed(why(rebuilt)));
+      const rebuildLine = rebuilt.status !== 0 ? rebuildCause(why(rebuilt), stage) : undefined;
+      const sqliteUnbuilt = rebuildLine !== undefined && dropUnbuiltSqlite(stage);
       s.step("layout");
       try {
         layOut(stage, fresh);
@@ -343,6 +379,7 @@ export async function runtimeUpdate(copy: Copy, c: Resolved, db: string, onPoint
         remove(runtime, NEW);
         s.step("rollback", failure);
         c.err(failure);
+        if (rebuildLine) c.err(rebuildLine);
         const version = await versionOf(c, copy.node, join(cur, ENTRY));
         return version === installed ? s.end("rolled_back", words.runtimeKept(installed), 1) : s.end("failed", words.runtimeBroken(cur), 1);
       }
@@ -350,7 +387,7 @@ export async function runtimeUpdate(copy: Copy, c: Resolved, db: string, onPoint
       // KTD7 steps 4-6, under the tick lock: busy test, journal, two renames, post-check.
       if (!s.takeTickLock()) {
         remove(runtime, NEW);
-        return s.end("failed", words.taskRunning, 1);
+        return s.end("failed", s.busyLine(), 1);
       }
       s.step("swap");
       const journal: SwapJournal = { from: installed, to: latest, step: "update", started_at: c.now().toISOString() };
@@ -370,7 +407,11 @@ export async function runtimeUpdate(copy: Copy, c: Resolved, db: string, onPoint
       removeJournal(runtime);
 
       s.step("services");
-      const [headline, ...rest] = [words.runtimeUpdated(latest, installed), ...(await restartServices(c, s, db, false))];
+      const [headline, ...rest] = [
+        words.runtimeUpdated(latest, installed),
+        ...(sqliteUnbuilt ? [words.sqliteBuiltIn] : []),
+        ...(await restartServices(c, s, db, false)),
+      ];
       // end() prints the headline once.
       const done = s.end("done", headline!, 0);
       for (const line of rest) c.out(line);
@@ -387,14 +428,14 @@ export async function runtimeRollback(copy: Copy, c: Resolved, db: string, onPoi
   const runtime = runtimeDir(c.tidegapHome);
   const cur = join(runtime, CUR);
   return withUpdateSession(c, db, async (s) => {
-    if (s.busy()) return c.err(words.taskRunning), 1;
+    if (s.busy()) return c.err(s.busyLine()), 1;
     const recovered = await recover(c, s, runtime, copy.node, db);
     if (typeof recovered === "number") return recovered;
     if (!whole(join(runtime, PREV))) return c.err(words.noPrevious), 1;
     if (!whole(cur)) return c.err(words.runtimeBroken(cur)), 1;
     const current = versionIn(c, cur) ?? "";
     const previous = versionIn(c, join(runtime, PREV)) ?? "";
-    if (!s.takeTickLock()) return c.err(words.taskRunning), 1;
+    if (!s.takeTickLock()) return c.err(s.busyLine()), 1;
     s.begin(previous, "swap");
     const journal: SwapJournal = { from: current, to: previous, step: "rollback", started_at: c.now().toISOString() };
     const swapError = guardedSwap(runtime, (hook) => swapBack(runtime, journal, hook), onPoint);
@@ -425,7 +466,7 @@ export async function runtimeRepair(copy: Copy, c: Resolved, db: string): Promis
   const cur = join(runtime, CUR);
   if (!existsSync(runtime)) return c.out(words.noRuntime(runtime)), 0;
   return withUpdateSession(c, db, async (s) => {
-    if (s.busy()) return c.err(words.taskRunning), 1;
+    if (s.busy()) return c.err(s.busyLine()), 1;
     const recovered = await recover(c, s, runtime, copy.node, db);
     if (typeof recovered === "number") return recovered;
     if (!whole(cur)) return c.err(words.runtimeBroken(cur)), 1;
