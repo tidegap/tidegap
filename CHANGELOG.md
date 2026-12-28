@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.1] — 2026-12-28
+
 ### Fixed
 
 - **`tidegap update --app` and `tidegap update --extension` stop when there is nothing to install.** When the installed app or extension folder already is the CLI's version, or a newer one, the command says "Nothing to install" and exits 0. It downloads nothing, does not quit the app, and keeps `Tidegap.app.prev` and `chrome.prev`. Before, a second run did the whole update again: it quit and reopened the app, and the backup of the earlier version was replaced by a copy of the same version. An older extension folder next to a current one is still updated, alone. When an older app still runs from a bundle that already is current, the sentence says to quit it and open it again. An update of the app or the extension that a client starts through `POST /api/update` answers with the same sentence and starts no worker.
@@ -2419,7 +2421,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.37.1...HEAD
+[0.37.1]: https://github.com/tidegap/tidegap/compare/v0.37.0...v0.37.1
 [0.37.0]: https://github.com/tidegap/tidegap/compare/v0.36.1...v0.37.0
 [0.36.1]: https://github.com/tidegap/tidegap/compare/v0.36.0...v0.36.1
 [0.36.0]: https://github.com/tidegap/tidegap/compare/v0.35.0...v0.36.0
