@@ -2,11 +2,11 @@
 title: Vetting a process named only by a pid before reuse or signal (Mac app)
 date: 2026-10-20
 category: best-practices
-module: apps/macos/TidegapKit/Sources/TidegapKit/ServerVetting.swift, ServerLauncher.swift, Connection.swift, TerminationSignals.swift, apps/macos/scripts/install.sh, packages/cli/src/session/capture.ts (psStartTime, readCapture), packages/cli/src/handoff/session.ts, packages/cli/src/update/run-file.ts, apps/macos/TidegapKit/Sources/TidegapKit/UpdateLock.swift
+module: apps/macos/TidegapKit/Sources/TidegapKit/ServerVetting.swift, ServerLauncher.swift, Connection.swift, TerminationSignals.swift, apps/macos/scripts/install.sh, packages/cli/src/session/capture.ts (psStartTime, readCapture), packages/cli/src/handoff/session.ts, packages/cli/src/update/run-file.ts, packages/cli/src/update/app.ts (appAlive, pidsFrom), apps/macos/TidegapKit/Sources/TidegapKit/UpdateLock.swift
 problem_type: best_practice
 component: tooling
 severity: high
-last_updated: 2026-12-25
+last_updated: 2026-12-28
 applies_when:
   - "A program finds a pid in a file (ui.json) and must decide to attach to it, kill it, or ignore it"
   - "The process may be old code, an orphan, or a pid the kernel gave to another program"
@@ -16,6 +16,7 @@ applies_when:
   - "A reader decides that a recorded process is gone and frees what it left (a closure row, a tick lock, a running row)"
   - "A state file says a long run is in progress, and the process that writes it can die without a last write"
   - "A guard holds an action while another process reports that it is busy"
+  - "Code waits for a process to end, then moves or removes the files it ran from"
 tags: [macos, pid, sysctl, sigterm, ui-json, orphan, pid-reuse, quit, osascript, sigkill, dispatch-source, two-instances, replace-hold, settle-test, lstart, locale, session-identity, capture-file]
 ---
 
@@ -131,6 +132,15 @@ The Mac app replaces its server when the CLI on disk is newer than the server th
 - **The wrong belief: "the last summary said running" is a state the app can wait on.** The flag came only from the server. A server that stopped answering in the middle of an update sent no later summary, so the flag stayed true, and the app never replaced the server again: the guard blocked for ever on the one process that was broken. Review round 2 found it.
 - **The rule now.** `updateRunning` records when a summary last said running, and counts it for `updateHoldLimit` (900 s, 15 minutes) after that. The lock keeps its own staleness rule and guards the swap itself. A held guard now ends on its own clock even when the side that should clear it is gone.
 - **General rule.** Every hold that waits on state another process reports needs its own end: a time after the last report, a liveness check of the reporter, or both. List what happens when the reporter dies at each point, as for a state file that says "running" above.
+
+## A negated liveness check turns "unknown" into "gone" (CLI, #460)
+
+`appAlive` (`packages/cli/src/update/app.ts`) is true only when the recorded process is proven to be the app. It is the right question before a quit: "unknown" gives false, and nothing is asked to quit. The app update then used the same function the other way round, to wait until the app had ended.
+
+- **The wrong belief: a strict "is it ours?" is strict in both directions.** Negated, its "unknown" becomes "gone". One `ps` that failed ended the wait, so the update could move the bundle of an app that still ran (found by review, not seen in a run). The wait now asks another question: a full process list that answered and shows no process of the bundle (`pidsFrom` returns undefined when `ps` failed, and `idle` counts that as a process).
+- **A lookup that succeeds can also be blind.** `pidsFrom` matches paths in the output of `ps`. With no UTF-8 locale macOS `ps` escapes non-ASCII bytes, so the exit code was 0, the list was full, and the app's line did not match. The two readings of `ps` need two locales: a start time (`lstart`) needs `LC_ALL=C` for a date that parses, a path needs `LC_ALL=en_US.UTF-8`. Do not copy the environment from one to the other.
+- **Known limit, on the safe side.** The command line of one pid (`args` in `packages/cli/src/update/host.ts`) still uses the inherited locale. For an app in such a folder the update then refuses and asks for a quit by hand.
+- **Review rule.** For each boolean probe, find the callers that negate it, and say what each one does when the probe fails. A caller that moves, removes or replaces on "not alive" needs its own proof of "gone". The macOS side of the same update: `replacing-an-app-bundle-from-a-downloaded-archive.md`.
 
 ## Open follow-ups
 

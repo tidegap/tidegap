@@ -1,7 +1,7 @@
 ---
 title: Releases ship by GitHub OIDC trusted publishing; setup limits and traps found on the way
 date: 2026-10-16
-last_updated: 2026-12-24
+last_updated: 2026-12-28
 category: tooling-decisions
 module: .github/workflows/release.yml, mcp-registry.yml
 problem_type: tooling_decision
@@ -12,7 +12,8 @@ applies_when:
   - "Setting up or debugging trusted publishers"
   - "Driving a registry web form with a browser agent"
   - "Tagging a release: the tag push right after the release-prep merge"
-tags: [release, oidc, trusted-publishing, npm, provenance, pnpm, clawhub, github-environment, ci-gate, gh-run-rerun, pending-deployments, github-release, release-assets]
+  - "A release run stopped because a job got no runner"
+tags: [release, oidc, trusted-publishing, npm, provenance, pnpm, clawhub, github-environment, ci-gate, gh-run-rerun, pending-deployments, github-release, release-assets, macos-runner, resume]
 ---
 
 # Releases by trusted publishing
@@ -42,6 +43,16 @@ PR #60, plan `docs/plans/2026-10-16-1509-chore-trusted-publishing-plan.md`. Rele
 - **The default `run:` shell has no `pipefail`.** `cmd | tee file` passes when `cmd` fails. Put `set -o pipefail` first.
 - **The MCP Registry trusts any OIDC token from the repo** (namespace only, no workflow or environment claim). `mcp-registry.yml` therefore fails unless it runs on the tag `v<version>`. Retry: `gh workflow run mcp-registry.yml --ref vX.Y.Z -f version=X.Y.Z`.
 - **The first OIDC release must be a new version.** 0.18.0 is already on every registry from the laptop, and tag `v0.18.0` exists. npm shows "Pending validation" until the first OIDC publish.
+
+## A release that needs a scarce runner stops half-way; make each stop resumable
+
+Since #442 every run of `release.yml` builds the Mac app on a hosted macOS runner. In the first three releases with that job (0.37.0 to 0.37.2) a macOS job got no runner four times: it waited about 15 minutes and was cancelled with 0 steps. Three were on release-prep PRs (the release rehearsal twice, the macOS CI once). The fourth was the tag run of 0.37.2, after the merge and the tag.
+
+- **The wrong belief: green checks on the release PR mean the tag run will build.** The runner is asked for again on the tag. By then the version is merged and the tag is public, so "start over" is no longer an option.
+- **Read the shape of the failure first.** `gh run view <run id> --json jobs`: a job with conclusion `cancelled` and an empty `steps` list never ran. Nothing in the code is wrong, and a new commit or a new tag cures nothing.
+- **The recovery of a tag run.** `gh run rerun <run id> --failed`, then the approvals from the start: `github-release`, `npm` and `pypi` ask one after another in the new attempt (the `pending_deployments` call above). A script that waited on the first attempt has ended, so the approval step must be able to start alone, from a run id. The second attempt of 0.37.2 built the app, kept the extension zips of the first attempt, and published.
+- **Why nothing was half-published.** Every publish job depends on `verify`, and `verify` on both archive jobs, so the scarce job stands before the first write to any registry. Keep it there: a job that can fail for a reason outside the repo belongs before the first step that cannot be undone.
+- **After the first publish, the published bytes are the truth.** A re-run that rebuilds has other hashes than the version users can already install. So `github-release` compares an attached archive with the `tidegap.assets` of the CLI on npm when that version is there, and with its own build only when it is not. A comparison with what the job has just built would refuse a correct release, and its obvious repair (delete the asset, attach the new one) would break the hashes in the published CLI. The 0.37.2 resume came before any publish, so it proves the re-run path, not this branch; the review ran this branch with stubbed `gh` and `npm`.
 
 ## Secrets hygiene: browser-agent downloads
 

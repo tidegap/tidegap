@@ -1,6 +1,7 @@
 ---
 title: "A folder swap with a journal: a backup goes only after its replacement is proven, and the sentence says what is on disk"
 date: 2026-12-25
+last_updated: 2026-12-28
 category: logic-errors
 module: packages/cli/src/update/runtime-swap.ts (swapIn, swapBack, repairSwap, settleOlder, undoSwap, recover), packages/cli/src/update/words.ts, packages/cli/src/update/app.ts (removeQuietly, prepareSwap), packages/cli/src/update/extension.ts
 problem_type: logic_error
@@ -12,7 +13,8 @@ applies_when:
   - "A repair or undo prints a result line"
   - "Reviewing crash safety of any multi-step change on disk"
   - "A cleanup (a remove, a finally block) runs after the outcome of a run is decided"
-tags: [atomic-swap, rename, journal, backup, crash-safety, repair, rollback, runtime-folder, update, cleanup, finally, outcome]
+  - "An install or update command can run when its target is already current"
+tags: [atomic-swap, rename, journal, backup, crash-safety, repair, rollback, runtime-folder, update, cleanup, finally, outcome, no-op, idempotent, second-run]
 ---
 
 # A folder swap with a journal: the backup goes last
@@ -43,6 +45,15 @@ List every point where the process can die, including inside the undo and inside
 - **The wrong belief: a cleanup that throws is an error of the run.** In the first version of `tidegap update --app` and `--extension`, the removes of the backup before the earlier version (`.Tidegap.app.older`; for the extension, the temp folder that holds it) and of the temp folder ran after the swap and its proof, and a remove that threw made the run end "failed". The user read "failed" over an update that had finished: the new app ran, and the backup was in place. Review round 2 found it (P1).
 - **The rule now.** Once the outcome is decided, nothing after it can change it. Removes after the outcome go through `removeQuietly` (`packages/cli/src/update/app.ts`: `settle`, `discard` and the temp folder in `finally`) or a `try` with an empty `catch` (`extension.ts`). A leftover sits in a folder the update owns, and the next update removes it: `prepareSwap` drops a leftover `.older` next to a backup, or makes it the backup again when there is none.
 - **Where to look.** Any `finally`, any "settle" or "cleanup" step after the success line, any remove after a post-check. Ask of each: when it throws, what does the user read, and is that still true? The same holds the other way: a remove that the outcome depends on (a stale `.Tidegap.app.update` before the new bundle moves there) still fails the step, before anything is replaced.
+
+## A replace that changes nothing still costs the backup (#458)
+
+- **The wrong belief: a second run of an update is harmless.** `tidegap update --app` and `--extension` had no check for "already current". Every step of a second run was right: the hash matched, the swap was safe, the new files were proven. But the app was quit and reopened for nothing, and the one backup (`Tidegap.app.prev`, `chrome.prev`) then held the same version as the live copy. The way back to the earlier version was gone. "Proven" was not enough: the replacement was good, and it replaced nothing.
+- **How it was missed.** The plain `tidegap update` had its "Nothing to install" answer from the start. The two new targets were written beside it without that answer, and no test ran a command on a copy that was already current. The first real update showed it, because it ran the command twice.
+- **The rule now.** With one backup slot, every replace overwrites the way back, so a replace that changes nothing must not run. Both targets compare the version on disk with the CLI's under the update lock, before the download (`currentLine` in `app.ts` and in `extension.ts`). The same version or a newer one ends the run with exit 0. A version that cannot be read goes on to the update. The check is per folder: an older Firefox folder next to a current Chrome folder is updated alone.
+- **Files that are current are not a process that is current.** When an older app still runs from a current bundle, "Nothing to install" alone would leave the user with the old app, so the sentence also says to quit it and open it again (`appCurrent`).
+- **Accepted cost.** A damaged copy whose version still reads as current is not repaired by a second run. The way back is by hand: delete the extension folder and run again, or install the app again.
+- **Test rule.** Run every install or update command on a target that is already current, and assert what did not happen: no URL fetched, no quit, the same inodes for the live copy and for the backup, and the backup's version unchanged (`packages/cli/test/update-app.test.ts`, "nothing is fetched, quit or renamed, and the backup stays"). An assertion on the final version alone passes with the fault in place. When a command gets a new target, list the early answers of the old targets and give the new one each of them.
 
 ## Related
 

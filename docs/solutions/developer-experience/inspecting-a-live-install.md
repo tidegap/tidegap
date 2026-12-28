@@ -1,7 +1,7 @@
 ---
 title: "Inspect a live install without reading secrets: CLI first, then the session markers, the waiter process and scrubbed logs"
 date: 2026-12-03
-last_updated: 2026-12-04
+last_updated: 2026-12-28
 category: developer-experience
 module: packages/cli/src/commands/queue.ts (runQueueShow), packages/cli/src/handoff/waiter.ts, packages/cli/src/handoff/notices.ts, ~/.tidegap/sessions, ~/.tidegap/logs
 problem_type: developer_experience
@@ -11,8 +11,9 @@ applies_when:
   - "A user reports that a task, a job or a session wake did not happen on a real machine"
   - "An agent must check a user's real install, not a test sandbox"
   - "Deciding whether a missed notice is a bug or the design working"
+  - "A failure on a real Mac has a likely cause that nobody has seen in a log yet"
   - "Every git push, gh call or sudo on the machine fails at once with user-lookup or certificate errors"
-tags: [runbook, live-install, inspection, wake, waiter, session-markers, logs, secrets, read-at, eia, mock-grid, macos, directory-service, x509]
+tags: [runbook, live-install, inspection, wake, waiter, session-markers, logs, secrets, read-at, eia, mock-grid, macos, directory-service, x509, unified-log, hypothesis, root-cause, activity-id]
 ---
 
 # Inspect a live install without reading secrets
@@ -41,6 +42,16 @@ Separate these from faults before you call something a bug:
 - **`channels.log` holds Telegram network errors.** One line per failed cycle, with backoff. They are network faults outside Tidegap.
 - **`tick.log` says "no EIA API key configured — using mock data".** A configuration state, not a fault: a US region then runs on the deterministic mock curve, `tidegap plan` and `queue add` report `grid_source: mock`, and the plugin's `/tidegap:plan`, `/tidegap:defer` and `/tidegap:check` must repeat that caveat. The fix is the user's: `TIDEGAP_EIA_API_KEY` in `~/.config/tidegap/env` (the Config page, Environment), which the tick and the CLI read.
 
+## Prove a cause from the system log
+
+`tidegap update --app` once rolled back on a real Mac with "did not report its version within 30 seconds" (#460). The first explanation was a slow first launch: an unknown binary, a busy Mac, a Gatekeeper check. It fitted the sentence and the load, and it was wrong: macOS had refused the launch in the first 100 ms. A longer wait, the fix that explanation asks for, would have changed nothing.
+
+- **Write the first explanation down as a hypothesis, with the line that would kill it.** Here: "if the first launch was slow, the log has a check or a start of the new app in those 30 seconds". It had none.
+- **The sentence of the program is not evidence for a cause.** It said what the code waited for, not what happened. The code had never read the result of `open`.
+- **Tie two log lines by an id, not by their times.** The refusal came 94 ms after `open` started, and an independent recheck still called the cause "in doubt", with reason: another launch request at the same moment could own the error. The activity id settled it. `log show --style ndjson --info --debug --start <time> --end <time>` prints `activityIdentifier`; the request of `open` and the refusal by the system's launch agent carried the same one.
+- **In a brief for a debug task,** call the hypothesis a hypothesis, ask for the line that kills it, and ask which field ties the cause to the failure. Say what stays unproven (here: the exit code of `open` in the failed run was never recorded).
+- **Read the log soon.** The system keeps info and debug lines for a short time only.
+
 ## The machine, not Tidegap: a macOS directory-service outage
 
 Seen in batch 45 on the developer's Mac. Every push and every `gh` call failed at once, in several sessions:
@@ -64,4 +75,5 @@ A user's report names a symptom ("it did not wake"). Each layer above can cause 
 
 - `../best-practices/wake-an-idle-session-from-a-stop-hook.md`: the waiter, the markers and the live check of a hook change.
 - `../best-practices/session-notices-claim-once-per-finish.md`: the prompt-hook path and read state.
+- `../best-practices/replacing-an-app-bundle-from-a-downloaded-archive.md`: what the launch refusal was, and the fix.
 - `../logic-errors/sleep-gap-is-not-a-dead-daemon.md`: a gap in the daemon's work that is not a fault.
