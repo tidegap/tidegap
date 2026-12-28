@@ -1,6 +1,6 @@
 {
   "name": "@tidegap/core",
-  "version": "0.36.1",
+  "version": "0.37.0",
   "description": "Carbon-aware scheduling for agentic AI workflows — core TypeScript library.",
   "license": "Apache-2.0",
   "author": "Vitalii Borovyk",

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.0] — 2026-12-28
+
 ### Added
 
 - **`tidegap update --app` and `tidegap update --extension`.** `--app` (macOS) replaces the Mac app with the release archive of the CLI's own version: it downloads `Tidegap-macos.zip` from GitHub Releases, checks it against the SHA-256 the CLI package records, refuses a download macOS marks as quarantined, asks the running app to quit and waits up to 10 seconds, keeps the earlier app as `Tidegap.app.prev`, opens the new one and waits up to 30 seconds for it to report its version; without that report the earlier app goes back and opens (a new app that runs stays in place). Only a Tidegap bundle the user owns, in a folder the user can write, is replaced. `--extension` replaces the unpacked extension files in `~/.tidegap/extension/chrome` (and `firefox` when that folder exists) by renames, keeps the earlier files as `chrome.prev`, and does not touch the browser: the popup offers Reload. A hash that does not match, an archive not attached yet, an entry outside the archive's folder or a wrong version stops either update, and nothing is replaced. A plain `tidegap update` names both as the next step and installs neither. `POST /api/update` now starts them for `{"target": "app"}` and `{"target": "extension"}` instead of answering 501. The Mac app's process file (`~/Library/Application Support/Tidegap/app-process.json`) is specified in `docs/spec/ui-client-api.md`.
@@ -2413,7 +2415,8 @@ their mind, and how to mitigate the operational failure modes
   Batches APIs. Direct Batch routing lands in v0.2.
 - Python port (`ebb-ai` PyPI) is a placeholder. v0.2.
 
-[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.36.1...HEAD
+[Unreleased]: https://github.com/tidegap/tidegap/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/tidegap/tidegap/compare/v0.36.1...v0.37.0
 [0.36.1]: https://github.com/tidegap/tidegap/compare/v0.36.0...v0.36.1
 [0.36.0]: https://github.com/tidegap/tidegap/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/tidegap/tidegap/compare/v0.34.2...v0.35.0
