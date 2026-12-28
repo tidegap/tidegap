@@ -10,17 +10,19 @@
  * which the next reader reads as interrupted (`run-file.ts`).
  */
 
-import { runAppUpdate } from "./app.js";
-import { runExtensionUpdate } from "./extension.js";
+import { dirname } from "node:path";
+
+import { appCurrentLine, runAppUpdate } from "./app.js";
+import { extensionCurrentLine, runExtensionUpdate } from "./extension.js";
 import { readUpdateRunFile, writeUpdateRunFile, type UpdateTarget } from "./run-file.js";
-import { resolveContext, runUpdate, serviceCopies, type UpdateContext } from "./run.js";
+import { resolveContext, runUpdate, serviceCopies, versionIn, type UpdateContext } from "./run.js";
 import { stepFor, words } from "./words.js";
 
 /** What a click does. */
 export type PagePlan =
   /** A task row runs or a tick holds its lock. */
   | { kind: "busy" }
-  /** A kind `tidegap update` only explains: its sentence and the step, nothing starts. */
+  /** A kind `tidegap update` only explains (its sentence and the step), or an app or extension files with nothing to install (`command` empty): nothing starts. */
   | { kind: "printed"; line: string; command: string }
   /** The services run a copy `tidegap update` cannot update. */
   | { kind: "refused"; line: string; command: string }
@@ -36,13 +38,19 @@ export function workerArgs(target: UpdateTarget): string[] {
  * The route's decision: the copies and the busy test of `tidegap update`,
  * nothing written. The Mac app and the extension come from the release
  * archives of the copy the services run, whatever its kind; a running task
- * does not hold them back.
+ * does not hold them back, and installed files of that copy's version (or
+ * newer) start no worker.
  */
 export async function planPageUpdate(ctx: UpdateContext, what: UpdateTarget = "cli"): Promise<PagePlan> {
   const c = resolveContext(ctx);
   const { running, service, db } = await serviceCopies(c);
   const target = service ?? running;
-  if (what !== "cli") return { kind: "worker", argv: [target.node, target.path, ...workerArgs(what)] };
+  if (what !== "cli") {
+    // The worker is the copy on disk, which may not be the version this server runs. Its entry is `<package>/dist/index.js`.
+    const version = versionIn(c, dirname(dirname(target.path)));
+    const line = version === undefined ? undefined : what === "app" ? await appCurrentLine(c, version) : extensionCurrentLine(c, version);
+    return line ? { kind: "printed", line, command: "" } : { kind: "worker", argv: [target.node, target.path, ...workerArgs(what)] };
+  }
   const installs = target.kind === "npm-global" || target.kind === "pnpm-global" || target.kind === "runtime";
   if (!installs) {
     if (service !== undefined && service !== running) return { kind: "refused", line: words.serviceRefused(words.copyLine(target.kind, target.path), stepFor(target.kind)), command: stepFor(target.kind) };

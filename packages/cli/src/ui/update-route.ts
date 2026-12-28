@@ -10,6 +10,7 @@
  *
  * - A task or a tick runs: 409, and nothing starts.
  * - A kind `tidegap update` only explains: 200 with its sentence and step.
+ * - An app or extension files with nothing to install: 200 with the sentence.
  * - An install: `tidegap update --worker` with the services' copy, an argv
  *   (no shell), detached in its own session, its output in
  *   `logs/update.log`, an environment without the provider and Tidegap keys.

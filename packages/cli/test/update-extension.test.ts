@@ -132,6 +132,55 @@ describe("tidegap update --extension", () => {
     expect(w.f.urls).toEqual([URL_CHROME, URL_FIREFOX]);
   });
 
+  it.each([
+    ["this CLI's version", V, "the CLI is 0.37.0. Nothing to install."],
+    ["newer than this CLI", "0.38.0", "the CLI is 0.37.0, an older version. Nothing to install."],
+  ])("every folder is %s: nothing is fetched or renamed, and the backup stays", async (_name, installed, end) => {
+    const w = world();
+    const firefox = extensionDir(w.tidegapHome, "firefox");
+    w.install(w.chrome, installed);
+    w.install(`${w.chrome}.prev`, "0.36.1", "older");
+    w.install(firefox, installed);
+    const inodes = () => [w.chrome, `${w.chrome}.prev`, firefox].map((p) => statSync(p).ino);
+    const before = inodes();
+    expect(await runExtensionUpdate(w.ctx)).toBe(0);
+    const line = (browser: string, dir: string) => `${browser} extension files ${installed} are installed at ${dir}; ${end} If the Tidegap popup says "Newer files are ready", press Reload.`;
+    expect(w.out).toEqual([`${line("Chrome", w.chrome)} ${line("Firefox", firefox)}`]);
+    expect(w.f.urls).toEqual([]);
+    expect(w.calls).toEqual([]);
+    expect(inodes()).toEqual(before);
+    expect(version(`${w.chrome}.prev`)).toBe("0.36.1");
+    expect(existsSync(join(w.tidegapHome, UPDATE_RUN_FILE))).toBe(false);
+  });
+
+  it("Chrome current and Firefox older: only Firefox is fetched and replaced", async () => {
+    const w = world();
+    const firefox = extensionDir(w.tidegapHome, "firefox");
+    w.install(w.chrome, V);
+    w.install(`${w.chrome}.prev`, "0.36.1", "older");
+    w.install(firefox, "0.36.1");
+    const ino = statSync(w.chrome).ino;
+    expect(await runExtensionUpdate(w.ctx)).toBe(0);
+    expect(w.f.urls).toEqual([URL_FIREFOX]);
+    expect(statSync(w.chrome).ino).toBe(ino);
+    expect(version(`${w.chrome}.prev`)).toBe("0.36.1");
+    expect([version(firefox), version(`${firefox}.prev`)]).toEqual([V, "0.36.1"]);
+    expect(w.out).toEqual([`${words.extensionCurrent("Chrome", V, w.chrome, V)} ${words.extensionUpdated("Firefox", V, firefox)}`]);
+  });
+
+  it.each([
+    ["no manifest", undefined],
+    ["a manifest that is not JSON", "{"],
+    ["a manifest with an empty version", '{"version":""}'],
+  ])("a folder with %s: the update goes on", async (_name, manifest) => {
+    const w = world();
+    mkdirSync(w.chrome, { recursive: true });
+    if (manifest !== undefined) writeFileSync(join(w.chrome, "manifest.json"), manifest);
+    expect(await runExtensionUpdate(w.ctx)).toBe(0);
+    expect(version(w.chrome)).toBe(V);
+    expect(w.f.urls).toEqual([URL_CHROME]);
+  });
+
   it("scenario 1: a hash mismatch replaces nothing and unpacks nothing", async () => {
     const w = world({ table: { [URL_CHROME]: { status: 200, body: storedZip(["manifest.json", "evil.js"]) } } });
     w.install(w.chrome, "0.36.1");

@@ -9,13 +9,15 @@
  * The browser is never touched: the popup sees the newer files on disk and
  * offers Reload (U9).
  *
- * Chrome's folder is always updated; Firefox's only when it exists.
+ * Chrome's folder is always updated; Firefox's only when it exists. A folder
+ * that holds this version, or a newer one, is neither fetched nor replaced.
  */
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { extensionAsset, fetchAndUnpack, hashFor, type ExtensionBrowser } from "./archive.js";
+import { isNewerVersion } from "./cache.js";
 import { resolveContext, withUpdateSession, type Resolved, type UpdateContext } from "./run.js";
 import { words } from "./words.js";
 
@@ -37,16 +39,39 @@ function manifestVersion(c: Resolved, dir: string): string | undefined {
 /** The extension zip's root is the extension's root: its `manifest.json` is a top-level entry. */
 const extensionShape = (names: string[]): string | undefined => (names.includes("manifest.json") ? undefined : "no manifest.json at its top");
 
+/** Chrome, and Firefox when its folder exists. */
+const browsersOf = (c: Resolved): ExtensionBrowser[] => ["chrome", ...(c.exists(extensionDir(c.tidegapHome, "firefox")) ? (["firefox"] as const) : [])];
+
+/** The "Nothing to install" sentence when the browser's folder holds `version` or newer, else undefined. */
+function currentLine(c: Resolved, browser: ExtensionBrowser, version: string): string | undefined {
+  const dir = extensionDir(c.tidegapHome, browser);
+  const found = manifestVersion(c, dir);
+  return found !== undefined && (found === version || isNewerVersion(found, version)) ? words.extensionCurrent(BROWSER_NAME[browser], found, dir, version) : undefined;
+}
+
+/** The sentences when every browser's folder holds `version` or newer, else undefined. */
+export function extensionCurrentLine(c: Resolved, version: string): string | undefined {
+  const lines = browsersOf(c).map((b) => currentLine(c, b, version));
+  return lines.every((l) => l !== undefined) ? lines.join(" ") : undefined;
+}
+
 /** `tidegap update --extension`. Returns the exit code. */
 export async function runExtensionUpdate(ctx: UpdateContext): Promise<number> {
   const c = resolveContext(ctx);
-  const browsers: ExtensionBrowser[] = ["chrome", ...(c.exists(extensionDir(c.tidegapHome, "firefox")) ? (["firefox"] as const) : [])];
+  const browsers = browsersOf(c);
   const hashes = browsers.map((b) => hashFor(c, extensionAsset(b, c.running)));
   if (hashes.some((h) => h === undefined)) return c.err(words.noHashes(c.running)), 1;
   return withUpdateSession(c, c.host.defaultDbPath(), async (s) => {
+    const current = extensionCurrentLine(c, c.running);
+    if (current) return c.out(current), 0;
     s.begin(c.running, "extension download");
     const lines: string[] = [];
     for (const [i, browser] of browsers.entries()) {
+      const kept = currentLine(c, browser, c.running);
+      if (kept) {
+        lines.push(kept);
+        continue;
+      }
       const line = await updateOne(c, browser, hashes[i]!, (step) => s.step(step));
       if (!line.ok) return s.end("failed", [...lines, line.text].join(" "), 1);
       lines.push(line.text);
