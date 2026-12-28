@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`tidegap update --app` starts the new Mac app when macOS is slow to forget the old one.** For a moment after the app quit, macOS can still list it and refuse to open the new one. The update did not read that refusal: it waited 30 seconds for an app that nothing started, then put the earlier app back. It now asks macOS again (7 times in about 16 seconds). When macOS keeps refusing, the earlier app goes back at once and the sentence gives macOS's reason. A new app that runs, or may still start, gets up to 90 seconds to report its version, with one line while it waits. The update says that the earlier app is open again only when it runs. It replaces the app only after macOS shows that the app no longer runs, and it never moves a new app that already runs.
+
 ## [0.37.1] — 2026-12-28
 
 ### Fixed

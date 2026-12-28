@@ -2,7 +2,7 @@
 title: "Replacing an app bundle from a downloaded archive: check links on the folder that moves as the kernel resolves them, prove the bundle is the user's before the download, stage before the quit"
 date: 2026-12-25
 category: best-practices
-module: packages/cli/src/update/archive.ts (fetchAndUnpack, treeProblem, realOf), packages/cli/src/update/app.ts (bundlePathOk, userMayReplace, readAppProcess, prepareSwap, install), packages/cli/src/update/extension.ts
+module: packages/cli/src/update/archive.ts (fetchAndUnpack, treeProblem, realOf), packages/cli/src/update/app.ts (bundlePathOk, userMayReplace, readAppProcess, openApp, startNewApp, reopen, prepareSwap, install), packages/cli/src/update/extension.ts
 problem_type: best_practice
 component: tooling
 severity: high
@@ -11,7 +11,8 @@ applies_when:
   - "An archive can carry symlinks (ditto, tar and unzip restore them)"
   - "Code replaces an installed app or folder that a recorded file (pid, path) names"
   - "An update must quit a running app before it can replace it"
-tags: [update, macos, app-bundle, zip, ditto, symlink, realpath, path-traversal, ownership, uid, process-file, quit, staging, swap-order]
+  - "Code runs `open` on a macOS app right after that app quit"
+tags: [update, macos, app-bundle, zip, ditto, symlink, realpath, path-traversal, ownership, uid, process-file, quit, staging, swap-order, launchservices, open, procnotfound]
 ---
 
 # Replacing an app bundle from a downloaded archive
@@ -39,6 +40,18 @@ tags: [update, macos, app-bundle, zip, ditto, symlink, realpath, path-traversal,
 - **The order now:** download, hash, unpack, link check, bundle id and version of the new bundle, the running-process check, then `prepareSwap` moves the new bundle to `.Tidegap.app.update` next to the app (same volume, so the swap is renames). Only then does the app get its quit. A leftover `.older` no longer blocks: next to a backup it goes, with no backup it becomes the backup again.
 - **After the quit, a failure says whether the app is open again.** A swap that stops puts the earlier bundle back and opens it. A new app that runs but does not report its version is never removed, because a process runs from it (`appUnproven`).
 - **General rule.** When an update must take something away from the user (quit an app, stop a service), list every check and every move that can fail, and put each one before that step unless it truly needs the step. What is left after the step is only renames.
+
+## A pid that ended is not an app that macOS forgot
+
+- **The wrong belief: when the old pid is gone, `open` starts the new bundle.** LaunchServices keeps its own list of running apps and drops an entry a moment after the process ended: about 20 ms in one update, about 200 ms in another on a busy Mac. An `open` in that gap logs "matched already running application", sends its event to the dead process and fails with error -600 (`procNotFound`). Nothing is started and nothing is pending.
+- **The second fault hid the first: the result of `open` was ignored.** The update waited 30 seconds for an app that nothing started, rolled back, and said that the new app "did not report its version". A longer wait would not have helped. A slow first launch (Gatekeeper, a loaded Mac) was the obvious guess; the unified log killed it, with no check of the new app in those 30 seconds.
+- **The rule now** (`openApp`): a refused `open` is asked again with growing pauses, whatever its text says, and the last refusal goes into the sentence. All attempts share one time limit with the wait for the report. Every `open` counts, also the one that brings the earlier app back.
+- **The restore never races a launch.** `open` returns after the process was started or refused, so after an exit nothing is left behind it. An `open` that hit the time limit has no exit code; its launch may still come, so the new bundle stays (`appUnproven`).
+- **Exit 0 of `open` is not a running app.** It says that macOS started the process; an app that ends at once gives the same exit 0. "Open again" is said only when `ps` shows a process of the bundle (`reopen`).
+- **"The lookup failed" is not "the process ended".** The first wait for the quit asked `ps` for the old pid; a `ps` that failed under load read as a quit, and the swap went on under a running app. The wait now needs a full process list that answers and shows no process of the bundle, which also finds a copy that was opened again meanwhile. The same rule guards every restore.
+- **"No line matched" is not "no process" either.** With no UTF-8 locale (a process that launchd started has none) `ps` prints each non-ASCII byte escaped (`M-CM-)` for é), so an app in a folder with such a name never matched and counted as ended. The list is read with `LC_ALL=en_US.UTF-8`, and both paths are compared in NFC (`pidsFrom`).
+- **How to look.** `log show --info --debug` for the time window, filtered on the bundle id, `CoreServicesUIAgent` and `launchservicesd`: the "Launch failed in CSUI" line has the error, its activity id (`--style ndjson`, `activityIdentifier`) is the one of the `open` process's "Asking CSUI to launch" line, and "removing application" has the moment the old entry went.
+- **General rule.** Read the result of each command that a later wait depends on. A wait that times out must say what it saw: refused, stopped, or running without a report.
 
 ## Related
 

@@ -8,10 +8,12 @@
  * (`app-process.json` next to its client token, docs/spec/ui-client-api.md),
  * vetted by pid, start time and command line: a reused pid is not the app.
  * The worker asks the app to quit through its own quit (AppleScript, an
- * argv), waits for that pid to end, renames the bundle to a backup next to
- * it, moves the new bundle in and opens it, then waits for the new app to
- * write its new version to the process file. When it does not, the backup
- * goes back and opens again. No signal is ever sent and nothing is found by
+ * argv), waits until no process runs from the bundle, renames the bundle to a
+ * backup next to it, moves the new bundle in and opens it (again while macOS
+ * still lists the app that quit), then waits for the new app to write its new
+ * version to the process file. When macOS does not start it, or it stops, the
+ * backup goes back and opens again; a bundle that a process runs from, or may
+ * still start from, is never moved. No signal is ever sent and nothing is found by
  * name. With no process file (an older app, or the app is not running) the
  * bundle at `~/Applications/Tidegap.app` is replaced only while no process
  * runs from it; it is not opened. An installed app of this version, or a
@@ -24,6 +26,7 @@
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 
+import type { ExecResult } from "../platform/index.js";
 import { fetchAndUnpack, hashFor, MACOS_APP_ASSET } from "./archive.js";
 import { isNewerVersion } from "./cache.js";
 import { startedAsRecorded } from "./process-probe.js";
@@ -38,10 +41,22 @@ export const appSupportDir = (home: string): string => join(home, "Library", "Ap
 /** Where the install docs and `install.sh` put the app. */
 export const defaultAppPath = (home: string): string => join(home, "Applications", APP_NAME);
 
-/** The app waits this long for its own quit, and the new app this long to report its version (KTD10, KTD12). */
+/** The app gets this long for its own quit (KTD10). */
 export const QUIT_WAIT_MS = 10_000;
+/** After this long with no report (KTD12), a new app that does not run goes. */
 export const REPORT_WAIT_MS = 30_000;
+/** The new app gets this long in all, from the first `open` to its report. */
+const START_LIMIT_MS = 90_000;
+/** The earlier app gets this long to open again, and this long of it to report. */
+const REOPEN_LIMIT_MS = 30_000;
+const REOPEN_REPORT_MS = 5_000;
+/** One `ps` of every process; past it, whether the app runs is unknown. */
+const SCAN_MS = 10_000;
+/** After this long the user reads that the new app did not report yet. */
+const SLOW_MS = 5_000;
 const POLL_MS = 250;
+/** The pauses between two `open` calls: 7 calls in about 16 s. */
+const OPEN_PAUSES_MS = [250, 500, 1_000, 2_000, 4_000, 8_000];
 
 /** What the app writes to {@link APP_PROCESS_FILE} when it starts. */
 export interface AppProcess {
@@ -101,17 +116,25 @@ export function appAlive(c: Resolved, rec: AppProcess): boolean {
   return startedAsRecorded(rec.pid, rec.started_at, p) && (p.args(rec.pid)?.startsWith(executableIn(rec.bundle_path)) ?? false);
 }
 
-/** The pids that run an executable of `bundle`, by path; undefined when `ps` cannot tell. */
+/**
+ * The pids that run the main executable of `bundle`, by path; undefined when `ps` cannot tell.
+ * In the C locale (launchd sets none) `ps` escapes each non-ASCII byte, and a path that does
+ * not match reads as "the app does not run": so `ps` runs with UTF-8, and both sides are NFC.
+ */
 async function pidsFrom(c: Resolved, bundle: string): Promise<number[] | undefined> {
-  const r = await c.exec("ps", ["-axww", "-o", "pid=,args="], { timeoutMs: QUICK_MS });
+  const r = await c.exec("ps", ["-axww", "-o", "pid=,args="], { env: { ...c.env, LC_ALL: "en_US.UTF-8" }, timeoutMs: SCAN_MS });
   if (r.status !== 0) return undefined;
+  const executable = executableIn(bundle).normalize("NFC");
   const pids: number[] = [];
-  for (const line of r.stdout.split("\n")) {
+  for (const line of r.stdout.normalize("NFC").split("\n")) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (m && m[2]!.startsWith(executableIn(bundle))) pids.push(Number(m[1]));
+    if (m && m[2]!.startsWith(executable)) pids.push(Number(m[1]));
   }
   return pids;
 }
+
+/** True when no process runs from `bundle`. A `ps` that cannot tell counts as a process. */
+const idle = async (c: Resolved, bundle: string): Promise<boolean> => (await pidsFrom(c, bundle))?.length === 0;
 
 /** One key of a bundle's Info.plist through `plutil`, or undefined. */
 async function plistValue(c: Resolved, bundle: string, key: string): Promise<string | undefined> {
@@ -124,16 +147,101 @@ async function quarantined(c: Resolved, path: string): Promise<boolean> {
   return (await c.exec("xattr", ["-p", "com.apple.quarantine", path], { timeoutMs: QUICK_MS })).status === 0;
 }
 
+const sleep = (c: Resolved, ms: number): Promise<void> => (c.sleep ? c.sleep(ms) : new Promise((r) => setTimeout(r, ms)));
+
 /** Poll `done` every {@link POLL_MS} until it holds or `ms` passed; the count bounds the loop whatever the clock does. */
-async function waitFor(c: Resolved, ms: number, done: () => boolean): Promise<boolean> {
-  const sleep = c.sleep ?? ((t: number) => new Promise<void>((r) => setTimeout(r, t)));
+async function waitFor(c: Resolved, ms: number, done: () => boolean | Promise<boolean>): Promise<boolean> {
   const deadline = c.now().getTime() + ms;
   for (let i = 0; i <= Math.ceil(ms / POLL_MS); i++) {
-    if (done()) return true;
+    if (await done()) return true;
     if (c.now().getTime() >= deadline) break;
-    await sleep(POLL_MS);
+    await sleep(c, POLL_MS);
   }
   return done();
+}
+
+/** Why `open` refused, for a sentence: one line, no control characters, no error internals, the home as `~`, cut at 300 characters. */
+function openReason(c: Resolved, r: ExecResult): string {
+  const text = (r.stderr || r.stdout).replace(/ UserInfo=[\s\S]*/, "").replace(/[\s\p{C}]+/gu, " ").trim();
+  return text.replaceAll(c.home, "~").slice(0, 300) || `exit ${r.status}`;
+}
+
+type Opened = "opened" | "pending" | { refused: string };
+
+/**
+ * `open` the bundle, within `limitMs` in all. For a moment after the app's
+ * process ended (about 20 ms; 200 ms seen on a busy Mac), LaunchServices
+ * still lists it: `open` then sends its event to the dead app instead of
+ * starting the bundle, and fails with error -600. So a refused `open` is
+ * asked again. `open` returns after macOS started the process or refused, so
+ * no launch is left behind it, except when it hit its time limit ("pending"):
+ * that launch may still come.
+ */
+async function openApp(c: Resolved, bundle: string, limitMs: number): Promise<Opened> {
+  const end = c.now().getTime() + limitMs;
+  for (let i = 0; ; i++) {
+    // Never 0: that is no limit.
+    const r = await c.exec("open", [bundle], { timeoutMs: Math.min(limitMs, Math.max(1_000, end - c.now().getTime())) });
+    if (r.status === 0) return "opened";
+    if (r.status === null) return "pending";
+    const pause = OPEN_PAUSES_MS[i];
+    if (pause === undefined || c.now().getTime() + pause >= end) return { refused: openReason(c, r) };
+    await sleep(c, pause);
+  }
+}
+
+/** True when an app that started after `oldPid` runs from `bundle` and wrote its process file. */
+function reported(c: Resolved, bundle: string, oldPid: number, version?: string): boolean {
+  const rec = readAppProcess(c);
+  return rec !== undefined && rec.pid !== oldPid && rec.bundle_path === bundle && (version === undefined || rec.version === version) && appAlive(c, rec);
+}
+
+/** Why the new app is not proven; `keep`: a process runs from its bundle, or may still start from it. */
+interface Unproven {
+  why: string;
+  keep: boolean;
+}
+
+/** Open the new bundle and wait for its report: undefined = proven. */
+async function startNewApp(c: Resolved, s: UpdateSession, bundle: string, oldPid: number): Promise<Unproven | undefined> {
+  const slow = setTimeout(() => {
+    s.step("Mac app relaunch", words.appSlow(c.running));
+    c.out(words.appSlow(c.running));
+  }, SLOW_MS);
+  try {
+    const end = c.now().getTime() + START_LIMIT_MS;
+    const waitForReport = (most: number) => waitFor(c, Math.min(most, end - c.now().getTime()), () => reported(c, bundle, oldPid, c.running));
+    const opened = await openApp(c, bundle, START_LIMIT_MS);
+    const mayRun = async () => opened === "pending" || !(await idle(c, bundle));
+    const gone: Unproven = { why: typeof opened === "object" ? words.appRefused(opened.refused) : words.appStopped, keep: false };
+    if (typeof opened === "object" && !(await mayRun())) return gone;
+    if (await waitForReport(REPORT_WAIT_MS)) return undefined;
+    if (!(await mayRun())) return gone;
+    if (await waitForReport(START_LIMIT_MS)) return undefined;
+    return (await mayRun()) ? { why: words.appSilent, keep: true } : gone;
+  } finally {
+    clearTimeout(slow);
+  }
+}
+
+/** The new bundle that was swapped in for an app that did not run: its version as it is on disk. */
+async function checkNewBundle(c: Resolved, bundle: string): Promise<Unproven | undefined> {
+  if ((await plistValue(c, bundle, "CFBundleShortVersionString")) === c.running) return undefined;
+  // The user may have opened it since the swap.
+  return { why: words.appUnread, keep: !(await idle(c, bundle)) };
+}
+
+/** Open the earlier app again where it is; how that went, for the end of a sentence ("" when it did not run before). */
+async function reopen(c: Resolved, bundle: string, app: AppProcess | undefined): Promise<string> {
+  if (!app) return "";
+  const end = c.now().getTime() + REOPEN_LIMIT_MS;
+  const opened = await openApp(c, bundle, REOPEN_LIMIT_MS);
+  // `open` tells that macOS started it, not that it stayed.
+  if (opened === "opened") await waitFor(c, Math.min(REOPEN_REPORT_MS, end - c.now().getTime()), () => reported(c, bundle, app.pid));
+  const pids = await pidsFrom(c, bundle);
+  if (pids?.length) return words.againOpen;
+  if (typeof opened === "object") return words.againRefused(opened.refused);
+  return opened === "opened" && pids ? words.againStopped : words.againUnknown;
 }
 
 interface InstalledApp {
@@ -230,33 +338,31 @@ async function install(c: Resolved, s: UpdateSession, { bundle, sha256, tmp, rec
   if (typeof swap === "string") return s.end("failed", swap, 1);
   if (app) {
     await c.exec("osascript", ["-e", "ignoring application responses", "-e", `tell application id "${APP_BUNDLE_ID}" to quit`, "-e", "end ignoring"], { timeoutMs: QUIT_WAIT_MS });
-    if (!(await waitFor(c, QUIT_WAIT_MS, () => !appAlive(c, app)))) return swap.discard(), s.end("failed", words.appDidNotQuit(app.pid), 1);
+    // The swap waits for a `ps` that shows no process of the bundle: not for a lookup of the old pid that failed.
+    let left: number[] | undefined;
+    if (!(await waitFor(c, QUIT_WAIT_MS, async () => (left = await pidsFrom(c, bundle))?.length === 0))) {
+      swap.discard();
+      if (left?.includes(app.pid)) return s.end("failed", words.appDidNotQuit(app.pid), 1);
+      if (left) return s.end("failed", words.appCameBack(bundle), 1);
+      return s.end("failed", words.appQuitUnknown(bundle, await reopen(c, bundle, app)), 1);
+    }
   }
 
   s.step("Mac app swap");
-  const stopped = swap.run(app !== undefined);
+  const stopped = swap.run();
   if (stopped) {
+    if (stopped.broken) return s.end("failed", stopped.broken, 1);
     // The earlier app quit for the swap: it opens again where it is.
-    if (app) await c.exec("open", [bundle], { timeoutMs: QUICK_MS });
-    return s.end("failed", stopped, 1);
+    return s.end("failed", words.appSwapFailed(stopped.error, bundle, await reopen(c, bundle, app)), 1);
   }
 
   s.step("Mac app relaunch");
-  const proven = app
-    ? (await c.exec("open", [bundle], { timeoutMs: QUICK_MS }),
-      await waitFor(c, REPORT_WAIT_MS, () => {
-        const rec = readAppProcess(c);
-        return rec !== undefined && rec.pid !== app.pid && rec.bundle_path === bundle && rec.version === c.running && appAlive(c, rec);
-      }))
-    : (await plistValue(c, bundle, "CFBundleShortVersionString")) === c.running;
-  if (!proven) {
-    // A bundle that a process runs from is never removed: the new app may run and only not have reported.
-    const still = app ? await pidsFrom(c, bundle) : [];
-    if (still === undefined || still.length > 0) return s.end("failed", words.appUnproven(c.running, bundle, `${bundle}.prev`), 1);
+  const failure = app ? await startNewApp(c, s, bundle, app.pid) : await checkNewBundle(c, bundle);
+  if (failure?.keep) return s.end("failed", words.appUnproven(c.running, bundle, `${bundle}.prev`, failure.why), 1);
+  if (failure) {
     const back = swap.undo();
     if (back) return s.end("failed", back, 1);
-    if (app) await c.exec("open", [bundle], { timeoutMs: QUICK_MS });
-    return s.end("rolled_back", words.appRestored(c.running, bundle, app !== undefined), 1);
+    return s.end("rolled_back", words.appRestored(c.running, bundle, failure.why, await reopen(c, bundle, app)), 1);
   }
   swap.settle();
   return s.end("done", words.appUpdated(c.running, bundle, `${bundle}.prev`, app !== undefined), 0);
@@ -265,9 +371,9 @@ async function install(c: Resolved, s: UpdateSession, { bundle, sha256, tmp, rec
 interface Swap {
   /** Remove the staged bundle: nothing else moved. */
   discard: () => void;
-  /** `<app>.prev -> .<app>.older`, `<app> -> <app>.prev`, the staged bundle -> `<app>`; undefined, or the sentence of a swap that stopped (the earlier bundle in place again, and open again when `reopens`). */
-  run: (reopens: boolean) => string | undefined;
-  /** Put the earlier bundle back; undefined, or the sentence when that failed too. */
+  /** `<app>.prev -> .<app>.older`, `<app> -> <app>.prev`, the staged bundle -> `<app>`; undefined, or why the swap stopped (the earlier bundle in place again, else `broken` is the sentence). */
+  run: () => { error: string; broken?: string } | undefined;
+  /** Put the earlier bundle back, then remove the new one; undefined, or the sentence when that failed too. */
   undo: () => string | undefined;
   /** Remove the backup before the earlier bundle: the new bundle is proven. A failure leaves it for the next update. */
   settle: () => void;
@@ -305,24 +411,24 @@ function prepareSwap(bundle: string, fresh: string): Swap | string {
   const undo = (): string | undefined => {
     for (const [from, to] of moved.splice(0).reverse()) {
       try {
-        // The new bundle goes; every other move is renamed back.
-        if (from === stage) rmSync(to, { recursive: true, force: true });
-        else renameSync(to, from);
+        renameSync(to, from);
       } catch (e) {
-        return words.appSwapBroken((e as Error).message, bundle, existsSync(prev) ? prev : older);
+        // The last move back is the backup before the backup: the earlier app is in place, and the next update puts `.older` back.
+        if (from === prev) break;
+        return words.appSwapBroken((e as Error).message, bundle, prev);
       }
     }
     removeQuietly(stage);
     return undefined;
   };
-  const run = (reopens: boolean): string | undefined => {
+  const run: Swap["run"] = () => {
     try {
       if (existsSync(prev)) move(prev, older);
       move(bundle, prev);
       move(stage, bundle);
       return undefined;
     } catch (e) {
-      return undo() ?? words.appSwapFailed((e as Error).message, bundle, reopens);
+      return { error: (e as Error).message, broken: undo() };
     }
   };
   return { discard: () => removeQuietly(stage), run, undo, settle: () => removeQuietly(older) };
