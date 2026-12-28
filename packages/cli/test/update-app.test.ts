@@ -8,11 +8,11 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { APP_PROCESS_FILE, appSupportDir, defaultAppPath, runAppUpdate } from "../src/update/app.js";
 import { MACOS_APP_ASSET, releaseUrl } from "../src/update/archive.js";
-import { UPDATE_LOCK_FILE, UPDATE_RUN_FILE } from "../src/update/run-file.js";
+import { readUpdateRun, updateLockHeld, UPDATE_LOCK_FILE, UPDATE_RUN_FILE } from "../src/update/run-file.js";
 import type { UpdateExec } from "../src/update/run.js";
 import { words } from "../src/update/words.js";
 import { runUpdateWorker } from "../src/update/worker.js";
@@ -23,9 +23,14 @@ const OLD = "0.36.1";
 const URL_APP = releaseUrl(V, MACOS_APP_ASSET)!;
 const ZIP = storedZip(["Tidegap.app/", "Tidegap.app/Contents/", "Tidegap.app/Contents/Info.plist", "__MACOSX/Tidegap.app/._Info.plist"]);
 const APP_PID = 4242;
+/** What `open` prints when LaunchServices matched an app whose process ended. */
+const NOT_FOUND = (app: string) =>
+  `The application ${app} cannot be opened for an unexpected reason, error=Error Domain=NSOSStatusErrorDomain Code=-600 "procNotFound: no eligible process with specified descriptor" UserInfo={_LSLine=392, _LSFunction=_LSAnnotateAndSendAppleEventWithOptions}`;
+const REFUSED = NOT_FOUND("~/Applications/Tidegap.app").replace(/ UserInfo=.*/, "");
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.useRealTimers();
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
 });
 
@@ -41,13 +46,21 @@ interface Opts {
   runningUnrecorded?: boolean;
   /** The app quits when asked. */
   quits?: boolean;
-  /** The opened app writes its process file with its version. */
+  /** The opened app writes its process file with its version; false: it ends at once (unless {@link runsSilently}). */
   reports?: boolean;
   /** Paths `xattr -p com.apple.quarantine` finds the mark on, by suffix. */
   quarantine?: string[];
   unpackedVersion?: string;
   /** The opened app runs but writes no process file (needs reports: false). */
   runsSilently?: boolean;
+  /** The opened app writes its process file this long after it started. */
+  reportsAfterMs?: number;
+  /** macOS still lists the app that quit for this long: `open` finds it instead of starting the bundle, and fails. */
+  listedMs?: number;
+  /** `open` runs into its time limit; nothing runs yet. */
+  openHangs?: boolean;
+  /** The swap stops: the staged bundle is gone when the app quits. */
+  stageLost?: boolean;
   /** Extra entries the fake unpack makes inside the unpacked folder. */
   unpackExtra?: (dest: string) => void;
   /** The user id the update runs as (the fake bundle belongs to this test's user). */
@@ -69,6 +82,8 @@ function world(o: Opts = {}) {
     writeFileSync(join(path, "Contents", "MacOS", "Tidegap"), version);
   };
   let nextPid = APP_PID;
+  let quitAt = -Infinity;
+  const timers: [number, () => void][] = [];
   const launch = (from: string) => {
     const pid = nextPid++;
     const startedAt = now().toISOString();
@@ -93,7 +108,7 @@ function world(o: Opts = {}) {
   const plist = (path: string) => JSON.parse(readFileSync(path, "utf8")) as Record<string, string>;
   const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
   const no = (stderr = "") => ({ status: 1, stdout: "", stderr });
-  const exec: UpdateExec = async (cmd, args) => {
+  const exec: UpdateExec = async (cmd, args, opts) => {
     calls.push([cmd, args]);
     switch (cmd) {
       case "ditto": {
@@ -115,16 +130,30 @@ function world(o: Opts = {}) {
         return ok([...procs].map(([pid, p]) => `${pid} ${p.args}`).join("\n"));
       case "osascript": {
         if (o.quits ?? true) for (const [pid, p] of procs) if (p.args.startsWith(`${bundle}/`)) procs.delete(pid);
+        quitAt = clock;
+        if (o.stageLost) rmSync(join(w.home, "Applications", ".Tidegap.app.update"), { recursive: true });
         return ok();
       }
       case "open": {
+        if (clock < quitAt + (o.listedMs ?? 0)) return no(NOT_FOUND(args[0]!));
+        if (o.openHangs) {
+          tick(opts!.timeoutMs!);
+          return { status: null, stdout: "", stderr: "" };
+        }
         if (o.reports === false && !o.runsSilently) return ok();
         const { pid, startedAt } = launch(args[0]!);
-        if (o.reports ?? true) report(pid, startedAt, plist(join(args[0]!, "Contents", "Info.plist")).CFBundleShortVersionString!);
+        const { CFBundleShortVersionString: version } = plist(join(args[0]!, "Contents", "Info.plist"));
+        if (o.reports ?? true) timers.push([clock + (o.reportsAfterMs ?? 0), () => report(pid, startedAt, version!)]);
+        tick(0);
         return ok();
       }
     }
     return no(`unexpected ${cmd}`);
+  };
+  const tick = (ms: number) => {
+    clock += ms;
+    if (vi.isFakeTimers()) vi.advanceTimersByTime(ms);
+    for (const [at, fire] of timers.splice(0)) at <= clock ? fire() : timers.push([at, fire]);
   };
   const out: string[] = [];
   const err: string[] = [];
@@ -141,9 +170,7 @@ function world(o: Opts = {}) {
     kill: probeKill(procs, signals),
     ...(o.uid !== undefined ? { uid: o.uid } : {}),
     now,
-    sleep: async (ms: number) => {
-      clock += ms;
-    },
+    sleep: async (ms: number) => tick(ms),
     out: (l: string) => out.push(l),
     err: (l: string) => err.push(l),
   };
@@ -151,7 +178,14 @@ function world(o: Opts = {}) {
   const leftovers = () => [...readdirSync(w.tidegapHome).filter((n) => n.startsWith(".update-")), ...readdirSync(join(w.home, "Applications")).filter((n) => n.startsWith("."))];
   const run = () => JSON.parse(readFileSync(join(w.tidegapHome, UPDATE_RUN_FILE), "utf8")) as Record<string, unknown>;
   const cmds = () => calls.map(([c]) => c);
-  return { ...w, ctx, f, calls, cmds, out, err, bundle, procs, signals, installed, leftovers, run, writeBundle, elapsed: () => clock - Date.parse("2026-12-25T10:01:00Z") };
+  const opens = () => cmds().filter((c) => c === "open").length;
+  return { ...w, ctx, f, calls, cmds, opens, out, err, bundle, procs, signals, installed, leftovers, run, writeBundle, tick, elapsed: () => clock - Date.parse("2026-12-25T10:01:00Z") };
+}
+
+/** Answers one program in place of the world's fake; `next` runs the fake. */
+function around(w: ReturnType<typeof world>, program: string, answer: (next: () => ReturnType<UpdateExec>, ...a: [string[], Parameters<UpdateExec>[2]]) => Awaited<ReturnType<UpdateExec>> | ReturnType<UpdateExec>): void {
+  const { exec } = w.ctx;
+  w.ctx.exec = async (cmd, args, opts) => (cmd === program ? answer(() => exec(cmd, args, opts), args, opts) : exec(cmd, args, opts));
 }
 
 describe("tidegap update --app", () => {
@@ -162,7 +196,7 @@ describe("tidegap update --app", () => {
     expect(w.installed(`${w.bundle}.prev`)).toBe(OLD);
     expect(w.out).toEqual([words.appUpdated(V, w.bundle, `${w.bundle}.prev`, true)]);
     expect(w.out[0]).toContain("macOS may ask again for the app's permissions");
-    expect(w.cmds()).toEqual(["plutil", "plutil", "xattr", "ditto", "xattr", "plutil", "plutil", "ps", "osascript", "open"]);
+    expect(w.cmds()).toEqual(["plutil", "plutil", "xattr", "ditto", "xattr", "plutil", "plutil", "ps", "osascript", "ps", "open"]);
     const osa = w.calls.find(([c]) => c === "osascript")![1];
     expect(osa).toEqual(["-e", "ignoring application responses", "-e", 'tell application id "com.tidegap.mac" to quit', "-e", "end ignoring"]);
     expect(w.calls.find(([c]) => c === "open")![1]).toEqual([w.bundle]);
@@ -314,12 +348,67 @@ describe("tidegap update --app", () => {
     expect(w.installed()).toBe(OLD);
   });
 
-  it("scenario 5: a new app that does not report its version in 30 seconds: the backup goes back and opens", async () => {
+  it("macOS still lists the app that just quit: open fails, the update asks again and the new app starts", async () => {
+    const w = world({ running: true, listedMs: 200 });
+    expect(await runAppUpdate(w.ctx)).toBe(0);
+    expect(w.opens()).toBe(2);
+    expect(w.installed()).toBe(V);
+    expect(w.out).toEqual([words.appUpdated(V, w.bundle, `${w.bundle}.prev`, true)]);
+    expect(w.elapsed()).toBeLessThan(1_000);
+    expect(w.run()).toMatchObject({ state: "done" });
+  });
+
+  it("an open that macOS keeps refusing: the earlier app goes back, and the sentence gives macOS's reason", async () => {
+    const w = world({ running: true, listedMs: 16_000 });
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appRestored(V, w.bundle, words.appRefused(REFUSED), words.againOpen)]);
+    expect(w.err[0]).toContain(`did not start (${REFUSED})`);
+    expect(w.err[0]).toContain(", and it is open again.");
+    // The wait for a report never began: the time is the asking again (once more for the earlier app).
+    expect(w.elapsed()).toBeLessThan(17_000);
+    expect(w.installed()).toBe(OLD);
+    expect(w.run()).toMatchObject({ state: "rolled_back" });
+  });
+
+  it("open is refused but a process runs from the new bundle (the user opened it): the bundle stays", async () => {
+    const w = world({ running: true, listedMs: Infinity });
+    const sleep = w.ctx.sleep;
+    w.ctx.sleep = async (ms) => {
+      await sleep(ms);
+      if (w.opens() === 2) w.procs.set(9000, { startedAt: "2026-12-25T10:01:01.000Z", args: `${w.bundle}/Contents/MacOS/Tidegap` });
+    };
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appUnproven(V, w.bundle, `${w.bundle}.prev`, words.appSilent)]);
+    expect(w.installed()).toBe(V);
+  });
+
+  it("the earlier app does not open either: the sentence does not say that it is open", async () => {
+    const w = world({ running: true, listedMs: Infinity });
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appRestored(V, w.bundle, words.appRefused(REFUSED), words.againRefused(REFUSED))]);
+    expect(w.err[0]).toContain(", but macOS did not open it (");
+    expect(w.installed()).toBe(OLD);
+  });
+
+  it("a start that takes 45 seconds, then reports: no restore, and one sentence while it waits", async () => {
+    vi.useFakeTimers();
+    const w = world({ running: true, reportsAfterMs: 45_000 });
+    expect(await runAppUpdate(w.ctx)).toBe(0);
+    expect(w.elapsed()).toBeGreaterThanOrEqual(45_000);
+    expect(w.opens()).toBe(1);
+    expect(w.installed()).toBe(V);
+    expect(w.out).toEqual([words.appSlow(V), words.appUpdated(V, w.bundle, `${w.bundle}.prev`, true)]);
+  });
+
+  it("scenario 5: nothing runs from the new bundle after 30 seconds: the backup goes back and opens", async () => {
     const w = world({ running: true, reports: false });
     w.writeBundle(`${w.bundle}.prev`, "0.35.0");
     expect(await runAppUpdate(w.ctx)).toBe(1);
-    expect(w.err).toEqual([words.appRestored(V, w.bundle, true)]);
-    expect(w.elapsed()).toBeGreaterThanOrEqual(30_000);
+    // The earlier app ends at once too (`open` still exits 0): the sentence does not say that it is open.
+    expect(w.err).toEqual([words.appRestored(V, w.bundle, words.appStopped, words.againStopped)]);
+    expect(w.procs.size).toBe(0);
+    expect(w.elapsed()).toBeGreaterThanOrEqual(35_000);
+    expect(w.elapsed()).toBeLessThan(36_000);
     expect(w.installed()).toBe(OLD);
     expect(w.installed(`${w.bundle}.prev`)).toBe("0.35.0");
     expect(w.calls.filter(([c]) => c === "open")).toEqual([
@@ -328,6 +417,186 @@ describe("tidegap update --app", () => {
     ]);
     expect(w.leftovers()).toEqual([]);
     expect(w.run()).toMatchObject({ state: "rolled_back" });
+  });
+
+  it("an open that hit its time limit may still start the app: nothing is moved back under it", async () => {
+    const w = world({ running: true, openHangs: true });
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appUnproven(V, w.bundle, `${w.bundle}.prev`, words.appSilent)]);
+    expect(w.opens()).toBe(1);
+    expect(w.elapsed()).toBe(90_000);
+    expect(w.installed()).toBe(V);
+    expect(w.installed(`${w.bundle}.prev`)).toBe(OLD);
+  });
+
+  it("each open is slow and refused: the whole wait still ends at 90 seconds", async () => {
+    const w = world({ running: true });
+    around(w, "open", (_next, _args, opts) => {
+      const limit = opts!.timeoutMs!;
+      w.tick(Math.min(20_000, limit));
+      return { status: limit < 20_000 ? null : 1, stdout: "", stderr: "busy" };
+    });
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appUnproven(V, w.bundle, `${w.bundle}.prev`, words.appSilent)]);
+    expect(w.elapsed()).toBe(90_000);
+  });
+
+  it("the open of the earlier app hits its time limit: the sentence says that Tidegap could not tell", async () => {
+    const w = world({ running: true });
+    around(w, "open", (_next, _args, opts) => {
+      if (w.installed() === V) return { status: 1, stdout: "", stderr: "no" };
+      w.tick(opts!.timeoutMs!);
+      return { status: null, stdout: "", stderr: "" };
+    });
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appRestored(V, w.bundle, words.appRefused("no"), words.againUnknown)]);
+    expect(w.elapsed()).toBe(15_750 + 30_000);
+    expect(w.installed()).toBe(OLD);
+  });
+
+  it.each<[string, (w: { bundle: string; home: string }) => string, string]>([
+    ["with a line break, control characters, error internals and home paths", (w) => `The application ${w.bundle}\n\u001b[31mfailed\u0007 UserInfo={\n  path=${w.home}/private\n}\n`, "The application ~/Applications/Tidegap.app [31mfailed"],
+    ["of 5,000 characters", () => "x".repeat(5_000), "x".repeat(300)],
+    ["that is empty", () => "", "exit 1"],
+  ])("a reason of macOS %s is one clean, short line in the sentence", async (_name, stderr, reason) => {
+    const w = world({ running: true });
+    around(w, "open", () => ({ status: 1, stdout: "", stderr: stderr(w) }));
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appRestored(V, w.bundle, words.appRefused(reason), words.againRefused(reason))]);
+  });
+
+  it("the old app runs on, but a lookup of its pid fails: nothing is replaced under it", async () => {
+    const w = world({ running: true, quits: false });
+    const { args } = w.ctx.host;
+    w.ctx.host.args = (pid) => (w.cmds().includes("osascript") ? undefined : args(pid));
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appDidNotQuit(APP_PID)]);
+    expect(w.installed()).toBe(OLD);
+    expect(w.leftovers()).toEqual([]);
+  });
+
+  it("ps does not answer after the quit: nothing is replaced, and the earlier app opens again", async () => {
+    const w = world({ running: true });
+    around(w, "ps", (next) => (w.cmds().includes("osascript") && w.opens() === 0 ? { status: null, stdout: "", stderr: "" } : next()));
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appQuitUnknown(w.bundle, words.againOpen)]);
+    expect(w.installed()).toBe(OLD);
+    expect(w.procs.size).toBe(1);
+    expect(w.leftovers()).toEqual([]);
+  });
+
+  it.each<[string, (w: ReturnType<typeof world>, scans: number) => boolean, (w: ReturnType<typeof world>) => string, string]>([
+    ["once, after macOS refused the new app: the earlier app goes back, with macOS's reason", (w, scans) => w.installed() === V && scans === 1, (w) => words.appRestored(V, w.bundle, words.appRefused("no"), words.againOpen), OLD],
+    ["from the swap on: both bundles stay where they are", (w) => w.installed() === V, (w) => words.appUnproven(V, w.bundle, `${w.bundle}.prev`, words.appSilent), V],
+    ["after the earlier app was opened: the sentence says that Tidegap could not tell", (w) => w.installed() === OLD && w.opens() > 0, (w) => words.appRestored(V, w.bundle, words.appRefused("no"), words.againUnknown), OLD],
+  ])("ps does not answer %s", async (_name, fails, sentence, at) => {
+    const w = world({ running: true });
+    around(w, "open", (next) => (w.installed() === V ? { status: 1, stdout: "", stderr: "no" } : next()));
+    let scans = 0;
+    around(w, "ps", (next) => (fails(w, w.installed() === V ? ++scans : 0) ? { status: null, stdout: "", stderr: "" } : next()));
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([sentence(w)]);
+    expect(w.installed()).toBe(at);
+    expect(existsSync(`${w.bundle}.prev`)).toBe(at === V);
+    if (at === V) expect(w.installed(`${w.bundle}.prev`)).toBe(OLD);
+    expect(w.leftovers()).toEqual([]);
+  });
+
+  it("an app that runs from a folder with a non-ASCII name is found: nothing is replaced under it", async () => {
+    const w = world();
+    const bundle = join(w.home, "Dépôt", "Tidegap.app").normalize("NFC");
+    w.writeBundle(bundle, OLD);
+    const startedAt = "2026-12-25T10:00:00.000Z";
+    mkdirSync(appSupportDir(w.home), { recursive: true });
+    writeFileSync(join(appSupportDir(w.home), APP_PROCESS_FILE), JSON.stringify({ pid: APP_PID, started_at: startedAt, bundle_path: bundle, version: OLD }));
+    // What ps prints with no UTF-8 locale, as under launchd; the vetting of one pid reads this too.
+    const args = `${bundle}/Contents/MacOS/Tidegap`;
+    const escaped = args.replaceAll("é", "M-CM-)").replaceAll("ô", "M-CM-4");
+    w.procs.set(APP_PID, { startedAt, args: escaped });
+    around(w, "ps", (_next, _args, opts) => ({ status: 0, stdout: `${APP_PID} ${opts?.env?.LC_ALL === "en_US.UTF-8" ? args.normalize("NFD") : escaped}\n`, stderr: "" }));
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appRunningUnrecorded(bundle)]);
+    expect(w.installed(bundle)).toBe(OLD);
+    expect(existsSync(`${bundle}.prev`)).toBe(false);
+  });
+
+  it("the app was opened again between the quit and the swap: nothing is replaced under it", async () => {
+    const w = world({ running: true });
+    around(w, "osascript", async (next) => {
+      const r = await next();
+      w.procs.set(9000, { startedAt: "2026-12-25T10:01:00.000Z", args: `${w.bundle}/Contents/MacOS/Tidegap` });
+      return r;
+    });
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appCameBack(w.bundle)]);
+    expect(w.installed()).toBe(OLD);
+    expect(w.opens()).toBe(0);
+    expect(w.leftovers()).toEqual([]);
+  });
+
+  it.each([
+    ["nothing runs from it: the earlier app goes back, and nothing is opened", false],
+    ["the user opened it: the new bundle stays", true],
+  ])("the version of a bundle that did not run cannot be read after the swap, and %s", async (_name, opened) => {
+    const w = world();
+    around(w, "plutil", (next, args) => {
+      if (!existsSync(`${w.bundle}.prev`) || !args[5]!.startsWith(`${w.bundle}/`)) return next();
+      if (opened) w.procs.set(9000, { startedAt: "2026-12-25T10:01:00.000Z", args: `${w.bundle}/Contents/MacOS/Tidegap` });
+      return { status: 1, stdout: "", stderr: "" };
+    });
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([opened ? words.appUnproven(V, w.bundle, `${w.bundle}.prev`, words.appUnread) : words.appRestored(V, w.bundle, words.appUnread, "")]);
+    expect(w.installed()).toBe(opened ? V : OLD);
+    expect(w.opens()).toBe(0);
+  });
+
+  it("the backup before the earlier app cannot go back: the earlier app is in place and opens", async () => {
+    const w = world({ running: true });
+    w.writeBundle(`${w.bundle}.prev`, "0.35.0");
+    around(w, "open", (next) => {
+      if (w.installed() === OLD) return next();
+      rmSync(join(w.home, "Applications", ".Tidegap.app.older"), { recursive: true, force: true });
+      return { status: 1, stdout: "", stderr: "no" };
+    });
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err).toEqual([words.appRestored(V, w.bundle, words.appRefused("no"), words.againOpen)]);
+    expect(w.installed()).toBe(OLD);
+    expect(w.procs.size).toBe(1);
+  });
+
+  it("the new bundle cannot move away: the earlier app stays at the backup, and the sentence names it", async () => {
+    const w = world({ running: true });
+    around(w, "open", () => {
+      w.writeBundle(join(w.home, "Applications", ".Tidegap.app.update"), "0.0.0");
+      return { status: 1, stdout: "", stderr: "no" };
+    });
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err[0]).toMatch(/the earlier app did not go back\. It is at .*Tidegap\.app\.prev\. Move .* to the Trash if it is there, rename /);
+    expect(w.installed(`${w.bundle}.prev`)).toBe(OLD);
+    expect(w.run()).toMatchObject({ state: "failed" });
+  });
+
+  it("a start of 80 seconds: the page reads a live run all the time, so a second click is refused", async () => {
+    vi.useFakeTimers();
+    const w = world({ running: true, reportsAfterMs: 80_000 });
+    const states = new Set<string | undefined>();
+    const { sleep } = w.ctx;
+    w.ctx.sleep = async (ms) => {
+      await sleep(ms);
+      states.add(updateLockHeld(w.tidegapHome) ? readUpdateRun(w.tidegapHome)?.state : "free");
+    };
+    expect(await runAppUpdate(w.ctx)).toBe(0);
+    expect(w.elapsed()).toBeGreaterThanOrEqual(80_000);
+    expect([...states]).toEqual(["running"]);
+  });
+
+  it("a swap that stops opens the earlier app again, also while macOS still lists it", async () => {
+    const w = world({ running: true, stageLost: true, listedMs: 200 });
+    expect(await runAppUpdate(w.ctx)).toBe(1);
+    expect(w.err[0]).toMatch(/^The swap of the Mac app stopped \(ENOENT.*holds the earlier app, and it is open again\./);
+    expect(w.opens()).toBe(2);
+    expect(w.installed()).toBe(OLD);
+    expect(w.leftovers()).toEqual([]);
   });
 
   it("scenario 6: the app quits while the worker runs, and the worker finishes the update", async () => {
@@ -409,10 +678,11 @@ describe("tidegap update --app", () => {
   it("a new app that runs but does not report stays in place: no bundle a process runs from is removed", async () => {
     const w = world({ running: true, reports: false, runsSilently: true });
     expect(await runAppUpdate(w.ctx)).toBe(1);
-    expect(w.err).toEqual([words.appUnproven(V, w.bundle, `${w.bundle}.prev`)]);
+    expect(w.err).toEqual([words.appUnproven(V, w.bundle, `${w.bundle}.prev`, words.appSilent)]);
+    expect(w.elapsed()).toBeGreaterThanOrEqual(90_000);
     expect(w.installed()).toBe(V);
     expect(w.installed(`${w.bundle}.prev`)).toBe(OLD);
-    expect(w.calls.filter(([c]) => c === "open")).toHaveLength(1);
+    expect(w.opens()).toBe(1);
     expect(w.run()).toMatchObject({ state: "failed" });
   });
 

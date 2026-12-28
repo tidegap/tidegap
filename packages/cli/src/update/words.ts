@@ -117,15 +117,28 @@ export const words = {
   appRunningUnrecorded: (bundle: string) =>
     `The app at ${bundle} runs but did not record its process (an app older than this update). Nothing was replaced. Quit the app from its menu, then run tidegap update --app again.`,
   appDidNotQuit: (pid: number) => `The Mac app (pid ${pid}) did not quit within 10 seconds. Nothing was replaced. Quit it from its menu, then run tidegap update --app again.`,
+  appCameBack: (bundle: string) => `The Mac app quit, but the app at ${bundle} was opened again before the swap. Nothing was replaced. Quit it from its menu, then run tidegap update --app again.`,
+  appQuitUnknown: (bundle: string, again: string) => `Tidegap asked the Mac app to quit but could not tell whether it did (ps did not answer). Nothing was replaced: ${bundle} holds the earlier app${again}. Run tidegap update --app again later.`,
   appStageFailed: (error: string, dir: string) => `Tidegap could not move the new app into ${dir} (${error}). Nothing was replaced, and the app was not quit.`,
-  appSwapFailed: (error: string, bundle: string, opened: boolean) =>
-    `The swap of the Mac app stopped (${error}). Nothing was replaced: ${bundle} holds the earlier app${opened ? ", and it is open again" : ""}. Run tidegap update --app again later.`,
+  // `again`: how the earlier app opened again (one of the four lines below), or "" when it did not run before.
+  appSwapFailed: (error: string, bundle: string, again: string) =>
+    `The swap of the Mac app stopped (${error}). Nothing was replaced: ${bundle} holds the earlier app${again}. Run tidegap update --app again later.`,
+  againOpen: ", and it is open again",
+  againStopped: ", but it did not stay open: open it yourself",
+  againRefused: (reason: string) => `, but macOS did not open it (${reason}): open it yourself`,
+  againUnknown: ", but Tidegap could not tell whether it is open: if it is not, open it yourself",
   appSwapBroken: (error: string, bundle: string, backup: string) =>
-    `The swap of the Mac app stopped (${error}) and the earlier app did not go back. It is at ${backup}: rename it to ${bundle}, then open it.`,
-  appUnproven: (version: string, bundle: string, backup: string) =>
-    `The new app ${version} at ${bundle} runs but did not report its version within 30 seconds, so Tidegap left it in place. The earlier app stays at ${backup}. If the new app does not work, quit it, rename ${backup} to ${bundle} and open it.`,
-  appRestored: (version: string, bundle: string, opened: boolean) =>
-    `The new app ${version} did not report its version within 30 seconds, so the earlier app is back at ${bundle}${opened ? " and open again" : ""}. To install ${version} by hand, follow the Mac app's README.`,
+    `The swap of the Mac app stopped (${error}) and the earlier app did not go back. It is at ${backup}. Move ${bundle} to the Trash if it is there, rename ${backup} to ${bundle}, then open it.`,
+  appUnproven: (version: string, bundle: string, backup: string, why: string) =>
+    `The new app ${version} at ${bundle} ${why}. It runs or may still start, so Tidegap left it in place. The earlier app stays at ${backup}. If the new app does not work, quit it, move ${bundle} to the Trash, rename ${backup} to ${bundle} and open it.`,
+  appSlow: (version: string) => `The new app ${version} did not report its version yet. Tidegap waits up to 90 seconds for it.`,
+  // Why the new app is not proven: the middle of appUnproven and appRestored.
+  appSilent: "did not report its version within 90 seconds",
+  appRefused: (reason: string) => `did not start (${reason})`,
+  appStopped: "does not run and did not report its version",
+  appUnread: "does not show that version on disk",
+  appRestored: (version: string, bundle: string, why: string, again: string) =>
+    `The new app ${version} ${why}, so the earlier app is back at ${bundle}${again}. To install ${version} by hand, follow the Mac app's README.`,
   appUpdated: (version: string, bundle: string, backup: string, opened: boolean) =>
     `Updated the Mac app at ${bundle} to ${version}${opened ? " and opened it" : ""}; the earlier app stays at ${backup}. macOS may ask again for the app's permissions (notifications, launch at login), because each update is new code to macOS.`,
   // The extension
