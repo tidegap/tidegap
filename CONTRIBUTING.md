@@ -115,9 +115,9 @@ registry token lives on a laptop or in GitHub secrets.
    `git pull && git tag -a vX.Y.Z -m vX.Y.Z <merge sha> && git push origin vX.Y.Z`.
    `verify` waits up to 20 min for that CI run. If CI fails or takes
    longer, `verify` fails; re-run the failed jobs when CI is green.
-3. Approve the `release` deployment twice in the Actions run: GitHub
-   asks once per job that names the environment, so npm, then PyPI.
-   The MCP Registry job needs no approval.
+3. Approve the `release` deployment three times in the Actions run:
+   GitHub asks once per job that names the environment, so the GitHub
+   Release, then npm, then PyPI. The MCP Registry job needs no approval.
 4. Publish ClawHub, and approve it once:
    `gh workflow run release.yml --ref vX.Y.Z -f dry_run=false -f clawhub_only=true`.
    ClawHub mints its trusted-publishing token only for a
@@ -131,7 +131,12 @@ registry token lives on a laptop or in GitHub secrets.
 5. The workflow checks the tag against the lockstep version, checks
    that the commit is on `main` and that CI passed on it, then
    publishes. Check the run summary.
-6. Optional: write the GitHub Release notes from the CHANGELOG section.
+6. The GitHub Release is automatic: the `github-release` job creates it
+   with the version's CHANGELOG section as notes, attaches the Mac app
+   and extension archives, and runs before npm. Do not create it by
+   hand before the run; the job keeps a release that exists, skips an
+   attached archive with the same bytes and fails on one with other
+   bytes (recovery below).
 
 Rehearsal (build and dry run only, nothing is published):
 `gh workflow run release.yml --ref main`. Retry the MCP Registry step
@@ -140,6 +145,26 @@ alone, on the release tag ref:
 Use "Re-run failed jobs" on a failed run: npm, PyPI and ClawHub skip
 versions already published. The MCP Registry step does not skip, so
 do not re-run it after it passed.
+
+The archives are built once per run, in `macos-app` and
+`extension-zips`; later jobs use those run artifacts. Every run of
+`release.yml` builds them, the ClawHub dispatch and pull requests
+included. GitHub often has no macOS runner for a while: `macos-app` is
+then cancelled with 0 steps, `verify` and everything after it are
+skipped, and the run fails. Use "Re-run failed jobs"; the extension
+zips of the first attempt are kept.
+
+Never use "Re-run all jobs" on a tag run after `github-release`
+passed: it rebuilds the archives, and a macOS build is not
+byte-for-byte reproducible. `github-release` then stops with
+"`<name>` on release vX.Y.Z is `<sha>`, expected `<sha>`". If
+`@tidegap/cli@X.Y.Z` is already on npm, the job instead checks the
+attached archives against the hashes that the published CLI records and
+continues, so a run that npm passed can still finish PyPI and the MCP
+Registry. If the CLI is not on npm yet, delete the named asset on the
+GitHub Release by hand and use "Re-run failed jobs": the job attaches
+this attempt's archive, and npm publishes this attempt's CLI, whose
+hashes match it. Never delete an asset when the CLI version is on npm.
 
 To bump a release tool: for ClawHub, change the version in
 `.github/release-tools/clawhub/package.json` and regenerate its lock

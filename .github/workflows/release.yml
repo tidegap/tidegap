@@ -3,13 +3,15 @@ name: Release
 # One release path for npm, PyPI, the MCP Registry and ClawHub, by GitHub
 # Actions OIDC trusted publishing. No registry token secret is read.
 #
-# - Push a v* tag on main: verify, then (after the `release` environment
-#   approval) publish npm -> PyPI -> MCP Registry.
+# - Push a v* tag on main: build the Mac app and extension archives, verify
+#   (their SHA-256 into the CLI package), then (after the `release`
+#   environment approval) the GitHub Release with the archives, then publish
+#   npm -> PyPI -> MCP Registry.
 # - ClawHub mints its publish token only for a workflow_dispatch OIDC token,
 #   so a tag push does not publish it. Dispatch this workflow on the tag:
 #   gh workflow run release.yml --ref vX.Y.Z -f dry_run=false -f clawhub_only=true
 # - Pull requests that touch release inputs, and manual dispatch (dry_run
-#   defaults to true): verify only, nothing is published.
+#   defaults to true): the archives and verify only, nothing is published.
 # Release order: CONTRIBUTING.md, "Releases".
 
 on:
@@ -37,6 +39,10 @@ on:
       - packages/openclaw-plugin/openclaw.plugin.json
       - scripts/check-versions.mjs
       - scripts/check-versions.test.mjs
+      - scripts/release-asset-hashes.mjs
+      - scripts/release-asset-hashes.test.mjs
+      - apps/macos/scripts/build.sh
+      - apps/extension/scripts/build.mjs
       - pnpm-lock.yaml
 
 permissions: {}
@@ -50,8 +56,71 @@ env:
   TWINE_VERSION: 7.0.0
 
 jobs:
+  # The release archives are built once, here, and every later job uses these
+  # run artifacts: verify hashes them into the CLI package, github-release
+  # attaches the same files. A re-run of a failed later job keeps the hashes
+  # true; a build need not be reproducible.
+  macos-app:
+    name: macOS app (universal, ad-hoc signed)
+    # Pinned image: the project file is objectVersion 77 (Xcode 16 or newer).
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # build.sh builds the extension's safari target for the embedded Safari Web Extension.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Release build (ad-hoc signed, arm64 and x86_64)
+        timeout-minutes: 20
+        run: apps/macos/scripts/build.sh ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO
+      - name: Both architectures
+        working-directory: apps/macos/build
+        run: |
+          for bundle in Tidegap.app "Tidegap.app/Contents/PlugIns/Tidegap Safari Extension.appex"; do
+            bin="$bundle/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")"
+            ARCHS=$(lipo -archs "$bin")
+            echo "lipo -archs ${bin##*/}: $ARCHS"
+            for arch in arm64 x86_64; do
+              grep -qw "$arch" <<<"$ARCHS" || { echo "::error::${bin##*/} lacks $arch ($ARCHS)"; exit 1; }
+            done
+          done
+      - name: Zip Tidegap.app
+        run: |
+          mkdir -p "$RUNNER_TEMP/assets"
+          ditto -c -k --sequesterRsrc --keepParent apps/macos/build/Tidegap.app "$RUNNER_TEMP/assets/Tidegap-macos.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-asset-macos-app
+          path: ${{ runner.temp }}/assets/Tidegap-macos.zip
+          if-no-files-found: error
+
+  extension-zips:
+    name: extension zips (Chrome/Edge, Firefox)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      # Node built-ins and zip only: no install. Safari ships inside the app.
+      - run: node apps/extension/scripts/build.mjs chrome firefox --out "$RUNNER_TEMP/extension"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-asset-extension
+          path: ${{ runner.temp }}/extension/*.zip
+          if-no-files-found: error
+
   verify:
     name: verify (build + dry run)
+    needs: [macos-app, extension-zips]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -156,6 +225,17 @@ jobs:
           pnpm --filter @tidegap/cli --filter @tidegap/mcp build
           pnpm --filter @vitalini/tidegap build
 
+      # The archives' SHA-256 go into the CLI package before the pack, so the
+      # npm provenance attestation covers them. The committed package.json
+      # has no tidegap.assets field; only the tarball holds it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-asset-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+      - name: Archive hashes into the CLI package
+        run: node scripts/release-asset-hashes.mjs write "$RUNNER_TEMP/assets"
+
       - name: Pack npm tarballs
         run: |
           mkdir -p "$RUNNER_TEMP/npm"
@@ -187,6 +267,23 @@ jobs:
             # dry run works on a PR whose version is already live. Dry run only.
             npm publish --dry-run --force --access public "$tgz"
           done
+
+      - name: Archive hashes in the packed CLI
+        env:
+          VERSION: ${{ steps.mode.outputs.version }}
+        run: |
+          set -o pipefail
+          tar -xOzf "$RUNNER_TEMP/npm/tidegap-cli-${VERSION}.tgz" package/package.json > "$RUNNER_TEMP/cli-package.json"
+          echo "tidegap.assets in tidegap-cli-${VERSION}.tgz:"
+          jq -r '.tidegap.assets | to_entries[] | "\(.value.sha256)  \(.key)"' "$RUNNER_TEMP/cli-package.json" | tee "$RUNNER_TEMP/packed-hashes.txt"
+          # Prints the archives' own SHA-256 and fails on any difference.
+          node scripts/release-asset-hashes.mjs check "$RUNNER_TEMP/assets" "$RUNNER_TEMP/cli-package.json"
+          {
+            echo "### Release archives (SHA-256 in the CLI tarball)"
+            echo '```'
+            cat "$RUNNER_TEMP/packed-hashes.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Each artifact is uploaded right after it is built, before a tool
       # fetched at run time (twine via uvx, clawhub, mcp-publisher) runs here.
@@ -253,8 +350,101 @@ jobs:
           # mcp-publisher prints its version to stderr.
           { echo "### mcp-publisher"; echo '```'; ./mcp-publisher --version 2>&1; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-  npm:
+  # Creates the GitHub Release for the tag and attaches the archives verify
+  # hashed: the same run artifacts, never a rebuild. The only job that may
+  # write to the repository. Safe to re-run: an existing release is kept, and an
+  # attached archive is compared (with the artifact, or with the published
+  # CLI's tidegap.assets once that is on npm), never replaced.
+  github-release:
     needs: verify
+    if: needs.verify.outputs.publish == 'true' && needs.verify.outputs.clawhub_only != 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write # create the release and upload its assets
+      id-token: write # attest-build-provenance signs with the run's OIDC token
+      attestations: write # attest-build-provenance stores the attestation
+    steps:
+      # The CHANGELOG for the notes and the hash script. Runs before
+      # download-artifact: checkout empties a workspace that is not this repo.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            CHANGELOG.md
+            scripts/release-asset-hashes.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-asset-*
+          merge-multiple: true
+          path: assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarballs
+          path: npm
+      - name: Archives match the CLI tarball
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          tar -xOzf "npm/tidegap-cli-${VERSION}.tgz" package/package.json > "$RUNNER_TEMP/cli-package.json"
+          node scripts/release-asset-hashes.mjs check assets "$RUNNER_TEMP/cli-package.json"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: assets/*.zip
+      - name: Create the release and attach the archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -o pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::release $TAG exists; kept as it is"
+          else
+            # The notes are the version's CHANGELOG section, without its heading.
+            awk -v head="## [${VERSION}]" 'index($0, head) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "::error::CHANGELOG.md has no section for ${VERSION}"; exit 1; }
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          ATTACHED=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          # Once @tidegap/cli@VERSION is on npm, its tidegap.assets are the
+          # truth (a "Re-run all jobs" after npm published rebuilt this run's
+          # archives with other bytes): the release must hold those, and this
+          # run's archives are attached only where they equal them.
+          PUBLISHED=$(npm view "@tidegap/cli@${VERSION}" tidegap.assets --json 2>/dev/null || true)
+          echo "### GitHub Release" >> "$GITHUB_STEP_SUMMARY"
+          echo "- https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
+          for zip in assets/*.zip; do
+            name=${zip#assets/}
+            built=$(sha256sum < "$zip" | cut -d' ' -f1)
+            want=$(jq -r --arg n "$name" '.[$n].sha256 // empty' <<<"${PUBLISHED:-null}" 2>/dev/null || true)
+            if [ -n "$want" ]; then
+              echo "::notice::@tidegap/cli@${VERSION} is on npm; $name must be ${want}"
+            else
+              want=$built
+            fi
+            if grep -qxF "$name" <<<"$ATTACHED"; then
+              # Attached by an earlier attempt.
+              rm -rf "$RUNNER_TEMP/attached" && mkdir "$RUNNER_TEMP/attached"
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/attached"
+              have=$(sha256sum < "$RUNNER_TEMP/attached/$name" | cut -d' ' -f1)
+              [ "$have" = "$want" ] || {
+                echo "::error::$name on release $TAG is $have, expected $want. \"Re-run all jobs\" rebuilds the archives; use \"Re-run failed jobs\". Recovery: CONTRIBUTING.md, Releases."
+                exit 1
+              }
+              echo "::notice::$name is already attached and matches; skipped"
+            elif [ "$built" = "$want" ]; then
+              gh release upload "$TAG" "$zip" --repo "$GITHUB_REPOSITORY"
+            else
+              echo "::error::@tidegap/cli@${VERSION} on npm records $want for $name; this run built $built. Recovery: CONTRIBUTING.md, Releases."
+              exit 1
+            fi
+            echo "- \`${want}  ${name}\`" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  npm:
+    needs: [verify, github-release]
     if: needs.verify.outputs.publish == 'true' && needs.verify.outputs.clawhub_only != 'true'
     runs-on: ubuntu-latest
     environment: release
