@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`tidegap update --app` and `tidegap update --extension` stop when there is nothing to install.** When the installed app or extension folder already is the CLI's version, or a newer one, the command says "Nothing to install" and exits 0. It downloads nothing, does not quit the app, and keeps `Tidegap.app.prev` and `chrome.prev`. Before, a second run did the whole update again: it quit and reopened the app, and the backup of the earlier version was replaced by a copy of the same version. An older extension folder next to a current one is still updated, alone. When an older app still runs from a bundle that already is current, the sentence says to quit it and open it again. An update of the app or the extension that a client starts through `POST /api/update` answers with the same sentence and starts no worker.
+
 ## [0.37.0] — 2026-12-28
 
 ### Added

@@ -106,6 +106,8 @@ export const words = {
     backup
       ? `No Mac app at ${bundle}, but an earlier update left the app at ${bundle}.prev. Nothing was replaced. Rename ${bundle}.prev to ${bundle}, then run tidegap update --app again.`
       : `No Mac app at ${bundle}. Nothing was replaced. Install the app first; after that, tidegap update --app updates it.`,
+  appCurrent: (installed: string, bundle: string, cli: string, runs: string | undefined) =>
+    `Mac app ${installed} is installed at ${bundle}; the CLI is ${cli}${installed === cli ? "" : ", an older version"}. Nothing to install.${runs ? ` The app that runs is still ${runs}: quit it from its menu, then open it again.` : ""}`,
   appNotYours: (bundle: string) =>
     `Tidegap can replace only an app that you own, in a folder that you can write, and ${bundle} is not one. Nothing was replaced. Move the app to ~/Applications, open it once, then run tidegap update --app again.`,
   notTheApp: (bundle: string) => `${bundle} is not the Tidegap app (its bundle id is not com.tidegap.mac). Nothing was replaced.`,
@@ -129,6 +131,8 @@ export const words = {
   // The extension
   extensionUpdated: (browser: string, version: string, dir: string) =>
     `Updated the ${browser} extension files at ${dir} to ${version}; the earlier files stay at ${dir}.prev. The browser was not touched: open the Tidegap popup, which says "Newer files are ready", and press Reload.`,
+  extensionCurrent: (browser: string, installed: string, dir: string, cli: string) =>
+    `${browser} extension files ${installed} are installed at ${dir}; the CLI is ${cli}${installed === cli ? "" : ", an older version"}. Nothing to install. If the Tidegap popup says "Newer files are ready", press Reload.`,
   extensionPlaced: (version: string, dir: string) =>
     `Placed the Chrome extension ${version} at ${dir}. Load it once: open chrome://extensions (or edge://extensions), turn on Developer mode, click Load unpacked and pick that folder. Later updates replace the files there, and the popup offers Reload.`,
   extensionSwapFailed: (error: string, dir: string) => `The swap of the extension files stopped (${error}). ${dir} holds the earlier files.`,

@@ -14,7 +14,8 @@
  * goes back and opens again. No signal is ever sent and nothing is found by
  * name. With no process file (an older app, or the app is not running) the
  * bundle at `~/Applications/Tidegap.app` is replaced only while no process
- * runs from it; it is not opened.
+ * runs from it; it is not opened. An installed app of this version, or a
+ * newer one, ends the run before the download: nothing is fetched or quit.
  *
  * Every program it runs (`ditto`, `xattr`, `plutil`, `ps`, `osascript`,
  * `open`) goes through the update's `exec`, so a test runs none of them.
@@ -24,6 +25,7 @@ import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdtempSync, r
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 
 import { fetchAndUnpack, hashFor, MACOS_APP_ASSET } from "./archive.js";
+import { isNewerVersion } from "./cache.js";
 import { startedAsRecorded } from "./process-probe.js";
 import { lastLine, probe, QUICK_MS, resolveContext, withUpdateSession, type Resolved, type UpdateContext, type UpdateSession } from "./run.js";
 import { words } from "./words.js";
@@ -134,36 +136,66 @@ async function waitFor(c: Resolved, ms: number, done: () => boolean): Promise<bo
   return done();
 }
 
+interface InstalledApp {
+  bundle: string;
+  recorded: AppProcess | undefined;
+}
+
+/** The installed app the update may replace, or the sentence of why there is none. */
+async function installedApp(c: Resolved): Promise<InstalledApp | string> {
+  const recorded = readAppProcess(c);
+  const bundle = recorded?.bundle_path ?? defaultAppPath(c.home);
+  if (!existsSync(join(bundle, "Contents", "Info.plist"))) return words.noApp(bundle, existsSync(join(`${bundle}.prev`, "Contents", "Info.plist")));
+  if ((await plistValue(c, bundle, "CFBundleIdentifier")) !== APP_BUNDLE_ID) return words.notTheApp(bundle);
+  return userMayReplace(c, bundle) ? { bundle, recorded } : words.appNotYours(bundle);
+}
+
+/**
+ * The "Nothing to install" sentence when the bundle on disk is `version` or
+ * newer, else undefined (also for a version that cannot be read). An older
+ * app that still runs from it is named: only a quit and an open load the files.
+ */
+async function currentLine(c: Resolved, { bundle, recorded }: InstalledApp, version: string): Promise<string | undefined> {
+  const found = await plistValue(c, bundle, "CFBundleShortVersionString");
+  if (found === undefined || (found !== version && !isNewerVersion(found, version))) return undefined;
+  const older = recorded && isNewerVersion(found, recorded.version) && appAlive(c, recorded) ? recorded.version : undefined;
+  return words.appCurrent(found, bundle, version, older);
+}
+
+/** The page's question before it starts a worker of CLI `version`: {@link currentLine} of the installed app, or undefined. */
+export async function appCurrentLine(c: Resolved, version: string): Promise<string | undefined> {
+  if (c.platform !== "darwin") return undefined;
+  const app = await installedApp(c);
+  return typeof app === "string" ? undefined : currentLine(c, app, version);
+}
+
 /** `tidegap update --app`. Returns the exit code. */
 export async function runAppUpdate(ctx: UpdateContext): Promise<number> {
   const c = resolveContext(ctx);
   if (c.platform !== "darwin") return c.err(words.appMacOnly), 1;
   const sha256 = hashFor(c, MACOS_APP_ASSET);
   if (!sha256) return c.err(words.noHashes(c.running)), 1;
-  const recorded = readAppProcess(c);
-  const bundle = recorded?.bundle_path ?? defaultAppPath(c.home);
-  if (!existsSync(join(bundle, "Contents", "Info.plist"))) return c.err(words.noApp(bundle, existsSync(join(`${bundle}.prev`, "Contents", "Info.plist")))), 1;
-  if ((await plistValue(c, bundle, "CFBundleIdentifier")) !== APP_BUNDLE_ID) return c.err(words.notTheApp(bundle)), 1;
-  if (!userMayReplace(c, bundle)) return c.err(words.appNotYours(bundle)), 1;
+  const app = await installedApp(c);
+  if (typeof app === "string") return c.err(app), 1;
 
   return withUpdateSession(c, c.host.defaultDbPath(), async (s) => {
+    const current = await currentLine(c, app, c.running);
+    if (current) return c.out(current), 0;
     s.begin(c.running, "Mac app download");
     // Next to the Tidegap home's other state; the bundle moves next to the app before the swap.
     const tmp = mkdtempSync(join(c.tidegapHome, ".update-app-"));
     chmodSync(tmp, 0o700);
     try {
-      return await install(c, s, { bundle, sha256, tmp, recorded });
+      return await install(c, s, { ...app, sha256, tmp });
     } finally {
       removeQuietly(tmp);
     }
   });
 }
 
-interface Plan {
-  bundle: string;
+interface Plan extends InstalledApp {
   sha256: string;
   tmp: string;
-  recorded: AppProcess | undefined;
 }
 
 async function install(c: Resolved, s: UpdateSession, { bundle, sha256, tmp, recorded }: Plan): Promise<number> {

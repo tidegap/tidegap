@@ -8,7 +8,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,9 +20,12 @@ import { RESTART_NEEDED } from "../src/ui/api.js";
 import { ClientRegistry } from "../src/ui/clients.js";
 import { startUiServer, type UiServer } from "../src/ui/server.js";
 import { PageUpdater, UPDATE_STARTS_PER_WINDOW, workerEnv, type PageUpdaterOptions, type WorkerSpawner } from "../src/ui/update-route.js";
+import { defaultAppPath } from "../src/update/app.js";
 import { updateSource, type UpdateView } from "../src/update/cache.js";
+import { extensionDir } from "../src/update/extension.js";
 import type { UpdateHost } from "../src/update/host.js";
 import { interruptedLine, readUpdateRun, UPDATE_LOCK_FILE, UPDATE_LOCK_STALE_MS, UPDATE_RUN_FILE } from "../src/update/run-file.js";
+import type { UpdateContext, UpdateExec } from "../src/update/run.js";
 import type { ProcessProbe } from "../src/update/services.js";
 import type { PagePlan } from "../src/update/worker.js";
 import { words } from "../src/update/words.js";
@@ -109,7 +112,7 @@ const fakeSpawn: WorkerSpawner = (argv, env, log) => {
 };
 
 /** The update code's plan over the fake world of a copy at `script` run by `node`. */
-function updater(copy: { node: string; script: string }, extra: Partial<PageUpdaterOptions> = {}): PageUpdater {
+function updater(copy: { node: string; script: string }, extra: Partial<PageUpdaterOptions> = {}, update: Partial<UpdateContext> = {}): PageUpdater {
   return new PageUpdater({
     running: () => INSTALLED,
     tidegapHome,
@@ -127,6 +130,7 @@ function updater(copy: { node: string; script: string }, extra: Partial<PageUpda
       tmpDir: root,
       readService: () => undefined,
       host: host(),
+      ...update,
     },
     spawn: fakeSpawn,
     env: { PATH: "/usr/bin:/bin", HOME: home, ANTHROPIC_API_KEY: "sk-test-x", TIDEGAP_TELEGRAM_BOT_TOKEN: "1:x", TIDEGAP_UPDATE_CHECK: "on", NPM_TOKEN: "kept-for-npmrc" },
@@ -288,6 +292,29 @@ describe("POST /api/update: what a click does", () => {
       rmSync(join(tidegapHome, UPDATE_RUN_FILE), { force: true });
     }
     expect(spawned).toHaveLength(2);
+  });
+
+  it("app and extension targets already at the service copy's version: 200 with the sentence, and no worker starts; an older one starts it", async () => {
+    const bundle = defaultAppPath(home);
+    const chrome = extensionDir(tidegapHome, "chrome");
+    mkdirSync(join(bundle, "Contents"), { recursive: true });
+    mkdirSync(chrome, { recursive: true });
+    const place = (version: string) => {
+      writeFileSync(join(bundle, "Contents", "Info.plist"), JSON.stringify({ CFBundleIdentifier: "com.tidegap.mac", CFBundleShortVersionString: version }));
+      writeFileSync(join(chrome, "manifest.json"), JSON.stringify({ version }));
+    };
+    const exec: UpdateExec = async (cmd, args) =>
+      cmd === "plutil" ? { status: 0, stdout: `${JSON.parse(readFileSync(args[5]!, "utf8"))[args[1]!]}\n`, stderr: "" } : { status: 1, stdout: "", stderr: `unexpected ${cmd}` };
+    // The server runs another version than the copy on disk: the copy's counts, as the worker runs it.
+    await serve({ updater: updater(npmGlobal(), { running: () => "0.9.0" }, { exec }) });
+    place(INSTALLED);
+    expect(await click({ token: mac, body: JSON.stringify({ target: "app" }) })).toEqual({ status: 200, body: { state: "printed", line: words.appCurrent(INSTALLED, bundle, INSTALLED, undefined), command: "" } });
+    expect(await click({ body: JSON.stringify({ target: "extension" }) })).toEqual({ status: 200, body: { state: "printed", line: words.extensionCurrent("Chrome", INSTALLED, chrome, INSTALLED), command: "" } });
+    expect(spawned).toEqual([]);
+    expect(existsSync(join(tidegapHome, UPDATE_RUN_FILE))).toBe(false);
+    place("0.9.0");
+    expect((await click({ token: mac, body: JSON.stringify({ target: "app" }) })).status).toBe(202);
+    expect(spawned).toHaveLength(1);
   });
 
   it(`at most ${UPDATE_STARTS_PER_WINDOW} attempts per 10 minutes reach the update code; the next gets 429 until the window moves`, async () => {

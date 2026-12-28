@@ -5,14 +5,14 @@
  * fake `plutil` reads. No program runs, no signal is sent, no app is touched.
  */
 
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { APP_PROCESS_FILE, appSupportDir, defaultAppPath, runAppUpdate } from "../src/update/app.js";
 import { MACOS_APP_ASSET, releaseUrl } from "../src/update/archive.js";
-import { UPDATE_RUN_FILE } from "../src/update/run-file.js";
+import { UPDATE_LOCK_FILE, UPDATE_RUN_FILE } from "../src/update/run-file.js";
 import type { UpdateExec } from "../src/update/run.js";
 import { words } from "../src/update/words.js";
 import { runUpdateWorker } from "../src/update/worker.js";
@@ -35,6 +35,8 @@ interface Opts {
   recorded?: boolean;
   /** The app runs and wrote its process file. */
   running?: boolean;
+  /** The installed app's version; default {@link OLD}. */
+  appVersion?: string;
   /** The app runs from the bundle but wrote no process file (an older app). */
   runningUnrecorded?: boolean;
   /** The app quits when asked. */
@@ -77,10 +79,11 @@ function world(o: Opts = {}) {
     mkdirSync(appSupportDir(w.home), { recursive: true });
     writeFileSync(pidFile, JSON.stringify({ pid, started_at: startedAt, bundle_path: bundle, version }));
   };
-  writeBundle(bundle, OLD);
+  const appVersion = o.appVersion ?? OLD;
+  writeBundle(bundle, appVersion);
   if (o.running) {
     const { pid, startedAt } = launch(bundle);
-    report(pid, startedAt, OLD);
+    report(pid, startedAt, appVersion);
   }
   if (o.runningUnrecorded) launch(bundle);
   clock += 60_000;
@@ -159,7 +162,7 @@ describe("tidegap update --app", () => {
     expect(w.installed(`${w.bundle}.prev`)).toBe(OLD);
     expect(w.out).toEqual([words.appUpdated(V, w.bundle, `${w.bundle}.prev`, true)]);
     expect(w.out[0]).toContain("macOS may ask again for the app's permissions");
-    expect(w.cmds()).toEqual(["plutil", "xattr", "ditto", "xattr", "plutil", "plutil", "ps", "osascript", "open"]);
+    expect(w.cmds()).toEqual(["plutil", "plutil", "xattr", "ditto", "xattr", "plutil", "plutil", "ps", "osascript", "open"]);
     const osa = w.calls.find(([c]) => c === "osascript")![1];
     expect(osa).toEqual(["-e", "ignoring application responses", "-e", 'tell application id "com.tidegap.mac" to quit', "-e", "end ignoring"]);
     expect(w.calls.find(([c]) => c === "open")![1]).toEqual([w.bundle]);
@@ -184,6 +187,79 @@ describe("tidegap update --app", () => {
     expect(w.cmds()).not.toContain("osascript");
     expect(w.cmds()).not.toContain("open");
     expect(w.out).toEqual([words.appUpdated(V, w.bundle, `${w.bundle}.prev`, false)]);
+  });
+
+  it.each([
+    ["this CLI's version", V, "the CLI is 0.37.0. Nothing to install."],
+    ["newer than this CLI", "0.38.0", "the CLI is 0.37.0, an older version. Nothing to install."],
+  ])("an installed app that is %s: nothing is fetched, quit or renamed, and the backup stays", async (_name, version, end) => {
+    const w = world({ running: true, appVersion: version });
+    w.writeBundle(`${w.bundle}.prev`, OLD);
+    const inodes = () => [w.bundle, `${w.bundle}.prev`].map((p) => statSync(p).ino);
+    const before = inodes();
+    expect(await runAppUpdate(w.ctx)).toBe(0);
+    expect(w.out).toEqual([`Mac app ${version} is installed at ${w.bundle}; ${end}`]);
+    expect(w.err).toEqual([]);
+    expect(w.f.urls).toEqual([]);
+    expect(w.cmds()).toEqual(["plutil", "plutil"]);
+    expect(inodes()).toEqual(before);
+    expect(w.installed(`${w.bundle}.prev`)).toBe(OLD);
+    expect(w.procs.has(APP_PID)).toBe(true);
+    expect(w.leftovers()).toEqual([]);
+    // As a plain update with nothing newer: no run file from a terminal, and the lock is free.
+    expect(existsSync(join(w.tidegapHome, UPDATE_RUN_FILE))).toBe(false);
+    expect(existsSync(join(w.tidegapHome, UPDATE_LOCK_FILE))).toBe(false);
+  });
+
+  it("a current bundle that an older app still runs from: the sentence says to quit and open it", async () => {
+    const w = world({ running: true });
+    w.writeBundle(w.bundle, V);
+    expect(await runAppUpdate(w.ctx)).toBe(0);
+    expect(w.out).toEqual([words.appCurrent(V, w.bundle, V, OLD)]);
+    expect(w.out[0]).toContain(`The app that runs is still ${OLD}: quit it from its menu, then open it again.`);
+    expect(w.f.urls).toEqual([]);
+    expect(w.cmds()).toEqual(["plutil", "plutil"]);
+    expect(w.procs.has(APP_PID)).toBe(true);
+  });
+
+  it.each<[string, Opts, (w: ReturnType<typeof world>) => void]>([
+    ["the recorded app ended", { running: true }, (w) => w.procs.delete(APP_PID)],
+    ["its pid went to a later process of the bundle", { running: true }, (w) => w.procs.set(APP_PID, { startedAt: "2026-12-25T10:00:30.000Z", args: `${w.bundle}/Contents/MacOS/Tidegap` })],
+    ["its pid went to another program", { running: true }, (w) => w.procs.set(APP_PID, { startedAt: "2026-12-25T10:00:00.000Z", args: "/usr/bin/other" })],
+    ["an app runs that recorded no process", { runningUnrecorded: true }, () => {}],
+    ["no app runs", {}, () => {}],
+  ])("a current bundle, and %s: the sentence names no running version", async (_name, opts, change) => {
+    const w = world(opts);
+    w.writeBundle(w.bundle, V);
+    change(w);
+    expect(await runAppUpdate(w.ctx)).toBe(0);
+    expect(w.out).toEqual([words.appCurrent(V, w.bundle, V, undefined)]);
+    expect(w.f.urls).toEqual([]);
+  });
+
+  it("the app became current after the page started the worker: the run ends done with the same sentence", async () => {
+    const w = world({ running: true, appVersion: V });
+    const started = "2026-12-25T10:00:30.000Z";
+    writeFileSync(join(w.tidegapHome, UPDATE_RUN_FILE), JSON.stringify({ state: "running", target: "", step: "starting", line: words.pageStarting, started_at: started, ended_at: null, worker: { pid: process.pid, at: started } }));
+    expect(await runUpdateWorker(w.ctx, "app")).toBe(0);
+    expect(w.run()).toEqual({ state: "done", target: "", step: "starting", line: words.appCurrent(V, w.bundle, V, undefined), started_at: started, ended_at: "2026-12-25T10:01:00.000Z" });
+    expect(w.f.urls).toEqual([]);
+    expect(w.cmds()).toEqual(["plutil", "plutil"]);
+  });
+
+  it.each([
+    ["no version", undefined],
+    ["an empty version", ""],
+    ["a version that is not semver", "dev"],
+    ["a four-part version", "0.37.0.1"],
+    ["a prerelease of this version", "0.37.0-rc.1"],
+    ["a build suffix on this version", "0.37.0+5"],
+  ])("an installed app with %s: the update goes on", async (_name, version) => {
+    const w = world();
+    writeFileSync(join(w.bundle, "Contents", "Info.plist"), JSON.stringify({ CFBundleIdentifier: "com.tidegap.mac", CFBundleShortVersionString: version }));
+    expect(await runAppUpdate(w.ctx)).toBe(0);
+    expect(w.installed()).toBe(V);
+    expect(w.f.urls).toEqual([URL_APP]);
   });
 
   it("scenario 1: a hash mismatch replaces nothing and quits nothing", async () => {
