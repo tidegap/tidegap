@@ -171,6 +171,13 @@ export function eventDetails(
   return { ...out, ...extra };
 }
 
+/** The newest event `match` accepts, by its id: a clock step can reverse the times a list is ordered by. */
+export function newestEvent(events: readonly TaskEvent[], match: (e: TaskEvent) => boolean): TaskEvent | undefined {
+  let newest: TaskEvent | undefined;
+  for (const e of events) if (match(e) && !(newest && e.id < newest.id)) newest = e;
+  return newest;
+}
+
 /** The kind a status change implies when the writer named none (terminal moves only). */
 export function impliedEventKind(prevStatus: string, nextStatus: string): TaskEventKind | undefined {
   if (prevStatus === nextStatus) return undefined;

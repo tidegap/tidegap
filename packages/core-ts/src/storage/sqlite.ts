@@ -85,6 +85,8 @@ import {
 import { isChannelKind } from "../channels/kinds/index.js";
 import { snakeToCamelKey } from "../sign.js";
 import { EVENT_KINDS, type Channel, type EventKind } from "../channels/types.js";
+import { parseRunRegister, RUN_REGISTER_META_KEY, type ClaimResult, type ClaimRunOptions, type RunEntry } from "../run-register.js";
+import { earlierRunWait, isDue, slotLimits, slotWait, type SlotRun } from "../run-slots.js";
 import { isTaskEventKind, normalizeActor, type TaskEvent, type TaskEventActor, type TaskEventInput, type TaskEventKind } from "../task-events.js";
 
 const requireFn = createRequire(import.meta.url);
@@ -399,6 +401,9 @@ const TIMING_GUARD_COLUMNS = ["scheduled_for", "not_before", "deadline", "intens
  */
 const ACTIVE_JOB_RUNS_SQL = `SELECT other.task_id FROM tasks AS other
   WHERE other.job_id = tasks.job_id AND other.task_id <> tasks.task_id AND other.status IN ('running', 'submitted')`;
+
+/** The id of the outer `tasks` row's newest dispatch: by id, because a clock step can reverse the times. */
+const NEWEST_DISPATCH_SQL = `SELECT MAX(id) FROM task_events WHERE task_id = tasks.task_id AND kind = 'dispatched'`;
 
 /** Columns `transitionIf` binds: the mutable ones plus the key. */
 const TRANSITION_COLUMNS = [
@@ -833,13 +838,18 @@ export class TaskStore {
    * instead of overwriting the newer timing.
    *
    * `event`, when given, is written to `task_events` in the same
-   * transaction, and only when the update hit.
+   * transaction, and only when the update hit. `dispatchId`, when given,
+   * also requires that event to be the row's newest dispatch, so the late
+   * writer of an earlier attempt misses. A write that settles a `running` row
+   * removes its entry from the run register; a cancel leaves it, because the
+   * run may still be stopping.
    */
   transitionIf(
     record: TaskRecord<unknown>,
     expectedStatuses: readonly TaskStatus[],
     unchangedSince?: TaskRecord<unknown>,
     event?: TaskEventInput,
+    dispatchId?: number,
   ): boolean {
     if (expectedStatuses.length === 0) return false;
     const placeholders = expectedStatuses.map((_, i) => `@expected_${i}`).join(", ");
@@ -860,6 +870,11 @@ export class TaskStore {
       for (const col of TIMING_GUARD_COLUMNS) params[`was_${col}`] = prev[col];
       guard = TIMING_GUARD_COLUMNS.map((col) => ` AND ${col} IS @was_${col}`).join("");
     }
+    if (dispatchId !== undefined) {
+      params.dispatch_id = dispatchId;
+      guard += ` AND (${NEWEST_DISPATCH_SQL}) = @dispatch_id`;
+    }
+    const settles = expectedStatuses.includes("running") && record.status !== "running" && record.status !== "cancelled";
     const update = this.db
       .prepare(
         `UPDATE tasks SET
@@ -890,6 +905,7 @@ export class TaskStore {
     return this.tx(() => {
       const hit = Number(update.run(params).changes) === 1;
       if (hit && event) this.insertEvent(record.taskId, event);
+      if (hit && settles) this.removeRun(record.taskId);
       return hit;
     });
   }
@@ -1265,10 +1281,12 @@ export class TaskStore {
       .map(rowToRecord);
   }
 
-  private insertEvent(taskId: string, event: TaskEventInput): void {
-    this.db
+  /** Returns the new event's id. */
+  private insertEvent(taskId: string, event: TaskEventInput): number {
+    const res = this.db
       .prepare(`INSERT INTO task_events (task_id, at, kind, actor, details) VALUES (?, ?, ?, ?, ?)`)
       .run(taskId, new Date().toISOString(), event.kind, normalizeActor(event.actor), safeStringify(event.details ?? {}) ?? "{}");
+    return Number(res.lastInsertRowid);
   }
 
   /**
@@ -1293,6 +1311,11 @@ export class TaskStore {
     } finally {
       this.txDepth--;
     }
+  }
+
+  /** Run the writes of `fn` in one write transaction: other processes see all of them or none. */
+  atomically<T>(fn: () => T): T {
+    return this.tx(fn);
   }
 
   /**
@@ -1683,19 +1706,115 @@ export class TaskStore {
    * running or submitted: the check is part of the one UPDATE, so two
    * tickers on one ledger cannot both start a run of the same job. A row
    * held back this way stays `scheduled` ({@link activeJobRun} names the
-   * run it waits for).
+   * run it waits for). The same holds while the run register has an entry of
+   * the task or its job: a cancelled run that has not stopped.
+   *
+   * This claim names no owner: it serves the batch submit and callers
+   * without the tick lock. A locked tick claims a direct run with
+   * {@link claimRun}.
    */
   claimScheduled(taskId: string): boolean {
-    const stmt = this.db.prepare(
-      `UPDATE tasks SET status = 'running'
-         WHERE task_id = ? AND status = 'scheduled' AND NOT EXISTS (${ACTIVE_JOB_RUNS_SQL})`,
-    );
-    const res = stmt.run(taskId);
-    return Number(res.changes) === 1;
+    return this.tx(() => {
+      const register = this.runRegister();
+      if (register.size > 0) {
+        const jobId = this.get(taskId)?.jobId;
+        if (earlierRunWait(register.values(), { taskId, ...(jobId !== undefined ? { jobId } : {}) })) return false;
+      }
+      const res = this.db
+        .prepare(
+          `UPDATE tasks SET status = 'running'
+             WHERE task_id = ? AND status = 'scheduled' AND NOT EXISTS (${ACTIVE_JOB_RUNS_SQL})`,
+        )
+        .run(taskId);
+      return Number(res.changes) === 1;
+    });
   }
 
-  /** Another run of this row's job that is running or submitted and so holds its claim back: its task id, or undefined. */
+  /**
+   * The claim of a direct run by the process that will hold it: in one
+   * transaction it reads the row, checks that it may start, and writes its
+   * status, its one `dispatched` event (with the owner) and its entry in the
+   * run register. So no `running` row of a direct run exists without an owner
+   * a later tick can judge, and two processes cannot take the same row, job
+   * or last slot. Writes nothing unless it claims; throws only when the
+   * ledger does.
+   */
+  claimRun(taskId: string, opts: ClaimRunOptions): ClaimResult {
+    return this.tx((): ClaimResult => {
+      const row = this.get(taskId);
+      if (!row || row.status !== (opts.held ? "running" : "scheduled")) return { claimed: false, why: "moved_on" };
+      if (!opts.held && !isDue(row, opts.now)) return { claimed: false, why: "not_due" };
+      if (row.deadlineKind === "quota_reset" && opts.windowPassed?.(row)) return { claimed: false, why: "window_passed" };
+      const activeTaskId = row.jobId ? this.activeJobRow(taskId) : undefined;
+      if (activeTaskId) return { claimed: false, why: "job_active", activeTaskId };
+      const register = this.runRegister();
+      const run = { taskId, ...(row.jobId ? { jobId: row.jobId } : {}) };
+      const earlier = earlierRunWait(register.values(), run);
+      if (earlier) return { claimed: false, why: "earlier_run", wait: earlier };
+      const start = opts.describe(row);
+      if (typeof start === "string") return { claimed: false, why: start };
+      const slot: SlotRun = { ...run, ...(start.project !== undefined ? { project: start.project } : {}), long: start.long };
+      if (opts.maxRuns !== undefined) {
+        const wait = slotWait(slotLimits(opts.maxRuns), [...register.values()], slot);
+        if (wait) return { claimed: false, why: "slot_full", wait };
+      }
+      const routing = start.routingDecision ?? row.routingDecision;
+      this.db
+        .prepare(`UPDATE tasks SET status = 'running', routing_decision = ? WHERE task_id = ?`)
+        .run(safeStringify(routing), taskId);
+      const dispatchId = this.insertEvent(taskId, start.event);
+      register.set(taskId, { ...slot, dispatchId, owner: opts.owner, phase: "claimed" });
+      this.writeRunRegister(register);
+      return { claimed: true, record: { ...row, status: "running", ...(routing ? { routingDecision: routing } : {}) }, dispatchId };
+    });
+  }
+
+  /** The live direct runs by task id ({@link RunEntry}). */
+  runRegister(): Map<string, RunEntry> {
+    return parseRunRegister(this.getMeta(RUN_REGISTER_META_KEY));
+  }
+
+  private writeRunRegister(register: ReadonlyMap<string, RunEntry>): void {
+    if (register.size === 0) this.deleteMeta(RUN_REGISTER_META_KEY);
+    else this.setMeta(RUN_REGISTER_META_KEY, JSON.stringify(Object.fromEntries(register)));
+  }
+
+  /** Remove the task's entry; with `dispatchId`, only the entry of that run. Call inside a transaction. */
+  private removeRun(taskId: string, dispatchId?: number): boolean {
+    const register = this.runRegister();
+    const entry = register.get(taskId);
+    if (!entry || (dispatchId !== undefined && entry.dispatchId !== dispatchId)) return false;
+    register.delete(taskId);
+    this.writeRunRegister(register);
+    return true;
+  }
+
+  /** The run `dispatchId` of a task has stopped: remove its register entry, if it still has one. */
+  endRun(taskId: string, dispatchId: number): boolean {
+    if (!this.runRegister().has(taskId)) return false;
+    return this.tx(() => this.removeRun(taskId, dispatchId));
+  }
+
+  /** Whether the row is still `running` under the dispatch `dispatchId`. */
+  ownsRun(taskId: string, dispatchId: number): boolean {
+    return this.db.prepare(`SELECT 1 FROM tasks WHERE task_id = ? AND status = 'running' AND (${NEWEST_DISPATCH_SQL}) = ?`).get(taskId, dispatchId) !== undefined;
+  }
+
+  /**
+   * The run of this row's job that holds its claim back: one that is running
+   * or submitted, else one that left `running` and has not stopped yet (the
+   * run register). Its task id, or undefined.
+   */
   activeJobRun(taskId: string): string | undefined {
+    const active = this.activeJobRow(taskId);
+    if (active) return active;
+    const register = this.runRegister();
+    const jobId = register.size > 0 ? this.get(taskId)?.jobId : undefined;
+    return jobId === undefined ? undefined : [...register.values()].find((run) => run.jobId === jobId && run.taskId !== taskId)?.taskId;
+  }
+
+  /** Another run of this row's job that is running or submitted. */
+  private activeJobRow(taskId: string): string | undefined {
     const row = this.db
       .prepare(`SELECT (${ACTIVE_JOB_RUNS_SQL} LIMIT 1) AS active FROM tasks WHERE task_id = ?`)
       .get(taskId) as { active: string | null } | undefined;

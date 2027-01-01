@@ -950,7 +950,7 @@ describe("a locked tick frees the rows a dead tick left running", () => {
     }
   });
 
-  it("with retries 0, fails a one-off row of a tick whose process is gone as interrupted; leaves this tick's, a live tick's, an unjudged tick's, an untagged and a job row alone", async () => {
+  it("with retries 0, fails a one-off row of a tick whose process is gone as interrupted; frees this tick's row it no longer holds; leaves a live tick's, an unjudged tick's, an untagged and a job row alone", async () => {
     const store = new TaskStore({ dbPath });
     const s = locked({ runLimits: NO_RETRIES });
     try {
@@ -963,9 +963,10 @@ describe("a locked tick frees the rows a dead tick left running", () => {
       const result = await s.tick({});
       expect(store.get("dead")).toMatchObject({ status: "failed", error: JOB_INTERRUPTED_ERROR });
       expect(store.listTaskEvents("dead").find((e) => e.kind === "failed")!.details).toMatchObject({ reason: "interrupted" });
-      expect(result.results).toEqual([{ taskId: "dead", status: "failed", error: JOB_INTERRUPTED_ERROR }]);
-      expect(result.failed).toBe(1);
-      for (const id of ["mine", "live", "unjudged", "untagged", "job-run"]) expect(store.get(id)!.status, id).toBe("running");
+      expect(store.get("mine")).toMatchObject({ status: "failed", error: JOB_INTERRUPTED_ERROR });
+      expect(result.results).toEqual(["dead", "mine"].map((taskId) => ({ taskId, status: "failed", error: JOB_INTERRUPTED_ERROR })));
+      expect(result.failed).toBe(2);
+      for (const id of ["live", "unjudged", "untagged", "job-run"]) expect(store.get(id)!.status, id).toBe("running");
       // The live tick's run is not started a second time.
       expect(store.listTaskEvents("live").filter((e) => e.kind === "dispatched")).toHaveLength(1);
     } finally {

@@ -26,6 +26,7 @@ import { carbonBudgetConfigPath, parseKeyValues } from "./budget.js";
 import { sweepJobs } from "./jobs.js";
 import type { SleepReading } from "./readiness.js";
 import type { Scheduler } from "./scheduler.js";
+import type { TaskRecord } from "./types.js";
 import { isValidTimeZone, zoneOffsetMs } from "./zone-time.js";
 
 const RESET_PREFIX = "TIDEGAP_QUOTA_RESET_";
@@ -245,6 +246,22 @@ export function resolveQuotaProvider(
 }
 
 /**
+ * True when the reset a `quota_reset` task waits for has passed: the label's
+ * last reset is not before the stored deadline (with margin 0 the deadline IS
+ * the reset). A label without a configured reset has none to pass.
+ */
+export function quotaResetPassed(
+  config: QuotaResetConfig,
+  task: Pick<TaskRecord<unknown>, "quotaProvider" | "deadline">,
+  now: Date,
+): boolean {
+  const schedule = config[task.quotaProvider ?? ""];
+  if (!schedule) return false;
+  const stored = task.deadline ? Date.parse(task.deadline) : Number.NaN;
+  return !(previousQuotaReset(schedule, now).getTime() < stored);
+}
+
+/**
  * Re-resolve `queued` / `scheduled` quota tasks whose reset has passed: the
  * most recent reset for the task's label is later than its stored deadline.
  * The condition ignores the margin, so a margin edit after enqueue cannot
@@ -280,12 +297,7 @@ export async function sweepQuotaDeadlines(
       missing.set(label, (missing.get(label) ?? 0) + 1);
       continue;
     }
-    const stored = task.deadline ? Date.parse(task.deadline) : Number.NaN;
-    // Strictly before: with margin 0 the stored deadline IS the reset, and
-    // once that reset has passed the task must be re-resolved.
-    if (Number.isFinite(stored) && previousQuotaReset(schedule, now).getTime() < stored) {
-      continue;
-    }
+    if (!quotaResetPassed(config, task, now)) continue;
     const { deadline } = resolveQuotaDeadline(schedule, now);
     try {
       // Conditional write: a concurrent ticker may have claimed the task

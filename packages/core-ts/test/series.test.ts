@@ -1,8 +1,7 @@
 /**
  * Series rollover (ui v2, U4): a repeating occurrence that finishes
  * (completed, failed, or cancelled as a skip) inserts exactly one successor
- * `<series_id>~<n+1>`, scheduled and unplanned, before its own terminal
- * write. A stopped series inserts nothing.
+ * `<series_id>~<n+1>`, scheduled and unplanned. A stopped series inserts nothing.
  */
 
 import { mkdtempSync, rmSync } from "node:fs";

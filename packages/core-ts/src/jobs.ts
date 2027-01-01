@@ -58,6 +58,7 @@ import {
 } from "./run-limits.js";
 import { canonicalize } from "./sign.js";
 import { isLedgerBusy, type TaskStore } from "./storage/sqlite.js";
+import { newestEvent } from "./task-events.js";
 import { systemTimeZone, zoneTimeLabel } from "./zone-time.js";
 import {
   DEFAULT_JOB_CAPS,
@@ -619,9 +620,7 @@ function firstLine(text: string | undefined, max = 200): string {
 
 /** The occurrence's last `dispatched` event. */
 function dispatchedEvent(scheduler: Scheduler, taskId: string): { at: string; details: Record<string, unknown> } | undefined {
-  const events = scheduler.listTaskEvents(taskId);
-  for (let i = events.length - 1; i >= 0; i--) if (events[i]!.kind === "dispatched") return events[i]!;
-  return undefined;
+  return newestEvent(scheduler.listTaskEvents(taskId), (e) => e.kind === "dispatched");
 }
 
 /**
@@ -1326,7 +1325,8 @@ function olderThanLimits(
  *
  * Under the tick lock, a run whose dispatch carries tick details follows the
  * tick lock rule ({@link Scheduler.deadTickRun}): it is freed as soon as the
- * tick that ran it is gone, and never while that tick's process runs. Any
+ * tick that ran it is gone, never while that tick's process runs, and for a
+ * run of this process as soon as it holds the run no longer. Any
  * other run, a run whose tick the host cannot judge included, is freed when
  * it is older than its time limits plus a grace period ({@link olderThanLimits}).
  */

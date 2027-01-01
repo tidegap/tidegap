@@ -429,6 +429,7 @@ export {
   nextQuotaReset,
   prepareTick,
   previousQuotaReset,
+  quotaResetPassed,
   replanSweep,
   resolveQuotaDeadline,
   resolveQuotaProvider,
@@ -728,6 +729,10 @@ export type {
   RunLimitSource,
   TaskRunLimitsView,
 } from "./run-limits.js";
+export { DEFAULT_MAX_RUNS, isLongRun, MAX_RUNS_KEY, maxRunsSetting, parseMaxRuns, planSlots, slotLimits, slotWait } from "./run-slots.js";
+export type { DueRun, SlotLimits, SlotReason, SlotRun, SlotWait } from "./run-slots.js";
+export { parseRunRegister, RUN_REGISTER_META_KEY } from "./run-register.js";
+export type { ClaimResult, ClaimRunOptions, RunEntry, RunStart } from "./run-register.js";
 export {
   DEFAULT_PUE,
   LEGACY_KWH_PER_TASK,

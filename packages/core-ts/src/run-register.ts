@@ -1,0 +1,76 @@
+/**
+ * The run register: one entry per live direct run, in one `meta` value of
+ * the ledger. The claim writes the entry with the row's status and its
+ * `dispatched` event; the write that settles the row removes it. A cancel
+ * leaves it, because the cancelled work may still run: until the entry is
+ * gone, the task and its job start no other run. No entry ends by its age.
+ */
+
+import type { RoutingDecision } from "./routing.js";
+import type { SlotRun, SlotWait } from "./run-slots.js";
+import type { TickDetails } from "./scheduler.js";
+import type { TaskEventInput } from "./task-events.js";
+import type { TaskRecord } from "./types.js";
+
+/** The meta key: a JSON object, task id to {@link RunEntry}. Absent while no run is live. */
+export const RUN_REGISTER_META_KEY = "run_register";
+
+export interface RunEntry extends SlotRun {
+  /** The id of the run's `dispatched` event: the run's identity. */
+  dispatchId: number;
+  /** The process that holds the run, as in the event's `tick`. */
+  owner: TickDetails;
+  phase: "claimed";
+}
+
+/** The live runs by task id. An unreadable value, or an entry without its identity, counts as none. */
+export function parseRunRegister(raw: string | undefined): Map<string, RunEntry> {
+  const out = new Map<string, RunEntry>();
+  if (raw === undefined) return out;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return out;
+  }
+  if (!value || typeof value !== "object") return out;
+  for (const [taskId, entry] of Object.entries(value as Record<string, Partial<RunEntry> | null>)) {
+    if (entry?.taskId === taskId && Number.isInteger(entry.dispatchId) && typeof entry.owner?.id === "string") out.set(taskId, entry as RunEntry);
+  }
+  return out;
+}
+
+/** How a claimed run starts: its slot facts and the one `dispatched` event of the attempt. */
+export interface RunStart {
+  project?: string;
+  long: boolean;
+  event: TaskEventInput;
+  /** Stored with the row when the run goes to another candidate than planned. */
+  routingDecision?: RoutingDecision;
+}
+
+export interface ClaimRunOptions {
+  owner: TickDetails;
+  /** Epoch ms the row must be due at. */
+  now: number;
+  /**
+   * The start of the run for the row as it is now, read inside the claim's
+   * transaction; or why it gets none: `batch` (the Batch API takes it) or
+   * `no_run` (the caller settles the row without a run).
+   */
+  describe(row: TaskRecord<unknown>): RunStart | "batch" | "no_run";
+  /** The caller already moved the row to `running` (a batch submit that failed): claim that row, due or not. */
+  held?: boolean;
+  /** Run slots in all; omitted: no slot limit. */
+  maxRuns?: number;
+  /** True for a `quota_reset` row whose stored reset has passed (`quotaResetPassed`). */
+  windowPassed?(row: TaskRecord<unknown>): boolean;
+}
+
+export type ClaimResult =
+  | { claimed: true; record: TaskRecord<unknown>; dispatchId: number }
+  /** `moved_on`: the row has another status now. */
+  | { claimed: false; why: "moved_on" | "not_due" | "window_passed" | "batch" | "no_run" }
+  /** Another run of the job is `running` or `submitted`. */
+  | { claimed: false; why: "job_active"; activeTaskId: string }
+  | { claimed: false; why: "earlier_run" | "slot_full"; wait: SlotWait };
