@@ -368,7 +368,7 @@ describe("after_command through the scheduler and the job sweep", () => {
   describe("a tick that died", () => {
     const DEAD = { id: "tick-a", pid: 4343, started_at: "2026-11-05T09:00:00.000Z" };
     const NEXT = { id: "tick-b", pid: 4242, started_at: "2026-11-05T10:00:00.000Z" };
-    const lockedTick = { tick: NEXT, isRunning: () => false };
+    const lockedTick = { tick: NEXT, isRunning: () => false, child: () => "gone" as const };
     const summary = { runner: "command" as const, command: "echo hi", cwd: "/", secrets: [], summarize: { prompt: "odd?", provider: "anthropic" as const, model: "m" } };
     const claim = (store: TaskStore, id: string) => {
       const res = store.claimRun(id, { owner: DEAD, now: Date.now(), describe: () => ({ long: false, event: { kind: "dispatched", details: { tick: DEAD } } }) });

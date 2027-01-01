@@ -86,7 +86,7 @@ import { isChannelKind } from "../channels/kinds/index.js";
 import { snakeToCamelKey } from "../sign.js";
 import { EVENT_KINDS, type Channel, type EventKind } from "../channels/types.js";
 import { parseRunRegister, RUN_REGISTER_META_KEY, type ClaimResult, type ClaimRunOptions, type RunEntry, type RunStep } from "../run-register.js";
-import { earlierRunWait, isDue, slotLimits, slotWait, type SlotRun } from "../run-slots.js";
+import { earlierRunWait, isDue, slotLimits, slotWait, type SlotRun, type SlotWait } from "../run-slots.js";
 import { isTaskEventKind, normalizeActor, type TaskEvent, type TaskEventActor, type TaskEventInput, type TaskEventKind } from "../task-events.js";
 
 const requireFn = createRequire(import.meta.url);
@@ -841,8 +841,8 @@ export class TaskStore {
    * transaction, and only when the update hit. `dispatchId`, when given,
    * also requires that event to be the row's newest dispatch, so the late
    * writer of an earlier attempt misses. A write that settles a `running` row
-   * removes its entry from the run register; a cancel leaves it, because the
-   * run may still be stopping.
+   * removes its entry from the run register. A cancel leaves it, and so does
+   * `keepRun`: the run may still be stopping.
    */
   transitionIf(
     record: TaskRecord<unknown>,
@@ -850,6 +850,7 @@ export class TaskStore {
     unchangedSince?: TaskRecord<unknown>,
     event?: TaskEventInput,
     dispatchId?: number,
+    keepRun = false,
   ): boolean {
     if (expectedStatuses.length === 0) return false;
     const placeholders = expectedStatuses.map((_, i) => `@expected_${i}`).join(", ");
@@ -874,7 +875,7 @@ export class TaskStore {
       params.dispatch_id = dispatchId;
       guard += ` AND (${NEWEST_DISPATCH_SQL}) = @dispatch_id`;
     }
-    const settles = expectedStatuses.includes("running") && record.status !== "running" && record.status !== "cancelled";
+    const settles = !keepRun && expectedStatuses.includes("running") && record.status !== "running" && record.status !== "cancelled";
     const update = this.db
       .prepare(
         `UPDATE tasks SET
@@ -1715,11 +1716,7 @@ export class TaskStore {
    */
   claimScheduled(taskId: string): boolean {
     return this.tx(() => {
-      const register = this.runRegister();
-      if (register.size > 0) {
-        const jobId = this.get(taskId)?.jobId;
-        if (earlierRunWait(register.values(), { taskId, ...(jobId !== undefined ? { jobId } : {}) })) return false;
-      }
+      if (this.earlierRun(taskId)) return false;
       const res = this.db
         .prepare(
           `UPDATE tasks SET status = 'running'
@@ -1772,6 +1769,14 @@ export class TaskStore {
   /** The live direct runs by task id ({@link RunEntry}). */
   runRegister(): Map<string, RunEntry> {
     return parseRunRegister(this.getMeta(RUN_REGISTER_META_KEY));
+  }
+
+  /** What the task waits for while an earlier run of it or of its job has not stopped; else undefined. */
+  earlierRun(taskId: string): SlotWait | undefined {
+    const register = this.runRegister();
+    if (register.size === 0) return undefined;
+    const jobId = this.get(taskId)?.jobId;
+    return earlierRunWait(register.values(), { taskId, ...(jobId !== undefined ? { jobId } : {}) });
   }
 
   private writeRunRegister(register: ReadonlyMap<string, RunEntry>): void {

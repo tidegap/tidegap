@@ -36,6 +36,35 @@ export interface RunChild {
 /** What a run tells the register while it runs: the child it started, or that its command has ended and the summary starts. */
 export type RunStep = { child: RunChild } | { phase: "summary" };
 
+/**
+ * What a look at the recorded child of a run shows. `gone`: its process
+ * group has no member, or its pid belongs to another process now (a pid is
+ * not given out while a group has its id). `live`: pid and start identity match.
+ * `unproved`: neither could be shown (the leader ended and its group has
+ * members, the group may not be asked, an identity cannot be read).
+ */
+export type ChildState = "gone" | "live" | "unproved";
+
+/**
+ * The release rule: whether a run is over, so that its slot and its job are
+ * free and its task may start again. Every path that settles a `running` row
+ * or removes an entry asks it.
+ *
+ * - `false`: its owner runs it, or its child is not proven gone. Without
+ *   `child` (a caller that cannot check processes) a registered child counts
+ *   as alive.
+ * - `true`: its owner does not run it (`ownerRuns` false) and no child of it
+ *   is left.
+ * - `undefined`: no child is left, but the host cannot tell whether the
+ *   owner runs: only a time rule may end it.
+ */
+export function runIsOver(entry: RunEntry, ownerRuns: boolean | undefined, child: ((entry: RunEntry) => ChildState) | undefined): boolean | undefined {
+  if (ownerRuns === true) return false;
+  // Any value but an absent one counts: a child that cannot be read is not proven gone.
+  if (entry.child !== undefined && child?.(entry) !== "gone") return false;
+  return ownerRuns === false ? true : undefined;
+}
+
 /** The steps an interrupted run had reached, for its failure class: after its command has ended it must not run again. */
 export function interruptedSteps(entry: RunEntry | undefined): { steps?: string[] } {
   return entry?.phase === "summary" ? { steps: ["command", "prompt"] } : {};

@@ -144,3 +144,29 @@ describe("tidegap status and the release check", () => {
     expect((JSON.parse(res.rendered) as { update: { state: string } }).update.state).toBe("off");
   });
 });
+
+describe("runs that hold back another one", () => {
+  const db = () => join(home, "q.db");
+  const row = (taskId: string) =>
+    ({ taskId, status: "scheduled", enqueuedAt: NOW.toISOString(), scheduledFor: NOW.toISOString(), deadline: "2026-10-21T12:00:00.000Z", region: "DE", bodyJson: JSON.stringify({ type: "provider_call", provider: "anthropic", model: "m", prompt: "p" }) }) as never;
+
+  it("names a running row no tick is recorded for, and the command that ends it; --json has the same fact", async () => {
+    const store = new TaskStore({ dbPath: db() });
+    store.upsert(row("t-old"));
+    expect(store.claimScheduled("t-old")).toBe(true);
+    store.close();
+    const res = await runStatus(opts({ db: db() }));
+    expect(res.rendered).toContain("Held run:   t-old is running, but no tick is recorded for it. If nothing runs it any more, run `tidegap queue cancel t-old`.");
+    const json = JSON.parse((await runStatus(opts({ db: db(), json: true }))).rendered) as { held_runs: unknown };
+    expect(json.held_runs).toEqual([{ task_id: "t-old", state: "no_owner" }]);
+  });
+
+  it("says nothing about a run that its tick or no child holds", async () => {
+    const store = new TaskStore({ dbPath: db() });
+    store.upsert(row("t-run"));
+    const owner = { id: "tick-a", pid: 99_999_999, started_at: NOW.toISOString() };
+    expect(store.claimRun("t-run", { owner, now: NOW.getTime(), describe: () => ({ long: false, event: { kind: "dispatched", details: { tick: owner } } }) }).claimed).toBe(true);
+    store.close();
+    expect((await runStatus(opts({ db: db() }))).rendered).not.toContain("Held run:");
+  });
+});

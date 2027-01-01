@@ -59,7 +59,7 @@ import {
 import { interruptedSteps } from "./run-register.js";
 import { canonicalize } from "./sign.js";
 import { isLedgerBusy, type TaskStore } from "./storage/sqlite.js";
-import { newestEvent } from "./task-events.js";
+import { newestEvent, type TaskEvent } from "./task-events.js";
 import { systemTimeZone, zoneTimeLabel } from "./zone-time.js";
 import {
   DEFAULT_JOB_CAPS,
@@ -620,7 +620,7 @@ function firstLine(text: string | undefined, max = 200): string {
 }
 
 /** The occurrence's last `dispatched` event. */
-function dispatchedEvent(scheduler: Scheduler, taskId: string): { at: string; details: Record<string, unknown> } | undefined {
+function dispatchedEvent(scheduler: Scheduler, taskId: string): TaskEvent | undefined {
   return newestEvent(scheduler.listTaskEvents(taskId), (e) => e.kind === "dispatched");
 }
 
@@ -1339,11 +1339,14 @@ function interrupted(
   nowMs: number,
   sleepNow: SleepReading | null | undefined,
 ): "failed" | "submitted" | undefined {
+  // Read before the evidence, and compared in the write: a run that another tick starts meanwhile is not the one judged here.
+  const dispatchId = dispatchedEvent(scheduler, row.taskId)?.id;
   const deadTick = scheduler.deadTickRun(row);
   if (deadTick === false) return undefined;
   if (deadTick === undefined && !olderThanLimits(scheduler, row, nowMs, sleepNow, false)) return undefined;
   if (row.batchId) {
-    return store.transitionIf({ ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"]) ? "submitted" : undefined;
+    const polls = store.transitionIf({ ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"], undefined, undefined, dispatchId);
+    return polls ? "submitted" : undefined;
   }
   const steps = interruptedSteps(store.runRegister().get(row.taskId));
   const failed = store.transitionIf(
@@ -1356,6 +1359,7 @@ function interrupted(
       actor: "system",
       details: { job_id: job.jobId, reason: "interrupted", ...steps, attempts: 1, failure_class: classifyFailure({ interrupted: "run", ...steps }) },
     },
+    dispatchId,
   );
   return failed ? "failed" : undefined;
 }

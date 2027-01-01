@@ -95,7 +95,8 @@ import { envFileTelegramToken, loadEnvFileIntoProcess, TELEGRAM_TOKEN_KEYS } fro
 import { currentRegion } from "../region.js";
 import { tryFileLock, type FileLock } from "../atomic-file.js";
 import { installLogStamps, removeLogStamps } from "../log-stamp.js";
-import { lstartIso } from "../run/child-identity.js";
+import { processStartedAt } from "../run/child-identity.js";
+import { childState, endLeftovers, hostChildReads } from "../run/leftovers.js";
 import { sweepDeliveryLocks } from "../handoff/delivery-lock.js";
 import { refreshDeliveryScripts } from "../delivery/scripts.js";
 import { noticeSweep, wakeSweep } from "../handoff/notices.js";
@@ -481,15 +482,16 @@ function pendingProviders(dbPath: string): Set<string> {
 
 /**
  * True when the ledger has a `running` row, or a closure row (no body) that
- * is `queued` or `scheduled`: a dead tick may have left the first, the
- * second's owner process may be gone, and only a locked tick ends either,
- * even on a machine with no LLM adapter. Never throws.
+ * is `queued` or `scheduled`, or a run that has not stopped: a dead tick may
+ * have left the first and the last, the second's owner process may be gone,
+ * and only a locked tick ends any of them, even on a machine with no LLM
+ * adapter. Never throws.
  */
-function hasRunningRows(dbPath: string): boolean {
+function hasUnfinishedRuns(dbPath: string): boolean {
   let store: TaskStore | undefined;
   try {
     store = new TaskStore({ dbPath });
-    return store.list({ runningOrClosure: true, limit: 1 }).length > 0;
+    return store.list({ runningOrClosure: true, limit: 1 }).length > 0 || store.runRegister().size > 0;
   } catch {
     return false;
   } finally {
@@ -676,16 +678,6 @@ export function tickRunning(dbPath: string, now: Date = new Date()): boolean {
 export const TICK_BUSY_MESSAGE = "tick: another tick is running; skipped";
 
 /**
- * The start time of process `pid` as ISO-8601: `ps -o lstart=` read in UTC,
- * so two ticks in different time zones read the same value. Undefined when
- * `ps` cannot tell (no such process, a failed `ps`, a test run).
- */
-export function processStartedAt(pid: number, exec: ProbeExec = defaultExec): string | undefined {
-  const out = exec("env", ["TZ=UTC", "LC_ALL=C", "ps", "-o", "lstart=", "-p", String(pid)]);
-  return out.status === 0 ? lstartIso(out.stdout) : undefined;
-}
-
-/**
  * Whether the process a `dispatched` event's `tick` names still runs (the
  * tick lock rule), read through `probe`: core's `tickGone`, negated. False
  * when no process has the pid, when this process has it (an earlier tick of
@@ -701,10 +693,12 @@ export function tickProcessRunning(tick: TickDetails, probe: OwnerProbe): boolea
 
 /** The details of a locked tick of this process: a new id, the pid and the process start time. */
 function lockedTick(exec: ProbeExec | undefined): LockedTick {
+  const reads = hostChildReads(exec);
   return {
     tick: { id: randomUUID(), ...ownProcess() },
     isRunning: tickProcessRunning,
     startedAt: (pid) => processStartedAt(pid, exec),
+    child: (entry) => childState(entry, reads),
   };
 }
 
@@ -853,7 +847,7 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
       feed,
       region,
     });
-  if (llmAdapterCount === 0 && !pendingNow().has("command") && !hasCommandJobs(dbPath) && !hasRunningRows(dbPath)) {
+  if (llmAdapterCount === 0 && !pendingNow().has("command") && !hasCommandJobs(dbPath) && !hasUnfinishedRuns(dbPath)) {
     // Loud warning when pending provider tasks exist but no adapter is
     // configured (no ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY /
     // OLLAMA_HOST).
@@ -912,6 +906,8 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
   ledgerOf = () => scheduler.ledger();
   running.scheduler = scheduler;
   try {
+    // First: a run that a dead tick left behind is ended before any sweep settles or claims its row.
+    await endLeftovers(scheduler, hostChildReads(opts.exec), { signal: opts.signal });
     // Shared pre-tick step (same as the OpenClaw loop): record last_tick_at,
     // run the job sweep, and re-resolve quota_reset tasks whose weekly reset
     // already passed, so they are rescheduled through the window picker, not

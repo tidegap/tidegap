@@ -5,7 +5,7 @@
  * children and a fake `claude`; only a pid a test recorded is probed.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,7 +18,7 @@ import { childEnv, runShell, type RunShellInput, type RunShellResult } from "../
 import { signalGroup } from "../src/process-group.js";
 import { ClaudeCodeAdapter, LateStartError } from "../src/providers/claude-code.js";
 import { CommandAdapter } from "../src/providers/command.js";
-import { registerChild, startIdentity, type IdentityReads } from "../src/run/child-identity.js";
+import { membersOf, processTable, provenGroup, registerChild, startIdentity, type IdentityReads } from "../src/run/child-identity.js";
 
 const DIST = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
 
@@ -118,6 +118,46 @@ describe("startIdentity", () => {
     const ps = async () => ((held = false), "Fri Jan  1 10:00:05 2027\n");
     await registerChild(async (step) => steps.push(step) > 0, 77, () => held, { platform: "darwin", ps, file: async () => "" });
     expect(steps).toEqual([{ child: { pid: 77, start: null } }]);
+  });
+});
+
+describe("processTable", () => {
+  const list = (stdout: string, status = 0) => processTable(() => ({ status, stdout }), "darwin");
+
+  it("macOS: pid, parent, group and the same identity as startIdentity gives", () => {
+    const own = `${process.pid}  345  812 Thu Nov  5 09:00:00 2026\n`;
+    expect(list(`    1     0     1 Thu Nov  5 08:00:00 2026    \n  no process\n${own}`)).toEqual(
+      new Map([
+        [1, { ppid: 0, pgid: 1, start: "darwin:2026-11-05T08:00:00.000Z" }],
+        [process.pid, { ppid: 345, pgid: 812, start: "darwin:2026-11-05T09:00:00.000Z" }],
+      ]),
+    );
+  });
+
+  it("a failed read, a list without this process and another platform are null", () => {
+    expect(list(`${process.pid} 345 812 Thu Nov  5 09:00:00 2026`, 1)).toBeNull();
+    expect(list("1 0 1 Thu Nov  5 08:00:00 2026")).toBeNull();
+    expect(processTable(undefined, "win32")).toBeNull();
+  });
+
+  it("this host: a child in its own group is proven, one with another start is not", async () => {
+    const child = spawn("/bin/sleep", ["30"], { detached: true, stdio: "ignore" });
+    try {
+      const pid = child.pid!;
+      const table = processTable((cmd, args) => {
+        const r = spawnSync(cmd, args, { encoding: "utf8" });
+        return { status: r.status, stdout: r.stdout };
+      });
+      const start = await startIdentity(pid);
+      expect(table?.get(pid)).toEqual({ ppid: process.pid, pgid: pid, start });
+      expect(membersOf(table, pid)).toEqual([{ pid, start }]);
+      expect(provenGroup(pid, [{ pid, start }], table)).toBe(true);
+      expect(provenGroup(pid, [{ pid, start: "darwin:2026-11-05T09:00:00.000Z" }, { pid, start: null }], table)).toBe(false);
+      const own = table!.get(process.pid)!;
+      expect(provenGroup(own.pgid, [{ pid: process.pid, start: own.start }], table)).toBe(false);
+    } finally {
+      child.kill("SIGKILL");
+    }
   });
 });
 

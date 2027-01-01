@@ -1273,6 +1273,7 @@ describe("queue cancel --series on a job's run and --all, reschedule --deadline,
     expect(await run([])).toMatchObject({ code: 2, err: expect.stringMatching(/pass a task id or --all/) });
     expect(await run(["x", "--status", "queued"])).toMatchObject({ code: 2, err: expect.stringMatching(/--status goes with --all/) });
     expect(await run(["--all", "--series"])).toMatchObject({ code: 2, err: expect.stringMatching(/--series goes with a task id/) });
+    expect(await run(["--all", "--release"])).toMatchObject({ code: 2, err: expect.stringMatching(/--release goes with a task id/) });
     expect(row("x")?.status).toBe("scheduled");
   });
 
@@ -1442,5 +1443,86 @@ describe("queue list text: open tasks and the 20 newest finished", () => {
     store.close();
     const out = (await runQueueShow("p", { db, markRead: false })).rendered;
     expect(out).toContain("children: kid-b, kid-a, kid-c");
+  });
+});
+
+describe("queue cancel --release", () => {
+  const feed = mockGridFeed();
+  let dir: string;
+  let db: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tidegap-cli-release-"));
+    db = join(dir, "queue.db");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const NO_PID = 99_999_999;
+  /** A running task that the process `pid` owns; the register entry has no child. */
+  async function running(pid: number): Promise<string> {
+    const s = new Scheduler({ dbPath: db, feed, signing: false });
+    try {
+      const { taskId } = await s.enqueueCommandTask({ run: "true", cwd: dir }, { deadline: new Date(Date.now() + 6 * 3_600_000), region: "DE" });
+      s.runNow(taskId);
+      const owner = { id: "tick-a", pid, started_at: new Date().toISOString() };
+      const res = s.ledger()!.claimRun(taskId, { owner, now: Date.now(), describe: () => ({ long: false, event: { kind: "dispatched", details: { tick: owner } } }) });
+      expect(res.claimed).toBe(true);
+      return taskId;
+    } finally {
+      s.shutdown();
+    }
+  }
+  const look = <T>(read: (store: TaskStore) => T): T => {
+    const store = new TaskStore({ dbPath: db });
+    try {
+      return read(store);
+    } finally {
+      store.close();
+    }
+  };
+
+  it("is refused while the owner lives, and changes nothing", async () => {
+    const id = await running(process.ppid);
+    const exec = () => ({ status: 0, stdout: "Thu Nov  5 09:00:00 2026\n" });
+    await expect(runQueueCancel(id, { db, feed, release: true, exec })).rejects.toThrow("a tick still runs it");
+    expect(look((s) => [s.get(id)!.status, s.runRegister().has(id)])).toEqual(["running", true]);
+  });
+
+  it.each(["another run", "no run"])("is refused when the task has %s after the check, and changes nothing", async (now) => {
+    const id = await running(process.ppid);
+    const exec = () => {
+      // The check reads the start time of the owner; meanwhile a tick moves on.
+      look((s) => {
+        const run = s.runRegister().get(id)!;
+        s.setMeta("run_register", JSON.stringify(now === "no run" ? {} : { [id]: { ...run, dispatchId: run.dispatchId + 1 } }));
+      });
+      return { status: 1 };
+    };
+    await expect(runQueueCancel(id, { db, feed, release: true, exec })).rejects.toThrow("its run changed during the check");
+    expect(look((s) => [s.get(id)!.status, s.runRegister().has(id)])).toEqual(["running", now === "another run"]);
+  });
+
+  it("does not say released when the run ended by itself before its entry was removed", async () => {
+    const id = await running(NO_PID);
+    const endRun = vi.spyOn(TaskStore.prototype, "endRun").mockReturnValue(false);
+    try {
+      const out = await runQueueCancel(id, { db, feed, release: true });
+      expect(out).toContain("not released: the run has already ended");
+      expect(out).not.toContain("no longer holds back");
+    } finally {
+      endRun.mockRestore();
+    }
+  });
+
+  it("run-now of a task whose earlier run has not stopped says that it waits", async () => {
+    const id = await running(NO_PID);
+    look((s) => s.upsert({ ...s.get(id)!, status: "scheduled" }));
+    expect(await runQueueRunNow(id, { db, feed })).toContain("waits for the earlier run of this task to stop");
+  });
+
+  it("cancels the row of a dead owner and removes its entry; a second time there is nothing to release", async () => {
+    const id = await running(NO_PID);
+    expect(await runQueueCancel(id, { db, feed, release: true })).toMatch(/: cancelled[^]*released/);
+    expect(look((s) => [s.get(id)!.status, s.runRegister().size])).toEqual(["cancelled", 0]);
+    await expect(runQueueCancel(id, { db, feed, release: true })).rejects.toThrow("no run of it waits for a release");
   });
 });

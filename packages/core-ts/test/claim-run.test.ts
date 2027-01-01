@@ -4,12 +4,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { JOB_INTERRUPTED_ERROR, mockGridFeed, ProviderDeferError, quotaResetPassed, Scheduler, TaskStore } from "../src/index.js";
-import type { ClaimRunOptions, ProviderAdapter, SchedulerOptions, TaskRecord, TickDetails } from "../src/index.js";
+import { createJob, JOB_INTERRUPTED_ERROR, mockGridFeed, ProviderDeferError, quotaResetPassed, runIsOver, Scheduler, sweepJobs, TaskStore } from "../src/index.js";
+import type { ChildState, ClaimRunOptions, ProviderAdapter, RunEntry, SchedulerOptions, TaskRecord, TickDetails } from "../src/index.js";
 import { quotaResetConfigFromValues } from "../src/quota.js";
 import type { SqliteDatabase } from "../src/storage/sqlite.js";
+import { PROMPT_JOB } from "./jobs-harness.js";
 
 const H = 60 * 60_000;
 const A: TickDetails = { id: "tick-a", pid: 4343, started_at: "2026-11-05T09:00:00.000Z" };
@@ -469,5 +470,244 @@ describe("the owner of a run", () => {
     expect(store.get(id)!.status).toBe("scheduled");
     await s.tick({ anthropic: adapter() });
     expect(store.get(id)!.status).toBe("completed");
+  });
+});
+
+describe("nothing is released while the work may live", () => {
+  /** What the machine answers about the earlier run: its owner, and its child. */
+  let ownerLives: boolean;
+  let child: ChildState;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    ownerLives = false;
+    child = "live";
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+  const KID = { pid: 4344, start: "darwin:2026-11-05T11:59:00.000Z" };
+  const judge = (tick: TickDetails = B) => locked(tick, { lockedTick: { tick, isRunning: () => ownerLives, child: () => child } });
+  /** Claims the row as tick A and registers its child. */
+  const start = (store: TaskStore, id: string): number => {
+    const { dispatchId } = claimed(store.claimRun(id, claimOptions(A)));
+    expect(store.recordRunStep(id, dispatchId, { child: KID })).toBe(true);
+    return dispatchId;
+  };
+  const warned = () => [...vi.mocked(console.warn).mock.calls, ...vi.mocked(console.log).mock.calls].map((c) => c.join(" ")).join("\n");
+
+  it("the rule: an owner that runs, or a child that is not proven gone, keeps the run", () => {
+    const entry = { taskId: "t", long: false, dispatchId: 1, owner: A, phase: "claimed" as const };
+    const withChild = { ...entry, child: KID };
+    for (const state of ["gone", "live", "unproved"] as const) expect(runIsOver(withChild, true, () => state)).toBe(false);
+    expect(runIsOver(entry, true, undefined)).toBe(false);
+    expect(runIsOver(entry, false, undefined)).toBe(true);
+    expect(runIsOver(entry, undefined, undefined)).toBeUndefined();
+    expect(runIsOver(withChild, false, undefined)).toBe(false);
+    expect(runIsOver(withChild, false, () => "live")).toBe(false);
+    expect(runIsOver(withChild, false, () => "unproved")).toBe(false);
+    expect(runIsOver(withChild, false, () => "gone")).toBe(true);
+    expect(runIsOver(withChild, undefined, () => "gone")).toBeUndefined();
+    // A child that cannot be read is not absent.
+    expect(runIsOver({ ...entry, child: null } as unknown as RunEntry, false, () => "unproved")).toBe(false);
+  });
+
+  it("a cancelled run of a job holds the next one: 20 minutes beside a blocked owner, and after its death until the child is gone", async () => {
+    const store = openStore();
+    const first = put(store, "job-1~1", { jobId: "job-1" });
+    put(store, "job-1~2", { jobId: "job-1" });
+    start(store, "job-1~1");
+    store.transitionIf({ ...first, status: "cancelled" }, ["running"]);
+    const a = adapter(() => expect(child).toBe("gone"));
+    const s = judge();
+
+    ownerLives = true;
+    vi.setSystemTime(NOW + 20 * 60_000);
+    await s.tick({ anthropic: a });
+    const second = openStore();
+    expect(second.claimRun("job-1~2", claimOptions(B, { now: Date.now() }))).toMatchObject({ claimed: false, why: "earlier_run" });
+    expect(second.claimScheduled("job-1~2")).toBe(false);
+
+    ownerLives = false;
+    for (const state of ["live", "unproved"] as const) {
+      child = state;
+      await s.tick({ anthropic: a });
+      expect(store.get("job-1~2")!.status).toBe("scheduled");
+      expect(store.runRegister().has("job-1~1")).toBe(true);
+    }
+    expect(a.calls).toBe(0);
+    expect(warned()).toContain("waits for the earlier run of this job to stop");
+
+    child = "gone";
+    await s.tick({ anthropic: a });
+    expect(a.calls).toBe(1);
+    expect(store.get("job-1~2")!.status).toBe("completed");
+    expect(store.runRegister().size).toBe(0);
+  });
+
+  it("a row of a dead tick stays running until its child is gone; then it runs again, once", async () => {
+    const store = openStore();
+    put(store, "t");
+    start(store, "t");
+    const a = adapter(() => expect(child).toBe("gone"));
+    const s = judge();
+    for (const state of ["live", "unproved"] as const) {
+      child = state;
+      await s.tick({ anthropic: a });
+      expect(store.get("t")!.status).toBe("running");
+    }
+    child = "gone";
+    await s.tick({ anthropic: a });
+    vi.setSystemTime(NOW + H);
+    await s.tick({ anthropic: a });
+    expect(a.calls).toBe(1);
+    expect(store.get("t")!.status).toBe("completed");
+    expect(store.runRegister().size).toBe(0);
+  });
+
+  it("without a process check a live entry is left alone: a library scheduler's tick, sweep, retry and expedite, and a locked tick without one", async () => {
+    const store = openStore();
+    for (const id of ["running", "failed", "again"]) put(store, id, id === "running" ? { jobId: "job-1" } : {});
+    for (const id of ["running", "failed", "again"]) start(store, id);
+    const row = (id: string) => store.get(id)!;
+    // The entry outlives the row, as after a time limit whose child does not end.
+    store.transitionIf({ ...row("failed"), status: "failed", error: "x" }, ["running"], undefined, undefined, undefined, true);
+    store.transitionIf({ ...row("again"), status: "cancelled" }, ["running"]);
+    store.transitionIf({ ...row("again"), status: "scheduled" }, ["cancelled"]);
+    vi.setSystemTime(NOW + 3 * H);
+    const library = new Scheduler({ dbPath, feed: mockGridFeed(), signing: false });
+    open.push({ close: () => library.shutdown() });
+    const blind = locked(B);
+    const a = adapter();
+    for (const s of [library, blind]) {
+      await sweepJobs(s);
+      await s.tick({ anthropic: a });
+      expect(row("running").status).toBe("running");
+      expect(s.deadTickRun(row("running"))).toBe(false);
+      await expect(s.expediteTask("again", { anthropic: a })).rejects.toThrow("again waits for the earlier run of this task to stop");
+    }
+    expect(await library.retryTask("failed", { anthropic: a })).toMatchObject({ status: "scheduled" });
+    await library.tick({ anthropic: a });
+    await blind.tick({ anthropic: a });
+    expect(row("failed").status).toBe("scheduled");
+    expect(a.calls).toBe(0);
+    expect([...store.runRegister().keys()].sort()).toEqual(["again", "failed", "running"]);
+  });
+
+  it("a time limit whose child does not end: the outcome is stored, the next attempt waits with its text", async () => {
+    const store = openStore();
+    const s = judge(A);
+    let calls = 0;
+    const command: ProviderAdapter = {
+      provider: "command",
+      ready: true,
+      async dispatch(model, _prompt, options) {
+        calls++;
+        if (calls > 1) {
+          expect(child).toBe("gone");
+          return { text: "ok", model, provider: "command", raw: null };
+        }
+        await options!.recordStep!({ child: KID });
+        throw Object.assign(new Error("timed out after 1 s"), { details: { stopped_by: "command_timeout" } });
+      },
+    };
+    const { taskId } = await s.enqueueCommandTask({ run: "slow", cwd: "/" }, { deadline: new Date(NOW + 6 * H), region: "DE" });
+    s.runNow(taskId);
+    await s.tick({ command });
+    expect(store.listTaskEvents(taskId).some((e) => e.kind === "attempt_failed" || e.kind === "failed")).toBe(true);
+    expect(store.runRegister().get(taskId)).toMatchObject({ child: KID });
+    if (store.get(taskId)!.status === "failed") s.retryLater(taskId);
+    else s.runNow(taskId);
+    await s.tick({ command });
+    expect(calls).toBe(1);
+    expect(warned()).toContain(`${taskId} waits for the earlier run of this task to stop`);
+    child = "gone";
+    await s.tick({ command });
+    expect(calls).toBe(2);
+    expect(store.get(taskId)!.status).toBe("completed");
+  });
+
+  it.each(["one-off", "one-off past its deadline", "batch", "job", "job batch"])("a run that another tick started while the dead one was judged is not settled (%s row)", async (kind) => {
+    const store = openStore();
+    const other = openStore();
+    let id = "t";
+    if (kind.startsWith("job")) {
+      const maker = new Scheduler({ dbPath, feed: mockGridFeed(), signing: false });
+      open.push({ close: () => maker.shutdown() });
+      const job = await createJob(maker, PROMPT_JOB, { actor: "cli" });
+      id = job.pendingTaskId!;
+      store.transitionIf({ ...store.get(id)!, scheduledFor: iso(NOW - 60_000) }, ["scheduled"]);
+    } else {
+      put(store, id, kind.endsWith("deadline") ? { deadline: iso(NOW - 30_000) } : {});
+    }
+    start(store, id);
+    if (kind.endsWith("batch")) store.transitionIf({ ...store.get(id)!, batchId: "b-1" }, ["running"]);
+    let next = 0;
+    const raced = locked(B, {
+      lockedTick: {
+        tick: B,
+        isRunning: () => false,
+        child: () => {
+          if (next === 0) {
+            other.transitionIf({ ...other.get(id)!, status: "scheduled", batchId: undefined }, ["running"]);
+            next = claimed(other.claimRun(id, claimOptions({ ...A, id: "tick-c" }))).dispatchId;
+          }
+          return "gone";
+        },
+      },
+    });
+    if (kind.startsWith("job")) await sweepJobs(raced, new Date(NOW));
+    else await raced.tick({});
+    expect(next).toBeGreaterThan(0);
+    expect(store.get(id)!.status).toBe("running");
+    expect(store.runRegister().get(id)?.dispatchId).toBe(next);
+    expect(store.listTaskEvents(id).at(-1)?.id).toBe(next);
+  });
+
+  it("one entry that cannot be judged does not keep the entries of the other runs", () => {
+    const store = openStore();
+    for (const id of ["bad", "good"]) {
+      const row = put(store, id);
+      start(store, id);
+      store.transitionIf({ ...row, status: "cancelled" }, ["running"]);
+    }
+    const judged = locked(B, {
+      lockedTick: {
+        tick: B,
+        isRunning: () => false,
+        child: (run) => {
+          if (run.taskId === "bad") throw new TypeError("not an entry");
+          return "gone";
+        },
+      },
+    });
+    expect(judged.endDeadRuns()).toBe(true);
+    expect([...store.runRegister().keys()]).toEqual(["bad"]);
+    expect(warned()).toContain("task bad: could not judge its earlier run");
+  });
+
+  it("a forced stop settles the other rows when one write throws, and keeps the entry of that row", async () => {
+    const store = openStore();
+    const s = locked(A, { store, dbPath: undefined });
+    const ids = ["x", "y"];
+    for (const id of ids) put(store, id);
+    // The serial tick holds one row at a time; the forced stop has to cope with several.
+    const held = (s as unknown as { held: Map<string, unknown> }).held;
+    for (const id of ids) {
+      const { dispatchId } = claimed(store.claimRun(id, claimOptions(A)));
+      held.set(id, { record: store.get(id)!, phase: "provider_call", dispatchId });
+    }
+    const write = store.transitionIf.bind(store);
+    store.transitionIf = (...args) => {
+      if (args[0].taskId === "x") throw new Error("database is locked");
+      return write(...args);
+    };
+    expect(s.failHeldRuns()).toEqual(["y"]);
+    expect(store.get("x")!.status).toBe("running");
+    expect([...store.runRegister().keys()]).toEqual(["x"]);
+    expect(store.get("y")!.status).not.toBe("running");
   });
 });
