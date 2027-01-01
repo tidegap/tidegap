@@ -85,7 +85,7 @@ import {
 import { isChannelKind } from "../channels/kinds/index.js";
 import { snakeToCamelKey } from "../sign.js";
 import { EVENT_KINDS, type Channel, type EventKind } from "../channels/types.js";
-import { parseRunRegister, RUN_REGISTER_META_KEY, type ClaimResult, type ClaimRunOptions, type RunEntry } from "../run-register.js";
+import { parseRunRegister, RUN_REGISTER_META_KEY, type ClaimResult, type ClaimRunOptions, type RunEntry, type RunStep } from "../run-register.js";
 import { earlierRunWait, isDue, slotLimits, slotWait, type SlotRun } from "../run-slots.js";
 import { isTaskEventKind, normalizeActor, type TaskEvent, type TaskEventActor, type TaskEventInput, type TaskEventKind } from "../task-events.js";
 
@@ -1793,6 +1793,26 @@ export class TaskStore {
   endRun(taskId: string, dispatchId: number): boolean {
     if (!this.runRegister().has(taskId)) return false;
     return this.tx(() => this.removeRun(taskId, dispatchId));
+  }
+
+  /**
+   * Write a step of the run `dispatchId` to its register entry, but only
+   * while the row is `running` under that dispatch: the check and the write
+   * are one transaction, so a cancel lands before the step or after it.
+   * False when the run lost its row: the step must not happen. Throws when
+   * the step could not be written.
+   */
+  recordRunStep(taskId: string, dispatchId: number, step: RunStep): boolean {
+    return this.tx(() => {
+      if (!this.ownsRun(taskId, dispatchId)) return false;
+      const register = this.runRegister();
+      const entry = register.get(taskId);
+      if (entry?.dispatchId !== dispatchId) throw new Error(`task ${taskId} has no entry in the run register`);
+      const { child: _ended, ...rest } = entry;
+      register.set(taskId, { ...rest, ...step });
+      this.writeRunRegister(register);
+      return true;
+    });
   }
 
   /** Whether the row is still `running` under the dispatch `dispatchId`. */

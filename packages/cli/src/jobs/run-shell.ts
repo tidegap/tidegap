@@ -58,12 +58,17 @@
  *   named secrets are the second deliberate exception, to "secrets never
  *   enter the child env": the user named them for this command.
  *
+ * - With `beforeRun` the shell waits on an extra pipe for one line before it
+ *   becomes the user's command, in the same process: same pid, group and
+ *   start time. When the pipe ends without that line (the tick died, or
+ *   `beforeRun` rejected) it exits and the command never runs.
+ *
  * Nothing here scrubs: the caller scrubs every string before it leaves.
  */
 
 import { MAX_TIMER_MS, progressLine } from "@tidegap/core";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 
 import { signalGroup } from "../process-group.js";
 import { ATTACH_DIR_ENV } from "./attachments.js";
@@ -82,6 +87,13 @@ const PIPE_GRACE_MS = 250;
 
 /** Bytes of standard error kept for the error text (the end of it). */
 export const STDERR_TAIL_BYTES = 4 * 1024;
+
+/**
+ * Waits for the go line on fd 3, closes it and replaces itself with the shell
+ * of the command (`$1`). `go` cannot meet a variable of the environment:
+ * `childEnv` passes upper-case names only.
+ */
+const GATE = 'IFS= read -r go <&3 || exit 1; exec 3<&-; exec /bin/sh -c "$1"';
 
 /** Variables the command inherits from the daemon; `LC_*` by prefix. */
 const ENV_ALLOW: ReadonlySet<string> = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "TZ"]);
@@ -237,6 +249,13 @@ export interface RunShellInput {
   onLine?: (line: string) => void;
   /** Aborted when the task is cancelled: the group is stopped as at the time limit. */
   signal?: AbortSignal;
+  /**
+   * Called with the shell's pid while the command still waits, and with
+   * whether the shell has not been reaped; the command
+   * and its time limit start when it resolves. When it rejects, the command
+   * does not run and `runShell` rejects with that error.
+   */
+  beforeRun?: (pid: number, held: () => boolean) => Promise<void>;
 }
 
 export interface RunShellResult {
@@ -288,13 +307,13 @@ export function runShell(input: RunShellInput): Promise<RunShellResult> {
     hook();
     let child: ChildProcessByStdio<null, Readable, Readable>;
     try {
-      child = spawn("/bin/sh", ["-c", input.command], {
+      child = spawn("/bin/sh", input.beforeRun ? ["-c", GATE, "/bin/sh", input.command] : ["-c", input.command], {
         cwd: input.cwd,
         env: input.env,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["ignore", "pipe", "pipe", ...(input.beforeRun ? (["pipe"] as const) : [])],
         detached: true,
         windowsHide: true,
-      });
+      }) as ChildProcessByStdio<null, Readable, Readable>;
     } catch (e) {
       unhookIfIdleLater();
       throw e;
@@ -314,7 +333,7 @@ export function runShell(input: RunShellInput): Promise<RunShellResult> {
     let truncated = false;
     let timedOut = false;
     let cancelled = false;
-    /** `Date.now()` of the spawn, then of each output chunk; the time limit's stop reads it. */
+    /** `Date.now()` of the command's start, then of each output chunk; the time limit's stop reads it. */
     let lastOutputAt = Date.now();
     /** True once a stdout or stderr byte came before the stop. */
     let heard = false;
@@ -377,15 +396,18 @@ export function runShell(input: RunShellInput): Promise<RunShellResult> {
     };
     const limit = input.timeoutMs;
     const delay = limit === "none" ? undefined : Math.min(limit, MAX_TIMER_MS);
-    const timer =
-      delay === undefined
-        ? undefined
-        : setTimeout(() => {
-            if (!stopGroup()) return;
-            timedOut = true;
-            const sinceOutput = Math.max(0, Date.now() - lastOutputAt);
-            quietMs = heard ? sinceOutput : Math.max(sinceOutput, delay);
-          }, delay);
+    let timer: NodeJS.Timeout | undefined;
+    /** The command starts now: so does its time limit. */
+    const startClock = (): void => {
+      lastOutputAt = Date.now();
+      if (delay === undefined) return;
+      timer = setTimeout(() => {
+        if (!stopGroup()) return;
+        timedOut = true;
+        const sinceOutput = Math.max(0, Date.now() - lastOutputAt);
+        quietMs = heard ? sinceOutput : Math.max(sinceOutput, delay);
+      }, delay);
+    };
     const onAbort = () => {
       if (stopGroup()) cancelled = true;
     };
@@ -444,6 +466,27 @@ export function runShell(input: RunShellInput): Promise<RunShellResult> {
     child.stdout.on("error", () => {});
     child.stderr.on("error", () => {});
 
+    /** Why `beforeRun` refused the command. */
+    let refusal: { error: unknown } | undefined;
+    const gate = child.stdio[3] as Writable | undefined;
+    if (!input.beforeRun || pgid === undefined) {
+      startClock();
+    } else {
+      // A shell stopped meanwhile closed its end: the exit says what happened.
+      gate!.on("error", () => {});
+      input.beforeRun(pgid, () => child.exitCode === null && child.signalCode === null).then(
+        () => {
+          if (settled || stopSent || stoppedByTick) return;
+          startClock();
+          gate!.end("\n");
+        },
+        (error: unknown) => {
+          refusal = { error };
+          gate!.destroy();
+        },
+      );
+    }
+
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       if (killTimer) {
@@ -457,6 +500,8 @@ export function runShell(input: RunShellInput): Promise<RunShellResult> {
       // A background job may still hold the pipes; stop reading them.
       child.stdout.destroy();
       child.stderr.destroy();
+      gate?.destroy();
+      if (refusal) return reject(refusal.error);
       resolve({
         code,
         signal,

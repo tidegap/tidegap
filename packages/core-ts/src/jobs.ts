@@ -56,6 +56,7 @@ import {
   type FailureClass,
   type ResolvedRunLimits,
 } from "./run-limits.js";
+import { interruptedSteps } from "./run-register.js";
 import { canonicalize } from "./sign.js";
 import { isLedgerBusy, type TaskStore } from "./storage/sqlite.js";
 import { newestEvent } from "./task-events.js";
@@ -1344,12 +1345,17 @@ function interrupted(
   if (row.batchId) {
     return store.transitionIf({ ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"]) ? "submitted" : undefined;
   }
+  const steps = interruptedSteps(store.runRegister().get(row.taskId));
   const failed = store.transitionIf(
     { ...row, status: "failed", completedAt: new Date(nowMs).toISOString(), error: JOB_INTERRUPTED_ERROR },
     ["running"],
     undefined,
     // A job run fails for good here; the sweep's next pass makes its slot's retry row by the retry policy.
-    { kind: "failed", actor: "system", details: { job_id: job.jobId, reason: "interrupted", attempts: 1, failure_class: "interrupted" } },
+    {
+      kind: "failed",
+      actor: "system",
+      details: { job_id: job.jobId, reason: "interrupted", ...steps, attempts: 1, failure_class: classifyFailure({ interrupted: "run", ...steps }) },
+    },
   );
   return failed ? "failed" : undefined;
 }

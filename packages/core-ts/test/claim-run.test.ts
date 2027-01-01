@@ -150,6 +150,12 @@ function claimOptions(owner: TickDetails, extra: Partial<ClaimRunOptions> = {}):
   };
 }
 
+/** Claims the row; the dispatch id. */
+function claimed(res: ReturnType<TaskStore["claimRun"]>): { dispatchId: number } {
+  if (!res.claimed) throw new Error(`not claimed: ${res.why}`);
+  return res;
+}
+
 const dispatches = (store: TaskStore, id: string) => store.listTaskEvents(id).filter((e) => e.kind === "dispatched");
 
 describe("claimRun", () => {
@@ -261,6 +267,43 @@ describe("claimRun", () => {
     expect(store.claimScheduled("t")).toBe(true);
     expect(store.listTaskEvents("t")).toEqual([]);
     expect(store.runRegister().size).toBe(0);
+  });
+});
+
+describe("recordRunStep", () => {
+  const child = { pid: 4344, start: "darwin:2026-11-05T09:00:01.000Z" };
+
+  it("writes the child, and the summary step takes the ended child out", () => {
+    const store = openStore();
+    put(store, "t");
+    const { dispatchId } = claimed(store.claimRun("t", claimOptions(A)));
+    expect(store.recordRunStep("t", dispatchId, { child })).toBe(true);
+    expect(store.runRegister().get("t")).toMatchObject({ dispatchId, owner: A, phase: "claimed", child });
+    expect(store.recordRunStep("t", dispatchId, { phase: "summary" })).toBe(true);
+    expect(store.runRegister().get("t")).toMatchObject({ phase: "summary" });
+    expect(store.runRegister().get("t")).not.toHaveProperty("child");
+    expect(store.recordRunStep("t", dispatchId, { child })).toBe(true);
+    expect(store.runRegister().get("t")).toMatchObject({ phase: "summary", child });
+  });
+
+  it("refuses a cancelled row and an earlier dispatch, and writes nothing", () => {
+    const store = openStore();
+    const row = put(store, "t");
+    const first = claimed(store.claimRun("t", claimOptions(A)));
+    store.transitionIf(row, ["running"]);
+    const second = claimed(store.claimRun("t", claimOptions(B)));
+    expect(store.recordRunStep("t", first.dispatchId, { child })).toBe(false);
+    store.transitionIf({ ...row, status: "cancelled" }, ["running"]);
+    expect(store.recordRunStep("t", second.dispatchId, { child })).toBe(false);
+    expect(store.runRegister().get("t")).not.toHaveProperty("child");
+  });
+
+  it("throws for a running row whose entry is lost: a child nobody can find must not act", () => {
+    const store = openStore();
+    put(store, "t");
+    const { dispatchId } = claimed(store.claimRun("t", claimOptions(A)));
+    store.endRun("t", dispatchId);
+    expect(() => store.recordRunStep("t", dispatchId, { child })).toThrow(/no entry/);
   });
 });
 

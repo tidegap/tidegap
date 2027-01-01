@@ -95,6 +95,7 @@ import { envFileTelegramToken, loadEnvFileIntoProcess, TELEGRAM_TOKEN_KEYS } fro
 import { currentRegion } from "../region.js";
 import { tryFileLock, type FileLock } from "../atomic-file.js";
 import { installLogStamps, removeLogStamps } from "../log-stamp.js";
+import { lstartIso } from "../run/child-identity.js";
 import { sweepDeliveryLocks } from "../handoff/delivery-lock.js";
 import { refreshDeliveryScripts } from "../delivery/scripts.js";
 import { noticeSweep, wakeSweep } from "../handoff/notices.js";
@@ -681,9 +682,7 @@ export const TICK_BUSY_MESSAGE = "tick: another tick is running; skipped";
  */
 export function processStartedAt(pid: number, exec: ProbeExec = defaultExec): string | undefined {
   const out = exec("env", ["TZ=UTC", "LC_ALL=C", "ps", "-o", "lstart=", "-p", String(pid)]);
-  const line = out.status === 0 ? out.stdout?.trim().replace(/\s+/g, " ") : undefined;
-  const at = line ? Date.parse(`${line} UTC`) : NaN;
-  return Number.isFinite(at) ? new Date(at).toISOString() : undefined;
+  return out.status === 0 ? lstartIso(out.stdout) : undefined;
 }
 
 /**

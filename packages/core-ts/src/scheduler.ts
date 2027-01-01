@@ -31,6 +31,7 @@ import { claudeCodeToolsError } from "./claude-tools.js";
 import { handoffCwdError, outputPathError, profileTools, resultPathError, sameTools, wakeError } from "./handoff.js";
 import { mockGridFeed } from "./grid.js";
 import type { DispatchOptions, ModelUsage, ProviderAdapter, RunDetails } from "./providers/base.js";
+import { interruptedSteps, type RunStep } from "./run-register.js";
 import type { RunSession } from "./run-session.js";
 import { deferRetryAt } from "./providers/defer.js";
 import {
@@ -2711,7 +2712,8 @@ export class Scheduler {
           this.writeIf(record, { ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"]);
           continue;
         }
-        const entry = this.failRun(record, { error: JOB_INTERRUPTED_ERROR, facts: { interrupted: "run" }, details: { reason: "interrupted" } });
+        const steps = interruptedSteps(this.store.runRegister().get(row.taskId));
+        const entry = this.failRun(record, { error: JOB_INTERRUPTED_ERROR, facts: { interrupted: "run", ...steps }, details: { reason: "interrupted", ...steps } });
         if (entry.status === "retrying" || record.status === "failed") out.push(entry);
       } catch (err) {
         // eslint-disable-next-line no-console
@@ -2810,10 +2812,11 @@ export class Scheduler {
         continue;
       }
       const submit = phase === "batch_submit";
-      const details = { reason: "interrupted", ...(submit ? { phase } : {}), ...(record.jobId ? { job_id: record.jobId } : {}) };
+      const steps = submit ? {} : interruptedSteps(this.store?.runRegister().get(record.taskId));
+      const details = { reason: "interrupted", ...steps, ...(submit ? { phase } : {}), ...(record.jobId ? { job_id: record.jobId } : {}) };
       const error = submit ? BATCH_SUBMIT_INTERRUPTED_ERROR : JOB_INTERRUPTED_ERROR;
       // The next attempt keeps its fallback time; replanSweep plans it before a later tick.
-      const entry = this.failRun(record, { error, facts: { interrupted: submit ? "batch_submit" : "run" }, details });
+      const entry = this.failRun(record, { error, facts: { interrupted: submit ? "batch_submit" : "run", ...steps }, details });
       if (entry.status === "retrying" || record.status === "failed") failed.push(record.taskId);
       this.endHeldRun(run);
     }
@@ -3451,6 +3454,19 @@ export class Scheduler {
     // nothing is written once the call settled.
     const progress = this.progressFor(record.taskId);
     const watch = this.cancelWatch(record.taskId);
+    const dispatchId = claim?.dispatchId;
+    let refused = false;
+    let notRecorded: unknown;
+    const recordStep = async (step: RunStep): Promise<boolean> => {
+      try {
+        refused = !this.store!.recordRunStep(record.taskId, dispatchId!, step);
+        notRecorded = undefined;
+        return !refused;
+      } catch (err) {
+        notRecorded = err;
+        throw err;
+      }
+    };
     try {
       // Batch routing (deadline > 24h) is handled by the dedicated
       // submit/poll sweeps in tick(); by the time a task reaches this
@@ -3466,13 +3482,16 @@ export class Scheduler {
             ...dispatchOrigin(record, spec),
             ...jobDispatchOptions(record, spec, limits),
             ...(progress ? { onProgress: (line: string) => progress.onLine(line), onProgressEnd: () => progress.close() } : {}),
+            ...(dispatchId !== undefined ? { recordStep } : {}),
             signal: watch.signal,
           }),
         watch.signal,
       ).finally(() => progress?.close());
     } catch (err) {
-      if (watch.signal.aborted) return this.stoppedRun(record);
+      if (watch.signal.aborted || refused) return this.stoppedRun(record);
       const msg = err instanceof Error ? err.message : String(err);
+      // No child acted: the run starts later and uses no attempt.
+      if (notRecorded !== undefined) return this.deferTask(record, new Date(Date.now() + MINUTE_MS), msg);
       const retryAt = deferRetryAt(err);
       if (retryAt) {
         deferrals?.set(deferKey, retryAt);

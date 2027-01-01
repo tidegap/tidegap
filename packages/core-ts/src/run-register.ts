@@ -20,7 +20,25 @@ export interface RunEntry extends SlotRun {
   dispatchId: number;
   /** The process that holds the run, as in the event's `tick`. */
   owner: TickDetails;
-  phase: "claimed";
+  /** `summary`: the command of the run has ended and its summarize step may have started. */
+  phase: "claimed" | "summary";
+  /** The process that does the work now; absent before one is registered and once the command has ended. */
+  child?: RunChild;
+}
+
+/** A child of a run, registered before it acts. It leads its own process group. */
+export interface RunChild {
+  pid: number;
+  /** What tells it from a later process with the same pid; null when it could not be read, so its end cannot be proved. */
+  start: string | null;
+}
+
+/** What a run tells the register while it runs: the child it started, or that its command has ended and the summary starts. */
+export type RunStep = { child: RunChild } | { phase: "summary" };
+
+/** The steps an interrupted run had reached, for its failure class: after its command has ended it must not run again. */
+export function interruptedSteps(entry: RunEntry | undefined): { steps?: string[] } {
+  return entry?.phase === "summary" ? { steps: ["command", "prompt"] } : {};
 }
 
 /** The live runs by task id. An unreadable value, or an entry without its identity, counts as none. */

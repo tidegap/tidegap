@@ -27,6 +27,10 @@
  * The fork persists, so `claude --resume <fork id>` opens it; the origin
  * session's transcript is never written.
  *
+ * The prompt is the go signal: a run the tick registers sends it only when
+ * the child is in the register. Refused, the child is stopped without one; a
+ * `claude` whose input ends without a prompt does nothing.
+ *
  * Batch: UNSUPPORTED. There is no batch path, so `dispatchBatch` is omitted
  * and the scheduler keeps these tasks on the sync path. `maxTokens` and
  * `temperature` are ignored: the CLI has no flags for them.
@@ -70,6 +74,7 @@ import {
   type RunSession,
 } from "@tidegap/core";
 import { signalGroup } from "../process-group.js";
+import { registerChild } from "../run/child-identity.js";
 import { nodeSessionFs, type SessionFs } from "../session/estimate.js";
 import { MACOS_PRIVACY_HINT, privacyNextStep } from "./macos-privacy.js";
 import { effectiveTools, originDirCheck, planRun, resumeSettings, type ResumeSettings, type RunOrigin } from "../session/plan.js";
@@ -109,6 +114,21 @@ export interface ClaudeCodeAdapterOptions {
 export interface LimitReset {
   at: Date;
   exhausted: boolean;
+}
+
+/**
+ * `claude` waits 3 s for its prompt, then goes on without one. A prompt that
+ * is not ready this long after the start is not sent: the run starts again
+ * after {@link LATE_START_RETRY_MS} and uses no attempt.
+ */
+const PROMPT_LIMIT_MS = 2_500;
+const LATE_START_RETRY_MS = 60_000;
+
+/** The registration of the child took longer than {@link PROMPT_LIMIT_MS}. */
+export class LateStartError extends ProviderDeferError {
+  constructor() {
+    super("claude-code: not started: the computer was too slow to record the process", new Date(Date.now() + LATE_START_RETRY_MS));
+  }
 }
 
 /** A limit result with no usable time waits this long. */
@@ -174,10 +194,9 @@ interface RunOutcome {
   timeoutMs: number | "none";
 }
 
-/** When a run stops: its time limit (`"none"`: no timer) and the dispatch signal. */
-interface RunStop {
+/** When a run stops: its time limit (`"none"`: no timer) and the dispatch signal; and where its child is registered. */
+interface RunStop extends Pick<DispatchOptions, "signal" | "recordStep"> {
   timeoutMs: number | "none";
-  signal?: AbortSignal;
 }
 
 /** Per-call limits: the time limit the scheduler resolved and the job budget when given, else the adapter's own. */
@@ -513,6 +532,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
       timeoutMs: options.timeoutMs ?? this.timeoutMs,
       budgetUsd: options.maxBudgetUsd ?? this.maxBudgetUsd,
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.recordStep ? { recordStep: options.recordStep } : {}),
     };
     if (!origin && options.cwd !== undefined) {
       // A job occurrence (KTD8), or a handed-off folder of a task with no
@@ -721,7 +741,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
   }
 
   private run(binary: string, args: string[], cwd: string, input: string, stop: RunStop): Promise<Omit<RunOutcome, "scratch">> {
-    const { timeoutMs, signal } = stop;
+    const { timeoutMs, signal, recordStep } = stop;
     if (signal?.aborted) return Promise.resolve({ cwd, code: null, stdout: "", stderr: "", timedOut: false, cancelled: true, timeoutMs });
     return new Promise((resolve, reject) => {
       const child = spawn(binary, args, {
@@ -731,6 +751,10 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
         // Own process group: the timeout signals the group, not just `claude`.
         detached: true,
       });
+      const spawnedAt = performance.now();
+      const late = () => performance.now() - spawnedAt > PROMPT_LIMIT_MS;
+      /** Node has not reaped the child: its pid and its group id are still its own. */
+      const unreaped = () => child.exitCode === null && child.signalCode === null;
       const killGroup = (signal: NodeJS.Signals) => {
         if (signalGroup(child.pid, signal) !== "sent") child.kill(signal);
       };
@@ -738,6 +762,10 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
       let stderr = "";
       let timedOut = false;
       let cancelled = false;
+      /** The child waits for its registration, and then for its prompt. */
+      let waiting = recordStep !== undefined;
+      /** Why the child got no prompt. */
+      let refusal: { error: unknown } | undefined;
       let killTimer: NodeJS.Timeout | undefined;
       /** SIGTERM to the group, SIGKILL after the grace; false when a stop is already under way. */
       const stopGroup = (): boolean => {
@@ -776,12 +804,32 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
       });
       child.on("close", (code) => {
         settle();
+        // `claude` gave up waiting before this process saw the registration end.
+        if (waiting && !killTimer && late()) refusal = { error: new LateStartError() };
+        if (refusal) return reject(refusal.error);
         resolve({ cwd, code, stdout, stderr, timedOut, cancelled, timeoutMs });
       });
       // A binary that exits before reading stdin closes the pipe (EPIPE);
       // the exit status reports what went wrong.
       child.stdin.on("error", () => {});
-      child.stdin.end(input);
+      if (!recordStep || child.pid === undefined) {
+        child.stdin.end(input);
+        return;
+      }
+      registerChild(recordStep, child.pid, unreaped)
+        .then(() => {
+          waiting = false;
+          // A stop that came meanwhile wins: no prompt.
+          if (killTimer) return;
+          if (late()) throw new LateStartError();
+          child.stdin.end(input);
+        })
+        .catch((error: unknown) => {
+          waiting = false;
+          refusal = { error };
+          // Once the child has exited, its group id may name another group.
+          if (unreaped()) killGroup("SIGKILL");
+        });
     });
   }
 

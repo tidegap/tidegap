@@ -39,6 +39,7 @@ import {
   type FinalReason,
   type ProviderName,
   type RunLimitName,
+  type TaskStore,
 } from "../src/index.js";
 import { httpError } from "../src/providers/base.js";
 
@@ -362,5 +363,81 @@ describe("after_command through the scheduler and the job sweep", () => {
     } finally {
       h.done();
     }
+  });
+
+  describe("a tick that died", () => {
+    const DEAD = { id: "tick-a", pid: 4343, started_at: "2026-11-05T09:00:00.000Z" };
+    const NEXT = { id: "tick-b", pid: 4242, started_at: "2026-11-05T10:00:00.000Z" };
+    const lockedTick = { tick: NEXT, isRunning: () => false };
+    const summary = { runner: "command" as const, command: "echo hi", cwd: "/", secrets: [], summarize: { prompt: "odd?", provider: "anthropic" as const, model: "m" } };
+    const claim = (store: TaskStore, id: string) => {
+      const res = store.claimRun(id, { owner: DEAD, now: Date.now(), describe: () => ({ long: false, event: { kind: "dispatched", details: { tick: DEAD } } }) });
+      if (!res.claimed) throw new Error(`not claimed: ${res.why}`);
+      return res.dispatchId;
+    };
+
+    it.each([
+      ["in the summary", "after_command", true],
+      ["in the command", "interrupted", false],
+    ] as const)("%s: a one-off task and a job run are %s", async (_name, failureClass, inSummary) => {
+      const { harness, job, live } = await import("./jobs-harness.js");
+      const { sweepJobs } = await import("../src/index.js");
+      const h = harness(undefined, { lockedTick });
+      try {
+        const j = await job(h.s, { template: summary });
+        const one = await h.s.enqueueCommandTask({ run: "echo hi", cwd: "/" }, { deadline: new Date(Date.now() + 6 * 3_600_000), region: "DE" });
+        for (const id of [j.pendingTaskId!, one.taskId]) {
+          h.s.runNow(id);
+          const dispatchId = claim(h.store, id);
+          expect(h.store.recordRunStep(id, dispatchId, { child: { pid: 4344, start: null } })).toBe(true);
+          if (inSummary) expect(h.store.recordRunStep(id, dispatchId, { phase: "summary" })).toBe(true);
+        }
+        await h.s.tick({});
+        await sweepJobs(h.s);
+        await sweepJobs(h.s);
+        const jobRow = h.store.list({ jobId: j.jobId }).find((t) => t.taskId === j.pendingTaskId)!;
+        expect(jobRow.status).toBe("failed");
+        expect(h.store.listTaskEvents(jobRow.taskId).find((e) => e.kind === "failed")!.details).toMatchObject({ reason: "interrupted", failure_class: failureClass });
+        expect(live(h.store, j.jobId).map((t) => t.taskId)).toEqual([inSummary ? `${j.jobId}~2` : expect.not.stringMatching(/~2$/)]);
+        expect(h.store.get(one.taskId)!.status).toBe(inSummary ? "failed" : "scheduled");
+        expect(h.store.listTaskEvents(one.taskId).find((e) => e.kind === (inSummary ? "failed" : "attempt_failed"))!.details).toMatchObject({ failure_class: failureClass });
+        expect(h.store.runRegister().size).toBe(0);
+      } finally {
+        h.done();
+      }
+    });
+
+    it("a forced stop in the summary fails the task for good", async () => {
+      const { harness } = await import("./jobs-harness.js");
+      const h = harness(undefined, { lockedTick });
+      try {
+        const { taskId } = await h.s.enqueueCommandTask({ run: "echo hi", cwd: "/" }, { deadline: new Date(Date.now() + 6 * 3_600_000), region: "DE" });
+        h.s.runNow(taskId);
+        let end!: () => void;
+        const over = new Promise<void>((resolve) => (end = resolve));
+        let inSummary!: () => void;
+        const started = new Promise<void>((resolve) => (inSummary = resolve));
+        const tick = h.s.tick({
+          command: {
+            provider: "command",
+            ready: true,
+            async dispatch(_model, _prompt, options) {
+              await options!.recordStep!({ phase: "summary" });
+              inSummary();
+              await over;
+              throw new Error("stopped");
+            },
+          },
+        });
+        await started;
+        expect(h.s.failHeldRuns()).toEqual([taskId]);
+        end();
+        await tick;
+        expect(h.store.get(taskId)!.status).toBe("failed");
+        expect(h.store.listTaskEvents(taskId).find((e) => e.kind === "failed")!.details).toMatchObject({ failure_class: "after_command" });
+      } finally {
+        h.done();
+      }
+    });
   });
 });
