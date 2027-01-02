@@ -439,6 +439,8 @@ export interface ProviderCallSpec {
   temperature?: number;
   /** If true, route through Batch API when deadline > 24h out. Default true. */
   preferBatch?: boolean;
+  /** Written with `preferBatch: false` by a tick whose batch submit failed: its next run is direct; a retry, its series and its replies still may batch. */
+  batchFailed?: true;
   /**
    * Optional file path. When set, the dispatcher writes
    * `{ taskId, result, receipt }` as JSON to this path after a

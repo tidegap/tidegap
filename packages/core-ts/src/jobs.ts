@@ -731,6 +731,8 @@ interface SweepOptions {
    * counter now: sleep since the dispatch does not count toward the age.
    */
   interruptCheck?: { sleepNow?: SleepReading | null };
+  /** False: a new occurrence keeps its fallback time and waits for no forecast; `replanSweep` plans it. */
+  plan?: boolean;
 }
 
 /**
@@ -778,7 +780,7 @@ async function sweepJob(
         const outcome = interrupted(scheduler, store, job, tracked, nowMs, opts.interruptCheck.sleepNow);
         if (outcome === "failed") {
           result.interrupted.push(tracked.taskId);
-          result.messages.push(`job ${jobId}: ${tracked.taskId} ${JOB_INTERRUPTED_ERROR}`);
+          result.messages.push(`job ${jobId}: ${tracked.taskId} ${store.get(tracked.taskId)?.error ?? JOB_INTERRUPTED_ERROR}`);
           continue;
         }
         if (outcome === "submitted") {
@@ -878,7 +880,7 @@ async function sweepJob(
     } else if (successor === "retry" && retryId) {
       taskId = retryId;
       next.retryUsed = job.retryUsed + 1;
-      if (await materialize(scheduler, next, taskId, retryAt!, Date.parse(tracked!.deadline!), "retry")) {
+      if (await materialize(scheduler, next, taskId, retryAt!, Date.parse(tracked!.deadline!), "retry", opts)) {
         inserted.push(taskId);
         result.retried.push(taskId);
         result.materialized.push(taskId);
@@ -888,7 +890,7 @@ async function sweepJob(
       taskId = `${jobId}~${freeSeq}`;
       next.nextSeq = freeSeq + 1;
       next.retryUsed = 0;
-      if (await materialize(scheduler, next, taskId, occ.earliest, occ.deadline, occ.anchor)) {
+      if (await materialize(scheduler, next, taskId, occ.earliest, occ.deadline, occ.anchor, opts)) {
         inserted.push(taskId);
         result.materialized.push(taskId);
       }
@@ -975,7 +977,7 @@ async function sweepExtraRun(scheduler: Scheduler, jobId: string, now: Date, res
         const outcome = interrupted(scheduler, store, job, extra, nowMs, opts.interruptCheck.sleepNow);
         if (outcome === "failed") {
           result.interrupted.push(extra.taskId);
-          result.messages.push(`job ${jobId}: ${extra.taskId} ${JOB_INTERRUPTED_ERROR}`);
+          result.messages.push(`job ${jobId}: ${extra.taskId} ${store.get(extra.taskId)?.error ?? JOB_INTERRUPTED_ERROR}`);
           continue;
         }
         if (outcome === "submitted") {
@@ -996,7 +998,7 @@ async function sweepExtraRun(scheduler: Scheduler, jobId: string, now: Date, res
       const retryAt = extra.status === "failed" && job.status === "active" ? jobRetryAt(scheduler, job, extra, nowMs, used) : undefined;
       if (retryAt !== undefined) {
         const retryId = retryIdOf(extra.taskId, used + 1);
-        if (await materialize(scheduler, job, retryId, retryAt, Date.parse(extra.deadline!), "retry")) {
+        if (await materialize(scheduler, job, retryId, retryAt, Date.parse(extra.deadline!), "retry", opts)) {
           result.retried.push(retryId);
           result.materialized.push(retryId);
         }
@@ -1206,7 +1208,7 @@ async function materialize(
   earliest: number,
   deadline: number,
   anchor: string,
-  runNow?: { actor?: string },
+  opts: { runNow?: { actor?: string }; plan?: boolean },
 ): Promise<boolean> {
   const t = job.template;
   return scheduler.materializeOccurrence(
@@ -1223,7 +1225,7 @@ async function materialize(
       originSessionId: jobWakeSession(job),
     },
     { job_id: job.jobId, seq: seqOf(taskId), anchor },
-    runNow ? { runNow } : {},
+    { ...(opts.runNow ? { runNow: opts.runNow } : {}), ...(opts.plan === false ? { plan: false } : {}) },
   );
 }
 
@@ -1348,16 +1350,18 @@ function interrupted(
     const polls = store.transitionIf({ ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"], undefined, undefined, dispatchId);
     return polls ? "submitted" : undefined;
   }
-  const steps = interruptedSteps(store.runRegister().get(row.taskId));
+  const entry = store.runRegister().get(row.taskId);
+  const submit = entry?.phase === "batch_submit";
+  const steps = interruptedSteps(entry);
   const failed = store.transitionIf(
-    { ...row, status: "failed", completedAt: new Date(nowMs).toISOString(), error: JOB_INTERRUPTED_ERROR },
+    { ...row, status: "failed", completedAt: new Date(nowMs).toISOString(), error: submit ? BATCH_SUBMIT_INTERRUPTED_ERROR : JOB_INTERRUPTED_ERROR },
     ["running"],
     undefined,
     // A job run fails for good here; the sweep's next pass makes its slot's retry row by the retry policy.
     {
       kind: "failed",
       actor: "system",
-      details: { job_id: job.jobId, reason: "interrupted", ...steps, attempts: 1, failure_class: classifyFailure({ interrupted: "run", ...steps }) },
+      details: { job_id: job.jobId, reason: "interrupted", ...(submit ? { phase: entry.phase } : {}), ...steps, attempts: 1, failure_class: classifyFailure({ interrupted: submit ? "batch_submit" : "run", ...steps }) },
     },
     dispatchId,
   );
@@ -1366,12 +1370,13 @@ function interrupted(
 
 /**
  * The job sweep (KTD2): for every job, record the outcome of its finished
- * occurrence and keep one live occurrence per active job. Never throws.
+ * occurrence and keep one live occurrence per active job. `plan: false`
+ * waits for no forecast: a new occurrence keeps its fallback time. Never throws.
  */
 export async function sweepJobs(
   scheduler: Scheduler,
   now: Date = new Date(),
-  opts: { sleepNow?: SleepReading | null } = {},
+  opts: { sleepNow?: SleepReading | null; plan?: boolean } = {},
 ): Promise<JobSweepResult> {
   const result = emptyResult();
   let jobs: JobRecord[];
@@ -1388,7 +1393,7 @@ export async function sweepJobs(
   }
   for (const job of jobs) {
     try {
-      await sweepJob(scheduler, job.jobId, now, result, { interruptCheck: { sleepNow: opts.sleepNow } });
+      await sweepJob(scheduler, job.jobId, now, result, { interruptCheck: { sleepNow: opts.sleepNow }, plan: opts.plan });
     } catch (err) {
       result.messages.push(`job sweep: ${job.jobId}: ${errMessage(err)}`);
     }
@@ -1637,7 +1642,7 @@ export async function runJobNow(scheduler: Scheduler, jobId: string, opts: JobAc
   const busy = runNowRefusal(store, job, nowMs);
   if (busy) throw new JobActionError(busy);
   let seq = job.nextSeq;
-  while (!(await materialize(scheduler, job, `${jobId}~${seq}x`, nowMs, nowMs + EXTRA_RUN_WINDOW_MS, "run_now", { actor: opts.actor }))) seq++;
+  while (!(await materialize(scheduler, job, `${jobId}~${seq}x`, nowMs, nowMs + EXTRA_RUN_WINDOW_MS, "run_now", { runNow: { actor: opts.actor } }))) seq++;
   const taskId = `${jobId}~${seq}x`;
   let replaced: string | undefined;
   try {

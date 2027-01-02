@@ -451,7 +451,8 @@ describe("the owner of a run", () => {
     });
     await s.tick({ anthropic: a });
     expect(a.calls).toBe(1);
-    expect(atSubmit).toBe(0);
+    // The submit has an entry of its own, which its dead owner would leave to the next tick.
+    expect(atSubmit).toBe(1);
     expect(entry).toMatchObject({ taskId: rec.taskId, owner: A });
     expect(store.get(rec.taskId)!.status).toBe("completed");
     expect(dispatches(store, rec.taskId)).toHaveLength(1);

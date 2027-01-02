@@ -85,7 +85,7 @@ import {
 import { isChannelKind } from "../channels/kinds/index.js";
 import { snakeToCamelKey } from "../sign.js";
 import { EVENT_KINDS, type Channel, type EventKind } from "../channels/types.js";
-import { parseRunRegister, RUN_REGISTER_META_KEY, type ClaimResult, type ClaimRunOptions, type RunEntry, type RunStep } from "../run-register.js";
+import { isBatchEntry, parseRunRegister, RUN_REGISTER_META_KEY, type ClaimBatchOptions, type ClaimResult, type ClaimRunOptions, type RunEntry, type RunStep } from "../run-register.js";
 import { earlierRunWait, isDue, slotLimits, slotWait, type SlotRun, type SlotWait } from "../run-slots.js";
 import { isTaskEventKind, normalizeActor, type TaskEvent, type TaskEventActor, type TaskEventInput, type TaskEventKind } from "../task-events.js";
 
@@ -404,6 +404,11 @@ const ACTIVE_JOB_RUNS_SQL = `SELECT other.task_id FROM tasks AS other
 
 /** The id of the outer `tasks` row's newest dispatch: by id, because a clock step can reverse the times. */
 const NEWEST_DISPATCH_SQL = `SELECT MAX(id) FROM task_events WHERE task_id = tasks.task_id AND kind = 'dispatched'`;
+
+/** Which task and job a row's run belongs to, as the register names them. */
+function slotIdentity(row: TaskRecord<unknown>): Pick<SlotRun, "taskId" | "jobId"> {
+  return { taskId: row.taskId, ...(row.jobId ? { jobId: row.jobId } : {}) };
+}
 
 /** Columns `transitionIf` binds: the mutable ones plus the key. */
 const TRANSITION_COLUMNS = [
@@ -1710,9 +1715,9 @@ export class TaskStore {
    * run it waits for). The same holds while the run register has an entry of
    * the task or its job: a cancelled run that has not stopped.
    *
-   * This claim names no owner: it serves the batch submit and callers
-   * without the tick lock. A locked tick claims a direct run with
-   * {@link claimRun}.
+   * This claim names no owner: it serves callers without the tick lock. A
+   * locked tick claims a direct run with {@link claimRun} and a batch call
+   * with {@link claimBatch}.
    */
   claimScheduled(taskId: string): boolean {
     return this.tx(() => {
@@ -1739,20 +1744,16 @@ export class TaskStore {
   claimRun(taskId: string, opts: ClaimRunOptions): ClaimResult {
     return this.tx((): ClaimResult => {
       const row = this.get(taskId);
-      if (!row || row.status !== (opts.held ? "running" : "scheduled")) return { claimed: false, why: "moved_on" };
-      if (!opts.held && !isDue(row, opts.now)) return { claimed: false, why: "not_due" };
-      if (row.deadlineKind === "quota_reset" && opts.windowPassed?.(row)) return { claimed: false, why: "window_passed" };
-      const activeTaskId = row.jobId ? this.activeJobRow(taskId) : undefined;
-      if (activeTaskId) return { claimed: false, why: "job_active", activeTaskId };
+      if (row?.status !== "scheduled") return { claimed: false, why: "moved_on" };
+      if (!isDue(row, opts.now)) return { claimed: false, why: "not_due" };
       const register = this.runRegister();
-      const run = { taskId, ...(row.jobId ? { jobId: row.jobId } : {}) };
-      const earlier = earlierRunWait(register.values(), run);
-      if (earlier) return { claimed: false, why: "earlier_run", wait: earlier };
+      const refused = this.claimRefusal(row, register, opts.windowPassed);
+      if (refused) return refused;
       const start = opts.describe(row);
       if (typeof start === "string") return { claimed: false, why: start };
-      const slot: SlotRun = { ...run, ...(start.project !== undefined ? { project: start.project } : {}), long: start.long };
+      const slot: SlotRun = { ...slotIdentity(row), ...(start.project !== undefined ? { project: start.project } : {}), long: start.long };
       if (opts.maxRuns !== undefined) {
-        const wait = slotWait(slotLimits(opts.maxRuns), [...register.values()], slot);
+        const wait = slotWait(slotLimits(opts.maxRuns), [...register.values()].filter((entry) => !isBatchEntry(entry)), slot);
         if (wait) return { claimed: false, why: "slot_full", wait };
       }
       const routing = start.routingDecision ?? row.routingDecision;
@@ -1766,7 +1767,46 @@ export class TaskStore {
     });
   }
 
-  /** The live direct runs by task id ({@link RunEntry}). */
+  /**
+   * The claim of a batch call by the process that makes it: in one
+   * transaction the row moves to `running` (a submit from `scheduled`, a poll
+   * from `submitted`) and gets a register entry with its owner and phase. So
+   * a later tick knows what a dead one was doing with the row. No event, and
+   * no run slot. Writes nothing unless it claims.
+   */
+  claimBatch(taskId: string, opts: ClaimBatchOptions): ClaimResult {
+    return this.tx((): ClaimResult => {
+      const row = this.get(taskId);
+      const submit = opts.phase === "batch_submit";
+      if (row?.status !== (submit ? "scheduled" : "submitted")) return { claimed: false, why: "moved_on" };
+      const register = this.runRegister();
+      if (submit) {
+        const refused = this.claimRefusal(row, register, opts.windowPassed);
+        if (refused) return refused;
+        if (opts.accepts && !opts.accepts(row)) return { claimed: false, why: "moved_on" };
+      }
+      this.db.prepare(`UPDATE tasks SET status = 'running' WHERE task_id = ?`).run(taskId);
+      const dispatchId = Number(this.db.prepare(`SELECT (${NEWEST_DISPATCH_SQL}) AS id FROM tasks WHERE task_id = ?`).get(taskId)?.id ?? 0);
+      register.set(taskId, { ...slotIdentity(row), long: false, dispatchId, owner: opts.owner, phase: opts.phase });
+      this.writeRunRegister(register);
+      return { claimed: true, record: { ...row, status: "running" }, dispatchId };
+    });
+  }
+
+  /** What holds back any claim of a `scheduled` row: a passed usage window, or an earlier run of it or of its job. */
+  private claimRefusal(
+    row: TaskRecord<unknown>,
+    register: ReadonlyMap<string, RunEntry>,
+    windowPassed: ClaimRunOptions["windowPassed"],
+  ): Extract<ClaimResult, { claimed: false }> | undefined {
+    if (row.deadlineKind === "quota_reset" && windowPassed?.(row)) return { claimed: false, why: "window_passed" };
+    const activeTaskId = row.jobId ? this.activeJobRow(row.taskId) : undefined;
+    if (activeTaskId) return { claimed: false, why: "job_active", activeTaskId };
+    const earlier = earlierRunWait(register.values(), slotIdentity(row));
+    return earlier && { claimed: false, why: "earlier_run", wait: earlier };
+  }
+
+  /** The live runs and batch calls by task id ({@link RunEntry}). */
   runRegister(): Map<string, RunEntry> {
     return parseRunRegister(this.getMeta(RUN_REGISTER_META_KEY));
   }

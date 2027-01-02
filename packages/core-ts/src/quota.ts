@@ -261,6 +261,35 @@ export function quotaResetPassed(
   return !(previousQuotaReset(schedule, now).getTime() < stored);
 }
 
+/** One row a planning sweep has to write, and how; `run` never throws and returns its message, if any. */
+export interface PlanStep {
+  taskId: string;
+  /** The row's deadline as the sweep read it. */
+  deadline?: string;
+  run(): Promise<PlanStepResult>;
+}
+
+/** What a {@link PlanStep} did; `failed`: an error ended it, and the row is as it was. */
+export interface PlanStepResult {
+  message?: string;
+  failed?: boolean;
+}
+
+/** What a planning sweep read: its rows, and the messages that need no write. */
+export interface PlanWork {
+  steps: PlanStep[];
+  messages: string[];
+}
+
+async function runSteps({ steps, messages }: PlanWork): Promise<string[]> {
+  const out: string[] = [];
+  for (const step of steps) {
+    const { message } = await step.run();
+    if (message !== undefined) out.push(message);
+  }
+  return [...out, ...messages];
+}
+
 /**
  * Re-resolve `queued` / `scheduled` quota tasks whose reset has passed: the
  * most recent reset for the task's label is later than its stored deadline.
@@ -276,8 +305,12 @@ export async function sweepQuotaDeadlines(
   config: QuotaResetConfig,
   now: Date = new Date(),
 ): Promise<string[]> {
-  const messages: string[] = [];
-  let tasks;
+  return runSteps(quotaRepairs(scheduler, config, now));
+}
+
+/** The work of {@link sweepQuotaDeadlines}: one step per row whose reset has passed. */
+export function quotaRepairs(scheduler: Scheduler, config: QuotaResetConfig, now: Date): PlanWork {
+  let tasks: TaskRecord<unknown>[];
   try {
     tasks = scheduler
       .listPersistedTasks({ status: ["queued", "scheduled"], deadlineKind: "quota_reset" })
@@ -287,8 +320,9 @@ export async function sweepQuotaDeadlines(
           (t.status === "queued" || t.status === "scheduled"),
       );
   } catch (err) {
-    return [`quota sweep: cannot read the ledger: ${errMessage(err)}`];
+    return { steps: [], messages: [`quota sweep: cannot read the ledger: ${errMessage(err)}`] };
   }
+  const steps: PlanStep[] = [];
   const missing = new Map<string, number>();
   for (const task of tasks) {
     const label = task.quotaProvider ?? "";
@@ -299,23 +333,25 @@ export async function sweepQuotaDeadlines(
     }
     if (!quotaResetPassed(config, task, now)) continue;
     const { deadline } = resolveQuotaDeadline(schedule, now);
-    try {
-      // Conditional write: a concurrent ticker may have claimed the task
-      // since the read above; then nothing is written and it is skipped.
-      if (!(await scheduler.rescheduleIfPending(task.taskId, deadline))) continue;
-      messages.push(
-        `quota reset (${label}) passed for ${task.taskId}; new deadline ${deadline.toISOString()}`,
-      );
-    } catch (err) {
-      messages.push(`quota sweep: could not reschedule ${task.taskId}: ${errMessage(err)}`);
-    }
+    steps.push({
+      taskId: task.taskId,
+      deadline: task.deadline,
+      run: async () => {
+        try {
+          // Conditional write: a concurrent ticker may have claimed the task
+          // since the read above; then nothing is written and it is skipped.
+          if (!(await scheduler.rescheduleIfPending(task.taskId, deadline))) return {};
+          return { message: `quota reset (${label}) passed for ${task.taskId}; new deadline ${deadline.toISOString()}` };
+        } catch (err) {
+          return { message: `quota sweep: could not reschedule ${task.taskId}: ${errMessage(err)}`, failed: true };
+        }
+      },
+    });
   }
-  for (const [label, count] of missing) {
-    messages.push(
-      `quota provider "${label}" is not configured; ${count} quota task(s) left unchanged`,
-    );
-  }
-  return messages;
+  return {
+    steps,
+    messages: [...missing].map(([label, count]) => `quota provider "${label}" is not configured; ${count} quota task(s) left unchanged`),
+  };
 }
 
 /** Forecast horizon the scheduler plans inside, in hours. */
@@ -338,22 +374,38 @@ export async function replanSweep(
   scheduler: Scheduler,
   now: Date = new Date(),
 ): Promise<string[]> {
-  const messages: string[] = [];
-  let rows;
+  return runSteps(replanWork(scheduler, now));
+}
+
+/** The work of {@link replanSweep}: one step per row that may get a window now. */
+export function replanWork(scheduler: Scheduler, now: Date): PlanWork {
+  let rows: TaskRecord<unknown>[];
   try {
     rows = scheduler.listPersistedTasks({ status: ["queued", "scheduled"], unplanned: true });
   } catch (err) {
-    return [`replan sweep: cannot read the ledger: ${errMessage(err)}`];
+    return { steps: [], messages: [`replan sweep: cannot read the ledger: ${errMessage(err)}`] };
   }
+  const step = (taskId: string, plan: () => Promise<string | undefined>): PlanStep => ({
+    taskId,
+    run: async () => {
+      try {
+        const message = await plan();
+        return message === undefined ? {} : { message };
+      } catch (err) {
+        return { message: `replan sweep: could not plan ${taskId}: ${errMessage(err)}`, failed: true };
+      }
+    },
+  });
+  const steps: PlanStep[] = [];
   for (const task of rows) {
     if (task.status !== "queued" || task.bodyJson === undefined) continue;
-    try {
-      if (!(await scheduler.planStranded(task.taskId, now))) continue;
-      const fresh = scheduler.getTask(task.taskId);
-      messages.push(fresh?.status === "failed" ? `failed ${task.taskId}: ${fresh.error}` : `planned ${task.taskId} for ${fresh?.scheduledFor}`);
-    } catch (err) {
-      messages.push(`replan sweep: could not plan ${task.taskId}: ${errMessage(err)}`);
-    }
+    steps.push(
+      step(task.taskId, async () => {
+        if (!(await scheduler.planStranded(task.taskId, now))) return undefined;
+        const fresh = scheduler.getTask(task.taskId);
+        return fresh?.status === "failed" ? `failed ${task.taskId}: ${fresh.error}` : `planned ${task.taskId} for ${fresh?.scheduledFor}`;
+      }),
+    );
   }
   const unplanned = rows.filter(
     (t) =>
@@ -372,17 +424,15 @@ export async function replanSweep(
     const start = Math.max(Date.parse(task.notBefore!), now.getTime());
     const needEnd = Math.min(Date.parse(task.deadline!), start + PLAN_COVER_MS);
     if (needEnd > horizonEnd) continue;
-    try {
-      if (!(await scheduler.rescheduleIfPending(task.taskId, new Date(task.deadline!)))) continue;
-      const fresh = scheduler.getTask(task.taskId);
-      if (fresh?.estimatedCarbonGCo2 !== undefined) {
-        messages.push(`planned ${task.taskId} for ${fresh.scheduledFor}`);
-      }
-    } catch (err) {
-      messages.push(`replan sweep: could not plan ${task.taskId}: ${errMessage(err)}`);
-    }
+    steps.push(
+      step(task.taskId, async () => {
+        if (!(await scheduler.rescheduleIfPending(task.taskId, new Date(task.deadline!)))) return undefined;
+        const fresh = scheduler.getTask(task.taskId);
+        return fresh?.estimatedCarbonGCo2 !== undefined ? `planned ${task.taskId} for ${fresh.scheduledFor}` : undefined;
+      }),
+    );
   }
-  return messages;
+  return { steps, messages: [] };
 }
 
 /**

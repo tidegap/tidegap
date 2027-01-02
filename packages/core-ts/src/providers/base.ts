@@ -287,6 +287,14 @@ export interface BatchHandle {
   size: number;
 }
 
+/** How the scheduler bounds a {@link ProviderAdapter.retrieveBatch} call. */
+export interface BatchRetrieveOptions {
+  /** Aborted when the scheduler stops waiting. */
+  signal?: AbortSignal;
+  /** Call it when the batch has ended and the download of its results starts: that step has its own, longer limit. */
+  onDownload?: () => void;
+}
+
 /**
  * Result of polling a submitted batch via {@link ProviderAdapter.retrieveBatch}.
  *
@@ -355,5 +363,5 @@ export interface ProviderAdapter {
    * observes a terminal status. Optional: without it the scheduler submits
    * no batch through this adapter (a batch it cannot poll never completes).
    */
-  retrieveBatch?(batchId: string): Promise<BatchRetrieveResult>;
+  retrieveBatch?(batchId: string, options?: BatchRetrieveOptions): Promise<BatchRetrieveResult>;
 }
