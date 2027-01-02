@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createJob, LAST_PASS_META_KEY, mockGridFeed, Scheduler, TaskStore, WORK_OWNER_META_KEY, type ProviderAdapter, type TaskRecord, type TickDetails } from "@tidegap/core";
+import { createJob, LAST_PASS_META_KEY, LAST_TICK_META_KEY, mockGridFeed, Scheduler, TaskStore, WORK_OWNER_META_KEY, type ProviderAdapter, type TaskRecord, type TickDetails } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TickCommandOptions } from "../src/commands/tick.js";
@@ -171,6 +171,26 @@ describe("starts beside a live run", () => {
     await advance(H);
     expect(status("long")).toBe("completed");
     expect(ended).toMatchObject({ exitCode: 0, message: "tick: 2 inspected, 2 dispatched, 0 failed" });
+  });
+
+  it("with every slot in use it goes on with passes: `last_tick_at` moves, and the due row starts when the run ends", async () => {
+    lasts.long = H;
+    put("long");
+    coordinate({
+      setUp: async (before, evidence) => {
+        await setUpPass(options(), dbPath, "manual", { before, evidence });
+        return before;
+      },
+    });
+    await advance(SEC);
+    put("due");
+    await advance(30 * MIN);
+    expect([status("long"), status("due")]).toEqual(["running", "scheduled"]);
+    const at = Date.parse(store.getMeta(LAST_TICK_META_KEY)!);
+    expect(Date.now() - at).toBeLessThan(6 * MIN);
+    await advance(31 * MIN);
+    expect([status("long"), status("due")]).toEqual(["completed", "completed"]);
+    expect(ended).toMatchObject({ exitCode: 0 });
   });
 
   it("starts the run of another project when one project has its two", async () => {

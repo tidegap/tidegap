@@ -91,6 +91,7 @@ import {
   type TaskRunLimitsView,
 } from "./run-limits.js";
 import { byStart, isDue, isLongRun } from "./run-slots.js";
+import { runRead } from "./run-waits.js";
 import { quotaRepairs, quotaResetPassed, replanWork, resolveQuotaDeadline, type PlanWork, type QuotaResetConfig } from "./quota.js";
 import { tickDispatch } from "./readiness.js";
 import { redactBodyJson, redactPrompt } from "./redact.js";
@@ -108,7 +109,7 @@ import {
   createProgressRecorder,
   eventDetails,
   impliedEventKind,
-  newestEvent,
+  newestDispatch,
   ownerGone,
   ownProcess,
   processExists,
@@ -2782,9 +2783,10 @@ export class Scheduler {
       return this.holding(record, "provider_call", () => this.dispatchProviderCall(record, adapters, { claim }), { dispatchId: claim.dispatchId, entryId: claim.dispatchId });
     }
     if (this.store && !this.store.claimScheduled(taskId)) {
-      const earlier = this.store.earlierRun(taskId);
+      const runs = runRead(this.store);
+      const earlier = this.store.earlierRun(taskId, runs);
       if (earlier) throw new Error(`expediteTask: ${taskId} ${earlier.text}; it runs at a tick after that`);
-      const active = record.jobId ? this.store.activeJobRun(taskId) : undefined;
+      const active = record.jobId ? this.store.activeJobRun(taskId, runs) : undefined;
       throw new Error(active ? otherRunActive(record, active) : racing);
     }
     return this.dispatchProviderCall(record, adapters);
@@ -3134,8 +3136,11 @@ export class Scheduler {
   /** End the hold of a run, once. */
   private release(run: HeldRun): void {
     if (this.held.get(run.record.taskId) !== run) return;
-    this.held.delete(run.record.taskId);
+    const { record, entryId, dropped } = run;
+    this.held.delete(record.taskId);
     this.endHeldRun(run);
+    // The ledger has the finished row: a tick that lives for hours keeps no copy of it.
+    if (entryId !== undefined && !dropped && TERMINAL.has(record.status) && this.tasks.get(record.taskId) === record) this.tasks.delete(record.taskId);
   }
 
   /**
@@ -3412,7 +3417,7 @@ export class Scheduler {
         }
         // Read before the evidence, and compared in the write: a run that another tick starts meanwhile is not the one judged here.
         const run = this.store.runRegister().get(row.taskId);
-        const key = run?.token ?? newestEvent(this.listTaskEvents(row.taskId), (e) => e.kind === "dispatched")?.id;
+        const key = run?.token ?? newestDispatch(this.listTaskEvents(row.taskId))?.id;
         const dead = this.deadTickRun(row);
         // Undecided: the job sweep's time rule, each possible send counted (a live tick stopped the run by then).
         if (dead === false || (dead === undefined && !(tickDispatch(this.listTaskEvents(row.taskId))?.tick && oneOffPastLimits(this, row, this.sleepDetails().sleep)))) continue;

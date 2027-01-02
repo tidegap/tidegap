@@ -66,6 +66,13 @@ import {
   runLimitDefinition,
   listJobs,
   scheduleJobInput,
+  noRunWaits,
+  LAST_TICK_META_KEY,
+  RUN_REGISTER_META_KEY,
+  runRead,
+  runWaitFields,
+  runWaits,
+  type RunWaits,
   NEEDS_RESET_TIME,
   deadlineKindLabel,
   DEFAULT_CLAUDE_CODE_TOOLS,
@@ -78,6 +85,7 @@ import {
   paramOptionalForHost,
   pendingProvidersFromStore,
   readTickRunners,
+  TICK_RUNNERS_META_KEY,
   runnersFromSnapshot,
   snapshotIsFresh,
   TaskStore,
@@ -467,20 +475,36 @@ export function ledgerReadiness(
   store: Pick<TaskStore, "getMeta"> | undefined,
   now: Date = new Date(),
 ): Readiness {
-  const snapshot = store ? readTickRunners(store) : null;
-  const pendingByProvider = scheduler.ledger()?.pendingProviderCounts() ?? {};
+  const ledger = scheduler.ledger();
+  const runs = ledger && runRead(ledger);
+  let facts = store;
+  if (ledger && ledger === store) {
+    // One statement for the tick's facts and the live runs.
+    const { meta } = ledger.changeCountAndMeta([TICK_RUNNERS_META_KEY, LAST_TICK_META_KEY, RUN_REGISTER_META_KEY]);
+    runs!.adopt(meta.get(RUN_REGISTER_META_KEY));
+    facts = { getMeta: (key) => meta.get(key) };
+  }
+  const snapshot = facts ? readTickRunners(facts) : null;
+  const pendingByProvider = ledger?.pendingProviderCounts() ?? {};
   // Core picks the pending statuses; only tasks of the status it asks for are looked up in the ledger.
   const extra = pendingProvidersFromStore({ list: ({ status }) => memoryOnlyTasks(scheduler, (t) => t.status === status) });
   for (const [provider, n] of Object.entries(extra)) pendingByProvider[provider] = (pendingByProvider[provider] ?? 0) + n;
   return assessReadiness({
     daemon: "unknown",
-    lastTickAt: scheduler.lastTickAt() ?? null,
+    lastTickAt: (facts === store ? scheduler.lastTickAt() : facts?.getMeta(LAST_TICK_META_KEY)) ?? null,
     tickIntervalS: LEDGER_TICK_INTERVAL_S,
     runners:
       snapshot && snapshotIsFresh(snapshot, now, LEDGER_TICK_INTERVAL_S) ? runnersFromSnapshot(snapshot) : null,
     pendingByProvider,
+    waits: runs ? runWaits(runs, { now }) : noRunWaits(),
     now,
   });
+}
+
+/** The run slots and the waits of the ledger; none without one. */
+function waitsOf(scheduler: Scheduler): RunWaits {
+  const ledger = scheduler.ledger();
+  return ledger ? runWaits(ledger) : noRunWaits();
 }
 
 /**
@@ -492,7 +516,9 @@ export function readinessReplyLine(readiness: Readiness, record: TaskRecord<unkn
   const at = record.scheduledFor ? new Date(record.scheduledFor) : undefined;
   return at && at.getTime() > now.getTime()
     ? `Runs at ${localTimeLabel(at, now)} local.`
-    : "Runs on the next tick.";
+    : readiness.slots && readiness.slots.in_use >= readiness.slots.total
+      ? `Runs at a tick after a run slot is free (${readiness.slots.in_use} of ${readiness.slots.total} in use).`
+      : "Runs on the next tick.";
 }
 
 export interface EbbServerDeps {
@@ -1312,6 +1338,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
                   events: scheduler.listTaskEvents(task.taskId, { limit: MCP_TASK_EVENTS }),
                   limits: scheduler.taskRunLimits(fresh() ?? task),
                   noHooks,
+                  wait: runWaitFields(waitsOf(scheduler), task.taskId),
                 }),
               },
             ],
@@ -1323,11 +1350,13 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
         // Aggregate carbon-budget status block (ROADMAP item 4): appended
         // only when a budget is configured and a store backs the scheduler.
         const budget = scheduler.getCarbonBudgetStatus();
+        const waits = waitsOf(scheduler);
         const summary = formatQueueSummary(tasks, {
+          waits,
           counts,
           omitted,
           lastTickAt: scheduler.lastTickAt(),
-          jobs: scheduler.ledger() ? listJobs(scheduler).map((j) => jobToolView(scheduler, j)) : [],
+          jobs: scheduler.ledger() ? listJobs(scheduler).map((j) => jobToolView(scheduler, j, waits)) : [],
         });
         return {
           content: [
@@ -1573,7 +1602,7 @@ export function createEbbServer(deps: EbbServerDeps = {}): {
               content: [
                 {
                   type: "text",
-                  text: `Task ${parsed.task_id} queued for a retry.\nstatus: scheduled\nruns on the next tick\n`,
+                  text: `Task ${parsed.task_id} queued for a retry.\nstatus: scheduled\n${waitsOf(scheduler).waiting.get(parsed.task_id)?.text ?? "runs on the next tick"}\n`,
                 },
               ],
             };
@@ -1621,13 +1650,14 @@ const MCP_TASK_EVENTS = 5;
 export function formatTask(
   task: TaskRecord<unknown> | undefined,
   quota: QuotaResetConfig = {},
-  related: { children?: readonly string[]; events?: readonly TaskEvent[]; limits?: TaskRunLimitsView; noHooks?: NoHooks } = {},
+  related: { children?: readonly string[]; events?: readonly TaskEvent[]; limits?: TaskRunLimitsView; noHooks?: NoHooks; wait?: ReturnType<typeof runWaitFields> } = {},
 ): string {
   if (!task) return "";
   const lines = [`task_id: ${task.taskId}`];
   if (task.title) lines.push(`title: ${task.title}`);
   lines.push(
-    `status: ${task.status}`,
+    `status: ${task.status}${related.wait?.stopping ? " (stopping: its run has not ended yet)" : ""}`,
+    ...(related.wait?.waits ? [related.wait.waits.replace(/^waits /, "waits: ")] : []),
     `region: ${task.region}`,
     `enqueued_at: ${task.enqueuedAt}`,
   );
@@ -1762,6 +1792,8 @@ export function formatQueueSummary(
     /** Every task per status, when `tasks` leaves `omitted` finished ones out. */
     counts?: Partial<Record<TaskStatus, number>>;
     omitted?: number;
+    /** Why due tasks wait, and the cancelled ones whose run has not stopped yet. */
+    waits?: RunWaits;
   } = {},
 ): string {
   // When a ticker (`tidegap tick` or the OpenClaw loop) last ran: tells the
@@ -1794,12 +1826,13 @@ export function formatQueueSummary(
   ];
   for (const t of tasks) {
     if (!t) continue;
+    const wait = opts.waits ? runWaitFields(opts.waits, t.taskId) : {};
     lines.push(
       `  ${t.taskId} | ${t.status.padEnd(10)} | region=${t.region}${
         t.scheduledFor ? ` | sched=${t.scheduledFor}` : ""
       }${t.deadlineKind === "quota_reset" ? ` | quota=${t.quotaProvider ?? "?"}` : ""}${
         t.jobId ? ` | job=${t.jobId}` : ""
-      }${t.title ? ` | ${t.title}` : ""}`,
+      }${wait.waits ? ` | ${wait.waits}` : ""}${wait.stopping ? " | stopping" : ""}${t.title ? ` | ${t.title}` : ""}`,
     );
   }
   if (omitted > 0) {
@@ -1822,6 +1855,7 @@ function formatJobLines(jobs: readonly JobToolView[]): string[] {
       (j) =>
         `  ${j.jobId} | ${j.status.padEnd(6)} | ${j.guarantee} | next=${j.nextRun ?? "none"} | last=${j.lastOutcome ?? "none"}` +
         `${j.nextTaskId ? ` | run=${j.nextTaskId}` : ""}` +
+        `${j.waits ? ` | ${j.waits}` : ""}` +
         `${j.pauseReason ? ` | paused: ${stripControlChars(j.pauseReason)}` : ""} | ${stripControlChars(j.title)}`,
     ),
   ];

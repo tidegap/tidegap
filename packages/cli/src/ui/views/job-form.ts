@@ -16,6 +16,7 @@ import {
   jobRunTotals,
   loadRunLimitSettings,
   resolveTaskRunLimits,
+  dueRunWaits,
   untilBoundMs,
   validateJobSchedule,
   type JobCadence,
@@ -35,7 +36,7 @@ import { GuardedFolderError } from "../../providers/macos-privacy.js";
 import { capsFromJson, firstRun, jobInputRefusal, jobView } from "../jobs-api.js";
 import { plainText } from "./failures.js";
 import { DAY_SHORT, groupOf, guaranteeSentence, JOB_TEMPLATES, jobFacts, jobState, jobStatesOfFacts, scheduleText, secretNamesOf, type JobGroup } from "./job-rules.js";
-import { bandLookup, nextCell } from "./jobs.js";
+import { bandLookup, nextCell, nextRuns, nextRunWait } from "./jobs.js";
 import { readinessOrNone, RUNNER_MISSING, RUNNER_NAMES, serviceOff } from "./needs-you.js";
 import { COLUMN_LABEL } from "./settings.js";
 import { bandOf, countText, durationText, formatterFor, gramsText, machine, serverZone, WORDS, type Formatter } from "./words.js";
@@ -684,7 +685,7 @@ async function readOnlyOf(ctx: ApiContext, job: JobRecord, line: string, author:
   } else {
     rows.push({ label: WORDS.jobs.repeats, value: `${scheduleText(job, fmt, nowMs)}${until}` });
     if (job.status !== "removed") {
-      const next = nextCell(f!, state, { fmt, nowMs, serviceOff: serviceOff(await readinessOrNone(ctx)), store: ctx.store, band: await bandLookup(ctx) });
+      const next = nextCell(f!, state, { fmt, nowMs, serviceOff: serviceOff(await readinessOrNone(ctx)), store: ctx.store, band: await bandLookup(ctx), ...nextRunWait(dueRunWaits(ctx.runs ?? ctx.store, nextRuns([f!]), now), f!) });
       rows.push({ label: WORDS.jobs.nextRun, value: next.sub ? `${next.text} · ${next.sub}` : next.text });
     }
     rows.push({ label: WORDS.form.tellMe, value: NOTIFY_CHOICES.find((c) => c.value === job.notify)?.label ?? String(job.notify) });

@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { handleApi, type ApiContext } from "../src/ui/api.js";
 import { badgeOf, lateCauses, menuBarOf } from "../src/ui/views/needs-you.js";
+import { startRun } from "./live-run.js";
 import type { CleanWindow } from "../src/ui/summary.js";
 
 const MIN = 60_000;
@@ -155,6 +156,23 @@ describe("needs you through the summary and the view", () => {
     const v = await view();
     expect(v.readiness_line).toBe("“Translate the guide” has run for 95 min; due tasks wait until it ends.");
     expect(v.late_groups).toEqual([{ cause: "waits_for", count: 1, task_ids: ["due"], line: "Waits for “Translate the guide”, which has run for 95 min. Due tasks start when it ends." }]);
+  });
+
+  it("a wait for a run slot is late only past the deadline", async () => {
+    store.upsert(row("run", { scheduledFor: iso(T0 - 90 * MIN) }));
+    startRun(store, "run", { now: T0 });
+    store.upsert(row("due", { scheduledFor: iso(T0 - 40 * MIN), deadline: iso(T0 + 60 * MIN) }));
+    expect((await view()).late_groups).toEqual([]);
+    store.upsert(row("due", { scheduledFor: iso(T0 - 40 * MIN), deadline: iso(T0 - MIN) }));
+    expect((await view()).late_groups).toMatchObject([{ cause: "no_slot", count: 1, task_ids: ["due"] }]);
+    expect((await view()).late_groups[0].line).toMatch(/run slot/);
+  });
+
+  it("a task held by its own earlier run is late with that cause", async () => {
+    store.upsert(row("again", { scheduledFor: iso(T0 - 90 * MIN) }));
+    startRun(store, "again", { now: T0 });
+    store.upsert(row("again", { scheduledFor: iso(T0 - 40 * MIN), deadline: iso(T0 + 60 * MIN) }));
+    expect((await view()).late_groups).toMatchObject([{ cause: "earlier_run", count: 1, task_ids: ["again"] }]);
   });
 
   it("asleep: a late task after the computer slept names the sleep", async () => {

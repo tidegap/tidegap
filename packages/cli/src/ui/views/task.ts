@@ -34,6 +34,8 @@ import {
   taskAttachments,
   taskAttachmentsSkipped,
   taskHistory,
+  newestDispatch,
+  runWaits,
   taskOrigin,
   taskPrompt,
   taskProvider,
@@ -357,7 +359,7 @@ function headParts(
   tries: number,
   fmt: Formatter,
   nowMs: number,
-  extra: { runner: Runner; band: Band | null; mark: ReceiptMark | null; late: boolean },
+  extra: { runner: Runner; band: Band | null; mark: ReceiptMark | null; late: boolean; wait?: string; stopping: boolean },
 ): HeadPart[] {
   const parts: (HeadPart | null)[] = [];
   const text = (t: string | null | undefined) => (t ? { text: t } : null);
@@ -371,22 +373,22 @@ function headParts(
       if (!r.scheduledFor || !Number.isFinite(due)) parts.push(text("not planned yet"), text(finish));
       // A due task (Run now, Retry, a reply) starts at the next check: who runs it, not a clean hour (mockup `task-reply`).
       // A late task says so, as its row does: "starts within 5 minutes" would contradict the list.
-      else if (due <= nowMs) parts.push(text(extra.late ? `late ${durationText(nowMs - due)}` : "starts within 5 minutes"), text(runnerPart(r, extra.runner)));
+      else if (due <= nowMs) parts.push(text(extra.late ? `late ${durationText(nowMs - due)}` : (extra.wait ?? "starts within 5 minutes")), text(runnerPart(r, extra.runner)));
       else parts.push(text(`runs ${fmt.dayTime(due)}`), band, text(finish));
       break;
     }
     case "running": {
-      const since = newest(events, "dispatched")?.at;
+      const since = newestDispatch(events)?.at;
       parts.push(text(since ? `since ${fmt.time(since)} · ${durationText(nowMs - Date.parse(since))}` : null), text(finish));
       break;
     }
     case "submitted": {
-      const sent = newest(events, "dispatched")?.at;
+      const sent = newestDispatch(events)?.at;
       parts.push(text(sent ? `sent ${fmt.time(sent)}` : null), band, text(r.deadline ? `answer by ${fmt.dayTime(r.deadline)}` : null));
       break;
     }
     case "completed": {
-      const ran = r.receipt?.ranAt ?? newest(events, "dispatched")?.at ?? r.completedAt;
+      const ran = r.receipt?.ranAt ?? newestDispatch(events)?.at ?? r.completedAt;
       const took = typeof r.receipt?.durationMs === "number" ? ` · ${durationText(r.receipt.durationMs)}` : "";
       const when = tries >= 2 && r.completedAt ? `${fmt.dayTime(r.completedAt)}${triesText(tries)}` : ran ? `ran ${fmt.dayTime(ran)}${took}` : null;
       // No number without a measured value or the forecast's estimate.
@@ -402,7 +404,8 @@ function headParts(
       const who = byText(e?.actor);
       const at = e?.at ?? r.completedAt;
       const when = `${who ? `${who}, ` : ""}${at ? fmt.dayTime(at) : ""}`.replace(/^, /, "");
-      parts.push(text(when), text(r.receipt ? null : "nothing ran, no carbon"));
+      // Its run has not ended yet: "nothing ran" would be false.
+      parts.push(text(when), text(extra.stopping ? "stopping: its run has not ended yet" : r.receipt ? null : "nothing ran, no carbon"));
       break;
     }
   }
@@ -849,7 +852,9 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   const waiting = r.status === "queued" || r.status === "scheduled";
   const points = waiting ? forecastPoints(ctx, r.region) : Promise.resolve([]);
   const readiness = await readinessOrNone(ctx);
-  const late: LateCause | undefined = waiting ? lateCauses([r], now, readiness).get(r.taskId) : undefined;
+  const slots = waiting || r.status === "cancelled" ? runWaits(ctx.runs ?? ctx.store, { now, rows: [r] }) : undefined;
+  const waitText = slots?.waiting.get(id)?.text;
+  const late: LateCause | undefined = waiting ? lateCauses([r], now, readiness, slots).get(r.taskId) : undefined;
   const { states, paneNote, jobRunNow } = await statesOf(ctx, r, job, now, fmt, readiness);
   const title = orElse(() => paneTitle(r), r.taskId);
   const command = commandOf(r);
@@ -893,7 +898,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
       return command ? { id: "output", title: WORDS.pane.output, ...text("output", result) } : { id: "result", title: WORDS.pane.result, ...text("result", result) };
     });
   }
-  const why = late ? { text: lateLine(late, { holding: holdingTask(ctx.store, readiness), now }), band: null } : await whyLine(points, r, fmt, nowMs).catch(() => null);
+  const why = late ? { text: lateLine(late, id, { holding: holdingTask(ctx.store, readiness), now, ...(slots ? { waits: slots } : {}) }), band: null } : await whyLine(points, r, fmt, nowMs).catch(() => null);
   if (why) out.add(null, () => ({ id: "why", title: null, text: why.text }));
   if (r.status === "submitted") {
     const name = provider ? (RUNNER_NAMES[provider] ?? line1(provider, 40)) : "The provider";
@@ -927,7 +932,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
       const due = dueAt(r);
       const by = deadlineWords(r, fmt);
       const rows: Row[] = [
-        { label: WORDS.pane.runs, value: r.scheduledFor && Number.isFinite(due) ? (due <= nowMs && waiting ? "starts within 5 minutes" : fmt.dayTime(due)) : "not planned yet" },
+        { label: WORDS.pane.runs, value: r.scheduledFor && Number.isFinite(due) ? (due <= nowMs && waiting ? (waitText ?? "starts within 5 minutes") : fmt.dayTime(due)) : "not planned yet" },
         ...(by ? [{ label: WORDS.pane.mustFinishBy, value: by }] : []),
         ...(r.notBefore && Date.parse(r.notBefore) > nowMs && r.notBefore !== r.scheduledFor ? [{ label: WORDS.pane.notBefore, value: fmt.dayTime(r.notBefore) }] : []),
         { label: WORDS.pane.grid, value: regionName(r.region) },
@@ -952,7 +957,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
 
   const band = r.status === "completed" && typeof r.receipt?.intensityGCo2PerKwh === "number" ? bandOf(r.receipt.intensityGCo2PerKwh) : (why?.band ?? null);
   const state = STATE_WORD[r.status];
-  const parts = orElse(() => headParts(r, events, attempts.count, fmt, nowMs, { runner, band, mark, late: late !== undefined }), []);
+  const parts = orElse(() => headParts(r, events, attempts.count, fmt, nowMs, { runner, band, mark, late: late !== undefined, ...(waitText ? { wait: waitText } : {}), stopping: slots?.stopping.has(id) ?? false }), []);
   return {
     status: 200,
     ...(marked ? { changedIds: [id] } : {}),

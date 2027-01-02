@@ -14,6 +14,7 @@
 import {
   LAST_PASS_META_KEY,
   loadRunLimitSettings,
+  runSlotTotal,
   Scheduler,
   stripControlChars,
   type CarbonAlert,
@@ -30,8 +31,6 @@ import { endLeftovers, hostChildReads } from "./leftovers.js";
 import type { PassSetup } from "./setup.js";
 import type { Watchdog } from "./watchdog.js";
 
-/** How many runs work at the same time. */
-const TOTAL_RUNS = 1;
 /** The longest time between the end of a pass and the next one. */
 const PASS_EVERY_MS = 30_000;
 /** While other runs work, runs that end within this time share one pass. */
@@ -60,7 +59,7 @@ export interface CoordinatorOptions {
   log: TickLog;
   /** Done with each part of the tick itself while the process stays. */
   housekeeping?: () => void;
-  /** Default {@link TOTAL_RUNS}. */
+  /** How many runs work at the same time; default `runSlotTotal()`. */
   total?: number;
   /** The version whose code this process runs; undefined when it cannot be read, and then no pass compares it. */
   version?: string;
@@ -123,7 +122,7 @@ export class Coordinator {
       dbPath,
       actor: "tick",
       lockedTick,
-      maxRuns: o.total ?? TOTAL_RUNS,
+      maxRuns: o.total ?? runSlotTotal(),
       // A quota_reset series rolls to the label's next reset (ui v2).
       quotaConfig: () => this.setup.quotaConfig,
       defaultRegion: () => this.setup.region,

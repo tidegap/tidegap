@@ -26,6 +26,9 @@ import {
   resolveQuotaDeadline,
   resumeCommand,
   runLimitValueError,
+  runWaitFields,
+  runRead,
+  runWaits,
   TaskActionError,
   taskActions,
   taskEventJson,
@@ -50,6 +53,8 @@ import {
   type TaskActions,
   type Readiness,
   type RescheduleTarget,
+  type RunRead,
+  type RunWaits,
   type Scheduler,
   type TaskRecord,
   type TaskStatus,
@@ -101,6 +106,8 @@ import type { UpdateTarget } from "../update/run-file.js";
 export interface ReadinessRead {
   /** Probe again: the server's own install or start just changed the answer. */
   fresh?: boolean;
+  /** The run register as the request that asks has read it. */
+  runs?: RunRead;
   /** The ledger could not be read: the answer is not kept. */
   onLedgerError?: () => void;
   /** A background check this read started has ended: the kept answer is read again. */
@@ -109,6 +116,8 @@ export interface ReadinessRead {
 
 export interface ApiContext {
   store: TaskStore;
+  /** The request's one read of the live runs, set by {@link handleApi}: no reader of it runs before the request's own write. Absent = each reader reads the store. */
+  runs?: RunRead;
   dbPath: string;
   feed: GridFeed;
   /** The region when `region` is absent (tests, a fixed server). */
@@ -345,13 +354,15 @@ async function laterOptions(
 }
 
 /** The extra fields of one task item, or none. */
-type ItemExtra = (r: TaskRecord<unknown>) => Record<string, unknown>;
+type ItemExtra = (r: TaskRecord<unknown>, waits?: RunWaits) => Record<string, unknown>;
+
 
 /** List items with `later_options` (the client contract's task item), plus `extra`'s fields after them. */
 async function listItems(ctx: ApiContext, rows: readonly TaskRecord<unknown>[], extra?: ItemExtra): Promise<Record<string, unknown>[]> {
   const options = await laterOptions(ctx, rows);
   const titles = new Map<string, string | null>();
-  return rows.map((r) => ({ ...listSummary(ctx, r, titles), later_options: options.get(r.taskId) ?? [], ...extra?.(r) }));
+  const waits = runWaits(ctx.runs ?? ctx.store, { now: ctx.now?.() ?? new Date(), rows });
+  return rows.map((r) => ({ ...listSummary(ctx, r, titles), later_options: options.get(r.taskId) ?? [], ...runWaitFields(waits, r.taskId), ...extra?.(r, waits) }));
 }
 
 /**
@@ -372,13 +383,13 @@ async function itemStates(ctx: ApiContext, params: URLSearchParams): Promise<Ite
     if (!jobs.has(id)) jobs.set(id, ctx.store.getJob(id));
     return jobs.get(id);
   };
-  return (r) => {
+  return (r, waits) => {
     const job = r.status === "failed" && r.jobId ? jobOf(r.jobId) : undefined;
     const { states, note } = taskActionStates(r, { canReply: ctx.canReply !== false, serviceOff: off, fmt, ...(job ? { job } : {}) });
     if (ctx.caller !== "extension") return { action_states: states, action_note: note };
     const asked = askedTaskStates(r, states);
     // Only the popup's buttons: a command task's Retry question quotes its command and folder.
-    return { action_states: picked(asked, EXTENSION_FIELDS.task_action_states), action_note: note, ...popupRowWords(r, asked, fmt) };
+    return { action_states: picked(asked, EXTENSION_FIELDS.task_action_states), action_note: note, ...popupRowWords(r, asked, fmt, waits) };
   };
 }
 
@@ -494,9 +505,9 @@ async function taskDetail(ctx: ApiContext, taskId: string, params: URLSearchPara
   const r = ctx.store.get(taskId);
   if (!r) return error(404, "task not found");
   const states = await itemStates(ctx, params);
-  const [item] = await listItems(ctx, [r]);
+  const [item] = await listItems(ctx, [r], ctx.caller === "extension" ? states : undefined);
   // An extension gets the task's list item and nothing of its detail: no prompt, command, folder, session, output or error text.
-  if (ctx.caller === "extension") return { status: 200, body: { ...item, ...states?.(r) } };
+  if (ctx.caller === "extension") return { status: 200, body: item };
   const titles = new Map<string, string | null>();
   const events = ctx.store.listTaskEvents(r.taskId);
   const quota = ctx.quota();
@@ -661,7 +672,7 @@ async function act(
  */
 async function runNowAction(ctx: ApiContext, taskId: string): Promise<ApiResponse> {
   const res = await act(ctx, taskId, (s) => s.runNow(taskId, { actor: ctx.actor }));
-  const waitsFor = res.status === 200 ? ctx.store.activeJobRun(taskId) : undefined;
+  const waitsFor = res.status === 200 ? ctx.store.activeJobRun(taskId, ctx.runs) : undefined;
   return waitsFor ? { ...res, body: { ...(res.body as object), waits_for: waitsFor } } : res;
 }
 
@@ -1084,7 +1095,7 @@ function needsYouFields(
   const { body, readiness, now } = read;
   const counts = body.counts as Record<string, number>;
   const window = body.clean_window as CleanWindow | null;
-  const needs = needsYouCounts({ unread: body.unread as number, failed: ctx.store.countUnread({ status: "failed" }), pending: read.pending, now, readiness });
+  const needs = needsYouCounts({ unread: body.unread as number, failed: ctx.store.countUnread({ status: "failed" }), pending: read.pending, now, readiness, waits: runWaits(ctx.runs ?? ctx.store, { now }) });
   const fmt = formatterFor(params, now);
   const input = {
     needs,
@@ -1251,7 +1262,8 @@ function clientsRevoke(ctx: ApiContext, id: string): ApiResponse {
  * Route one authenticated `/api/*` request (SSE is handled by the server).
  * Returns 404 for an unknown path and 405 for a wrong method. An extension
  * caller's request runs in its own scope, so every title it gets is the
- * one `./titles.ts` shows an extension (title-source KTD4).
+ * one `./titles.ts` shows an extension (title-source KTD4). A request has
+ * one readiness answer and one read of the live runs.
  */
 export function handleApi(
   ctx: ApiContext,
@@ -1261,7 +1273,11 @@ export function handleApi(
   /** Parsed JSON object of a body route (the server checked type and size). */
   body: Body = {},
 ): Promise<ApiResponse> {
-  const answer = () => routeApi(ctx, method, pathname, params, body);
+  const runs = runRead(ctx.store);
+  const { readiness } = ctx;
+  let asked: Promise<Readiness> | undefined;
+  const request: ApiContext = { ...ctx, runs, ...(readiness ? { readiness: () => (asked ??= readiness({ runs })) } : {}) };
+  const answer = () => routeApi(request, method, pathname, params, body);
   return ctx.caller === "extension" ? asExtension(answer) : answer();
 }
 

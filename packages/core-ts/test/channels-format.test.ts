@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ATTACHMENT_LINE_CHARS, callbackFits, eventMessage, jobEndedMessage, jobPausedMessage, runPreview, runVerdict, telegramCommands, notReadyMessage, queueMessage, resultMessages, splitMessage, taskDoneMessage, taskFailedMessage, TELEGRAM_MESSAGE_MAX } from "../src/index.js";
+import { ATTACHMENT_LINE_CHARS, callbackFits, eventMessage, jobEndedMessage, jobPausedMessage, runPreview, runVerdict, telegramCommands, noRunWaits, notReadyMessage, queueMessage, resultMessages, splitMessage, taskDoneMessage, taskFailedMessage, TELEGRAM_MESSAGE_MAX } from "../src/index.js";
 import type { RunSession, TaskRecord } from "../src/index.js";
 import { clipEscaped } from "../src/channels/kinds/shared.js";
 
@@ -128,6 +128,13 @@ describe("channel texts", () => {
       ],
       [{ text: "2 Cancel", data: "c:t-2" }],
     ]);
+  });
+
+  it("the queue says what a due task waits for in place of the next tick", () => {
+    const due = rec({ status: "scheduled", completedAt: undefined, scheduledFor: "2020-01-01T10:00:00Z" });
+    const waits = { ...noRunWaits(), waiting: new Map([["t-1", { reason: "total" as const, text: "waits for a run slot: 1 of 1 in use" }]]) };
+    expect(queueMessage([due]).text).toContain("1. Weekly digest · next tick");
+    expect(queueMessage([due], new Date(), waits as never).text).toContain("1. Weekly digest · waits for a run slot: 1 of 1 in use");
   });
 
   it("splitMessage keeps every part within the limit", () => {

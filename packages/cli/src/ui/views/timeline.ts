@@ -39,7 +39,7 @@ import {
   type Keyed,
   type RowSource,
 } from "./agenda.js";
-import { readNeedsYou, serviceOff, type NeedsYouRead } from "./needs-you.js";
+import { dueTasksWait, readNeedsYou, serviceOff, type NeedsYouRead } from "./needs-you.js";
 import { presentRow, shortWhen, type Row, type RowContext } from "./rows.js";
 import { bandOf, countText, formatterFor, WORDS, type Formatter } from "./words.js";
 
@@ -158,6 +158,7 @@ function chartOf(b: Build, points: readonly ForecastPoint[], hours: readonly Hou
 
   // Markers: one per hour with waiting tasks, hollow for the tasks that start within 5 minutes.
   const markers: { id: string; x: number; y: number; count: number; label: string | null; hollow: boolean; band: string | null; aria: string; selected: string }[] = [];
+  const wait = dueTasksWait(b.needs);
   for (const h of b.hours) {
     const soon = h.key.endsWith("Tsoon");
     if (h.key.endsWith("Tunplanned")) continue;
@@ -176,8 +177,8 @@ function chartOf(b: Build, points: readonly ForecastPoint[], hours: readonly Hou
       label: count > 1 ? countText(count) : null,
       hollow: soon,
       band: band?.band ?? null,
-      aria: soon ? `${tasks} ${count === 1 ? "starts" : "start"} within 5 minutes` : `${tasks} at ${shortWhen(fmt, h.startK)}${band ? `, ${band.word}` : ""}`,
-      selected: `selected: ${soon ? "within 5 minutes" : shortWhen(fmt, h.startK)} · ${tasks}`,
+      aria: soon ? `${tasks} ${wait ? "due now" : `${count === 1 ? "starts" : "start"} within 5 minutes`}` : `${tasks} at ${shortWhen(fmt, h.startK)}${band ? `, ${band.word}` : ""}`,
+      selected: `selected: ${soon ? (wait ? "due now" : "within 5 minutes") : shortWhen(fmt, h.startK)} · ${tasks}`,
     });
   }
 
@@ -330,6 +331,7 @@ export async function timelineView(ctx: ApiContext, params: URLSearchParams): Pr
     jobs,
     bandAt: bandLookup(points ?? []),
     holding: needs.holding,
+    waits: needs.waits,
     runningSince: new Map(),
   };
   const waiting = entries.reduce((n, e) => n + e.count, 0);

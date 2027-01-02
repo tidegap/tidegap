@@ -6,7 +6,8 @@
  * acts with their states. The page counts, sorts and words nothing of a row.
  *
  * A row never pairs "now" with a word that contradicts it (issue #343): a
- * due task that is not late reads "starts within 5 minutes"; once two checks
+ * due task that is not late reads "starts within 5 minutes", or what it
+ * waits for; once two checks
  * pass without a start it is a late row with its cause.
  */
 
@@ -16,6 +17,7 @@ import {
   taskResultText,
   taskSummaryText,
   type JobRecord,
+  type RunWaits,
   type TaskRecord,
   type TaskStatus,
 } from "@tidegap/core";
@@ -110,6 +112,8 @@ export interface RowContext {
   bandAt: (ms: number) => Band | null;
   /** The running task that holds due tasks (the late cause `waits_for`). */
   holding: HoldingTask | null;
+  /** Why due tasks wait for a run slot or an earlier run; absent: none does. */
+  waits?: RunWaits;
   /** When each running task's run began, by task id. */
   runningSince: ReadonlyMap<string, string>;
   /** Leave out the Failed and New result tags: the group's sub-head says it. */
@@ -231,14 +235,14 @@ function popupWhen(r: TaskRecord<unknown>, fmt: Formatter): string | null {
 
 /**
  * A task row's words in the extension's popup: `when_short`, `action_line`
- * (its refused acts in one sentence, named as its buttons) and, on a failed
+ * (why a due task waits, then its refused acts in one sentence, named as its buttons) and, on a failed
  * task, `failure_line` (the cause of a known kind as the Agenda's failed
  * row says it; any other error line as a fixed sentence).
  */
-export function popupRowWords(r: TaskRecord<unknown>, states: ActionStates, fmt: Formatter): Record<string, string | null> {
+export function popupRowWords(r: TaskRecord<unknown>, states: ActionStates, fmt: Formatter, waits?: RunWaits): Record<string, string | null> {
   return {
     when_short: popupWhen(r, fmt),
-    action_line: popupActionLine(states),
+    action_line: [waitSentence(waits, r.taskId), popupActionLine(states)].filter(Boolean).join(" ") || null,
     ...(r.status === "failed" ? { failure_line: clipWords(extensionFailureSentence(r.error, taskProvider(r)), LINE_MAX) } : {}),
   };
 }
@@ -269,13 +273,23 @@ function cleanestLine(r: TaskRecord<unknown>, ctx: RowContext): string | null {
   return Number.isFinite(deadline) ? `cleanest hour${from} before ${lineWhen(ctx.fmt, deadline)}` : null;
 }
 
+/** The wait of a due task as a sentence of its own: "Waits for a run slot: 1 of 1 in use."; null when it may start. */
+export function waitSentence(waits: RunWaits | undefined, taskId: string): string | null {
+  const text = waits?.waiting.get(taskId)?.text;
+  return text ? `${text[0]!.toUpperCase()}${text.slice(1)}.` : null;
+}
+
 /** Why a late task has not started: the row's line, and the task pane's (the same words in both). */
-export function lateLine(cause: LateCause | undefined, ctx: Pick<RowContext, "holding" | "now">): string {
+export function lateLine(cause: LateCause | undefined, taskId: string, ctx: Pick<RowContext, "holding" | "now" | "waits">): string {
   switch (cause) {
     case "cannot_run":
       return "Tasks cannot run now: the background service is off.";
     case "waits_for":
       return `${waitsForText(ctx.holding, ctx.now.getTime())} Due tasks start when it ends.`;
+    case "no_slot":
+      return `Past its deadline. ${waitSentence(ctx.waits, taskId) ?? ""}`.trim();
+    case "earlier_run":
+      return waitSentence(ctx.waits, taskId) ?? "Not started at its time.";
     case "asleep":
       return `Late because the ${machine()} was off or asleep.`;
     default:
@@ -314,6 +328,12 @@ function act(states: ActionStates, key: string, label: string): RowAct[] {
   return state ? [{ key, label, state }] : [];
 }
 
+/** The running task a late task waits for: the row's and the group's "Open running task". */
+export function blockingTask(cause: LateCause | undefined, ctx: Pick<RowContext, "holding" | "waits">): string | undefined {
+  if (cause === "waits_for") return ctx.holding?.task_id;
+  return cause === "no_slot" ? ctx.waits?.overdue.runs[0] : undefined;
+}
+
 function actsOf(r: TaskRecord<unknown>, place: RowPlace, states: ActionStates, cause: LateCause | undefined, ctx: RowContext): RowAct[] {
   switch (place) {
     case "failed":
@@ -328,10 +348,10 @@ function actsOf(r: TaskRecord<unknown>, place: RowPlace, states: ActionStates, c
       return [...act(states, "reply", WORDS.acts.reply), ...act(states, "markRead", WORDS.acts.markRead)];
     case "running":
       return r.status === "running" ? act(states, "cancel", WORDS.acts.cancel) : [];
-    case "late":
-      if (cause === "waits_for" && ctx.holding) {
-        return [{ key: "open_task", label: WORDS.acts.openRunningTask, state: { allowed: true }, task_id: ctx.holding.task_id }];
-      }
+    case "late": {
+      const blocker = blockingTask(cause, ctx);
+      if (blocker) return [{ key: "open_task", label: WORDS.acts.openRunningTask, state: ALLOWED, task_id: blocker }];
+    }
     // falls through: a late task offers what a waiting one does
     default: {
       const moves = [...act(states, "runNow", WORDS.acts.runNow), ...act(states, "later", WORDS.acts.move)];
@@ -370,13 +390,15 @@ function lineOf(r: TaskRecord<unknown>, place: RowPlace, cause: LateCause | unde
     case "result":
       return lastLines(taskSummaryText(r) ?? taskResultText(r));
     case "late":
-      return lateLine(cause, ctx);
+      return lateLine(cause, r.taskId, ctx);
     case "waiting":
     case "later": {
       // No planned time: the due check never starts it, so it does not "start within 5 minutes".
       if (!r.scheduledFor) return NOT_PLANNED;
       const at = dueAt(r);
       if (Number.isFinite(at) && at > ctx.now.getTime()) return cleanestLine(r, ctx);
+      const wait = ctx.waits?.waiting.get(r.taskId);
+      if (wait) return wait.text;
       return r.parentTaskId ? "a reply starts within 5 minutes, not at a clean hour" : "starts within 5 minutes";
     }
     default:

@@ -20,6 +20,7 @@ type SqliteDatabase = NonNullable<TaskStoreOptions["db"]>;
 import { runQueueEvents, runQueueWait, WAIT_EXIT } from "../src/commands/queue-watch.js";
 import { runQueueList } from "../src/commands/queue.js";
 import { currentSession, UsageError, type SessionSources } from "../src/handoff/session.js";
+import { freeSlot, startRun } from "./live-run.js";
 import type { CapturedSession } from "../src/session/capture.js";
 
 const S1 = "sess-aaaa1111";
@@ -240,6 +241,19 @@ describe("queue wait", () => {
     expect(errs).toEqual([]);
     const json = await runQueueWait("t-wait", { db, json: true, ...fakeTime(), stderr: () => {} });
     expect(JSON.parse(json.rendered)).toMatchObject({ task_id: "t-wait", status: "completed", result: "hello\nworld\u001b[31m", error: null, result_path: null });
+  });
+
+  it("queue wait on the run of a tick that died returns once the next tick settled it", async () => {
+    const s = seeded();
+    s.upsert({ ...s.get("t-wait")!, scheduledFor: new Date(Date.now() - 60_000).toISOString() });
+    startRun(s, "t-wait");
+    const time = fakeTime((n) => {
+      if (n === 2) finish("failed", { error: "interrupted: the process of the run ended" });
+      if (n === 3) freeSlot(store(), "t-wait");
+    });
+    const res = await runQueueWait("t-wait", { db, timeout: "9m", ...time, stderr: () => {} });
+    expect(res.exitCode).toBe(WAIT_EXIT.failed);
+    expect(time.sleeps()).toBe(2);
   });
 
   it("queue wait returns 1 for failed and for cancelled", async () => {

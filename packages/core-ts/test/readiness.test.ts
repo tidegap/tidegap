@@ -336,7 +336,7 @@ describe("oldestTickRun", () => {
       row("python", { type: "provider_call", provider: "anthropic", model: "m", prompt: "p" });
       store.recordEvent("python", { kind: "dispatched", actor: "system" });
       expect(oldestTickRun(store)).toEqual({ taskId: "cmd", startedAt: NOW.toISOString(), timeLimit: 300_000 });
-      expect(oldestTickRun({ list: () => [], listTaskEvents: () => [] })).toBeNull();
+      expect(oldestTickRun({ list: () => [], listTaskEvents: () => [], runRegister: () => new Map() })).toBeNull();
     } finally {
       store.close();
     }

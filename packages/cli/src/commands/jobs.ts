@@ -48,6 +48,9 @@ import {
   removeJob,
   resumeJob,
   runJobNow,
+  dueRunWaits,
+  runRead,
+  runWaits,
   parseRetries,
   parseRetryDelay,
   retryPolicyText,
@@ -378,8 +381,13 @@ function secretNames(opts: JobsOptions): string[] {
   }
 }
 
+function viewCtx(store: TaskStore, scheduler: Scheduler | undefined, opts: JobsOptions): Parameters<typeof jobView>[1] {
+  const runs = runRead(store);
+  return { store, scheduler, secretNames: secretNames(opts), waits: (run) => dueRunWaits(runs, [run], new Date()) };
+}
+
 function viewOf(job: JobRecord, store: TaskStore, scheduler: Scheduler | undefined, opts: JobsOptions): View {
-  return jobView(job, { store, scheduler, secretNames: secretNames(opts) });
+  return jobView(job, viewCtx(store, scheduler, opts));
 }
 
 const NOTIFY_TEXT: Record<string, string> = { every_run: "every run", failures: "failures only", summary: "daily summary only" };
@@ -394,7 +402,7 @@ function nextLine(v: View): string {
   if (!next) return v.status === "active" ? "next run: none yet (the next tick plans one)" : "next run: none";
   if (next.status === "running" || next.status === "submitted") return `next run: running now (${runLabel(next.task_id)})`;
   const at = next.scheduled_for ? `planned ${next.scheduled_for}` : `from ${next.earliest}`;
-  return `next run: ${at}, deadline ${next.deadline} (${runLabel(next.task_id)})`;
+  return `next run: ${at}, deadline ${next.deadline} (${runLabel(next.task_id)})${next.waits ? `; ${next.waits}` : ""}`;
 }
 
 function lastLine(v: View): string | undefined {
@@ -479,7 +487,7 @@ export function renderJobList(views: readonly View[]): string {
     const next = v.next_run as Record<string, unknown> | null;
     const last = v.last_run as Record<string, unknown> | null;
     const nextText = next ? String(next.scheduled_for ?? `~${next.earliest}`) : "-";
-    return `${pad(String(v.job_id), 14)}${pad(String(v.status), 8)}${pad(cadenceLabel(v), 22)}${pad(nextText, 26)}${pad(last ? String(last.outcome) : "-", 8)}${safe(String(v.title))}`;
+    return `${pad(String(v.job_id), 14)}${pad(String(v.status), 8)}${pad(cadenceLabel(v), 22)}${pad(nextText, 26)}${pad(last ? String(last.outcome) : "-", 8)}${safe(String(v.title))}${next?.waits ? `\n${pad("", 14)}${next.waits}` : ""}`;
   });
   return [`${pad("JOB", 14)}${pad("STATUS", 8)}${pad("CADENCE", 22)}${pad("NEXT", 26)}${pad("LAST", 8)}TITLE`, ...rows].join("\n");
 }
@@ -490,7 +498,8 @@ export function renderJobList(views: readonly View[]): string {
 export async function runJobsList(opts: JobsOptions & { all?: boolean; hint?: boolean } = {}): Promise<string> {
   return withScheduler(opts, (scheduler, store) => {
     const jobs = store.listJobs(opts.all ? {} : { status: ["active", "paused"] });
-    const views = jobs.map((j) => viewOf(j, store, scheduler, opts));
+    const ctx = viewCtx(store, scheduler, opts);
+    const views = jobs.map((j) => jobView(j, ctx));
     if (opts.json) return JSON.stringify({ jobs: views }, null, 2);
     const text = renderJobList(views);
     return opts.hint ? `${text}\n\n${JOBS_SNIPPET_HINT}` : text;
@@ -507,7 +516,7 @@ function requireJob(store: TaskStore, jobId: string): JobRecord {
 export async function runJobsShow(jobId: string, opts: JobsOptions = {}): Promise<string> {
   return withScheduler(opts, (scheduler, store) => {
     const job = requireJob(store, jobId);
-    if (opts.json) return JSON.stringify(jobDetailView(job, { store, scheduler, secretNames: secretNames(opts) }), null, 2);
+    if (opts.json) return JSON.stringify(jobDetailView(job, viewCtx(store, scheduler, opts)), null, 2);
     return renderJob(viewOf(job, store, scheduler, opts), loadNoticeLanguage(opts.config).language);
   });
 }
@@ -605,7 +614,7 @@ export async function runJobsAction(action: Action, jobId: string, opts: JobsOpt
         const keeps = planned?.status === "scheduled" || planned?.status === "queued"
           ? `; the planned run ${planned.taskId} keeps its time (${planned.scheduledFor ?? planned.notBefore ?? planned.deadline})`
           : "";
-        return `${jobId}: extra run ${task.taskId} runs on the next tick${keeps}`;
+        return `${jobId}: extra run ${task.taskId} ${runWaits(store, { rows: [task] }).waiting.get(task.taskId)?.text ?? "runs on the next tick"}${keeps}`;
       }
     }
   });

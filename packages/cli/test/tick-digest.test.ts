@@ -27,6 +27,7 @@ import { CHANNEL_LAST_META_PREFIX, channelSender, emitEvents, NOT_READY_META_KEY
 import { runTickOnce } from "../src/commands/tick.js";
 import { startFakeTelegram, type FakeTelegram } from "../../core-ts/test/fixtures/fake-telegram.js";
 import { heldFirstMail, heldFirstSend, HTTP_KINDS } from "./channel-kinds-helpers.js";
+import { startRun } from "./live-run.js";
 import { startFakeSink } from "./fixtures/fake-sink.js";
 
 const day = (d: number, h: number, m = 0) => new Date(2026, 9, d, h, m);
@@ -111,6 +112,24 @@ describe("daily summary in emitEvents", () => {
     await emit(day(20, 9));
     expect(digests()[0]!.text).toContain("- title py");
     expect(digests()[0]!.text).not.toContain("title old");
+  });
+
+  it("counts each run once: runs that ended beside each other, one whose slot is not free yet, and one still live", async () => {
+    row("w", ["digest"]);
+    store.setMeta(DIGEST_LAST_META_KEY, day(19, 9).toISOString());
+    for (const id of ["a", "b", "live"]) {
+      store.setMeta("run_register", "{}");
+      store.upsert({ taskId: id, status: "scheduled", enqueuedAt: day(19, 10).toISOString(), scheduledFor: day(19, 11).toISOString(), region: "DE", title: `title ${id}` } as TaskRecord<unknown>);
+      startRun(store, id, { now: day(19, 12).getTime() });
+    }
+    finished("a", "completed", day(19, 20));
+    finished("b", "completed", day(19, 20));
+    await emit(day(20, 9, 1));
+    expect(digests()[0]!.text).toContain("Tidegap daily summary: 2 done");
+    expect(digests()[0]!.text.match(/- title /g)).toHaveLength(2);
+    finished("live", "completed", day(20, 10));
+    await emit(day(21, 9, 1));
+    expect(digests()[1]!.text).toContain("Tidegap daily summary: 1 done");
   });
 
   it("no channel subscribed → nothing sent and no ledger write", async () => {

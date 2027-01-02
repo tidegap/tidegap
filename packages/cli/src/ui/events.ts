@@ -1,14 +1,16 @@
 /**
  * Change feed for `tidegap ui` (KTD10). Only while a client listens it polls
  * `PRAGMA data_version`, then the ledger change counter, and only a moved
- * counter re-reads the task fingerprints and job revisions; the server calls
+ * counter re-reads the task fingerprints and job revisions. A run that starts
+ * or ends changes what every due task waits for, and their rows do not change:
+ * the change names them too. The server calls
  * `emit` after its own writes, which `data_version` does not see. A client
  * that read before it subscribed, with a commit in between that nobody told
  * it, gets one `tasks` event with no ids and `jobs`, which every client takes
  * as "reload all".
  */
 
-import type { TaskStore } from "@tidegap/core";
+import { RUN_REGISTER_META_KEY, RunRegisterError, type TaskStore } from "@tidegap/core";
 
 /** `ids`: tasks whose state changed; `jobs`: a job row changed (jobs U7). */
 export type TaskChangeListener = (ids: string[], jobs?: boolean) => void;
@@ -28,6 +30,8 @@ interface Baseline {
   count: number;
   fingerprints: Map<string, string>;
   jobPrints: string;
+  /** The dispatch of each live run, by task id. */
+  runs: Map<string, number>;
 }
 
 /**
@@ -56,6 +60,11 @@ class RecentReads {
   clear(): void {
     this.queue = [];
   }
+}
+
+/** The tasks whose run started or ended between two reads of the live runs. */
+function movedRuns(before: ReadonlyMap<string, number>, after: ReadonlyMap<string, number>): string[] {
+  return [...new Set([...before.keys(), ...after.keys()])].filter((id) => before.get(id) !== after.get(id));
 }
 
 export class TaskEvents {
@@ -175,21 +184,26 @@ export class TaskEvents {
     }
     let v: number;
     let count: number;
+    let runs: Map<string, number>;
     try {
       v = this.store.dataVersion();
       if (v === this.base.version) return;
       // The counter before the rows: a commit between the two reads is then seen again, never lost.
-      count = this.store.ledgerChangeCount();
+      ({ count, runs } = this.countAndRuns());
     } catch {
-      return;
-    }
-    if (count === this.base.count) {
-      this.base.version = v;
       return;
     }
     let next: Map<string, string>;
     let jobPrints: string;
+    let waiting: string[] = [];
     try {
+      // The end of a run takes its entry out after the row's own change: the counter does not move then.
+      const moved = movedRuns(this.base.runs, runs);
+      if (moved.length > 0) waiting = [...moved, ...this.dueIds()];
+      if (count === this.base.count && moved.length === 0) {
+        this.base.version = v;
+        return;
+      }
       next = this.store.taskFingerprints();
       jobPrints = this.jobSnapshot();
     } catch {
@@ -197,10 +211,11 @@ export class TaskEvents {
       return;
     }
     const prev = this.base;
-    this.base = { version: v, count, fingerprints: next, jobPrints };
-    const changed: string[] = [];
-    for (const [id, fp] of next) if (prev.fingerprints.get(id) !== fp) changed.push(id);
-    for (const id of prev.fingerprints.keys()) if (!next.has(id)) changed.push(id);
+    this.base = { version: v, count, fingerprints: next, jobPrints, runs };
+    const ids = new Set(waiting);
+    for (const [id, fp] of next) if (prev.fingerprints.get(id) !== fp) ids.add(id);
+    for (const id of prev.fingerprints.keys()) if (!next.has(id)) ids.add(id);
+    const changed = [...ids];
     const jobs = jobPrints !== prev.jobPrints;
     if (changed.length > 0 || jobs) for (const fn of this.listeners) fn(changed, jobs || undefined);
   }
@@ -209,8 +224,8 @@ export class TaskEvents {
   private readBaseline(): Baseline | undefined {
     try {
       const version = this.store.dataVersion();
-      const count = this.store.ledgerChangeCount();
-      return { version, count, fingerprints: this.store.taskFingerprints(), jobPrints: this.jobSnapshot() };
+      const { count, runs } = this.countAndRuns();
+      return { version, count, fingerprints: this.store.taskFingerprints(), jobPrints: this.jobSnapshot(), runs };
     } catch {
       return undefined;
     }
@@ -227,6 +242,22 @@ export class TaskEvents {
     this.timer = undefined;
     this.base = undefined;
     this.catchUp.clear();
+  }
+
+  /** The change counter and the live runs, in one statement. */
+  private countAndRuns(): { count: number; runs: Map<string, number> } {
+    const { count, meta } = this.store.changeCountAndMeta([RUN_REGISTER_META_KEY]);
+    try {
+      return { count, runs: new Map([...this.store.runsIn(meta.get(RUN_REGISTER_META_KEY)).values()].map((run) => [run.taskId, run.dispatchId])) };
+    } catch (err) {
+      if (err instanceof RunRegisterError) return { count, runs: new Map() };
+      throw err;
+    }
+  }
+
+  /** The tasks whose time has come: each may wait for a run slot. */
+  private dueIds(): string[] {
+    return this.store.list({ status: "scheduled", scheduledBy: new Date().toISOString() }).map((r) => r.taskId);
   }
 
   /** Every job row's id and revision (each job write adds one to it), removed jobs included. */

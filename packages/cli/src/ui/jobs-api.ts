@@ -34,11 +34,14 @@ import {
   jobRunLimits,
   nextOccurrence,
   jobWakeSession,
+  newestDispatch,
   pauseJob,
   removeJob,
   resolveTaskRunLimits,
   resumeJob,
   runJobNow,
+  dueRunWaits,
+  runWaitFields,
   runNowRefusal,
   runOutcome,
   runLimitValueError,
@@ -63,6 +66,8 @@ import {
   type ProviderName,
   type ResolvedRunLimits,
   type RunLimitsDetails,
+  type RunRead,
+  type RunWaits,
   type Scheduler,
   type TaskRecord,
   type TaskStore,
@@ -89,6 +94,8 @@ export interface JobsResponse {
 /** What the job routes need from the server's request context. */
 export interface JobsContext {
   store: TaskStore;
+  /** The request's one read of the live runs (`ApiContext.runs`). */
+  runs?: RunRead;
   scheduler?: Scheduler;
   /** Who this request's writes are recorded as (`page` or `client:<name>`). */
   actor?: string;
@@ -408,9 +415,7 @@ function preview(task: TaskRecord<unknown>): string | null {
 
 /** When the occurrence was dispatched (its last `dispatched` event), or null. */
 function startedAt(scheduler: Scheduler | undefined, taskId: string): string | null {
-  const events = scheduler?.listTaskEvents(taskId) ?? [];
-  for (let i = events.length - 1; i >= 0; i--) if (events[i]!.kind === "dispatched") return events[i]!.at;
-  return null;
+  return newestDispatch(scheduler?.listTaskEvents(taskId) ?? [])?.at ?? null;
 }
 
 /**
@@ -513,11 +518,11 @@ export function jobWakeView(job: JobRecord): { on: "failures" | "match"; pattern
  * The `Job` object. `actions` follow the caller: `edit` and `remove` only
  * for a caller that may author jobs. `missing_secrets` names the job's
  * secrets that the secrets file lacks (names only, never values); none when
- * `secretsUnknown` (the file could not be read).
+ * `secretsUnknown` (the file could not be read). `next_run.waits` needs `waits`.
  */
 export function jobView(
   job: JobRecord,
-  ctx: { store: TaskStore; scheduler?: Scheduler; canAuthorJobs?: boolean; secretNames?: readonly string[]; secretsUnknown?: boolean; now?: Date },
+  ctx: { store: TaskStore; scheduler?: Scheduler; canAuthorJobs?: boolean; secretNames?: readonly string[]; secretsUnknown?: boolean; now?: Date; waits?: (run: TaskRecord<unknown>) => RunWaits },
 ): JobView {
   const flat = flatOf(job.template);
   const limits = jobRunLimits(job, ctx.scheduler);
@@ -570,6 +575,7 @@ export function jobView(
           via_batch: live.batchId !== undefined,
           started_at: running ? startedAt(ctx.scheduler, live.taskId) : null,
           deferred_until: pendingLive ? deferredUntil(ctx.scheduler, live, ctx.now ?? new Date()) : null,
+          ...(ctx.waits ? runWaitFields(ctx.waits(live), live.taskId) : {}),
         }
       : null,
     last_run:
@@ -654,7 +660,7 @@ export function jobsSummary(store: TaskStore): { jobs: { active: number; paused:
  */
 export const EXTENSION_FIELDS = {
   job: ["job_id", "title", "status", "runner", "consecutive_failures", "pause_reason", "actions", "action_states", "status_line"],
-  next_run: ["task_id", "status", "earliest", "scheduled_for"],
+  next_run: ["task_id", "status", "earliest", "scheduled_for", "waits"],
   last_run: ["task_id", "outcome", "started_at", "completed_at"],
   run: ["task_id", "status", "scheduled_for", "started_at", "completed_at", "late"],
   summary: ["region", "active", "clean_window", "forecast_ok", "cursor", "finished", "jobs", "readiness", "limits", "needs_you", "badge", "tooltip", "lines", "update"],
@@ -715,7 +721,8 @@ function refusal(err: unknown): JobsResponse {
 }
 
 function viewCtx(ctx: JobsContext, secrets = secretNames(ctx)) {
-  return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now: ctx.now?.() };
+  const now = ctx.now?.();
+  return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now, waits: (run: TaskRecord<unknown>) => dueRunWaits(ctx.runs ?? ctx.store, [run], now ?? new Date()) };
 }
 
 /** The job answer, plus what `states=1` adds when the server gives it; without it the answer stays as before. */

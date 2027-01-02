@@ -178,6 +178,11 @@ export function newestEvent(events: readonly TaskEvent[], match: (e: TaskEvent) 
   return newest;
 }
 
+/** The dispatch of the current (or last) run: the one that says who owns it and since when. */
+export function newestDispatch(events: readonly TaskEvent[]): TaskEvent | undefined {
+  return newestEvent(events, (e) => e.kind === "dispatched");
+}
+
 /** The kind a status change implies when the writer named none (terminal moves only). */
 export function impliedEventKind(prevStatus: string, nextStatus: string): TaskEventKind | undefined {
   if (prevStatus === nextStatus) return undefined;

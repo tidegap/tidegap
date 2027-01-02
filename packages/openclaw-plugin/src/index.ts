@@ -82,6 +82,9 @@ import {
   isJobRepeat,
   jobParamsRefusal,
   jobToolView,
+  noRunWaits,
+  runWaitFields,
+  runWaits,
   jobUnsupportedRefusal,
   llmTimeoutArg,
   retryCapsArgs,
@@ -1089,6 +1092,8 @@ export default defineToolPlugin({
             delivery: (await readDeliveryRecord(params.task_id)) ?? null,
           };
         }
+        const ledger = scheduler.ledger();
+        const waits = ledger ? runWaits(ledger) : noRunWaits();
         return {
           total: tasks.length,
           // When a ticker last ran (this loop or `tidegap tick`), v0.17.
@@ -1099,6 +1104,7 @@ export default defineToolPlugin({
             status: t.status,
             region: t.region,
             scheduled_for: t.scheduledFor ?? null,
+            ...runWaitFields(waits, t.taskId),
             ...(t.jobId ? { job_id: t.jobId } : {}),
             // "submitted" (v0.12 batch routing): the task is awaiting Batch API
             // results. Surface the batch id whenever the core recorded one so a
@@ -1106,13 +1112,14 @@ export default defineToolPlugin({
             ...(t.batchId ? { batch_id: t.batchId } : {}),
           })),
           jobs: listJobs(scheduler).map((j) => {
-            const v = jobToolView(scheduler, j);
+            const v = jobToolView(scheduler, j, waits);
             return {
               job_id: v.jobId,
               title: v.title,
               status: v.status,
               guarantee: v.guarantee,
               next_run: v.nextRun ?? null,
+              ...(v.waits ? { waits: v.waits } : {}),
               last_outcome: v.lastOutcome ?? null,
               ...(v.pauseReason ? { pause_reason: v.pauseReason } : {}),
             };
