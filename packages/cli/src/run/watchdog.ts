@@ -10,7 +10,8 @@
  * sleep must not look like a hang.
  */
 
-import { writeSync } from "node:fs";
+import { write } from "node:fs";
+import { Worker } from "node:worker_threads";
 
 /** How often the thread looks at the beats. */
 const LOOK_MS = 15_000;
@@ -18,6 +19,8 @@ const LOOK_MS = 15_000;
 const HANG_MS = 10 * 60_000;
 /** A first pass longer than this gets the thread, also when it claimed nothing. */
 const FIRST_PASS_MS = 5_000;
+/** The signal waits at most this long for the line: a log that takes no byte can be what the process hangs on. */
+const SAY_MS = 1_000;
 
 /** What the thread gets. */
 export interface WatchdogData {
@@ -43,18 +46,16 @@ export function hangCounter(beats: () => number, looks: number): () => boolean {
 }
 
 /** The work of the thread. `say` writes straight to the descriptor: the streams of a thread go through the event loop that hangs. */
-export function guard({ beats, lookMs, looks, stamped }: WatchdogData, say: (line: string) => void = (line) => void writeSync(1, line)): void {
+export function guard({ beats, lookMs, looks, stamped }: WatchdogData, say: (line: string, said: () => void) => void = (line, said) => write(1, line, said)): void {
   const cell = new Int32Array(beats);
   const hangs = hangCounter(() => Atomics.load(cell, 0), looks);
-  setInterval(() => {
+  const end = () => void process.kill(process.pid, "SIGKILL");
+  const looking = setInterval(() => {
     if (!hangs()) return;
+    clearInterval(looking);
     const minutes = Math.round((lookMs * looks) / 60_000);
-    try {
-      say(`${stamped ? `${new Date().toISOString()} ` : ""}tick: no pass ended for ${minutes} minutes, so this process hangs and ends itself; the next start goes on with the work\n`);
-    } catch {
-      // the log is full or closed: the process ends all the same
-    }
-    process.kill(process.pid, "SIGKILL");
+    setTimeout(end, SAY_MS);
+    say(`${stamped ? `${new Date().toISOString()} ` : ""}tick: no pass ended for ${minutes} minutes, so this process hangs and ends itself; the next start goes on with the work\n`, end);
   }, lookMs);
 }
 
@@ -70,21 +71,13 @@ export interface WatchdogOptions {
 export class Watchdog {
   private readonly cell = new Int32Array(new SharedArrayBuffer(4));
   private readonly first: NodeJS.Timeout;
-  private worker: import("node:worker_threads").Worker | undefined;
+  private worker: Worker | undefined;
   private ended = false;
 
-  private constructor(
-    private readonly threads: typeof import("node:worker_threads"),
-    private readonly o: WatchdogOptions,
-  ) {
+  /** Watches from now on: the thread starts with {@link start}, or when no {@link beat} comes in the first 5 s. */
+  constructor(private readonly o: WatchdogOptions = {}) {
     this.first = setTimeout(() => this.start(), o.firstPassMs ?? FIRST_PASS_MS);
     this.first.unref();
-  }
-
-  /** Watch from now on: the thread starts with {@link start}, or when no {@link beat} comes in the first 5 s. */
-  static async arm(opts: WatchdogOptions = {}): Promise<Watchdog> {
-    // Loaded here: a command that runs no tick needs no threads.
-    return new Watchdog(await import("node:worker_threads"), opts);
   }
 
   /** Start the thread, once. Work goes on without it when it cannot start. */
@@ -99,7 +92,7 @@ export class Watchdog {
       stamped: this.o.stamped ?? false,
     };
     try {
-      this.worker = new this.threads.Worker(this.o.entry ?? new URL("../entries/watchdog.js", import.meta.url), { workerData, env: {}, execArgv: [] });
+      this.worker = new Worker(this.o.entry ?? new URL("../entries/watchdog.js", import.meta.url), { workerData, env: {}, execArgv: [] });
       this.worker.on("error", (err) => this.notWatched(err));
       this.worker.unref();
     } catch (err) {

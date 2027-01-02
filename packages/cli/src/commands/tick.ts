@@ -41,7 +41,7 @@ import { Coordinator, type TickLog } from "../run/coordinator.js";
 import { childState, hostChildReads } from "../run/leftovers.js";
 import { endsWithin, FinishQueue, LEFT_STEPS_MS, type NotifySpawner } from "../run/finish.js";
 import { setUpPass } from "../run/setup.js";
-import { Watchdog } from "../run/watchdog.js";
+import type { Watchdog } from "../run/watchdog.js";
 import { takeTickLock, TICK_LOCK_STALE_MS, tickRunning } from "../run/tick-lock.js";
 import { rotateOwnLog } from "../logs/rotate.js";
 import { checkForUpdateWhenStale, packageVersion, type UpdateCheckOptions } from "../update/cache.js";
@@ -222,7 +222,9 @@ export async function runTickOnce(opts: TickCommandOptions = {}, host: TickHost 
   }
   let watchdog: Watchdog | undefined;
   try {
-    watchdog = await host.watchdog?.();
+    // The work goes on without it.
+    // eslint-disable-next-line no-console
+    watchdog = await host.watchdog?.().catch((err: unknown) => void console.warn(`[tidegap] tick: a hang of this process will not be seen: ${err instanceof Error ? err.message : String(err)}`));
     return await lockedRound(opts, dbPath, host, () => lock?.release(), watchdog);
   } finally {
     watchdog?.stop();
@@ -343,7 +345,8 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
       void updateCheckAfterTick(opts);
     },
     version: (opts.installedVersion ?? packageVersion)(),
-    watchdog: () => Watchdog.arm({ stamped }),
+    // Its own bundle: a command that runs no tick does not load it.
+    watchdog: async () => new (await import("../entries/watchdog.js")).Watchdog({ stamped }),
   };
   if (opts.daemon) {
     const interval = Math.max(1, opts.interval ?? 60);

@@ -31,14 +31,14 @@ afterEach(async () => {
 
 describe("what is a hang", () => {
   /** The thread on fake time; `kills` has the time of each signal. */
-  function watched() {
+  function watched(says = true) {
     vi.useFakeTimers({ now: 0 });
     const beats = new SharedArrayBuffer(4);
     const kills: [number, unknown][] = [];
     vi.spyOn(process, "kill").mockImplementation((pid, signal) => void kills.push([pid, signal]) as never as true);
-    const fs = vi.fn();
+    const fs = vi.fn((_line: string, said: () => void) => void (says && said()));
     guard({ beats, lookMs: 15 * SEC, looks: 40, stamped: false }, fs);
-    return { beat: () => void Atomics.add(new Int32Array(beats), 0, 1), kills, said: () => fs.mock.calls.map(([line]) => line as string) };
+    return { beat: () => void Atomics.add(new Int32Array(beats), 0, 1), kills, said: () => fs.mock.calls.map(([line]) => line) };
   }
 
   it("10 minutes without a beat: one line, and a signal to its own process only", () => {
@@ -50,6 +50,14 @@ describe("what is a hang", () => {
     vi.advanceTimersByTime(15 * SEC);
     expect(w.kills).toEqual([[process.pid, "SIGKILL"]]);
     expect(w.said()).toEqual(["tick: no pass ended for 10 minutes, so this process hangs and ends itself; the next start goes on with the work\n"]);
+  });
+
+  it("a log that takes no byte, which can be the hang itself: the signal comes 1 s later", () => {
+    const w = watched(false);
+    vi.advanceTimersByTime(10 * MIN);
+    expect([w.said().length, w.kills.length]).toEqual([1, 0]);
+    vi.advanceTimersByTime(SEC);
+    expect(w.kills).toEqual([[process.pid, "SIGKILL"]]);
   });
 
   it("a sleep gap is no hang: every clock jumps 8 hours, the thread ticks once", () => {
@@ -80,8 +88,8 @@ describe("when the thread starts", () => {
   it("not for a pass that ends within 5 s, and not for one of an ended tick", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const ends = await Watchdog.arm({ entry });
-    const stopped = await Watchdog.arm({ entry });
+    const ends = new Watchdog({ entry });
+    const stopped = new Watchdog({ entry });
     vi.advanceTimersByTime(4_900);
     ends.beat();
     stopped.stop();
@@ -94,7 +102,7 @@ describe("when the thread starts", () => {
 
   it("for a pass that takes longer; when it cannot start, the tick says so and goes on", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const dog = await Watchdog.arm({ entry, firstPassMs: 1 });
+    const dog = new Watchdog({ entry, firstPassMs: 1 });
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("a hang of this process will not be seen")), 5_000);
     dog.stop();
   });
@@ -108,7 +116,7 @@ describe("a real process, with the built thread", () => {
       const end = Date.now() + 15000;
       const block = () => { while (Date.now() < end); };
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const dog = await Watchdog.arm({ lookMs: 50, hangMs: 600, firstPassMs: ${firstPassMs} });
+      const dog = new Watchdog({ lookMs: 50, hangMs: 600, firstPassMs: ${firstPassMs} });
       ${body}
       dog.stop();
       console.log("ended");`;

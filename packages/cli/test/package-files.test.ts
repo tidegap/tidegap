@@ -100,9 +100,9 @@ describe("published files", () => {
     });
   }
 
-  it("the program loads the resident entries' bundles only when their command runs", () => {
+  it("the program loads the entries' bundles only when their command runs", () => {
     const program = readFileSync(join(cliRoot, BUNDLES[0]!), "utf8");
-    expect([...program.matchAll(/import\(\s*"(\.\/entries\/[^"]+)"\s*\)/g)].map((m) => m[1]).sort()).toEqual(["./entries/channels-serve.js", "./entries/ui-server.js", "./entries/update.js"]);
+    expect([...program.matchAll(/import\(\s*"(\.\/entries\/[^"]+)"\s*\)/g)].map((m) => m[1]).sort()).toEqual(["./entries/channels-serve.js", "./entries/ui-server.js", "./entries/update.js", "./entries/watchdog.js"]);
     expect(program).not.toMatch(/from\s*"node:http"/);
   });
 
