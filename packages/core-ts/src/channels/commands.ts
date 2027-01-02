@@ -17,7 +17,7 @@ import {
   type PostponePreset,
   type PostponeTarget,
 } from "../postpone.js";
-import { runWaits, type RunWaits } from "../run-waits.js";
+import { runRead, runWaits, type RunRead, type RunWaits } from "../run-waits.js";
 import type { Scheduler } from "../scheduler.js";
 import type { TaskStore } from "../storage/sqlite.js";
 import type { JobRecord, TaskRecord, TaskStatus } from "../types.js";
@@ -206,9 +206,11 @@ export interface CommandContext {
   cancel(id: string): unknown;
   runNow(id: string): unknown;
   /** Another run of this task's job that is running or submitted, so a due run of the job waits for it. */
-  activeJobRun(id: string): string | undefined;
+  activeJobRun(id: string, runs: RunRead): string | undefined;
+  /** The live runs for one reply; make it after the command's own write. */
+  runs(): RunRead;
   /** Why each due task that may not start now waits. */
-  runWaits(): RunWaits;
+  runWaits(runs?: RunRead): RunWaits;
   laterOptions(record: TaskRecord<unknown>, now: Date): Promise<PostponeOption[]>;
   /** Active and paused jobs, oldest first. */
   listJobs(): JobRecord[];
@@ -238,8 +240,9 @@ export function commandContextFor(scheduler: Scheduler, store: TaskStore): Comma
     postpone: (id, target) => scheduler.postponeTask(id, target, { actor: "telegram" }),
     cancel: (id) => scheduler.cancelTask(id, { actor: "telegram" }),
     runNow: (id) => scheduler.runNow(id, { actor: "telegram" }),
-    activeJobRun: (id) => store.activeJobRun(id),
-    runWaits: () => runWaits(store),
+    activeJobRun: (id, runs) => store.activeJobRun(id, runs),
+    runs: () => runRead(store),
+    runWaits: (runs) => runWaits(runs ?? store),
     laterOptions: (record, now) => scheduler.postponeOptionsFor(record, now),
     listJobs: () => listJobs(scheduler),
     getJob: (id) => {
@@ -255,9 +258,10 @@ export function commandContextFor(scheduler: Scheduler, store: TaskStore): Comma
 
 /** The reply to a task's run now: a run of a job waits while another run of the job is active, any run while no slot is free for it. */
 function runNowReply(ctx: CommandContext, record: TaskRecord<unknown>, title: string): { answer: string; text: string } {
-  const active = record.jobId ? ctx.activeJobRun(record.taskId) : undefined;
+  const runs = ctx.runs();
+  const active = record.jobId ? ctx.activeJobRun(record.taskId, runs) : undefined;
   if (!active) {
-    const wait = ctx.runWaits().waiting.get(record.taskId)?.text;
+    const wait = ctx.runWaits(runs).waiting.get(record.taskId)?.text;
     if (wait) return { answer: `${wait[0]!.toUpperCase()}${wait.slice(1)}`, text: `${title} ${wait}.` };
     return { answer: "Runs at the next tick", text: `Runs at the next tick: ${title}.` };
   }

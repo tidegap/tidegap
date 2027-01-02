@@ -427,7 +427,7 @@ export async function readNeedsYou(ctx: ApiContext, now: Date): Promise<NeedsYou
   const due = [...ctx.store.list({ status: "scheduled", scheduledBy: dueBy }), ...ctx.store.list({ status: "queued", scheduledBy: dueBy })];
   const failures = listUnreadFailures(ctx.store, NEEDS_YOU_FAILED_MAX);
   const failed = ctx.store.countUnread({ status: "failed" });
-  const waits = runWaits(ctx.store, { now, rows: due });
+  const waits = runWaits(ctx.runs ?? ctx.store, { now, rows: due });
   const causes = lateCauses(due, now, readiness, waits);
   const holding = holdingTask(ctx.store, readiness);
   const counts = needsYouCounts({ unread: ctx.store.countUnread(), failed, pending: due, now, readiness, waits });

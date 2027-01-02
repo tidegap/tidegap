@@ -735,8 +735,8 @@ export type {
 } from "./run-limits.js";
 export { DEFAULT_MAX_RUNS, isLongRun, MAX_RUNS_KEY, maxRunsSetting, parseMaxRuns, planSlots, slotLimits, slotWait } from "./run-slots.js";
 export type { DueRun, SlotLimits, SlotReason, SlotRun, SlotWait } from "./run-slots.js";
-export { dueRunWaits, noRunWaits, runSlotTotal, runWaitFields, runWaitLines, runWaits, waitsForSlot } from "./run-waits.js";
-export type { RunWaits, RunWaitsOptions, RunWaitsStore } from "./run-waits.js";
+export { dueRunWaits, noRunWaits, runRead, runSlotTotal, runWaitFields, runWaitLines, runWaits, waitsForSlot } from "./run-waits.js";
+export type { RunRead, RunWaits, RunWaitsOptions, RunWaitsStore } from "./run-waits.js";
 export { parseRunRegister, parseWorkOwner, releaseWorkRight, RUN_REGISTER_META_KEY, runIsOver, runKey, RunRegisterError, takeWorkRight, WORK_BEAT_MS, WORK_OWNER_META_KEY } from "./run-register.js";
 export type { BatchPhase, ChildState, ClaimBatchOptions, ClaimResult, ClaimRunOptions, RunChild, RunEntry, RunKey, RunStart, RunStep, WorkOwner } from "./run-register.js";
 export {

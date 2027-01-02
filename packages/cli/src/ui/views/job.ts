@@ -178,7 +178,7 @@ export async function jobPaneView(ctx: ApiContext, jobId: string, params: URLSea
     runs: totals.count,
     secretsGuarded: secrets.guarded,
     startFix: off ? startFixOf(ctx, readiness) : null,
-    ...nextRunWait(dueRunWaits(ctx.store, nextRuns([f!]), now), f!),
+    ...nextRunWait(dueRunWaits(ctx.runs ?? ctx.store, nextRuns([f!]), now), f!),
   };
   const author = ctx.canAuthorJobs !== false;
   const states = job.status === "removed" ? {} : actionStatesOf(f!, ctx.store, author, w);

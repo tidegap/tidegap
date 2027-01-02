@@ -363,7 +363,7 @@ describe("what the new feed reads (AE1)", () => {
     const feed = new TaskEvents(server, 60_000);
     const seen: Event[] = [];
     feed.subscribe((ids, jobs) => seen.push({ ids, ...(jobs ? { jobs } : {}) }));
-    const count = vi.spyOn(server, "ledgerChangeCount");
+    const count = vi.spyOn(server, "changeCountAndMeta");
     const prints = vi.spyOn(server, "taskFingerprints");
     const list = vi.spyOn(server, "list");
     const jobs = vi.spyOn(server, "listJobs");
@@ -388,7 +388,7 @@ describe("what the new feed reads (AE1)", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const server = open();
     const writer = open();
-    const spies = (["dataVersion", "ledgerChangeCount", "taskFingerprints", "list", "listJobs"] as const).map((m) => vi.spyOn(server, m));
+    const spies = (["dataVersion", "changeCountAndMeta", "taskFingerprints", "list", "listJobs"] as const).map((m) => vi.spyOn(server, m));
     const feed = new TaskEvents(server, 50);
     feed.start();
     for (let i = 0; i < 5; i++) {
@@ -611,7 +611,7 @@ describe("the client lifecycle", () => {
     expect(prints).toHaveBeenCalledTimes(2);
 
     writer.upsert({ ...writer.get("a")!, status: "running" });
-    vi.spyOn(server, "ledgerChangeCount").mockImplementationOnce(busy);
+    vi.spyOn(server, "changeCountAndMeta").mockImplementationOnce(busy);
     feed.poll();
     prints.mockImplementationOnce(busy);
     feed.poll();

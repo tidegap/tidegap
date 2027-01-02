@@ -712,6 +712,11 @@ function noticeBody(bodyJson: unknown): { checked: boolean; resultPath?: string 
   }
 }
 
+/** What answers {@link TaskStore.runRegister}: the store, or the one read of a request (`RunRead`). */
+interface RegisterRead {
+  runRegister(): ReadonlyMap<string, RunEntry>;
+}
+
 export class TaskStore {
   private readonly db: SqliteDatabase;
   private txDepth = 0;
@@ -1848,7 +1853,12 @@ export class TaskStore {
    * when the register cannot be read.
    */
   runRegister(): Map<string, RunEntry> {
-    const register = parseRunRegister(this.getMeta(RUN_REGISTER_META_KEY));
+    return this.runsIn(this.getMeta(RUN_REGISTER_META_KEY));
+  }
+
+  /** {@link runRegister} of a register value that a statement of the caller has read; undefined = no run is live. */
+  runsIn(raw: string | undefined): Map<string, RunEntry> {
+    const register = parseRunRegister(raw);
     for (const entry of register.values()) {
       const jobId = entry.unread && entry.jobId === undefined ? this.get(entry.taskId)?.jobId : undefined;
       if (jobId !== undefined) entry.jobId = jobId;
@@ -1857,9 +1867,11 @@ export class TaskStore {
   }
 
   /** {@link runRegister}; undefined when it cannot be read: for a caller that starts nothing. */
-  private readableRuns(): Map<string, RunEntry> | undefined {
+  private readableRuns(): Map<string, RunEntry> | undefined;
+  private readableRuns(runs: RegisterRead): ReadonlyMap<string, RunEntry> | undefined;
+  private readableRuns(runs: RegisterRead = this): ReadonlyMap<string, RunEntry> | undefined {
     try {
-      return this.runRegister();
+      return runs.runRegister();
     } catch (err) {
       if (err instanceof RunRegisterError) return undefined;
       throw err;
@@ -1875,9 +1887,9 @@ export class TaskStore {
     });
   }
 
-  /** What the task waits for while an earlier run of it or of its job has not stopped; else undefined. */
-  earlierRun(taskId: string): SlotWait | undefined {
-    const register = this.runRegister();
+  /** What the task waits for while an earlier run of it or of its job has not stopped; else undefined. `runs`: the register the request has read. */
+  earlierRun(taskId: string, runs: RegisterRead = this): SlotWait | undefined {
+    const register = runs.runRegister();
     if (register.size === 0) return undefined;
     const jobId = this.get(taskId)?.jobId;
     return earlierRunWait(register.values(), { taskId, ...(jobId !== undefined ? { jobId } : {}) });
@@ -1933,18 +1945,19 @@ export class TaskStore {
    * The run of this row's job that holds its claim back: one that is running
    * or submitted, else one that left `running` and has not stopped yet (the
    * run register). Its task id, or undefined. A register that cannot be read
-   * names none: this is what a reply says, and the claim decides.
+   * names none: this is what a reply says, and the claim decides. `runs`: the
+   * register the request has read.
    */
-  activeJobRun(taskId: string): string | undefined {
+  activeJobRun(taskId: string, runs: RegisterRead = this): string | undefined {
     const active = this.activeJobRow(taskId);
     if (active) return active;
-    const register = this.readableRuns();
+    const register = this.readableRuns(runs);
     const jobId = register?.size ? this.get(taskId)?.jobId : undefined;
     return !register || jobId === undefined ? undefined : [...register.values()].find((run) => run.jobId === jobId && run.taskId !== taskId)?.taskId;
   }
 
   /** Another run of this row's job that is running or submitted. */
-  private activeJobRow(taskId: string): string | undefined {
+  activeJobRow(taskId: string): string | undefined {
     const row = this.db
       .prepare(`SELECT (${ACTIVE_JOB_RUNS_SQL} LIMIT 1) AS active FROM tasks WHERE task_id = ?`)
       .get(taskId) as { active: string | null } | undefined;

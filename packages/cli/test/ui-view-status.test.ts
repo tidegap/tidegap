@@ -425,8 +425,8 @@ describe("the readiness read shared by the summary and the status view", () => {
     await get();
     const any = expect.any(Function);
     expect(reads).toEqual([
-      { onLedgerError: any, onCheckDone: any },
-      { fresh: true, onLedgerError: any, onCheckDone: any },
+      { runs: expect.anything(), onLedgerError: any, onCheckDone: any },
+      { runs: expect.anything(), fresh: true, onLedgerError: any, onCheckDone: any },
     ]);
   });
 

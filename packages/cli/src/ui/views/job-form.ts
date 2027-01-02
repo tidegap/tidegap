@@ -685,7 +685,7 @@ async function readOnlyOf(ctx: ApiContext, job: JobRecord, line: string, author:
   } else {
     rows.push({ label: WORDS.jobs.repeats, value: `${scheduleText(job, fmt, nowMs)}${until}` });
     if (job.status !== "removed") {
-      const next = nextCell(f!, state, { fmt, nowMs, serviceOff: serviceOff(await readinessOrNone(ctx)), store: ctx.store, band: await bandLookup(ctx), ...nextRunWait(dueRunWaits(ctx.store, nextRuns([f!]), now), f!) });
+      const next = nextCell(f!, state, { fmt, nowMs, serviceOff: serviceOff(await readinessOrNone(ctx)), store: ctx.store, band: await bandLookup(ctx), ...nextRunWait(dueRunWaits(ctx.runs ?? ctx.store, nextRuns([f!]), now), f!) });
       rows.push({ label: WORDS.jobs.nextRun, value: next.sub ? `${next.text} · ${next.sub}` : next.text });
     }
     rows.push({ label: WORDS.form.tellMe, value: NOTIFY_CHOICES.find((c) => c.value === job.notify)?.label ?? String(job.notify) });

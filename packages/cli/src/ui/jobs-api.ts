@@ -66,6 +66,7 @@ import {
   type ProviderName,
   type ResolvedRunLimits,
   type RunLimitsDetails,
+  type RunRead,
   type RunWaits,
   type Scheduler,
   type TaskRecord,
@@ -93,6 +94,8 @@ export interface JobsResponse {
 /** What the job routes need from the server's request context. */
 export interface JobsContext {
   store: TaskStore;
+  /** The request's one read of the live runs (`ApiContext.runs`). */
+  runs?: RunRead;
   scheduler?: Scheduler;
   /** Who this request's writes are recorded as (`page` or `client:<name>`). */
   actor?: string;
@@ -719,7 +722,7 @@ function refusal(err: unknown): JobsResponse {
 
 function viewCtx(ctx: JobsContext, secrets = secretNames(ctx)) {
   const now = ctx.now?.();
-  return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now, waits: (run: TaskRecord<unknown>) => dueRunWaits(ctx.store, [run], now ?? new Date()) };
+  return { store: ctx.store, scheduler: ctx.scheduler, canAuthorJobs: ctx.canAuthorJobs, secretNames: secrets.names, secretsUnknown: secrets.guarded !== undefined, now, waits: (run: TaskRecord<unknown>) => dueRunWaits(ctx.runs ?? ctx.store, [run], now ?? new Date()) };
 }
 
 /** The job answer, plus what `states=1` adds when the server gives it; without it the answer stays as before. */

@@ -57,6 +57,7 @@ import {
   runKey,
   runWaitFields,
   runWaits,
+  runRead,
   RunRegisterError,
 } from "@tidegap/core";
 import type {
@@ -70,6 +71,7 @@ import type {
   QuotaResetConfig,
   RescheduleTarget,
   RunEntry,
+  RunRead,
   RunWaits,
   TaskListFilter,
   BoundedTaskList,
@@ -810,9 +812,9 @@ export function localDayBounds(day: string): { dayStart: Date; dayEnd: Date } {
 }
 
 /** When a due run starts that no other run of its job holds back: on the next tick, unless every slot it may use is taken. */
-function dueText(store: TaskStore, record: TaskRecord<unknown>): string {
+function dueText(store: TaskStore, record: TaskRecord<unknown>, runs: RunRead): string {
   try {
-    if (!store.earlierRun(record.taskId)) return runWaits(store, { rows: [record] }).waiting.get(record.taskId)?.text ?? "runs on the next tick";
+    if (!store.earlierRun(record.taskId, runs)) return runWaits(runs, { rows: [record] }).waiting.get(record.taskId)?.text ?? "runs on the next tick";
     return "waits for the earlier run of this task to stop, and runs at a tick after that (`tidegap status` names a run that needs you)";
   } catch (err) {
     if (err instanceof RunRegisterError) return `waits: ${err.message}`;
@@ -829,11 +831,12 @@ function nextTickLine(store: TaskStore, record: TaskRecord<unknown>): string {
   const last = store.getMeta(LAST_TICK_META_KEY);
   const now = Date.now();
   const due = record.status === "scheduled" && Date.parse(record.scheduledFor ?? "") <= now && !(Date.parse(record.notBefore ?? "") > now);
-  const active = due && record.jobId ? store.activeJobRun(record.taskId) : undefined;
+  const runs = runRead(store);
+  const active = due && record.jobId ? store.activeJobRun(record.taskId, runs) : undefined;
   const when = active
     ? `waits for ${active}, another run of job ${record.jobId} that is active, and runs at a tick after it ends`
     : due
-      ? dueText(store, record)
+      ? dueText(store, record, runs)
       : "runs on the next tick";
   return `${when} (last tick: ${last ?? "never recorded"})`;
 }

@@ -16,11 +16,50 @@ export function runSlotTotal(): number {
 
 /** The ledger as {@link runWaits} reads it (`TaskStore`). */
 export interface RunWaitsStore {
-  runRegister(): Map<string, RunEntry>;
+  runRegister(): ReadonlyMap<string, RunEntry>;
   get(taskId: string): TaskRecord<unknown> | undefined;
   getJob(jobId: string): { originCwd?: string } | undefined;
   list(filter: { status: "scheduled"; scheduledBy: string }): TaskRecord<unknown>[];
-  activeJobRun(taskId: string): string | undefined;
+  activeJobRow(taskId: string): string | undefined;
+}
+
+/** The run register and the live runs' rows as one request reads them: at most once, so every answer in it names the same runs. */
+export interface RunRead extends RunWaitsStore {
+  /** Use the register value another statement of this request has read (undefined: no run is live). False, and not used, after the first read. */
+  adopt(raw: string | undefined): boolean;
+}
+
+/** A {@link RunRead} of `store`. Keep it no longer than the request, and make it after the request's own write. */
+export function runRead(store: RunWaitsStore & { runsIn(raw: string | undefined): ReadonlyMap<string, RunEntry> }): RunRead {
+  let register: (() => ReadonlyMap<string, RunEntry>) | undefined;
+  const rows = new Map<string, TaskRecord<unknown> | undefined>();
+  const keep = (read: () => ReadonlyMap<string, RunEntry>): (() => ReadonlyMap<string, RunEntry>) => {
+    try {
+      const runs = read();
+      return () => runs;
+    } catch (err) {
+      // A register that cannot be read stays so for the whole request; a busy ledger may answer the next reader.
+      if (!(err instanceof RunRegisterError)) throw err;
+      return () => {
+        throw err;
+      };
+    }
+  };
+  return {
+    adopt: (raw) => {
+      if (register) return false;
+      register = keep(() => store.runsIn(raw));
+      return true;
+    },
+    runRegister: () => (register ??= keep(() => store.runRegister()))(),
+    get: (id) => {
+      if (!rows.has(id)) rows.set(id, store.get(id));
+      return rows.get(id);
+    },
+    getJob: (id) => store.getJob(id),
+    list: (filter) => store.list(filter),
+    activeJobRow: (id) => store.activeJobRow(id),
+  };
 }
 
 export interface RunWaitsOptions {
@@ -85,7 +124,7 @@ function pastDeadline(row: TaskRecord<unknown>, now: number): boolean {
 export function runWaits(store: RunWaitsStore, opts: RunWaitsOptions = {}): RunWaits {
   const now = (opts.now ?? new Date()).getTime();
   const total = opts.total ?? runSlotTotal();
-  let register: Map<string, RunEntry>;
+  let register: ReadonlyMap<string, RunEntry>;
   try {
     register = store.runRegister();
   } catch (err) {
@@ -104,7 +143,7 @@ export function runWaits(store: RunWaitsStore, opts: RunWaitsOptions = {}): RunW
     if (row.status !== "scheduled" || !isDue(row, now)) continue;
     const id = { taskId: row.taskId, ...(row.jobId ? { jobId: row.jobId } : {}) };
     // A run of the job that is not in the register: an older version or a batch has it.
-    const ofJob = row.jobId ? store.activeJobRun(row.taskId) : undefined;
+    const ofJob = row.jobId ? store.activeJobRow(row.taskId) : undefined;
     const earlier = earlierRunWait([...entries, ...(ofJob ? [{ taskId: ofJob, jobId: row.jobId!, long: false }] : [])], id);
     if (earlier) {
       waiting.set(row.taskId, earlier);

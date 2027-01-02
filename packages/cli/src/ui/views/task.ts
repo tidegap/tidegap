@@ -852,7 +852,7 @@ export async function taskView(ctx: ApiContext, params: URLSearchParams, id: str
   const waiting = r.status === "queued" || r.status === "scheduled";
   const points = waiting ? forecastPoints(ctx, r.region) : Promise.resolve([]);
   const readiness = await readinessOrNone(ctx);
-  const slots = waiting || r.status === "cancelled" ? runWaits(ctx.store, { now, rows: [r] }) : undefined;
+  const slots = waiting || r.status === "cancelled" ? runWaits(ctx.runs ?? ctx.store, { now, rows: [r] }) : undefined;
   const waitText = slots?.waiting.get(id)?.text;
   const late: LateCause | undefined = waiting ? lateCauses([r], now, readiness, slots).get(r.taskId) : undefined;
   const { states, paneNote, jobRunNow } = await statesOf(ctx, r, job, now, fmt, readiness);

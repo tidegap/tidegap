@@ -91,6 +91,7 @@ import {
   type TaskRunLimitsView,
 } from "./run-limits.js";
 import { byStart, isDue, isLongRun } from "./run-slots.js";
+import { runRead } from "./run-waits.js";
 import { quotaRepairs, quotaResetPassed, replanWork, resolveQuotaDeadline, type PlanWork, type QuotaResetConfig } from "./quota.js";
 import { tickDispatch } from "./readiness.js";
 import { redactBodyJson, redactPrompt } from "./redact.js";
@@ -2782,9 +2783,10 @@ export class Scheduler {
       return this.holding(record, "provider_call", () => this.dispatchProviderCall(record, adapters, { claim }), { dispatchId: claim.dispatchId, entryId: claim.dispatchId });
     }
     if (this.store && !this.store.claimScheduled(taskId)) {
-      const earlier = this.store.earlierRun(taskId);
+      const runs = runRead(this.store);
+      const earlier = this.store.earlierRun(taskId, runs);
       if (earlier) throw new Error(`expediteTask: ${taskId} ${earlier.text}; it runs at a tick after that`);
-      const active = record.jobId ? this.store.activeJobRun(taskId) : undefined;
+      const active = record.jobId ? this.store.activeJobRun(taskId, runs) : undefined;
       throw new Error(active ? otherRunActive(record, active) : racing);
     }
     return this.dispatchProviderCall(record, adapters);

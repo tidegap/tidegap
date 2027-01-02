@@ -661,6 +661,12 @@ describe("readiness line and cancel_all read only pending rows, answers unchange
     // Each due row may wait for a run slot.
     expect(list.mock.calls).toEqual([[{ status: "scheduled", scheduledBy: now.toISOString() }]]);
     expect(get).not.toHaveBeenCalled();
+    // The last tick, its runners and the live runs come in one statement; the register is read nowhere else.
+    const meta = vi.spyOn(store, "getMeta");
+    const metas = vi.spyOn(store, "changeCountAndMeta");
+    ledgerReadiness(scheduler, store, now);
+    expect(metas).toHaveBeenCalledTimes(1);
+    expect(meta).not.toHaveBeenCalled();
     list.mockClear();
     const pending = store.countByStatus({ status: ["queued", "scheduled"] });
     await call("cancel_all", {});

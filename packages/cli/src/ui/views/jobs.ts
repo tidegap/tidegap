@@ -651,7 +651,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     startFix: serviceOff(readiness) ? startFixOf(ctx, readiness) : null,
     secrets,
     band: await bandLookup(ctx),
-    waits: dueRunWaits(ctx.store, nextRuns(facts), now),
+    waits: dueRunWaits(ctx.runs ?? ctx.store, nextRuns(facts), now),
     canAuthor: ctx.canAuthorJobs !== false,
   };
 }
@@ -854,7 +854,7 @@ export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: 
   const lasts = new Map(getMany(store, jobs.flatMap((j) => (j.lastTaskId ? [j.lastTaskId] : []))).map((r) => [r.taskId, r]));
   const running = [...facts.values()].flatMap((f) => (f.next?.status === "running" ? [f.next.taskId] : []));
   const dispatched = listTaskEventsOf(store, running, ["dispatched"]);
-  const waits = dueRunWaits(store, nextRuns(facts.values()), now);
+  const waits = dueRunWaits(ctx.runs ?? store, nextRuns(facts.values()), now);
   return (job, view) => {
     const next = view.next_run as { deferred_until?: string | null } | null;
     const known = facts.get(job.jobId) ?? jobFacts(store, [job], noSecrets, now)[0]!;

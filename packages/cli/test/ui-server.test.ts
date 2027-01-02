@@ -967,13 +967,13 @@ describe("tidegap ui internals", () => {
     let prints = new Map([["t1", "scheduled||||"]]);
     const store = {
       dataVersion: () => version,
-      ledgerChangeCount: () => count,
+      changeCountAndMeta: () => ({ count, meta: new Map() }),
       taskFingerprints: () => {
         if (fail) throw new Error("SQLITE_BUSY");
         return prints;
       },
       listJobs: () => [],
-      runRegister: () => new Map(),
+      runsIn: () => new Map(),
     } as unknown as TaskStore;
     const events = new TaskEvents(store, 10_000);
     const seen: string[][] = [];

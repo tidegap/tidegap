@@ -36,15 +36,20 @@ import {
   readTickSleep,
   sleepReadNeeded,
   runnersFromSnapshot,
+  runRead,
+  RUN_REGISTER_META_KEY,
   runWaits,
   snapshotIsFresh,
   TaskStore,
+  TICK_RUNNERS_META_KEY,
+  TICK_SLEEP_META_KEY,
   TICKER_CODES,
   tickIntervalFor,
   type DaemonFact,
   type OldestRun,
   type Readiness,
   type RunnerFact,
+  type RunRead,
   type RunWaits,
   type SleepReading,
 } from "@tidegap/core";
@@ -86,6 +91,8 @@ export interface GatherReadinessOptions {
   fresh?: boolean;
   /** Called when the ledger exists but cannot be read: the answer then has no ledger facts and should not be kept. */
   onLedgerError?: () => void;
+  /** The one read of the run register of the request that asks; default its own. */
+  runs?: RunRead;
   /** The page server's background checks: the loaded probe and the sleep counter never block the read (`ui/service-check.ts`). */
   live?: LiveChecks;
   /** With `live`: called when a check this read started ends, so a kept answer can be read again. */
@@ -179,7 +186,7 @@ export function probeDaemon(
 }
 
 /** Ledger facts; nothing when the file does not exist or cannot be read. */
-function ledgerFacts(dbPath: string, now: Date, onError?: () => void): {
+function ledgerFacts(dbPath: string, now: Date, onError?: () => void, given?: RunRead): {
   lastTickAt: string | null;
   lastTickSleep: SleepReading | null;
   snapshot: ReturnType<typeof readTickRunners>;
@@ -192,13 +199,18 @@ function ledgerFacts(dbPath: string, now: Date, onError?: () => void): {
   let store: TaskStore | undefined;
   try {
     store = new TaskStore({ dbPath });
+    const { meta } = store.changeCountAndMeta([LAST_TICK_META_KEY, TICK_SLEEP_META_KEY, TICK_RUNNERS_META_KEY, ...(given ? [] : [RUN_REGISTER_META_KEY])]);
+    const tick = { getMeta: (key: string) => meta.get(key) };
+    const runs = given ?? runRead(store);
+    if (!given) runs.adopt(meta.get(RUN_REGISTER_META_KEY));
+    const ledger = store;
     return {
-      lastTickAt: store.getMeta(LAST_TICK_META_KEY) ?? null,
-      lastTickSleep: readTickSleep(store),
-      snapshot: readTickRunners(store),
+      lastTickAt: meta.get(LAST_TICK_META_KEY) ?? null,
+      lastTickSleep: readTickSleep(tick),
+      snapshot: readTickRunners(tick),
       pending: pendingProvidersFromStore(store),
-      oldestRun: oldestTickRun(store),
-      waits: runWaits(store, { now }),
+      oldestRun: oldestTickRun({ list: (f) => ledger.list(f), listTaskEvents: (id) => ledger.listTaskEvents(id), runRegister: () => runs.runRegister() }),
+      waits: runWaits(runs, { now }),
     };
   } catch {
     onError?.();
@@ -284,7 +296,7 @@ export async function gatherReadiness(opts: GatherReadinessOptions = {}): Promis
     : probeDaemon(opts, platform, home, nowMs);
   const { fact: daemon, lastExit } = probed;
   const intervalS = tickIntervalFor(daemon);
-  const ledger = ledgerFacts(opts.dbPath ?? defaultDbPath(), now, opts.onLedgerError);
+  const ledger = ledgerFacts(opts.dbPath ?? defaultDbPath(), now, opts.onLedgerError, opts.runs);
   // `sysctl` runs only for a gap that could raise a problem.
   let sleepCheck: ServiceCheck | undefined;
   let sleepNow: SleepReading | null;

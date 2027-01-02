@@ -10,7 +10,7 @@
  * as "reload all".
  */
 
-import { RunRegisterError, type TaskStore } from "@tidegap/core";
+import { RUN_REGISTER_META_KEY, RunRegisterError, type TaskStore } from "@tidegap/core";
 
 /** `ids`: tasks whose state changed; `jobs`: a job row changed (jobs U7). */
 export type TaskChangeListener = (ids: string[], jobs?: boolean) => void;
@@ -184,21 +184,20 @@ export class TaskEvents {
     }
     let v: number;
     let count: number;
+    let runs: Map<string, number>;
     try {
       v = this.store.dataVersion();
       if (v === this.base.version) return;
       // The counter before the rows: a commit between the two reads is then seen again, never lost.
-      count = this.store.ledgerChangeCount();
+      ({ count, runs } = this.countAndRuns());
     } catch {
       return;
     }
     let next: Map<string, string>;
     let jobPrints: string;
-    let runs: Map<string, number>;
     let waiting: string[] = [];
     try {
       // The end of a run takes its entry out after the row's own change: the counter does not move then.
-      runs = this.liveRuns();
       const moved = movedRuns(this.base.runs, runs);
       if (moved.length > 0) waiting = [...moved, ...this.dueIds()];
       if (count === this.base.count && moved.length === 0) {
@@ -225,8 +224,8 @@ export class TaskEvents {
   private readBaseline(): Baseline | undefined {
     try {
       const version = this.store.dataVersion();
-      const count = this.store.ledgerChangeCount();
-      return { version, count, fingerprints: this.store.taskFingerprints(), jobPrints: this.jobSnapshot(), runs: this.liveRuns() };
+      const { count, runs } = this.countAndRuns();
+      return { version, count, fingerprints: this.store.taskFingerprints(), jobPrints: this.jobSnapshot(), runs };
     } catch {
       return undefined;
     }
@@ -245,11 +244,13 @@ export class TaskEvents {
     this.catchUp.clear();
   }
 
-  private liveRuns(): Map<string, number> {
+  /** The change counter and the live runs, in one statement. */
+  private countAndRuns(): { count: number; runs: Map<string, number> } {
+    const { count, meta } = this.store.changeCountAndMeta([RUN_REGISTER_META_KEY]);
     try {
-      return new Map([...this.store.runRegister().values()].map((run) => [run.taskId, run.dispatchId]));
+      return { count, runs: new Map([...this.store.runsIn(meta.get(RUN_REGISTER_META_KEY)).values()].map((run) => [run.taskId, run.dispatchId])) };
     } catch (err) {
-      if (err instanceof RunRegisterError) return new Map();
+      if (err instanceof RunRegisterError) return { count, runs: new Map() };
       throw err;
     }
   }

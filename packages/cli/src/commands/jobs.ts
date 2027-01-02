@@ -49,6 +49,7 @@ import {
   resumeJob,
   runJobNow,
   dueRunWaits,
+  runRead,
   runWaits,
   parseRetries,
   parseRetryDelay,
@@ -381,7 +382,8 @@ function secretNames(opts: JobsOptions): string[] {
 }
 
 function viewCtx(store: TaskStore, scheduler: Scheduler | undefined, opts: JobsOptions): Parameters<typeof jobView>[1] {
-  return { store, scheduler, secretNames: secretNames(opts), waits: (run) => dueRunWaits(store, [run], new Date()) };
+  const runs = runRead(store);
+  return { store, scheduler, secretNames: secretNames(opts), waits: (run) => dueRunWaits(runs, [run], new Date()) };
 }
 
 function viewOf(job: JobRecord, store: TaskStore, scheduler: Scheduler | undefined, opts: JobsOptions): View {
@@ -496,7 +498,8 @@ export function renderJobList(views: readonly View[]): string {
 export async function runJobsList(opts: JobsOptions & { all?: boolean; hint?: boolean } = {}): Promise<string> {
   return withScheduler(opts, (scheduler, store) => {
     const jobs = store.listJobs(opts.all ? {} : { status: ["active", "paused"] });
-    const views = jobs.map((j) => viewOf(j, store, scheduler, opts));
+    const ctx = viewCtx(store, scheduler, opts);
+    const views = jobs.map((j) => jobView(j, ctx));
     if (opts.json) return JSON.stringify({ jobs: views }, null, 2);
     const text = renderJobList(views);
     return opts.hint ? `${text}\n\n${JOBS_SNIPPET_HINT}` : text;

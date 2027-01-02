@@ -11,7 +11,7 @@
 
 import { existsSync } from "node:fs";
 
-import { LAST_PASS_META_KEY, newestDispatch, pendingProvidersFromStore, problemLine, RunRegisterError, stripControlChars, TaskStore, type DaemonFact, type Readiness } from "@tidegap/core";
+import { LAST_PASS_META_KEY, newestDispatch, pendingProvidersFromStore, problemLine, RUN_REGISTER_META_KEY, runRead, RunRegisterError, stripControlChars, TaskStore, type DaemonFact, type Readiness, type RunRead } from "@tidegap/core";
 
 import { deliveryReport, statusDeliveryLine, type DeliveryOptions, type DeliveryReport } from "./delivery.js";
 import { gatherReadiness, type GatherReadinessOptions } from "../readiness.js";
@@ -81,23 +81,22 @@ interface TickWork {
 }
 
 /** {@link TickWork}; empty when the ledger does not exist. */
-function tickWork(dbPath: string, now: Date, exec: StatusCommandOptions["exec"]): TickWork {
+function tickWork(dbPath: string, now: Date, exec: StatusCommandOptions["exec"], store: TaskStore | undefined, runs: RunRead | undefined): TickWork {
   const out: TickWork = { live: [], held: [] };
   if (!existsSync(dbPath)) return out;
   out.silent = silentTick(dbPath, now, exec);
-  let store: TaskStore | undefined;
+  if (!store || !runs) return out;
   try {
-    store = new TaskStore({ dbPath });
-    out.lastPassAt = store.getMeta(LAST_PASS_META_KEY);
-    out.live = store.list({ status: "running" }).map(({ taskId }) => ({ task_id: taskId, started_at: newestDispatch(store!.listTaskEvents(taskId))?.at ?? null }));
-    out.held = heldBackRuns(store, { tickRuns: tickRunning(dbPath), now, exec });
+    const { meta } = store.changeCountAndMeta([LAST_PASS_META_KEY, RUN_REGISTER_META_KEY]);
+    runs.adopt(meta.get(RUN_REGISTER_META_KEY));
+    out.lastPassAt = meta.get(LAST_PASS_META_KEY);
+    out.live = store.list({ status: "running" }).map(({ taskId }) => ({ task_id: taskId, started_at: newestDispatch(store.listTaskEvents(taskId))?.at ?? null }));
+    out.held = heldBackRuns(store, { tickRuns: tickRunning(dbPath), now, exec, runs });
     // A run that waits for its end has its own line.
     const named = new Set(out.held.map((run) => run.task_id));
     out.live = out.live.filter((run) => !named.has(run.task_id));
   } catch (err) {
     if (err instanceof RunRegisterError) out.unreadable = `Tasks will not run: ${err.message}.`;
-  } finally {
-    store?.close();
   }
   return out;
 }
@@ -197,13 +196,31 @@ function deliveryOf(opts: DeliveryOptions): DeliveryReport | undefined {
   }
 }
 
+/** The ledger; undefined when there is none or it cannot be opened. */
+function openLedger(dbPath: string): TaskStore | undefined {
+  try {
+    return existsSync(dbPath) ? new TaskStore({ dbPath }) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runStatus(opts: StatusCommandOptions = {}): Promise<StatusResult> {
   const now = opts.now ?? new Date();
   const dbPath = opts.db ?? opts.dbPath ?? defaultDbPath();
-  const readiness = await gatherReadiness({ ...opts, dbPath, now });
+  let store: TaskStore | undefined;
+  let work: TickWork;
+  let readiness: Readiness;
+  try {
+    store = openLedger(dbPath);
+    const runs = store && runRead(store);
+    work = tickWork(dbPath, now, opts.exec, store, runs);
+    readiness = await gatherReadiness({ ...opts, dbPath, now, ...(runs ? { runs } : {}) });
+  } finally {
+    store?.close();
+  }
   const delivery = deliveryOf({ home: opts.home, ...opts.delivery });
   const update = updateFieldOnce(opts.home, opts.update);
-  const work = tickWork(dbPath, now, opts.exec);
   const { held, unreadable } = work;
   const ready = readiness.ready && unreadable === undefined;
   const rendered = opts.json

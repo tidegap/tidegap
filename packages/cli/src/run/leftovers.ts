@@ -16,7 +16,7 @@
  * the group can end and its id can go to a new one; no system call closes it.
  */
 
-import { newestDispatch, ownProcess, processExists, tickGone, type ChildState, type RunChild, type RunEntry, type Scheduler, type TaskStore } from "@tidegap/core";
+import { newestDispatch, ownProcess, processExists, tickGone, type ChildState, type RunChild, type RunEntry, type RunRead, type Scheduler, type TaskStore } from "@tidegap/core";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultExec, type ProbeExec } from "../platform/probe.js";
@@ -186,10 +186,10 @@ export interface HeldBackRun {
 const NO_OWNER_MS = 60 * 60_000;
 
 /** The runs {@link HeldBackRun} describes, for `tidegap status`. An entry of the wrong shape is always named. */
-export function heldBackRuns(store: TaskStore, opts: { tickRuns: boolean; now: Date; exec?: ProbeExec; reads?: ChildReads }): HeldBackRun[] {
+export function heldBackRuns(store: TaskStore, opts: { tickRuns: boolean; now: Date; exec?: ProbeExec; reads?: ChildReads; runs?: Pick<RunRead, "runRegister"> }): HeldBackRun[] {
   const reads = opts.reads ?? hostChildReads(opts.exec);
   const out: HeldBackRun[] = [];
-  const register = store.runRegister();
+  const register = (opts.runs ?? store).runRegister();
   for (const run of register.values()) {
     try {
       const ended = ownerEnded(run, opts.exec);

@@ -67,6 +67,9 @@ import {
   listJobs,
   scheduleJobInput,
   noRunWaits,
+  LAST_TICK_META_KEY,
+  RUN_REGISTER_META_KEY,
+  runRead,
   runWaitFields,
   runWaits,
   type RunWaits,
@@ -82,6 +85,7 @@ import {
   paramOptionalForHost,
   pendingProvidersFromStore,
   readTickRunners,
+  TICK_RUNNERS_META_KEY,
   runnersFromSnapshot,
   snapshotIsFresh,
   TaskStore,
@@ -471,27 +475,33 @@ export function ledgerReadiness(
   store: Pick<TaskStore, "getMeta"> | undefined,
   now: Date = new Date(),
 ): Readiness {
-  const snapshot = store ? readTickRunners(store) : null;
-  const pendingByProvider = scheduler.ledger()?.pendingProviderCounts() ?? {};
+  const ledger = scheduler.ledger();
+  const runs = ledger && runRead(ledger);
+  // The server's own store: the facts of the tick and the live runs in one statement.
+  const meta = ledger && ledger === store ? ledger.changeCountAndMeta([TICK_RUNNERS_META_KEY, LAST_TICK_META_KEY, RUN_REGISTER_META_KEY]).meta : undefined;
+  if (meta) runs?.adopt(meta.get(RUN_REGISTER_META_KEY));
+  const facts = meta ? { getMeta: (key: string) => meta.get(key) } : store;
+  const snapshot = facts ? readTickRunners(facts) : null;
+  const pendingByProvider = ledger?.pendingProviderCounts() ?? {};
   // Core picks the pending statuses; only tasks of the status it asks for are looked up in the ledger.
   const extra = pendingProvidersFromStore({ list: ({ status }) => memoryOnlyTasks(scheduler, (t) => t.status === status) });
   for (const [provider, n] of Object.entries(extra)) pendingByProvider[provider] = (pendingByProvider[provider] ?? 0) + n;
   return assessReadiness({
     daemon: "unknown",
-    lastTickAt: scheduler.lastTickAt() ?? null,
+    lastTickAt: (meta ? meta.get(LAST_TICK_META_KEY) : scheduler.lastTickAt()) ?? null,
     tickIntervalS: LEDGER_TICK_INTERVAL_S,
     runners:
       snapshot && snapshotIsFresh(snapshot, now, LEDGER_TICK_INTERVAL_S) ? runnersFromSnapshot(snapshot) : null,
     pendingByProvider,
-    waits: waitsOf(scheduler, now),
+    waits: runs ? runWaits(runs, { now }) : noRunWaits(),
     now,
   });
 }
 
 /** The run slots and the waits of the ledger; none without one. */
-function waitsOf(scheduler: Scheduler, now?: Date): RunWaits {
+function waitsOf(scheduler: Scheduler): RunWaits {
   const ledger = scheduler.ledger();
-  return ledger ? runWaits(ledger, now ? { now } : {}) : noRunWaits();
+  return ledger ? runWaits(ledger) : noRunWaits();
 }
 
 /**
