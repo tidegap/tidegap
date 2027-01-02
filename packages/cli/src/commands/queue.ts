@@ -844,6 +844,19 @@ export function writeResult(
   }
 }
 
+/** The events that start a run or take its row off `running`, but for `completed`, after which no cancel comes. */
+const RUN_MOVES: readonly TaskEvent["kind"][] = ["dispatched", "attempt_failed", "failed", "deferred", "cancelled"];
+
+/**
+ * Whether the cancel of a task stopped its run, and no tick has noted yet
+ * that the stop is over (`stopped_run`). A run that ended before the cancel
+ * gets no such note. `events`: all of the task, in the order of their ids.
+ */
+function stopNotNoted(events: readonly TaskEvent[]): boolean {
+  const [before, cancel] = events.filter((e) => RUN_MOVES.includes(e.kind)).slice(-2);
+  return before?.kind === "dispatched" && cancel?.details.stopped_run !== true;
+}
+
 /**
  * `tidegap queue cancel <id> [--series] [--release]`. `--series` on a run of
  * a job ends the job first, so no further run is planned, then cancels the
@@ -873,7 +886,9 @@ export async function runQueueCancel(
   try {
     if (opts.release) {
       run = entryNow();
-      const refusal = run ? releaseRefusal(run, { tickRuns: tickRunning(dbPath), exec: opts.exec }) : "no run of it waits for a release";
+      const status = scheduler.ledger()?.get(taskId)?.status;
+      const stopping = status === "cancelled" && stopNotNoted(scheduler.ledger()!.listTaskEventsAfter(taskId, 0));
+      const refusal = run ? releaseRefusal(run, { tickRuns: tickRunning(dbPath), rowRuns: status === "running", stopping, exec: opts.exec }) : "no run of it waits for a release";
       if (refusal) throw new Error(`queue cancel: ${taskId}: ${refusal}`);
       sameRun();
     }

@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createJob, mockGridFeed, Scheduler, TaskStore, WORK_OWNER_META_KEY, type ProviderAdapter, type TaskRecord, type TickDetails } from "@tidegap/core";
+import { createJob, LAST_PASS_META_KEY, mockGridFeed, Scheduler, TaskStore, WORK_OWNER_META_KEY, type ProviderAdapter, type TaskRecord, type TickDetails } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TickCommandOptions } from "../src/commands/tick.js";
@@ -385,6 +385,178 @@ describe("the end of the process", () => {
     put("b");
     await advance(30 * SEC);
     expect(ids()).toEqual(["a", "b"]);
+  });
+});
+
+it("a stop names the runs it waits for", async () => {
+  lasts.a = 2 * H;
+  put("a");
+  coordinate();
+  await advance(MIN);
+  stop.abort();
+  await advance(SEC);
+  expect(log.join("\n")).toMatch(/^tick: stops, and waits for a to end; a second signal ends the process at once$/m);
+});
+
+describe("a wall clock that is set back beside a live run", () => {
+  it("the passes and the beats go on, and a task that becomes due starts", async () => {
+    const dog = { start: vi.fn(), beat: vi.fn() };
+    lasts.a = 2 * H;
+    put("a");
+    coordinate({ total: 6, watchdog: dog });
+    await advance(MIN);
+    vi.setSystemTime(Date.now() - H);
+    put("b");
+    for (let i = 0; i < 12; i++) {
+      dog.beat.mockClear();
+      await advance(MIN);
+      expect(dog.beat).toHaveBeenCalled();
+    }
+    expect(ids()).toEqual(["a", "b"]);
+  });
+});
+
+describe("passes that do not succeed", () => {
+  it("the only one: nothing could start, so the process exits 1", async () => {
+    failing();
+    put("a");
+    coordinate();
+    await advance(SEC);
+    expect(ended?.exitCode).toBe(1);
+    expect(status("a")).toBe("scheduled");
+  });
+
+  const failing = () => vi.spyOn(Scheduler.prototype, "pass").mockRejectedValue(new Error("database is locked"));
+  const told = () => log.filter((l) => l.includes("no pass has succeeded for 10 minutes"));
+
+  it("for 10 minutes beside a live run: one line, the last complete pass stays in the ledger, and the run ends normally", async () => {
+    lasts.a = 30 * MIN;
+    put("a");
+    coordinate({ total: 6 });
+    await advance(SEC);
+    const at = store.getMeta(LAST_PASS_META_KEY);
+    expect(at).toBe(iso(NOW));
+    const pass = failing();
+    put("b");
+    await advance(9 * MIN);
+    expect(told()).toEqual([]);
+    await advance(11 * MIN);
+    expect(told()).toEqual(["tick: no pass has succeeded for 10 minutes; the live runs go on, and nothing else starts until one succeeds"]);
+    expect(store.getMeta(LAST_PASS_META_KEY)).toBe(at);
+    expect([status("a"), status("b")]).toEqual(["running", "scheduled"]);
+    pass.mockRestore();
+    await advance(MIN);
+    expect(ids()).toEqual(["a", "b"]);
+    expect(store.getMeta(LAST_PASS_META_KEY)).not.toBe(at);
+    await advance(10 * MIN);
+    expect(status("a")).toBe("completed");
+    expect(ended?.exitCode).toBe(0);
+  });
+
+  it("with nothing live: the process leaves", async () => {
+    // Leftover children keep the loop going until it is told to leave.
+    const scheduler = Scheduler.prototype.pass;
+    let n = 0;
+    vi.spyOn(Scheduler.prototype, "pass").mockImplementation(async function (this: Scheduler, ...args) {
+      if (++n > 1) throw new Error("database is locked");
+      return scheduler.apply(this, args);
+    });
+    let end!: (ended: boolean) => void;
+    leftovers = () => new Promise((resolve) => (end = resolve));
+    coordinate();
+    await advance(9 * MIN);
+    expect([told().length, ended]).toEqual([0, undefined]);
+    await advance(2 * MIN);
+    expect(told()).toEqual(["tick: no pass has succeeded for 10 minutes; this process ends, and the next start tries again"]);
+    const before = n;
+    await advance(5 * MIN);
+    expect(n).toBe(before);
+    end(false);
+    await advance(0);
+    expect(ended).toBeDefined();
+  });
+
+  it("the sleep of the machine between two failed passes is not counted as 10 minutes", async () => {
+    lasts.a = 12 * H;
+    put("a");
+    coordinate();
+    await advance(SEC);
+    failing();
+    await advance(MIN);
+    vi.setSystemTime(Date.now() + 8 * H);
+    await advance(2 * MIN);
+    expect(told()).toEqual([]);
+  });
+});
+
+describe("the watchdog", () => {
+  const watchdog = () => ({ start: vi.fn(), beat: vi.fn() });
+
+  it("is started by a second pass: the process stays, here for a leftover child", async () => {
+    const dog = watchdog();
+    leftovers = () => new Promise(() => undefined);
+    coordinate({ watchdog: dog });
+    await advance(SEC);
+    expect(dog.start).not.toHaveBeenCalled();
+    await advance(30 * SEC);
+    expect(dog.start).toHaveBeenCalled();
+    leftovers = undefined;
+  });
+
+  it("is not started by a pass that claims nothing", async () => {
+    const dog = watchdog();
+    coordinate({ watchdog: dog });
+    await advance(0);
+    expect(ended).toBeDefined();
+    expect(dog.start).not.toHaveBeenCalled();
+  });
+
+  it("gets no beat before the first pass has returned, so a first pass that takes long gets the thread", async () => {
+    const dog = watchdog();
+    let end!: () => void;
+    const real = Scheduler.prototype.pass;
+    vi.spyOn(Scheduler.prototype, "pass").mockImplementationOnce(async function (this: Scheduler, ...args) {
+      await new Promise<void>((resolve) => (end = resolve));
+      return real.apply(this, args);
+    });
+    coordinate({ watchdog: dog });
+    await advance(5 * MIN);
+    expect(dog.beat).not.toHaveBeenCalled();
+    end();
+    await advance(0);
+    expect(dog.beat).toHaveBeenCalled();
+    expect(ended).toBeDefined();
+  });
+
+  it.each(["run", "batch call"])("is started by the first %s", async (kind) => {
+    const dog = watchdog();
+    put("a", kind === "run" ? {} : { deadline: iso(NOW + 48 * H), scheduledFor: iso(NOW + H) });
+    coordinate({ watchdog: dog });
+    await advance(0);
+    expect(kind === "run" ? ids() : batch.submits).toEqual(["a"]);
+    expect(dog.start).toHaveBeenCalled();
+  });
+
+  it("gets a beat at least each minute while passes fail beside a live run, and while the process only waits for its run", async () => {
+    const dog = watchdog();
+    let installed = "1.0.0";
+    lasts.a = H;
+    put("a");
+    coordinate({ watchdog: dog, version: "1.0.0", installed: () => installed });
+    await advance(SEC);
+    const beatsEachMinute = async () => {
+      for (let i = 0; i < 12; i++) {
+        dog.beat.mockClear();
+        await advance(MIN);
+        expect(dog.beat).toHaveBeenCalled();
+      }
+    };
+    const pass = vi.spyOn(Scheduler.prototype, "pass").mockRejectedValue(new Error("database is locked"));
+    await beatsEachMinute();
+    pass.mockRestore();
+    installed = "1.1.0";
+    await beatsEachMinute();
+    expect(ended).toBeUndefined();
   });
 });
 

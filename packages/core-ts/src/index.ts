@@ -45,6 +45,7 @@ export {
   COMMAND_MAX_CHARS,
   defer,
   InvalidDeadlineError,
+  LAST_PASS_META_KEY,
   LAST_TICK_META_KEY,
   pickBestWindow,
   Scheduler,
@@ -733,7 +734,7 @@ export type {
 } from "./run-limits.js";
 export { DEFAULT_MAX_RUNS, isLongRun, MAX_RUNS_KEY, maxRunsSetting, parseMaxRuns, planSlots, slotLimits, slotWait } from "./run-slots.js";
 export type { DueRun, SlotLimits, SlotReason, SlotRun, SlotWait } from "./run-slots.js";
-export { parseRunRegister, parseWorkOwner, RUN_REGISTER_META_KEY, runIsOver, runKey, RunRegisterError, WORK_OWNER_META_KEY } from "./run-register.js";
+export { parseRunRegister, parseWorkOwner, releaseWorkRight, RUN_REGISTER_META_KEY, runIsOver, runKey, RunRegisterError, takeWorkRight, WORK_BEAT_MS, WORK_OWNER_META_KEY } from "./run-register.js";
 export type { BatchPhase, ChildState, ClaimBatchOptions, ClaimResult, ClaimRunOptions, RunChild, RunEntry, RunKey, RunStart, RunStep, WorkOwner } from "./run-register.js";
 export {
   DEFAULT_PUE,

@@ -17,6 +17,8 @@ import type { UpdateHost } from "../src/update/host.js";
 import { runUpdate, UPDATE_RUN_FILE, type UpdateContext, type UpdateExec } from "../src/update/run.js";
 import { runRuntimeCommand, runtimeUpdate, runtimeRollback, SWAP_JOURNAL, type SwapPoint } from "../src/update/runtime-swap.js";
 import { words } from "../src/update/words.js";
+import type { LiveWork } from "../src/run/live-work.js";
+import { holdWork } from "../src/run/work-hold.js";
 
 const INSTALLED = "1.0.0";
 const LATEST = "1.1.0";
@@ -89,6 +91,9 @@ afterEach(() => {
   vi.useRealTimers();
   rmSync(root, { recursive: true, force: true });
 });
+
+/** What the host says while a task runs. */
+const TASK_RUNS: LiveWork = { why: "runs", ids: ["t-1"] };
 
 interface Options {
   latest?: string;
@@ -196,9 +201,8 @@ function world(o: Options = {}): World {
   };
   const fetch: RegistryFetch = async () => new Response(JSON.stringify({ name: "@tidegap/cli", version: latest }), { status: 200 });
   const host: UpdateHost = {
-    taskRunning: () => o.taskRunning === true,
-    tickRunning: () => o.tickLockSeen === true && existsSync(`${db}.tick.lock`),
-    tickLockStaleMs: 60_000,
+    liveWork: () => (o.taskRunning ? TASK_RUNS : o.tickLockSeen && existsSync(`${db}.tick.lock`) ? { why: "tick" } : undefined),
+    holdWork: (path) => (o.taskRunning ? TASK_RUNS : holdWork(path, "update")),
     defaultDbPath: () => db,
     reloadPendingFile: "reload-pending",
     dispatcher: () => undefined,
@@ -269,7 +273,7 @@ describe("tidegap update: the runtime folder", () => {
   it("a running task refuses: nothing asked, staged, swapped or written", async () => {
     const w = world({ taskRunning: true });
     expect(await runUpdate(w.ctx)).toBe(1);
-    expect(w.err).toEqual([words.taskRunning]);
+    expect(w.err).toEqual([words.liveWork(TASK_RUNS)]);
     expect(w.calls).toHaveLength(0);
     expectWhole(INSTALLED);
     for (const f of [UPDATE_RUN_FILE, "update-check.json", "update.lock"]) expect(existsSync(join(tidegapHome, f))).toBe(false);
@@ -282,7 +286,7 @@ describe("tidegap update: the runtime folder", () => {
     try {
       const w = world({ tickLockSeen: true });
       expect(await runUpdate(w.ctx)).toBe(1);
-      expect(w.err).toEqual([words.tickBusy]);
+      expect(w.err).toEqual([words.liveWork({ why: "tick" })]);
       expect(w.calls).toHaveLength(0);
       expectWhole(INSTALLED);
     } finally {
@@ -296,7 +300,7 @@ describe("tidegap update: the runtime folder", () => {
     const w = world({ duringSelfTest: () => (tick = tryFileLock(`${db}.tick`, 60_000)) });
     try {
       expect(await runUpdate(w.ctx)).toBe(1);
-      expect(w.err.at(-1)).toBe(words.tickBusy);
+      expect(w.err.at(-1)).toBe(words.liveWork({ why: "tick" }));
       expectWhole(INSTALLED);
       expect(existsSync(prev())).toBe(false);
       expect(runFile().state).toBe("failed");
@@ -464,7 +468,7 @@ describe("tidegap update: the runtime folder", () => {
     expect(await runUpdate(world().ctx)).toBe(0);
     const busy = world({ taskRunning: true });
     expect(await runRuntimeCommand(busy.ctx, "rollback")).toBe(1);
-    expect(busy.err).toEqual([words.taskRunning]);
+    expect(busy.err).toEqual([words.liveWork(TASK_RUNS)]);
     expectWhole(LATEST);
   });
 

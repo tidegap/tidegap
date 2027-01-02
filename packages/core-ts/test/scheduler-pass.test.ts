@@ -128,6 +128,72 @@ describe("a pass beside a run", () => {
   });
 });
 
+describe("whether a pass was complete", () => {
+  it("yes with nothing to do, with a claim, and with a typed answer; onClaim is called for the claim only", async () => {
+    const { s, put } = start();
+    const c = counting({ direct: never });
+    const onClaim = vi.fn();
+    expect((await s.pass({ anthropic: c.adapter }, { onClaim })).complete).toBe(true);
+    expect(onClaim).not.toHaveBeenCalled();
+    put("a");
+    put("b");
+    expect((await s.pass({ anthropic: c.adapter }, { onClaim })).complete).toBe(true);
+    expect(onClaim).toHaveBeenCalledTimes(1);
+    // "b" waits for the end of "a": an answer.
+    expect((await s.pass({ anthropic: c.adapter }, { onClaim })).complete).toBe(true);
+    expect(onClaim).toHaveBeenCalledTimes(1);
+  });
+
+  it("no when a picked row is neither claimed nor answered", async () => {
+    const { s, put, status } = start();
+    put("a");
+    vi.spyOn(h.store, "claimRun").mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+    const c = counting();
+    expect(await s.pass({ anthropic: c.adapter })).toMatchObject({ started: [], complete: false });
+    expect(status("a")).toBe("scheduled");
+    expect((await s.pass({ anthropic: c.adapter })).complete).toBe(true);
+  });
+
+  it("no when the ledger is busy at a claim: the pass tries no other row", async () => {
+    const { s, put, store } = start();
+    for (let i = 0; i < 200; i++) put(`t${i}`);
+    put("batch", { deadline: iso(NOW + 48 * H) });
+    const busy = () => {
+      throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+    };
+    const claimRun = vi.spyOn(store, "claimRun").mockImplementation(busy);
+    const claimBatch = vi.spyOn(store, "claimBatch").mockImplementation(busy);
+    const direct = { anthropic: counting({ batch: false }).adapter };
+    expect(await s.pass(direct)).toMatchObject({ started: [], complete: false });
+    expect(claimRun).toHaveBeenCalledTimes(1);
+    expect(await s.pass({ anthropic: counting().adapter })).toMatchObject({ started: [], complete: false });
+    expect(claimBatch).toHaveBeenCalledTimes(1);
+    expect(claimRun).toHaveBeenCalledTimes(1);
+    claimRun.mockRestore();
+    expect((await s.pass(direct)).started).toHaveLength(1);
+  });
+
+  it("no when a step failed, when the list of runs cannot be read, and when another process may work", async () => {
+    let broken = true;
+    const quotaConfig = () => {
+      if (broken) throw new Error("no such file");
+      return {};
+    };
+    const { s, put } = start({ lockedTick: { tick: A, isRunning: () => true }, quotaConfig });
+    expect((await s.pass({})).complete).toBe(false);
+    broken = false;
+    expect((await s.pass({})).complete).toBe(true);
+    h.store.setMeta("run_register", "{ cut");
+    expect((await s.pass({})).complete).toBe(false);
+    h.store.setMeta("run_register", "{}");
+    h.store.setMeta(WORK_OWNER_META_KEY, JSON.stringify({ ...B, kind: "update", beat: NOW }));
+    put("a");
+    expect(await s.pass({ anthropic: counting().adapter })).toMatchObject({ refused: true, complete: false });
+  });
+});
+
 describe("the planning of a pass", () => {
   it("starts due rows first and ends after 20 seconds when forecasts hang, in the job sweep too", async () => {
     const { s, put, feed, store } = start();

@@ -45,6 +45,7 @@ if [ -n "$resume" ]; then
 fi
 case "${FAKE_CLAUDE_MODE:-success}" in
   success) cat "$here/success.json" ;;
+  flood) exec head -c "${FAKE_CLAUDE_BYTES}" /dev/zero ;;
   notice) cat "$here/notice.json" ;;
   notice-paragraph) cat "$here/notice-paragraph.json" ;;
   empty-usage) cat "$here/empty-usage.json" ;;

@@ -9,17 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`tidegap queue cancel <id> --release`.** It frees a run whose end cannot be proved, so that it no longer holds back its job or a retry of its task. It also cancels the task when that is still open. `tidegap status` names such a run, its process and this command (`held_runs` in `--json`). It signals no process, and it is refused while a tick still runs the work.
+- **`tidegap status` shows the work of the tick.** It shows the last complete pass (`Last pass:`), each live run with its start (`Running:`), and a tick process that gave no sign of life for 2 minutes, with its pid (`Tick:`). `--json` has them as `last_pass_at`, `live_runs` and `silent_tick`.
+- **`tidegap queue cancel <id> --release`.** It frees a run whose end cannot be proved, so that it no longer holds back its job or a retry of its task. It also cancels the task when that is still open. `tidegap status` names such a run, its process and this command (`held_runs` in `--json`). It signals no process, and it is refused while a tick still runs or stops the work.
 
 ### Changed
 
 - **Schedules, planning and batch work go on while a long task runs.** Before, one long run held all of them until it ended. Due tasks still run one at a time.
 - **One tick process stays while work is left.** It ends when no run, no message and no newly due task is left. A `tidegap tick` beside it says that another tick process is running, and starts nothing.
 - **`tidegap tick` prints each start and each result when it happens.** Before, it printed them at the end. A carbon budget alert is also printed at once.
-- **`tidegap tick --once` exits 130 after Ctrl-C and 143 after SIGTERM.** It stops its run and records it first. `--daemon` still exits 0.
+- **`tidegap tick --once` exits 130 after Ctrl-C and 143 after SIGTERM.** It stops its command or provider call and records it first. A `claude` run finishes first, as with `--daemon`; the tick says that it waits, and a second Ctrl-C ends both. `--daemon` still exits 0.
+- **`tidegap update` and `tidegap install` need a moment when no task runs.** `update` changes nothing while a task runs, names the task, and asks you to run it again later. `install` writes its files, but on macOS it does not reload the tick service then. Both also hold back when the ledger cannot be read, and no tick can start a task until they are done.
+- **A `claude` run that prints more than 32 MiB is stopped and fails with a clear error.** Before, its output had no limit in memory.
 
 ### Fixed
 
+- **A tick that hangs ends itself.** After 10 minutes without a sign of life it writes one line to the log and ends, and the next start goes on with the work. Sleep does not count. When no pass succeeds for 10 minutes, the log says so, and a tick with no live task ends.
 - **A command or `claude` process that a dead tick left behind is ended before its task runs again.** Before, the next tick could start a second copy beside it. Tidegap signals the process only when its pid and its start time are the recorded ones. A cancelled or timed-out run that does not stop holds back the next run in the same way: `tidegap queue retry` and `tidegap queue run` say that the task waits for it.
 - **A run whose tick died right after it took the task is settled by the next tick.** Before, the row could stay `running`.
 - **A command that had finished is not run again when the tick died during its summary.**
@@ -34,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A tick that cannot open its lock file starts nothing and exits 1.** Before, it worked without the lock, and two ticks could run side by side.
 - **A tick lock is not taken from a live process because it is old, and the lock of a dead process is taken at once.**
 - **A result that the ledger refuses to store is not lost when the tick would end.** The tick stays and tries again.
-- **A tick that runs while another version is installed ends after its current run.** The next start runs the new version.
+- **A tick that runs while another version is installed ends after its current run.** The next start runs the new version. A `tidegap tick --daemon` that you started by hand also ends, with exit code 1: start it again.
 
 ## [0.37.2] — 2026-12-28
 

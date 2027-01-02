@@ -7,6 +7,7 @@
  */
 
 import { ownProcess, processExists, tickGone } from "@tidegap/core";
+import { lstatSync, readFileSync } from "node:fs";
 import { platform } from "node:os";
 
 import { fileLockHeld, tryFileLock, type FileLock, type LockStaleness } from "../atomic-file.js";
@@ -52,7 +53,23 @@ export function takeTickLock(dbPath: string, exec?: ProbeExec): Pick<FileLock, "
   };
 }
 
+/** A running tick that did not touch its lock for this long gives no sign of life. */
+const SILENT_MS = 2 * 60_000;
+
+/** The process that has the tick lock and gives no sign of life at `now`, and since when; undefined while the holder does, or nothing holds it. */
+export function silentTick(dbPath: string, now: Date, exec?: ProbeExec): { pid: number; since: Date } | undefined {
+  if (!tickRunning(dbPath, now, exec)) return undefined;
+  const path = `${lockTarget(dbPath)}.lock`;
+  try {
+    const since = lstatSync(path).mtime;
+    const pid = Number(/^(\d+) /.exec(readFileSync(path, "utf8"))?.[1]);
+    return pid > 0 && now.getTime() - since.getTime() > SILENT_MS ? { pid, since } : undefined;
+  } catch {
+    return undefined; // released meanwhile
+  }
+}
+
 /** Whether a Node tick runs on this ledger at `now`: its tick lock is there and not stale. */
-export function tickRunning(dbPath: string, now: Date = new Date()): boolean {
-  return dbPath !== ":memory:" && fileLockHeld(lockTarget(dbPath), TICK_LOCK_STALE_MS, holderRule(), now.getTime());
+export function tickRunning(dbPath: string, now: Date = new Date(), exec?: ProbeExec): boolean {
+  return dbPath !== ":memory:" && fileLockHeld(lockTarget(dbPath), TICK_LOCK_STALE_MS, holderRule(exec), now.getTime());
 }

@@ -301,6 +301,7 @@ describe("how long the lock is held", () => {
       started: [{ taskId: "b", phase: "batch_submit", done: new Promise((resolve) => (answer = () => resolve({ taskId: "b", status: "submitted" }))) }],
       messages: [],
       refused: false,
+      complete: true,
     });
     try {
       process.env.OLLAMA_HOST = "http://127.0.0.1:9";
@@ -393,6 +394,54 @@ describe("how long the lock is held", () => {
     daemon.signal("SIGTERM");
     expect((await daemon.closed).code).toBe(0);
   }, 30_000);
+});
+
+it("a tick process that is killed during a provider call leaves nothing in the way: the next tick settles the run as interrupted and it waits for its retry", async () => {
+  process.env.OLLAMA_HOST = await fakeOllama(60_000);
+  dueRow();
+  const tick = tickProcess(process.env.OLLAMA_HOST);
+  await until(() => calls === 1, tick);
+  tick.signal("SIGKILL");
+  await tick.closed;
+  expect(existsSync(lockFile())).toBe(true);
+  expect((await tickHere()).message).not.toBe(TICK_BUSY_MESSAGE);
+  const store = new TaskStore({ dbPath });
+  try {
+    expect(store.runRegister().size).toBe(0);
+    expect(store.listTaskEvents("due").find((e) => e.kind === "attempt_failed")?.details).toMatchObject({ reason: "interrupted" });
+    expect(store.get("due")).toMatchObject({ status: "scheduled" });
+  } finally {
+    store.close();
+  }
+}, 30_000);
+
+it("the watchdog of a tick is armed after the lock is taken, and stopped at the end; a busy tick arms none", async () => {
+  process.env.OLLAMA_HOST = await fakeOllama(0);
+  dueRow();
+  const dog = { start: vi.fn(), beat: vi.fn(), stop: vi.fn() };
+  const watchdog = vi.fn(async () => {
+    expect(existsSync(lockFile())).toBe(true);
+    return dog as never;
+  });
+  const opts = { db: dbPath, envFile: join(dir, "no-env"), budgetConfig: join(dir, "no-config"), notify: false, sleepNow: null, exec: realExec };
+  await runTickOnce(opts, { log: () => undefined, watchdog });
+  expect([watchdog, dog.beat, dog.stop].map((f) => f.mock.calls.length > 0)).toEqual([true, true, true]);
+  watchdog.mockClear();
+  writeFileSync(lockFile(), `${process.ppid} ${new Date().toISOString()}\n`);
+  expect((await runTickOnce(opts, { log: () => undefined, watchdog })).message).toBe(TICK_BUSY_MESSAGE);
+  expect(watchdog).not.toHaveBeenCalled();
+});
+
+it("a watchdog that cannot be loaded: the tick says so and works without it", async () => {
+  process.env.OLLAMA_HOST = await fakeOllama(0);
+  dueRow();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const { message } = await runTickOnce(
+    { db: dbPath, envFile: join(dir, "no-env"), budgetConfig: join(dir, "no-config"), notify: false, sleepNow: null, exec: realExec },
+    { watchdog: () => Promise.reject(new Error("no file")) },
+  );
+  expect(message).toContain("1 dispatched");
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("a hang of this process will not be seen: no file"));
 });
 
 describe("the signals of a tick process", () => {

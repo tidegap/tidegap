@@ -251,15 +251,16 @@ export interface LaunchAgentUnit {
   uid: number;
   /** False when the plist on disk was byte-identical before this install wrote it. */
   changed: boolean;
-  /** A task is running: `bootout` would SIGTERM the in-flight `tick --once`. */
-  busy: boolean;
+  /** Why it is not reloaded now, a sentence; `bootout` would end a tick at work with SIGTERM. */
+  busy?: string;
 }
 
 /**
  * Load the agent (KTD9): already loaded with an unchanged plist → nothing;
  * loaded, changed and busy → no reload, print the command; otherwise
  * `bootout` (a "not loaded" error is expected and ignored) then
- * `bootstrap gui/<uid> <plist>`.
+ * `bootstrap gui/<uid> <plist>`. `print` can also fail for a loaded agent, so
+ * a busy one gets no `bootout`: `bootstrap` alone ends nothing.
  */
 export async function loadLaunchAgent(unit: LaunchAgentUnit, exec: PlatformExec): Promise<LoadResult> {
   const domain = `gui/${unit.uid}`;
@@ -269,18 +270,18 @@ export async function loadLaunchAgent(unit: LaunchAgentUnit, exec: PlatformExec)
   if (loaded && !unit.changed) {
     return { ok: true, action: "unchanged", message: `${unit.label} is already loaded with this plist.` };
   }
-  if (loaded && unit.busy) {
-    return {
-      ok: true,
-      action: "deferred",
-      message: `${unit.label} was not reloaded: a task is running. When it finishes, run:\n     ${manual}`,
-      manual,
-    };
-  }
-  await exec("launchctl", ["bootout", target]);
+  const deferred = (what: string): LoadResult => ({
+    ok: true,
+    action: "deferred",
+    message: `${what} ${unit.busy} When no task runs, run tidegap install again, or reload it by hand:\n     ${manual}`,
+    manual,
+  });
+  if (loaded && unit.busy) return deferred(`${unit.label} was not reloaded, and launchd keeps the old settings.`);
+  if (!unit.busy) await exec("launchctl", ["bootout", target]);
   const boot = await exec("launchctl", ["bootstrap", domain, unit.plistPath]);
   if (boot.status !== 0) {
     const why = execFailure(boot, "launchctl");
+    if (unit.busy) return deferred(`${unit.label} was not loaded (launchctl bootstrap failed: ${why}).`);
     return {
       ok: false,
       action: "failed",

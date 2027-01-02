@@ -1,7 +1,7 @@
 /**
  * Bundles `dist/program.js` (tsc output) with `@tidegap/core` and `commander`
- * into one file, and each resident entry (`dist/entries/*.js`, the processes
- * that stay up) into its own file with only the code it runs; `dist/index.js`
+ * into one file, and each entry (`dist/entries/*.js`: the processes that stay
+ * up, and the thread that guards a tick) into its own file with only the code it runs; `dist/index.js`
  * and the subpath files stay as tsc wrote them.
  */
 import { createHash } from "node:crypto";
@@ -85,13 +85,13 @@ const entriesAtRunTime = (outDir) => ({
 });
 
 /**
- * The program, then one bundle per resident entry; each replaces its tsc file,
- * whose map no longer describes it. Nothing is written until all four are
- * built, and each carries the same stamp: a hash of every file the four read,
+ * The program, then one bundle per entry; each replaces its tsc file,
+ * whose map no longer describes it. Nothing is written until all are
+ * built, and each carries the same stamp: a hash of every file they read,
  * so the same sources give the same bundles and a bundle left from another
  * build has another stamp (`test/package-files.test.ts`).
  */
-const BUNDLES = ["program.js", "entries/channels-serve.js", "entries/ui-server.js", "entries/update.js"];
+const BUNDLES = ["program.js", "entries/channels-serve.js", "entries/ui-server.js", "entries/update.js", "entries/watchdog.js"];
 const inlined = new Map();
 const outputs = [];
 const inputs = new Set();

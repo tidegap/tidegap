@@ -83,7 +83,7 @@ The cause is the form of the tick, not that task. `packages/cli/src/commands/tic
 - AE4. Covers R3. Given a coordinator that got SIGKILL with two live `command` runs whose processes live on, when the next coordinator starts, then it ends both process groups, and only when a group is empty is its row settled as interrupted. Until then the row stays `running` and keeps its slot, and no retry of it starts.
 - AE5. Covers R4. Given ten due `claude-code` tasks and a usage limit that the first one reports, when the next pass runs, then the waiting tasks are deferred to the reset and no process starts for them. Runs already in flight defer themselves without using an attempt.
 - AE6. Covers R5. Given a half-hourly job whose run lasts 2 hours, when it ends, then one occurrence follows, at the next slot after now.
-- AE7. Covers R3. Given `tidegap tick --daemon` with two live runs, when it gets Ctrl-C, then it starts nothing new, stops both runs, settles both rows and exits 0.
+- AE7. Covers R3. Given `tidegap tick --daemon` with two live runs, when it gets Ctrl-C, then it starts nothing new, stops both runs, settles both rows and exits 0. A `claude` run is not stopped: it finishes first, as `10-jobs.md` says, and a second Ctrl-C ends it.
 - AE8. Covers R8. Given no due row and no submitted batch, when the tick runs, then it makes one pass, starts no process and no watchdog, and exits.
 - AE9. Covers R1. Given 50 due short tasks of one project, when the first two end, then the next two start at once, and never more than 2 are live.
 - AE10. Covers R3, R5. Given a job whose run was cancelled and whose command ignores SIGTERM, when the next occurrence is due before the command has ended, then the occurrence waits with the text `waits for the earlier run of this job to stop`.
@@ -128,6 +128,8 @@ Each line is final for this program. It says why the limit stays and where the u
 - Accepted limit: **backoff and quiet hours are read when a run ends, not when the tick ends** (KTD8). Read in: `CHANGELOG.md`.
 - Accepted limit: **a pause notice is settled by the first channel that takes it, and a resume cancels one that still waits** (KTD8). Read in: here only.
 - Accepted limit: **when two runs end within the same file write, the carbon alert can name the earlier one** (KTD8); it is still sent once and its total is right. Read in: here only.
+- Accepted limit: **a tick process that a user suspends** (Ctrl-Z, SIGSTOP) keeps the lock and the right to start work until it goes on or ends, because its process lives. Read in: `tidegap status`, which names a tick process that gives no sign of life.
+- Accepted limit: **messages that do not end do not keep the process.** When only finish work is left and none of it ends for 5 minutes, the process leaves and its log names what was not sent. Read in: the tick log.
 - Accepted limit: **after a download that failed, the retry, its status read included, shares the 5 minutes of the first download** (KTD7). Read in: `CHANGELOG.md`.
 
 ---
@@ -230,7 +232,7 @@ Each line is final for this program. It says why the limit stays and where the u
 
 - **KTD11. Hang and death of the coordinator.**
   - *Bounds.* Every wait in a pass has one: 5 seconds for SQLite, 10 seconds for `ps`, 20 seconds for planning.
-  - *Hang.* A small watchdog thread starts with the first claim or batch call, and in any case when the first pass has not ended after 5 seconds. So a first pass that waits for something for ever is covered. Each pass that returns is a beat, also a failed one, so a locked ledger is no hang. After 10 minutes of its own ticks without a beat, which makes it safe over a sleep, the thread writes one log line and ends its own process with SIGKILL on its own pid. The service starts the next one.
+  - *Hang.* A small watchdog thread starts with the first claim or batch call, and in any case when the first pass has not ended after 5 seconds. So a first pass that waits for something for ever is covered. Each pass that returns is a beat, also a failed one, so a locked ledger is no hang. From the second pass on, each turn of the loop between passes is a beat too, because a process that leaves makes no more passes while its run ends. A process that makes a second pass has the thread, also without a claim. After 10 minutes of its own ticks without a beat, which makes it safe over a sleep, the thread writes one log line and ends its own process with SIGKILL on its own pid. The service starts the next one.
   - *A loop that lives but starts nothing.* A pass is *successful* when it reached its end and every row that the planner picked was claimed or got a typed answer. After 10 minutes without a successful pass, the process writes a log line, and `tidegap status` shows the time of the last successful one. If nothing is live and no outcome is unwritten, it exits, and the service starts a fresh one. If runs are live, they go on.
   - *No sign of life.* `tidegap status` names a tick process whose lock file has not been touched for 2 minutes, with its pid.
   - *Death.* All live runs of the process lose their owner, 6 at most. The next coordinator settles each by KTD9, and the retry policy decides: one retry after 30 minutes by default, the job sweep for a job.
@@ -243,7 +245,7 @@ Each line is final for this program. It says why the limit stays and where the u
   - *Start identity:* on macOS the start time that `ps` gives; on Linux the start ticks in `/proc/<pid>/stat` with the boot id, which a clock step does not change. Reading it takes 2 seconds at most, because `claude` waits 3 seconds for its prompt. If it cannot be read, the run starts anyway, and after a death only an empty group proves its end.
   - *End of the command, start of its summary:* this step is written to the register before the summary begins. If the coordinator dies in the summary, the row ends with the class `after_command`, which has no retry. Today the finished command would run again.
 
-- **KTD13. Signals.** The daemon's handler is used in every mode, `--once` included. The first signal stops new starts, stops the children, aborts provider calls and settles every held run. A second one, 1 second later or more, settles at once what it can and exits with 128 plus the signal number. One row that cannot be settled does not stop the settling of the others. A child whose exit was not seen keeps its register entry, and the next coordinator proves its end. After a first signal `--once` exits with 128 plus the number and `--daemon` with 0, as today.
+- **KTD13. Signals.** The daemon's handler is used in every mode, `--once` included. The first signal stops new starts, stops the children of commands, aborts provider calls and settles every held run. A `claude` run finishes or reaches its time limit, as before; a batch submit in flight is not aborted, because only its answer names the batch. The second signal ends both. A second one, 1 second later or more, settles at once what it can and exits with 128 plus the signal number. One row that cannot be settled does not stop the settling of the others. A child whose exit was not seen keeps its register entry, and the next coordinator proves its end. After a first signal `--once` exits with 128 plus the number and `--daemon` with 0, as today.
 
 - **KTD14. One tick process per ledger.** The process holds today's tick lock from its first pass until nothing is live (the list in KTD1), and touches the file every 10 seconds, as today. So a free lock still means: no live run, no batch call, no unwritten outcome, no finish work. An older Node tick, `tidegap update`, `tidegap install` and `queue wait` read the lock that way already. `--daemon` releases the lock and the ledger key below while nothing is live.
   - *Who holds it.* New code judges the holder by pid and start time, not only by the age of the file, in `tickRunning` and the updater too. An error while the lock is opened means no pass.
@@ -253,7 +255,7 @@ Each line is final for this program. It says why the limit stays and where the u
 - **KTD15. Start, update and install.**
   - The service runs the loop until nothing is left. `tidegap tick --daemon` is the same loop without an end. A second `--daemon` skips its rounds while the first one holds the lock, and takes over later.
   - `tidegap tick --once` by hand beside a live coordinator prints that a tick process is running and that it starts due runs itself when a slot is free, and returns.
-  - *A version check in each pass.* At its head a pass compares the loaded version with the one installed on disk. When they differ, it starts nothing, lets the live runs end, and exits; the next service start runs the new code. This covers an update by a package manager.
+  - *A version check in each pass.* At its head a pass compares the loaded version with the one installed on disk. When they differ, it starts nothing, lets the live runs end, and exits; the next service start runs the new code. This covers an update by a package manager. A `--daemon` that a user started exits 1 and says that it must be started again.
   - `tidegap update` is refused while the lock is held or a run is live, as today, and its message names the runs. It now treats a ledger that it cannot read as busy. It holds the lock and the ledger key from the check until the services are restarted. A `--daemon` process that it cannot prove is named in its output with the way to stop it.
   - `tidegap install` takes the lock and the ledger key before it asks the service manager, and holds them until the reload is done. If it cannot get them, it postpones the reload, as it does today while a run lives. Today it reads "no run" first and reloads later, and a run can start in between.
 
@@ -612,6 +614,8 @@ These faults exist today. Each needs its own fix and its own plan; the first thr
 - **Lost channel message** (`packages/cli/src/channels/emit.ts`): a death between a run's outcome and its message loses the message. Result files, notices and wake are recovered.
 - **Deferred longer than needed** (`packages/core-ts/src/scheduler.ts`): a row deferred to a limit's reset stays there when the limit lifts early.
 - **Age rule for overdue batch rows** (Python scheduler and older Node runtimes): a `running` batch row is taken back by its age and not by its owner. The Python line of "Accepted limits" says what that can cost.
+- **An update or an install can begin beside a direct start** (`packages/core-ts/src/scheduler.ts`, `expediteTask` and `retryTask`): a start without the tick lock (MCP server, OpenClaw) does not ask for the right to start work.
+- **A channel event names the row's status of that moment** (`packages/cli/src/channels/emit.ts`): it should carry the outcome of its own attempt.
 
 ---
 

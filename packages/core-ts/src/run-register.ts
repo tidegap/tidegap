@@ -179,6 +179,44 @@ export function parseWorkOwner(raw: string | undefined): WorkOwner | undefined {
   }
 }
 
+/** How often the holder of the right to start work marks it. */
+export const WORK_BEAT_MS = 60_000;
+/** A holder that nobody can judge loses the right this long after its last mark. */
+const WORK_BEAT_LIMIT_MS = 10 * 60_000;
+
+/** The ledger as the right to start work needs it. */
+type WorkRightStore = { getMeta(key: string): string | undefined; setMetaIf(key: string, expected: string | undefined, next: string | undefined): boolean };
+
+/**
+ * Take the right to start work on a ledger for `owner`, or keep it and mark
+ * it. False while another holder lives; `ended` says whether it does not, and
+ * undefined (or a throw) leaves that to the age of its last mark. Throws when
+ * the ledger does.
+ */
+export function takeWorkRight(store: WorkRightStore, owner: Omit<WorkOwner, "beat">, ended: (holder: WorkOwner) => boolean | undefined): boolean {
+  const now = Date.now();
+  const raw = store.getMeta(WORK_OWNER_META_KEY);
+  const holder = parseWorkOwner(raw);
+  if (holder?.id === owner.id) {
+    if (Math.abs(now - holder.beat) < WORK_BEAT_MS) return true;
+  } else if (holder) {
+    let gone: boolean | undefined;
+    try {
+      gone = ended(holder);
+    } catch {
+      // nobody can tell: the age decides
+    }
+    if (!(gone ?? Math.abs(now - holder.beat) >= WORK_BEAT_LIMIT_MS)) return false;
+  }
+  return store.setMetaIf(WORK_OWNER_META_KEY, raw, JSON.stringify({ ...owner, beat: now } satisfies WorkOwner));
+}
+
+/** Give the right of {@link takeWorkRight} back, while the process with `id` has it. */
+export function releaseWorkRight(store: WorkRightStore, id: string): void {
+  const raw = store.getMeta(WORK_OWNER_META_KEY);
+  if (parseWorkOwner(raw)?.id === id) store.setMetaIf(WORK_OWNER_META_KEY, raw, undefined);
+}
+
 /** How a claimed run starts: its slot facts and the one `dispatched` event of the attempt. */
 export interface RunStart {
   project?: string;

@@ -193,8 +193,11 @@ export function heldBackRuns(store: TaskStore, opts: { tickRuns: boolean; now: D
   for (const run of register.values()) {
     try {
       const ended = ownerEnded(run, opts.exec);
-      if (!run.unread && !(ended ?? !opts.tickRuns)) continue;
+      const owned = !run.unread && !(ended ?? !opts.tickRuns);
+      // Its tick works on it; a `tick --daemon` lives on after the run, so only an ended row can wait for a child of it.
+      if (owned && store.get(run.taskId)?.status === "running") continue;
       const state = childState(run, reads);
+      if (owned && state !== "unproved") continue;
       if (state !== "gone") out.push({ task_id: run.taskId, pid: childPid(run), state: state === "live" ? "ending" : "unproved" });
       // A `running` row has a time rule; any other entry without a proven end of its owner stays until the user frees it.
       else if (ended === undefined && store.get(run.taskId)?.status !== "running") out.push({ task_id: run.taskId, pid: run.owner.pid, state: "owner_unproved" });
@@ -229,9 +232,17 @@ export function heldBackLine(run: HeldBackRun, id: string): string {
 /**
  * Why `queue cancel --release` may not free a run; undefined when it may:
  * its owner does not run it, and no process is proven to be its child.
+ * `rowRuns`: its row is `running`. A tick that lives keeps such a run, and it
+ * keeps one without a child; an ended row with an unproved child is the user's
+ * to free, because that tick can never prove the end either. `stopping`: its
+ * row is cancelled, and no tick has noted yet that its stop is over
+ * (`stopped_run`); while that tick lives, the run may still work.
  */
-export function releaseRefusal(run: RunEntry, opts: { tickRuns: boolean; exec?: ProbeExec; reads?: ChildReads }): string | undefined {
-  if (!(ownerEnded(run, opts.exec) ?? !opts.tickRuns)) return "a tick still runs it, so it cannot be released; `tidegap queue cancel` without --release stops it";
-  if (childState(run, opts.reads ?? hostChildReads(opts.exec)) !== "live") return undefined;
+export function releaseRefusal(run: RunEntry, opts: { tickRuns: boolean; rowRuns: boolean; stopping?: boolean; exec?: ProbeExec; reads?: ChildReads }): string | undefined {
+  const state = childState(run, opts.reads ?? hostChildReads(opts.exec));
+  const owned = !(ownerEnded(run, opts.exec) ?? !opts.tickRuns);
+  if (owned && opts.stopping) return "a tick still stops it, so it cannot be released yet; try again in 30 seconds. When this does not change, the tick could not note the end of the stop, and the run can be released once that tick process has ended";
+  if (owned && (opts.rowRuns || state === "gone")) return "a tick still runs it, so it cannot be released; `tidegap queue cancel` without --release stops it";
+  if (state !== "live") return undefined;
   return `process ${run.child!.pid} of that run still works, so it cannot be released. The next tick tries to end it; if it stays, end it yourself`;
 }

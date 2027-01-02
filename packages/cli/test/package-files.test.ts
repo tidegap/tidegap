@@ -11,7 +11,7 @@ import { DELIVERY_SCRIPTS } from "../src/delivery/scripts.js";
 const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(cliRoot, "dist");
 /** The files `scripts/bundle.mjs` writes: the program and the entries of the resident processes. */
-const BUNDLES = ["dist/program.js", "dist/entries/channels-serve.js", "dist/entries/ui-server.js", "dist/entries/update.js"];
+const BUNDLES = ["dist/program.js", "dist/entries/channels-serve.js", "dist/entries/ui-server.js", "dist/entries/update.js", "dist/entries/watchdog.js"];
 
 /** The build stamp on a bundle's first line, or undefined. */
 const stampOf = (text: string) => /^\/\/ @tidegap\/cli build ([0-9a-f]{16})\n/.exec(text)?.[1];
@@ -114,7 +114,7 @@ describe("published files", () => {
   });
 
   it("the update code is in its own entry only: the program loads it when `tidegap update` runs, and it takes the ledger code from the program", () => {
-    const marker = "Run tidegap update again after it ends.";
+    const marker = "Run tidegap update again when no task runs";
     const update = readFileSync(join(cliRoot, BUNDLES[3]!), "utf8");
     expect(update).toContain(marker);
     for (const b of BUNDLES.slice(0, 3)) expect(readFileSync(join(cliRoot, b), "utf8")).not.toContain(marker);

@@ -1617,12 +1617,18 @@ export class TaskStore {
 
   /** Write one ledger-wide meta value. */
   setMeta(key: string, value: string): void {
+    this.setMetas({ [key]: value });
+  }
+
+  /** Write several ledger-wide meta values in one statement. */
+  setMetas(values: Record<string, string>): void {
+    const entries = Object.entries(values);
     this.db
       .prepare(
-        `INSERT INTO meta (key, value) VALUES (?, ?)
+        `INSERT INTO meta (key, value) VALUES ${entries.map(() => "(?, ?)").join(", ")}
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
-      .run(key, value);
+      .run(...entries.flat());
   }
 
   /** Remove one meta value; a missing key is a no-op. */

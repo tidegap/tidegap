@@ -10,6 +10,7 @@ import {
   buildDefaultGridFeed,
   carbonBudgetConfigPath,
   GeminiAdapter,
+  LAST_PASS_META_KEY,
   LAST_TICK_META_KEY,
   loadCarbonBudgetConfig,
   loadNoticeLanguage,
@@ -161,12 +162,12 @@ export async function setUpPass(
   const snapshot: TickRunnersSnapshot = { at: new Date().toISOString(), providers: Object.keys(adapters).sort(), claude_lookup: claudeLookup };
   const start = Date.now();
   const sleepNow = opts.sleepNow !== undefined ? opts.sleepNow : readSleep();
-  if (evidence) recordTickEvidence(dbPath, snapshot, startedBy, sleepNow);
+  const idle = llmCount === 0 && !pendingNow().has("command") && !hasCommandJobs(dbPath) && !hasUnfinishedRuns(dbPath);
+  if (evidence) recordTickEvidence(dbPath, snapshot, startedBy, sleepNow, idle);
   const region = currentRegion({ flag: opts.region, env: env.defaultRegion, configPath: opts.budgetConfig }).region;
   // A new feed each UTC day: it says once a day that a key is missing.
   const feedFrom = JSON.stringify([env.grid, region, snapshot.at.slice(0, 10)]);
   const { feed, eiaNoticeDay } = before?.feedFrom === feedFrom ? before : tickFeed(env.grid, dbPath, region);
-  const idle = llmCount === 0 && !pendingNow().has("command") && !hasCommandJobs(dbPath) && !hasUnfinishedRuns(dbPath);
   return {
     runners,
     snapshot,
@@ -432,17 +433,17 @@ export function missingProviderKeysForPending(
  * machine's sleep counter at this tick (`last_tick_sleep`, with the tick
  * time; removed when it cannot be read) and who started the tick
  * (`last_tick_by`). Written before the no-adapter return, so a machine
- * without runners reads as `no_runner`, not `no_daemon`. Best-effort: an
- * unwritable ledger skips it.
+ * without runners reads as `no_runner`, not `no_daemon`. An `idle` tick has
+ * nothing to start and makes no pass, so it writes `last_pass_at` here.
+ * Best-effort: an unwritable ledger skips it.
  */
-function recordTickEvidence(dbPath: string, snapshot: TickRunnersSnapshot, by: TickSource, sleepNow: SleepReading | null): void {
+function recordTickEvidence(dbPath: string, snapshot: TickRunnersSnapshot, by: TickSource, sleepNow: SleepReading | null, idle: boolean): void {
   let store: TaskStore | undefined;
   try {
     store = new TaskStore({ dbPath });
-    store.setMeta(LAST_TICK_META_KEY, snapshot.at);
+    store.setMetas({ [LAST_TICK_META_KEY]: snapshot.at, [TICK_BY_META_KEY]: by, ...(idle ? { [LAST_PASS_META_KEY]: snapshot.at } : {}) });
     writeTickRunners(store, snapshot);
     writeTickSleep(store, sleepNow, new Date(snapshot.at));
-    store.setMeta(TICK_BY_META_KEY, by);
   } catch {
     // unreadable ledger: the tick itself reports the problem
   } finally {

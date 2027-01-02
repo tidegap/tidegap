@@ -41,6 +41,7 @@ import { Coordinator, type TickLog } from "../run/coordinator.js";
 import { childState, hostChildReads } from "../run/leftovers.js";
 import { endsWithin, FinishQueue, LEFT_STEPS_MS, type NotifySpawner } from "../run/finish.js";
 import { setUpPass } from "../run/setup.js";
+import { Watchdog } from "../run/watchdog.js";
 import { takeTickLock, TICK_LOCK_STALE_MS, tickRunning } from "../run/tick-lock.js";
 import { rotateOwnLog } from "../logs/rotate.js";
 import { checkForUpdateWhenStale, packageVersion, type UpdateCheckOptions } from "../update/cache.js";
@@ -192,6 +193,8 @@ export interface TickHost {
   housekeeping?: () => void;
   /** The version whose code this process runs. */
   version?: string;
+  /** Ends this process when the tick hangs; armed once the tick has its lock. */
+  watchdog?: () => Promise<Watchdog>;
 }
 
 /**
@@ -217,15 +220,18 @@ export async function runTickOnce(opts: TickCommandOptions = {}, host: TickHost 
       return { exitCode: 0, message: TICK_BUSY_MESSAGE };
     }
   }
+  let watchdog: Watchdog | undefined;
   try {
-    return await lockedRound(opts, dbPath, host, () => lock?.release());
+    watchdog = await host.watchdog?.();
+    return await lockedRound(opts, dbPath, host, () => lock?.release(), watchdog);
   } finally {
+    watchdog?.stop();
     tickInFlight = undefined;
     lock?.release();
   }
 }
 
-async function lockedRound(opts: TickCommandOptions, dbPath: string, host: TickHost, releaseLock: () => void): Promise<TickRunResult> {
+async function lockedRound(opts: TickCommandOptions, dbPath: string, host: TickHost, releaseLock: () => void, watchdog?: Watchdog): Promise<TickRunResult> {
   let coordinator: Coordinator | undefined;
   tickInFlight = () => {
     try {
@@ -269,6 +275,7 @@ async function lockedRound(opts: TickCommandOptions, dbPath: string, host: TickH
     housekeeping: host.housekeeping,
     version: host.version,
     installed: opts.installedVersion ?? packageVersion,
+    watchdog,
   });
   const { exitCode, message: summary, outdated } = await coordinator.run();
   return { exitCode, message: message(summary), ...(outdated ? { outdated } : {}) };
@@ -326,6 +333,7 @@ async function stoppable<T>(opts: TickCommandOptions, work: (stop: AbortSignal) 
 const exitCodeOf = (signal: NodeJS.Signals) => 128 + osConstants.signals[signal];
 
 export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
+  const stamped = opts.daemon === true || stampsOnceLog(process.env, process.stdout.isTTY);
   const host: TickHost = {
     // eslint-disable-next-line no-console
     log: (line) => console.log(line),
@@ -335,6 +343,7 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
       void updateCheckAfterTick(opts);
     },
     version: (opts.installedVersion ?? packageVersion)(),
+    watchdog: () => Watchdog.arm({ stamped }),
   };
   if (opts.daemon) {
     const interval = Math.max(1, opts.interval ?? 60);
@@ -368,7 +377,7 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
     return outdated ? 1 : 0;
   }
   // Kept until the process exits, so an error the CLI prints after a throw is stamped too.
-  if (stampsOnceLog(process.env, process.stdout.isTTY)) installLogStamps();
+  if (stamped) installLogStamps();
   rotateOwnLog(TICK_LOGS);
   const { result, stoppedBy } = await stoppable(opts, async (stop) => {
     const ended = await runTickOnce({ ...opts, signal: stop }, host);

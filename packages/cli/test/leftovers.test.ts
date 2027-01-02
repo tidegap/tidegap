@@ -295,7 +295,7 @@ describe("the child of a dead tick, fake machine", () => {
     const good = await leftRun(s, KID);
     const entries = Object.fromEntries(store.runRegister());
     store.setMeta("run_register", JSON.stringify({ ...entries, [bad]: { ...entries[bad], child } }));
-    const look = { tickRuns: false, now: new Date(), reads: m.reads };
+    const look = { rowRuns: true, tickRuns: false, now: new Date(), reads: m.reads };
     const held = heldBackRuns(store, look);
     expect(held).toEqual([{ task_id: bad, pid: undefined, state: "unproved" }, { task_id: good, pid: KID.pid, state: "ending" }]);
     expect(heldBackLine(held[0]!, bad)).toContain(`tidegap queue cancel ${bad} --release`);
@@ -376,7 +376,7 @@ describe("the child of a dead tick, fake machine", () => {
     const held = heldBackRuns(store, { tickRuns: false, now: new Date(), reads: m.reads });
     expect(held).toEqual([{ task_id: id, pid: KID.pid, state: "unproved" }]);
     expect(heldBackLine(held[0]!, id)).toContain(`tidegap queue cancel ${id} --release`);
-    expect(releaseRefusal(store.runRegister().get(id)!, { tickRuns: false, reads: m.reads })).toBeUndefined();
+    expect(releaseRefusal(store.runRegister().get(id)!, { rowRuns: true, tickRuns: false, reads: m.reads })).toBeUndefined();
   });
 
   it("a proven child: status promises no end of it, and --release is refused", async () => {
@@ -384,7 +384,7 @@ describe("the child of a dead tick, fake machine", () => {
     const id = await leftRun(nextTick(m.reads), KID);
     expect(heldBackRuns(store, { tickRuns: false, now: new Date(), reads: m.reads })).toEqual([{ task_id: id, pid: KID.pid, state: "ending" }]);
     const line = heldBackLine({ task_id: id, pid: KID.pid, state: "ending" }, id);
-    const refusal = releaseRefusal(store.runRegister().get(id)!, { tickRuns: false, reads: m.reads });
+    const refusal = releaseRefusal(store.runRegister().get(id)!, { rowRuns: true, tickRuns: false, reads: m.reads });
     expect(refusal).toContain("still works");
     for (const text of [line, refusal]) expect(text).toContain("The next tick tries to end it; if it stays, end it yourself");
   });
@@ -405,8 +405,35 @@ describe("the child of a dead tick, fake machine", () => {
     expect(held).toEqual([{ task_id: id, pid: process.ppid, state: "owner_unproved" }]);
     expect(heldBackLine(held[0]!, id)).toContain(`tidegap queue cancel ${id} --release`);
     expect(heldBackRuns(store, { tickRuns: true, now: new Date(), ...ask })).toEqual([]);
-    expect(releaseRefusal(run, { tickRuns: false, ...ask })).toBeUndefined();
-    expect(releaseRefusal(run, { tickRuns: true, ...ask })).toContain("a tick still runs it");
+    expect(releaseRefusal(run, { rowRuns: true, tickRuns: false, ...ask })).toBeUndefined();
+    expect(releaseRefusal(run, { rowRuns: true, tickRuns: true, ...ask })).toContain("a tick still runs it");
+  });
+
+  it("an ended row whose tick lives and whose child is not proved: status names it, and --release may free it", async () => {
+    const m = machine({ leader: () => null, helper: () => KID.start });
+    const id = await leftRun(nextTick(m.reads), KID);
+    const run: RunEntry = { ...store.runRegister().get(id)!, owner: { ...DEAD, pid: process.pid } };
+    store.setMeta("run_register", JSON.stringify({ [id]: run }));
+    const look = { tickRuns: true, now: new Date(), reads: m.reads };
+    // While the row runs, the tick works on it.
+    expect(heldBackRuns(store, look)).toEqual([]);
+    expect(releaseRefusal(run, { rowRuns: true, ...look })).toContain("a tick still runs it");
+    store.upsert({ ...store.get(id)!, status: "failed" });
+    const held = heldBackRuns(store, look);
+    expect(held).toEqual([{ task_id: id, pid: KID.pid, state: "unproved" }]);
+    expect(heldBackLine(held[0]!, id)).toContain(`tidegap queue cancel ${id} --release`);
+    expect(releaseRefusal(run, { rowRuns: false, ...look })).toBeUndefined();
+  });
+
+  it("an ended row whose tick lives and ends a proven child: status is silent, and --release is refused with the truth", async () => {
+    const m = machine();
+    const id = await leftRun(nextTick(m.reads), KID);
+    const run: RunEntry = { ...store.runRegister().get(id)!, owner: { ...DEAD, pid: process.pid } };
+    store.setMeta("run_register", JSON.stringify({ [id]: run }));
+    store.upsert({ ...store.get(id)!, status: "failed" });
+    const look = { tickRuns: true, now: new Date(), reads: m.reads };
+    expect(heldBackRuns(store, look)).toEqual([]);
+    expect(releaseRefusal(run, { rowRuns: false, ...look })).toContain("still works");
   });
 
   it("a run whose owner lives is not touched, and --release is refused", async () => {
@@ -420,7 +447,7 @@ describe("the child of a dead tick, fake machine", () => {
     expect(m.sent).toEqual([]);
     expect(store.get(id)!.status).toBe("running");
     const run: RunEntry = { ...store.runRegister().get(id)!, owner: { ...DEAD, pid: process.pid } };
-    expect(releaseRefusal(run, { tickRuns: true, reads: m.reads })).toContain("a tick still runs it");
+    expect(releaseRefusal(run, { rowRuns: true, tickRuns: true, reads: m.reads })).toContain("a tick still runs it");
   });
 
   it.each([0, 1, -5, 1.5])("a recorded pid %s is never asked nor signalled", (pid) => {

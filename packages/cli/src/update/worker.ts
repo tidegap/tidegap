@@ -20,11 +20,11 @@ import { stepFor, words } from "./words.js";
 
 /** What a click does. */
 export type PagePlan =
-  /** A task row runs or a tick holds its lock. */
+  /** A run lives or a tick works. */
   | { kind: "busy" }
   /** A kind `tidegap update` only explains (its sentence and the step), or an app or extension files with nothing to install (`command` empty): nothing starts. */
   | { kind: "printed"; line: string; command: string }
-  /** The services run a copy `tidegap update` cannot update. */
+  /** The services run a copy `tidegap update` cannot update, or the ledger cannot be read. */
   | { kind: "refused"; line: string; command: string }
   /** Start the worker with this argv: the service copy's `node` and script. */
   | { kind: "worker"; argv: string[] };
@@ -57,7 +57,10 @@ export async function planPageUpdate(ctx: UpdateContext, what: UpdateTarget = "c
     const line = target.kind === "npx" ? words.npx : target.kind === "source" ? words.source(target.path) : words.unknown(target.path || "(no path)");
     return { kind: "printed", line, command: stepFor(target.kind) };
   }
-  if (c.host.taskRunning(db) || c.host.tickRunning(db)) return { kind: "busy" };
+  const work = c.host.liveWork(db);
+  // The error can name paths: the page gets the fact alone.
+  if (work?.why === "ledger") return { kind: "refused", line: words.pageLedger, command: "tidegap status" };
+  if (work) return { kind: "busy" };
   return { kind: "worker", argv: [target.node, target.path, ...workerArgs("cli")] };
 }
 

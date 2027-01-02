@@ -34,7 +34,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
-import { AGENT_HOSTS, CLI_AGENTS_BLOCK, resolveTidegapHome, TaskStore, TIDEGAP_HOME_DIR } from "@tidegap/core";
+import { AGENT_HOSTS, CLI_AGENTS_BLOCK, resolveTidegapHome, TIDEGAP_HOME_DIR } from "@tidegap/core";
 import { holderStaleness, tryFileLock, writeFileAtomic, type LockStaleness } from "../atomic-file.js";
 import { readEnvCredentials } from "../env.js";
 import {
@@ -46,13 +46,15 @@ import {
   type PlatformExec,
   type PlatformName,
 } from "../platform/index.js";
-import { LAUNCHD_LABEL, LEGACY_LAUNCHD_LABEL, launchdPlist } from "../platform/macos.js";
+import { LAUNCHD_LABEL, LEGACY_LAUNCHD_LABEL, launchdPlist, type LaunchAgentUnit } from "../platform/macos.js";
 import { LEGACY_SYSTEMD_UNIT, SYSTEMD_UNIT, systemdService, systemdTimer } from "../platform/linux.js";
 import { schtasksTemplate } from "../platform/windows.js";
 import { guardedLinkError, MACOS_GUARDED_DIRS, type GuardOptions } from "../providers/macos-privacy.js";
 import { daemonProbeCommand } from "../readiness.js";
 import { runStatus } from "./status.js";
-import { defaultDbPath, tickRunning } from "./tick.js";
+import { liveRunsLine, type LiveWork } from "../run/live-work.js";
+import { holdWork } from "../run/work-hold.js";
+import { defaultDbPath } from "./tick.js";
 import { ensureEnvFile, envFilePath, oldEnvFileNotice } from "./env-file.js";
 
 export type InstallMode = "laptop" | "server";
@@ -323,17 +325,19 @@ export function readOr(path: string): string | null {
   }
 }
 
-/** True when the ledger has a `running` row (never creates the ledger). */
-export function taskRunning(dbPath: string): boolean {
-  if (!existsSync(dbPath)) return false;
-  let store: TaskStore | undefined;
+/** Why the tick agent is not reloaded now: a reload ends the tick, and its runs with it. */
+function reloadWaits(work: LiveWork): string {
+  if (work.why === "runs") return liveRunsLine(work.ids);
+  return work.why === "tick" ? "A tick is at work now." : `Tidegap cannot read its ledger (${work.error}), so it cannot tell whether a task runs.`;
+}
+
+/** {@link loadAgent} while no tick can start: the service manager answers, the agent is reloaded, and only then ticks go on. */
+async function loadTickAgent(unit: Omit<LaunchAgentUnit, "busy">, dbPath: string, exec: PlatformExec): Promise<LoadResult> {
+  const hold = holdWork(dbPath, "install");
   try {
-    store = new TaskStore({ dbPath });
-    return store.list({ status: "running" }).length > 0;
-  } catch {
-    return false;
+    return await loadAgent({ ...unit, ...("why" in hold ? { busy: reloadWaits(hold) } : {}) }, exec);
   } finally {
-    store?.close();
+    if ("release" in hold) hold.release();
   }
 }
 
@@ -460,7 +464,7 @@ async function installWith(opts: InstallOptions, home: string): Promise<InstallA
     }
 
     const load = shouldLoad
-      ? await loadAgent({ kind: "launchd", label: LAUNCHD_LABEL, plistPath, uid, changed, busy: taskRunning(dbPath) || tickRunning(dbPath) }, exec)
+      ? await loadTickAgent({ kind: "launchd", label: LAUNCHD_LABEL, plistPath, uid, changed }, dbPath, exec)
       : null;
     if (!opts.dryRun) {
       if (load?.action === "loaded") rmSync(pendingMarker, { force: true });

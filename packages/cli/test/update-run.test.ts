@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { mockGridFeed, Scheduler, TaskStore } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { tryFileLock } from "../src/atomic-file.js";
@@ -33,6 +34,8 @@ import type { UpdateHost } from "../src/update/host.js";
 import type { ServiceLaunch } from "../src/update/service-copy.js";
 import { stepFor, words } from "../src/update/words.js";
 import { runUpdateWorker } from "../src/update/worker.js";
+import type { LiveWork } from "../src/run/live-work.js";
+import { holdWork, liveWork } from "../src/run/work-hold.js";
 
 const INSTALLED = "1.0.0";
 const LATEST = "1.1.0";
@@ -72,6 +75,9 @@ beforeEach(() => {
   writePkg(join(globalRoot, "@tidegap", "core"), INSTALLED);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+/** What the host says while a task runs. */
+const TASK_RUNS: LiveWork = { why: "runs", ids: ["t-1"] };
 
 interface Options {
   latest?: string;
@@ -146,9 +152,8 @@ function world(o: Options = {}): World {
     return new Response(JSON.stringify({ name: "@tidegap/cli", version: latest }), { status: 200 });
   };
   const host: UpdateHost = {
-    taskRunning: () => o.taskRunning === true,
-    tickRunning: () => false,
-    tickLockStaleMs: 60_000,
+    liveWork: () => (o.taskRunning ? TASK_RUNS : undefined),
+    holdWork: (path) => (o.taskRunning ? TASK_RUNS : holdWork(path, "update")),
     defaultDbPath: () => db,
     reloadPendingFile: "reload-pending",
     dispatcher: () => (o.dispatcher ? { pid: o.dispatcher.pid, started_at: STARTED } : undefined),
@@ -324,7 +329,7 @@ describe("tidegap update: npm global", () => {
   it("a running task refuses: nothing asked, installed or written", async () => {
     const w = world({ taskRunning: true });
     expect(await runUpdate(w.ctx)).toBe(1);
-    expect(w.err).toEqual([words.taskRunning]);
+    expect(w.err).toEqual([words.liveWork(TASK_RUNS)]);
     expect(w.calls).toHaveLength(0);
     expect(w.fetches).toBe(0);
     expect(versionAt(cliDir())).toBe(INSTALLED);
@@ -375,13 +380,83 @@ describe("tidegap update: the services (KTD9)", () => {
     expect(w.calls.some((c) => c.args[0] === "kickstart")).toBe(false);
   });
 
+  describe("with the ledger's own answer", () => {
+    /** The host reads the ledger, as the real one. */
+    function real(): World {
+      const w = world();
+      w.ctx.host = { ...w.ctx.host!, liveWork, holdWork: (path) => holdWork(path, "update") };
+      return w;
+    }
+    function ledger(work: (store: TaskStore) => void): void {
+      mkdirSync(dirname(db), { recursive: true });
+      const store = new TaskStore({ dbPath: db });
+      work(store);
+      store.close();
+    }
+    const live = (store: TaskStore) => store.upsert({ taskId: "t-live", status: "running", enqueuedAt: STARTED, region: "DE" });
+
+    it("a live run refuses and is named: nothing is installed", async () => {
+      ledger(live);
+      const w = real();
+      expect(await runUpdate(w.ctx)).toBe(1);
+      expect(w.err.at(-1)).toContain("Still running: t-live.");
+      expect(w.calls).toHaveLength(0);
+      expect(versionAt(cliDir())).toBe(INSTALLED);
+    });
+
+    it("a run that starts while the new version is staged refuses the install", async () => {
+      ledger(() => undefined);
+      const w = real();
+      const exec = w.ctx.exec!;
+      w.ctx.exec = async (cmd, args, opts) => {
+        if (args[1] === "audit") ledger(live);
+        return exec(cmd, args, opts);
+      };
+      expect(await runUpdate(w.ctx)).toBe(1);
+      expect(w.err.at(-1)).toContain("Still running: t-live.");
+      expect(installs(w)).toHaveLength(0);
+      expect(versionAt(cliDir())).toBe(INSTALLED);
+    });
+
+    it("a ledger that cannot be read refuses", async () => {
+      ledger((store) => store.setMeta("run_register", "{ cut"));
+      const w = real();
+      expect(await runUpdate(w.ctx)).toBe(1);
+      expect(w.err.at(-1)).toContain("Tidegap cannot read its ledger");
+      expect(w.calls).toHaveLength(0);
+    });
+
+    it("from the install until the services are restarted no tick may start work, and then one may", async () => {
+      ledger(() => undefined);
+      mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+      writeFileSync(join(home, "Library", "LaunchAgents", "com.tidegap.channels.plist"), "");
+      const tick = new Scheduler({ dbPath: db, feed: mockGridFeed(), signing: false, lockedTick: { tick: { id: "tick-b", pid: 4242, started_at: STARTED }, isRunning: () => true } });
+      try {
+        const w = world({ listenerLoaded: true });
+        w.ctx.host = { ...w.ctx.host!, liveWork, holdWork: (path) => holdWork(path, "update") };
+        const exec = w.ctx.exec!;
+        const may: [string, boolean][] = [];
+        w.ctx.exec = async (cmd, args, opts) => {
+          if (args[1] === "install" && args[2] === "-g") may.push(["install", tick.takeWork()]);
+          if (args[0] === "kickstart") may.push(["restart", tick.takeWork()]);
+          return exec(cmd, args, opts);
+        };
+        expect(await runUpdate(w.ctx)).toBe(0);
+        expect(may).toEqual([["install", false], ["restart", false]]);
+        expect(tick.takeWork()).toBe(true);
+      } finally {
+        tick.shutdown();
+      }
+    });
+  });
+
   it("a tick lock held after staging refuses the install with the tick sentence", async () => {
     mkdirSync(dirname(db), { recursive: true });
     const tick = tryFileLock(`${db}.tick`, 60_000)!;
     try {
       const w = world();
       expect(await runUpdate(w.ctx)).toBe(1);
-      expect(w.err.at(-1)).toBe(words.tickBusy);
+      expect(w.err.at(-1)).toBe(words.liveWork({ why: "tick" }));
     } finally {
       tick.release();
     }
@@ -410,7 +485,7 @@ describe("tidegap update: the services (KTD9)", () => {
 
   it("on Windows, it says that no service was restarted", async () => {
     const w = world({ ctx: { platform: "win32" } });
-    const session = { releaseTickLock: () => {} } as unknown as UpdateSession;
+    const session = { releaseTicks: () => {} } as unknown as UpdateSession;
     const lines = await restartServices(resolveContext(w.ctx), session, db, false);
     expect(lines).toEqual([words.tickNext, words.windowsServices]);
     expect(w.calls).toHaveLength(0);
@@ -626,7 +701,7 @@ describe("tidegap update --worker: the run the page started always ends", () => 
     pageRun();
     const w = world({ taskRunning: true });
     expect(await runUpdateWorker(w.ctx)).toBe(1);
-    expect(file()).toEqual({ state: "failed", target: "", step: "starting", line: words.taskRunning, started_at: STARTED, ended_at: "2026-12-24T12:00:00.000Z" });
+    expect(file()).toEqual({ state: "failed", target: "", step: "starting", line: words.liveWork(TASK_RUNS), started_at: STARTED, ended_at: "2026-12-24T12:00:00.000Z" });
   });
 
   it("a throw ends the file failed with the crash sentence", async () => {

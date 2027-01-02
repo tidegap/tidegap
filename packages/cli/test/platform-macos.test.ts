@@ -110,7 +110,7 @@ describe("detectInstallMode (macOS)", () => {
 });
 
 describe("loadLaunchAgent", () => {
-  const unit = { kind: "launchd" as const, label: "com.tidegap.tick", plistPath: "/h/a.plist", uid: 501, changed: true, busy: false };
+  const unit = { kind: "launchd" as const, label: "com.tidegap.tick", plistPath: "/h/a.plist", uid: 501, changed: true };
   function exec(loaded: boolean, calls: string[]) {
     return (cmd: string, args: string[]) => {
       calls.push([cmd, ...args].join(" "));
@@ -136,10 +136,28 @@ describe("loadLaunchAgent", () => {
   });
   it("loaded, changed and busy: deferred with the manual command", async () => {
     const calls: string[] = [];
-    const r = await loadLaunchAgent({ ...unit, busy: true }, exec(true, calls));
+    const r = await loadLaunchAgent({ ...unit, busy: "Still running: t-1." }, exec(true, calls));
     expect(r.action).toBe("deferred");
     expect(r.manual).toBe("launchctl bootout gui/501/com.tidegap.tick; launchctl bootstrap gui/501 /h/a.plist");
+    expect(r.message).toContain("Still running: t-1.");
     expect(calls).toHaveLength(1);
+  });
+  it.each([
+    ["loads", "loaded"],
+    ["fails", "deferred"],
+  ])("busy, and print fails: no bootout, which could end the run; bootstrap %s: %s", async (how, action) => {
+    const calls: string[] = [];
+    const fake = exec(false, calls);
+    const r = await loadLaunchAgent({ ...unit, busy: "Still running: t-1." }, (cmd, args) => {
+      const out = fake(cmd, args);
+      return args[0] === "bootstrap" && how === "fails" ? { status: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error" } : out;
+    });
+    expect(r).toMatchObject({ ok: true, action });
+    expect(calls).toEqual(["launchctl print gui/501/com.tidegap.tick", "launchctl bootstrap gui/501 /h/a.plist"]);
+    if (action === "deferred") {
+      expect(r.message).toContain("Input/output error). Still running: t-1.");
+      expect(r.manual).toBe("launchctl bootout gui/501/com.tidegap.tick; launchctl bootstrap gui/501 /h/a.plist");
+    }
   });
 });
 

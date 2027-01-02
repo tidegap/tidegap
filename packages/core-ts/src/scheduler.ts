@@ -35,11 +35,11 @@ import type { DispatchOptions, ModelUsage, ProviderAdapter, RunDetails } from ".
 import {
   interruptedSteps,
   isBatchEntry,
-  parseWorkOwner,
+  releaseWorkRight,
   runIsOver,
   runKey,
   RunRegisterError,
-  WORK_OWNER_META_KEY,
+  takeWorkRight,
   type BatchPhase,
   type ChildState,
   type ClaimResult,
@@ -47,7 +47,6 @@ import {
   type RunKey,
   type RunStart,
   type RunStep,
-  type WorkOwner,
 } from "./run-register.js";
 import type { RunSession } from "./run-session.js";
 import { deferRetryAt } from "./providers/defer.js";
@@ -190,15 +189,13 @@ const REFUSE_AGAIN_MS = 5 * 60 * 1000;
 const REPAIR_TRIES = 3;
 /** The same after this time, for a row whose turn to be planned did not come. */
 const REPAIR_WAIT_MS = 10 * 60_000;
-/** How often the process that may start work renews its mark in the ledger. */
-const WORK_BEAT_MS = 60_000;
-/** A mark this old ends the right of its process when nobody can tell whether that process lives. */
-const WORK_BEAT_LIMIT_MS = 10 * 60_000;
 
 const DEFAULT_REGION = "US-CAL-CISO";
 const MAX_HORIZON_HOURS = 72;
 /** Ledger meta key holding the ISO time a ticker last ran. */
 export const LAST_TICK_META_KEY = "last_tick_at";
+/** Ledger meta key holding the ISO time of the last complete pass ({@link PassResult.complete}); a tick that is kept from its work moves only `last_tick_at`. */
+export const LAST_PASS_META_KEY = "last_pass_at";
 
 /**
  * The adapters map `tick` (and the expedite / retry / batch helpers) accept:
@@ -232,6 +229,8 @@ export interface TickOptions {
    * ({@link Scheduler.checkCarbonBudget}); `tick` then does not.
    */
   onEnded?: (entry: TickResultEntry) => void;
+  /** Called when a {@link Scheduler.pass} has claimed a row, before its work starts. */
+  onClaim?: () => void;
 }
 
 /** A run or batch call that a pass started. */
@@ -256,6 +255,8 @@ export interface PassResult {
   messages: string[];
   /** Another process has the right to start work on this ledger ({@link Scheduler.takeWork}): nothing was claimed. */
   refused: boolean;
+  /** It reached its end: no step failed, and each row it picked was claimed or got an answer. */
+  complete: boolean;
 }
 
 /** Providers `enqueueProviderCall` accepts. Keep in sync with {@link ProviderName}. */
@@ -517,6 +518,11 @@ interface ClaimContext {
   deferrals?: UsageDeferrals;
   maxRuns?: number;
   windowPassed?: (row: TaskRecord<unknown>) => boolean;
+  onClaim?: () => void;
+  /** A claim threw: its row was neither claimed nor answered. */
+  unanswered?: boolean;
+  /** The ledger was busy at a claim, which can block for seconds: a pass tries no other one. */
+  busy?: boolean;
 }
 
 /** What {@link Scheduler.claimRun} read and wrote; no `dispatchId`: nothing was written, the row gets no run. */
@@ -1425,12 +1431,13 @@ export class Scheduler {
   async pass(adapters: TickAdapters, opts: TickOptions = {}): Promise<PassResult> {
     const { store, lockedTick } = this;
     if (!store || !lockedTick) throw new Error("pass: needs a ledger and the tick lock");
-    const out: PassResult = { entries: [], started: [], messages: [], refused: false };
+    const out: PassResult = { entries: [], started: [], messages: [], refused: false, complete: true };
     this.seenDue = new Set();
     const step = async (what: string, work: () => void | Promise<void>): Promise<void> => {
       try {
         await work();
       } catch (err) {
+        out.complete = false;
         out.messages.push(`${what}: ${describeErr(err)}; the next pass tries again`);
       }
     };
@@ -1445,6 +1452,7 @@ export class Scheduler {
       maxRuns: this.maxRuns,
       windowPassed: (row) => !this.repairGivenUp(row) && quotaResetPassed(quota, row, new Date()),
       checkRight: true,
+      onClaim: opts.onClaim,
     };
 
     // ---- (1) What dead owners left, and the jobs ----
@@ -1458,6 +1466,7 @@ export class Scheduler {
     if (unreadable !== undefined) {
       if (!this.toldUnreadable) out.messages.push(unreadable);
       this.toldUnreadable = true;
+      out.complete = false;
       return out;
     }
     this.toldUnreadable = false;
@@ -1486,6 +1495,7 @@ export class Scheduler {
     // ---- (4) Start what became due; with nothing to plan, no time passed ----
     if (planned) await startDue();
     out.refused = claim.mayWork === false;
+    if (out.refused || claim.unanswered) out.complete = false;
     return out;
   }
 
@@ -1502,44 +1512,23 @@ export class Scheduler {
    * Take the right to start work on this ledger, or keep it: one `meta` key
    * names the process that has it. The tick lock is a file, and two processes
    * that meet over an old one can both believe that they hold it; the ledger
-   * lets one of them through. False while another holder lives, or for
-   * {@link WORK_BEAT_LIMIT_MS} after its last mark when nobody can tell.
-   * Throws when the ledger does.
+   * lets one of them through ({@link takeWorkRight}).
    */
   takeWork(): boolean {
     const { store, lockedTick } = this;
     if (!store || !lockedTick) return false;
-    const now = Date.now();
-    const raw = store.getMeta(WORK_OWNER_META_KEY);
-    const holder = parseWorkOwner(raw);
-    if (holder?.id === lockedTick.tick.id) {
-      if (Math.abs(now - holder.beat) < WORK_BEAT_MS) return true;
-    } else if (holder && !this.workEnded(holder, lockedTick, now)) {
-      return false;
-    }
-    const mine: WorkOwner = { ...lockedTick.tick, kind: "tick", beat: now };
-    return (this.tookWork = store.setMetaIf(WORK_OWNER_META_KEY, raw, JSON.stringify(mine)));
+    return (this.tookWork = takeWorkRight(store, { ...lockedTick.tick, kind: "tick" }, (holder) => {
+      const running = lockedTick.isRunning(holder, this.tickProbe(lockedTick));
+      return running === undefined ? undefined : !running;
+    }));
   }
 
   /** Give the right of {@link takeWork} back, when this tick has it. */
   releaseWork(): void {
     if (!this.tookWork) return;
-    const { store, lockedTick } = this;
-    const raw = store?.getMeta(WORK_OWNER_META_KEY);
-    if (raw !== undefined && parseWorkOwner(raw)?.id === lockedTick?.tick.id) store!.setMetaIf(WORK_OWNER_META_KEY, raw, undefined);
+    if (this.store && this.lockedTick) releaseWorkRight(this.store, this.lockedTick.tick.id);
     // Last: after a busy ledger the next call tries again.
     this.tookWork = false;
-  }
-
-  /** Whether the holder of the right has ended, or has lost it by its age. */
-  private workEnded(holder: WorkOwner, locked: LockedTick, now: number): boolean {
-    let running: boolean | undefined;
-    try {
-      running = locked.isRunning(holder, this.tickProbe(locked));
-    } catch {
-      // nobody can tell: the age decides
-    }
-    return running === undefined ? Math.abs(now - holder.beat) >= WORK_BEAT_LIMIT_MS : !running;
   }
 
   /** {@link takeWork}, once in a pass. A claim that the ledger refused meanwhile ends the right for the rest of it. */
@@ -1592,7 +1581,7 @@ export class Scheduler {
     const submitted = store.list({ status: "submitted" }).filter((row) => row.batchId);
     const submits = this.collectBatchSubmitCandidates(adapters, new Set());
     for (const call of this.batchLane.order(submits, submitted)) {
-      if (!this.mayWork(claim)) return;
+      if (claim.busy || !this.mayWork(claim)) return;
       const record = { ...call.row };
       const entryId = this.claimBatch(store, locked, call.phase, record, claim);
       if (entryId === undefined) continue;
@@ -1621,7 +1610,7 @@ export class Scheduler {
   private startDue(store: TaskStore, locked: LockedTick, claim: ClaimContext, opts: TickOptions, out: PassResult): void {
     const { adapters, deferrals } = claim;
     for (const row of this.dueRows(adapters, opts, new Set()).sort(byStart)) {
-      if (opts.signal?.aborted || !this.mayWork(claim)) return;
+      if (opts.signal?.aborted || claim.busy || !this.mayWork(claim)) return;
       // The batch lane's: not seen, so that a row planned after it ran gets one more pass ({@link hasNewDue}).
       if (this.isBatchCandidate(row, adapters, Date.now())) continue;
       this.seenDue.add(dueKey(row));
@@ -1633,6 +1622,7 @@ export class Scheduler {
         try {
           out.entries.push(this.settleWithoutRun(record, got.prepared, [record.status], record));
         } catch (err) {
+          out.complete = false;
           out.messages.push(`could not settle ${record.taskId}: ${describeErr(err)}; the next pass tries again`);
         }
         this.refreshCached(record.taskId);
@@ -1941,6 +1931,7 @@ export class Scheduler {
       let result = claim();
       if (!result.claimed && result.why === "earlier_run" && this.endDeadRuns()) result = claim();
       if (result.claimed) {
+        context.onClaim?.();
         waiting.delete(record.taskId);
         return result;
       }
@@ -1952,6 +1943,8 @@ export class Scheduler {
       }
       return result;
     } catch (err) {
+      context.unanswered = true;
+      if (isLedgerBusy(err)) context.busy = true;
       // eslint-disable-next-line no-console
       console.warn(`[tidegap/scheduler] tick: could not claim ${what}: ${describeErr(err)}; skipping this round`);
       return undefined;
@@ -3159,7 +3152,12 @@ export class Scheduler {
       const entry = this.knownRuns().get(record.taskId);
       if (!entry || runKey(entry) !== entryId) return;
       const running = dispatchId !== undefined ? this.store.ownsRun(record.taskId, dispatchId) : this.store.get(record.taskId)?.status === "running";
-      if (running || this.stillStopping(run)) return;
+      if (running) return;
+      if (this.stillStopping(run)) {
+        // The stop is over, whichever way the run settled: from now on the user may release it.
+        if (this.store.get(record.taskId)?.status === "cancelled") this.noteStopped(record.taskId);
+        return;
+      }
       this.store.endRun(record.taskId, entryId);
     } catch (err) {
       // eslint-disable-next-line no-console
@@ -3172,6 +3170,16 @@ export class Scheduler {
     if (!run.stopped || run.dispatchId === undefined) return false;
     const entry = this.knownRuns().get(run.record.taskId);
     return entry?.dispatchId === run.dispatchId && runIsOver(entry, false, this.lockedTick?.child?.bind(this.lockedTick)) === false;
+  }
+
+  /** Note on the `cancelled` event of a task that its run has been stopped; `queue cancel --release` waits for it. */
+  private noteStopped(taskId: string): void {
+    try {
+      this.store?.annotateEvent(taskId, "cancelled", { stopped_run: true });
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(`[tidegap/scheduler] task ${taskId}: could not note the stopped run: ${describeErr(err)}`);
+    }
   }
 
   /** Mark the held run of a task as stopped ({@link HeldRun.stopped}). */
@@ -3223,12 +3231,7 @@ export class Scheduler {
       console.warn(`[tidegap/scheduler] task ${record.taskId} was ${status} while running; its run was stopped`);
       return { taskId: record.taskId, status: "failed", error: `task was ${status} while running; its run was stopped` };
     }
-    try {
-      this.store?.annotateEvent(record.taskId, "cancelled", { stopped_run: true });
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.warn(`[tidegap/scheduler] task ${record.taskId}: could not note the stopped run: ${describeErr(err)}`);
-    }
+    this.noteStopped(record.taskId);
     // eslint-disable-next-line no-console
     console.warn(`[tidegap/scheduler] task ${record.taskId} was cancelled while running; its run was stopped`);
     return { taskId: record.taskId, status: "failed", error: STOPPED_RUN_ERROR };
@@ -4963,7 +4966,7 @@ function runDetails(raw: unknown): Record<string, unknown> | undefined {
 /** True when a cap ended a child of the run ({@link RunDetails.stopped_by} of its result or error): the host stopped it, it did not exit by itself. */
 function stoppedByCap(outcome: unknown): boolean {
   const cap = (outcome as { details?: RunDetails } | null)?.details?.stopped_by;
-  return cap === "command_timeout" || cap === "llm_timeout";
+  return cap === "command_timeout" || cap === "llm_timeout" || cap === "output_limit";
 }
 
 /** True for a command-job row when `adapters` has no `command` adapter to run it. */

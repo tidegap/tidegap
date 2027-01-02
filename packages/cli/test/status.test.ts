@@ -3,14 +3,17 @@
  * temp HOME and ledger. No real `launchctl` or `systemctl` runs.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { LAST_TICK_META_KEY, TaskStore, writeTickRunners, writeTickSleep } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { LAST_PASS_META_KEY, LAST_TICK_META_KEY, TaskStore, writeTickRunners, writeTickSleep } from "@tidegap/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runStatus } from "../src/commands/status.js";
+import type { ProbeExec } from "../src/platform/probe.js";
+import { processStartedAt } from "../src/run/child-identity.js";
 import { UPDATE_WORDS } from "../src/update/sentence.js";
 
 const NOW = new Date("2026-10-20T12:00:00.000Z");
@@ -182,5 +185,65 @@ describe("runs that hold back another one", () => {
     expect(res.rendered).toContain(why);
     expect(res.rendered).not.toContain("Tasks will run.");
     expect(JSON.parse((await runStatus(opts({ db: db(), json: true }))).rendered)).toMatchObject({ ready: false, line: why, run_register_error: why, held_runs: [] });
+  });
+});
+
+describe("the work of the ticks", () => {
+  const db = () => join(home, "q.db");
+  const ago = (min: number) => new Date(NOW.getTime() - min * 60_000).toISOString();
+  function ledger(work: (store: TaskStore) => void): void {
+    const store = new TaskStore({ dbPath: db() });
+    work(store);
+    store.close();
+  }
+  const json = async (extra = {}) => JSON.parse((await runStatus(opts({ db: db(), json: true, ...extra }))).rendered) as Record<string, unknown>;
+
+  it("names the last complete pass and each live run; --json has the same facts", async () => {
+    ledger((store) => {
+      store.setMeta(LAST_TICK_META_KEY, ago(1));
+      store.setMeta(LAST_PASS_META_KEY, ago(2));
+      store.upsert({ taskId: "t-live", status: "running", enqueuedAt: ago(60), region: "DE" });
+      // The store dates an event by the clock.
+      vi.useFakeTimers({ now: new Date(ago(40)), toFake: ["Date"] });
+      store.recordEvent("t-live", { kind: "dispatched", actor: "tick", details: { tick: { id: "a", pid: 99_999_999, started_at: ago(50) } } });
+      vi.useRealTimers();
+    });
+    const { rendered } = await runStatus(opts({ db: db() }));
+    expect(rendered).toContain(`Last pass:  2 min ago (${ago(2)})\n`);
+    expect(rendered).toContain("Running:    t-live, started 40 min ago\n");
+    expect(await json()).toMatchObject({ last_pass_at: ago(2), silent_tick: null, live_runs: [{ task_id: "t-live", started_at: ago(40) }] });
+  });
+
+  it("ticks go on and no pass was complete for more than 10 minutes: says so", async () => {
+    ledger((store) => {
+      store.setMeta(LAST_TICK_META_KEY, ago(1));
+      store.setMeta(LAST_PASS_META_KEY, ago(12));
+    });
+    expect((await runStatus(opts({ db: db() }))).rendered).toContain(`Last pass:  12 min ago (${ago(12)}); no tidegap tick has reached the end of a pass since then; its log says why if it still runs`);
+  });
+
+  it("a ledger that no such tick has worked on has no line for it", async () => {
+    ledger((store) => store.setMeta(LAST_TICK_META_KEY, ago(1)));
+    expect((await runStatus(opts({ db: db() }))).rendered).not.toContain("Last pass:");
+    expect(await json()).toMatchObject({ last_pass_at: null, live_runs: [] });
+  });
+
+  it("names the process of a tick that has not touched its lock for 2 minutes, and none that has", async () => {
+    const exec: ProbeExec = (cmd, args) => {
+      const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 5_000 });
+      return { status: r.status, stdout: r.stdout };
+    };
+    ledger(() => undefined);
+    const lock = `${db()}.tick.lock`;
+    // A process that lives and is not this one: the parent of the test.
+    writeFileSync(lock, `${process.ppid} ${processStartedAt(process.ppid, exec)}\n`);
+    const now = new Date();
+    const touched = (min: number) => utimesSync(lock, now, new Date(now.getTime() - min * 60_000));
+    const ask = { db: db(), now, exec: (cmd: string, args: string[]) => (cmd === "env" ? exec(cmd, args) : { status: null }) };
+    touched(1);
+    expect((await runStatus(opts(ask))).rendered).not.toContain("no sign of life");
+    touched(7);
+    expect((await runStatus(opts(ask))).rendered).toContain(`Tick:       process ${process.ppid} works on the queue, but has given no sign of life for 7 min.`);
+    expect(await json(ask)).toMatchObject({ silent_tick: { pid: process.ppid } });
   });
 });

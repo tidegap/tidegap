@@ -159,6 +159,8 @@ const TIMEOUT_STDERR_LINES = 20;
 const TIMEOUT_STDERR_CHARS = 2000;
 /** stderr kept in memory while the child runs; only the tail is reported. */
 const STDERR_KEEP = 64 * 1024;
+/** The largest answer of one run, in characters; over it the run is stopped and fails, so that it cannot take the memory of the runs beside it. */
+const STDOUT_LIMIT = 32 * 1024 * 1024;
 const INSTALL_HINT = "install Claude Code or set TIDEGAP_CLAUDE_BIN";
 const LOGIN_HINT = "run `claude` once as this user and complete /login";
 
@@ -193,6 +195,8 @@ interface RunOutcome {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** It printed more than {@link STDOUT_LIMIT}, and was stopped for that; `stdout` is empty. */
+  tooMuch: boolean;
   /** An abort of the dispatch signal stopped the run, or came before it started. */
   cancelled: boolean;
   /** The time limit this run had. */
@@ -456,7 +460,7 @@ const HEADER_REASONS: ReadonlySet<FreshReason> = new Set([
  * Only a failed run counts: an answer that quotes the message is a result.
  */
 function forkSessionMissing(run: RunOutcome): boolean {
-  if (run.timedOut) return false;
+  if (run.timedOut || run.tooMuch) return false;
   if (NO_CONVERSATION.test(run.stderr)) return true;
   let value: { is_error?: unknown; result?: unknown } | undefined;
   try {
@@ -749,7 +753,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
 
   private run(binary: string, args: string[], cwd: string, input: string, stop: RunStop): Promise<Omit<RunOutcome, "scratch">> {
     const { timeoutMs, signal, recordStep } = stop;
-    if (signal?.aborted) return Promise.resolve({ cwd, code: null, stdout: "", stderr: "", timedOut: false, cancelled: true, timeoutMs });
+    if (signal?.aborted) return Promise.resolve({ cwd, code: null, stdout: "", stderr: "", timedOut: false, tooMuch: false, cancelled: true, timeoutMs });
     return new Promise((resolve, reject) => {
       const child = spawn(binary, args, {
         cwd,
@@ -770,11 +774,14 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
       let stdout = "";
       let stderr = "";
       let timedOut = false;
+      let tooMuch = false;
       let cancelled = false;
       /** The child waits for its registration, and then for its prompt. */
       let waiting = recordStep !== undefined;
       /** Why the child got no prompt. */
       let refusal: { error: unknown } | undefined;
+      /** A stop is under way, or over. */
+      let stopping = false;
       let killTimer: NodeJS.Timeout | undefined;
       let graceOver = false;
       /**
@@ -791,17 +798,26 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
         if (members.length === 0) return false;
         return provenGroup(child.pid!, members, this.processTable()) && signalGroup(child.pid, "SIGKILL") === "sent";
       };
+      /** The run ends without what is left and may hold the pipes; the register keeps its entry. */
+      const closePipes = () => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      };
       /** SIGTERM to the group, SIGKILL after the grace; false when a stop is already under way. */
       const stopGroup = (): boolean => {
-        if (killTimer) return false;
+        if (stopping) return false;
+        stopping = true;
+        if (!unreaped()) {
+          // `claude` ended before the stop and something holds its pipes. Nothing proves the group, so it gets no signal.
+          graceOver = true;
+          closePipes();
+          return true;
+        }
         if (child.pid !== undefined) members = membersOf(this.processTable(), child.pid);
         killGroup("SIGTERM");
         killTimer = setTimeout(() => {
           graceOver = true;
-          if (endGroup()) return;
-          // What is left may hold the pipes: the run ends without it, and the register keeps its entry.
-          child.stdout.destroy();
-          child.stderr.destroy();
+          if (!endGroup()) closePipes();
         }, KILL_GRACE_MS);
         return true;
       };
@@ -825,7 +841,14 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
         process.removeListener("exit", onExit);
         signal?.removeEventListener("abort", onAbort);
       };
-      child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+      child.stdout.setEncoding("utf8").on("data", (d: string) => {
+        if (tooMuch) return;
+        stdout += d;
+        if (stdout.length <= STDOUT_LIMIT) return;
+        stdout = "";
+        tooMuch = true;
+        stopGroup();
+      });
       child.stderr.setEncoding("utf8").on("data", (d: string) => {
         stderr = (stderr + d).slice(-STDERR_KEEP);
       });
@@ -836,12 +859,12 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
       child.on("close", (code) => {
         const finish = () => {
           // A process that `claude` started may ignore the stop: the run has ended when its group is empty or its grace is over.
-          if (killTimer && !graceOver && signalGroup(child.pid, 0) === "sent") return void setTimeout(finish, STOP_PROBE_MS);
+          if (stopping && !graceOver && signalGroup(child.pid, 0) === "sent") return void setTimeout(finish, STOP_PROBE_MS);
           settle();
           // `claude` gave up waiting before this process saw the registration end.
-          if (waiting && !killTimer && late()) refusal = { error: new LateStartError() };
+          if (waiting && !stopping && late()) refusal = { error: new LateStartError() };
           if (refusal) return reject(refusal.error);
-          resolve({ cwd, code, stdout, stderr, timedOut, cancelled, timeoutMs });
+          resolve({ cwd, code, stdout, stderr, timedOut, tooMuch, cancelled, timeoutMs });
         };
         finish();
       });
@@ -856,7 +879,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
         .then(() => {
           waiting = false;
           // A stop that came meanwhile wins: no prompt.
-          if (killTimer) return;
+          if (stopping) return;
           if (late()) throw new LateStartError();
           child.stdin.end(input);
         })
@@ -917,6 +940,9 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
   private async toResult(run: RunOutcome, requested: string): Promise<DispatchResult> {
     if (run.cancelled) throw new NonRetryableError("claude-code: stopped: the task was cancelled");
     if (run.timedOut) throw new NonRetryableError(this.timeoutMessage(run), { stopped_by: "llm_timeout" });
+    if (run.tooMuch) {
+      throw permanentError(`claude-code: stopped: it printed more than ${STDOUT_LIMIT / 1024 / 1024} MiB, and Tidegap keeps no larger answer; ask for a shorter answer, or let the task write a file`, { stopped_by: "output_limit" });
+    }
     let parsed: ClaudeResult | undefined;
     try {
       const value: unknown = JSON.parse(run.stdout);

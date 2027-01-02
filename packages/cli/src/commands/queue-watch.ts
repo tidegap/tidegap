@@ -292,7 +292,7 @@ export async function runQueueWait(taskId: string, opts: QueueWaitOptions = {}):
       const completedAt = Date.parse(record.completedAt ?? "");
       const since = Number.isFinite(completedAt) ? completedAt : (completedSeenAt ??= t);
       if (t - since <= intervalMs) return;
-      // A running tick writes the file at its end, after its other tasks.
+      // A running tick writes the file soon after the task ended, beside its other runs.
       if (tickRunning(dbPath, at)) return;
       // A tick that ended since the last poll may have recorded the file just now.
       resultFile = fileEvent();

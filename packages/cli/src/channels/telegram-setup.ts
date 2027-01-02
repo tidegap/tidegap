@@ -129,7 +129,7 @@ export function createInstallListener(opts: ListenerUnitOptions = {}): InstallLi
       if (changed) writeFileAtomic(path, content, 0o644);
       res = await loadAgent(
         launchd
-          ? { kind: "launchd", label: CHANNELS_LAUNCHD_LABEL, plistPath: path, uid, changed, busy: false }
+          ? { kind: "launchd", label: CHANNELS_LAUNCHD_LABEL, plistPath: path, uid, changed }
           : { kind: "systemd", unit: `${CHANNELS_SYSTEMD_UNIT}.service`, changed },
         exec,
       );

@@ -12,6 +12,7 @@
  */
 
 import {
+  LAST_PASS_META_KEY,
   loadRunLimitSettings,
   Scheduler,
   stripControlChars,
@@ -27,6 +28,7 @@ import { clockLabel } from "../usage/index.js";
 import { errText, FinishQueue, LEFT_STEPS_MS } from "./finish.js";
 import { endLeftovers, hostChildReads } from "./leftovers.js";
 import type { PassSetup } from "./setup.js";
+import type { Watchdog } from "./watchdog.js";
 
 /** How many runs work at the same time. */
 const TOTAL_RUNS = 1;
@@ -36,6 +38,10 @@ const PASS_EVERY_MS = 30_000;
 const SHARE_MS = 1_000;
 /** How often a process that stays does the part of the tick itself: its evidence, the sweep of every job, the events, the housekeeping. */
 const TICK_PART_MS = 60_000;
+/** After passes failed for this long, the log says it, and a process without a live run leaves. */
+const FAILING_MS = 10 * 60_000;
+/** Two passes in a row count for at most this much of {@link FAILING_MS}: the machine can sleep between them. */
+const FAILING_STEP_MS = 60_000;
 
 /**
  * Takes a line of the log as it happens. `run` marks the lines that follow
@@ -60,6 +66,8 @@ export interface CoordinatorOptions {
   version?: string;
   /** Reads the version that is installed now. */
   installed?: () => string | undefined;
+  /** Ends this process when it hangs. */
+  watchdog?: Pick<Watchdog, "start" | "beat">;
 }
 
 export interface CoordinatorResult {
@@ -89,6 +97,10 @@ export class Coordinator {
   private wanted = true;
   private passes = 0;
   private passedAt = 0;
+  /** When the ledger last got the time of a complete pass. */
+  private notedAt = Number.NEGATIVE_INFINITY;
+  /** How long no pass was complete, as {@link FAILING_STEP_MS} counts it. */
+  private failingFor = 0;
   private endedAt = Number.NEGATIVE_INFINITY;
   private tickPartAt = clock();
   private wake: () => void = () => {};
@@ -96,6 +108,8 @@ export class Coordinator {
   private inspected = 0;
   private completed = 0;
   private failed = 0;
+  /** The last pass did not reach its end, so what is due may not have started. */
+  private incomplete = false;
   /** The last word on each task that waits for another attempt. */
   private readonly postponed = new Map<string, TickResultEntry>();
   /** The setup problems as last said. */
@@ -151,7 +165,7 @@ export class Coordinator {
       this.releaseWork();
       this.scheduler.shutdown();
     }
-    return { exitCode: this.failed > 0 ? 1 : 0, message: this.summary(), outdated: this.outdated };
+    return { exitCode: this.failed > 0 || this.incomplete ? 1 : 0, message: this.summary(), outdated: this.outdated };
   }
 
   /**
@@ -178,6 +192,8 @@ export class Coordinator {
     let leaveBy = Number.POSITIVE_INFINITY;
     let least = 0;
     for (;;) {
+      // Not before the first pass: the watchdog starts by itself when that one takes long.
+      if (this.passes > 0) this.o.watchdog?.beat();
       const { aborted } = this.leaving.signal;
       if (this.wanted && !this.passesEnded()) {
         if (await this.pass()) {
@@ -234,9 +250,12 @@ export class Coordinator {
 
   /** One pass; true when it found or started something. Never rejects. */
   private async pass(): Promise<boolean> {
+    // A process that stays is watched, also when it waits for no run.
+    if (this.passes > 0) this.o.watchdog?.start();
     const share = this.endedAt + SHARE_MS - clock();
     if (this.live.size > 0 && share > 0) await new Promise((resolve) => setTimeout(resolve, share));
     this.wanted = false;
+    let complete = false;
     try {
       if (!this.leaving.signal.aborted) await this.prepare();
       const { signal } = this.leaving;
@@ -245,14 +264,41 @@ export class Coordinator {
       // With no LLM adapter at all (a machine kept for command jobs), a due
       // prompt row waits for a host that can run it instead of failing. With
       // some keys, a row for a missing provider still fails loudly.
-      return this.take(await this.scheduler.pass(runners.adapters, { holdUnserved: runners.llmCount === 0, signal }));
+      const result = await this.scheduler.pass(runners.adapters, { holdUnserved: runners.llmCount === 0, signal, onClaim: () => this.o.watchdog?.start() });
+      complete = result.complete;
+      return this.take(result);
     } catch (err) {
       this.o.log(`tick: a pass failed: ${errText(err)}; the next one tries again`);
       return false;
     } finally {
+      this.judge(complete);
       this.passes++;
       this.passedAt = clock();
     }
+  }
+
+  /** Note a complete pass for `tidegap status`; after {@link FAILING_MS} without one say it, and leave unless a run lives. */
+  private judge(complete: boolean): void {
+    const now = clock();
+    this.incomplete = !complete && !this.refused && !this.leaving.signal.aborted;
+    if (complete) {
+      this.failingFor = 0;
+      if (this.leaving.signal.aborted || now - this.notedAt < TICK_PART_MS) return;
+      try {
+        this.scheduler.ledger()?.setMeta(LAST_PASS_META_KEY, new Date().toISOString());
+        this.notedAt = now;
+      } catch {
+        // the next pass notes it
+      }
+      return;
+    }
+    if (this.passes === 0) return;
+    const before = this.failingFor;
+    this.failingFor += Math.min(Math.max(0, now - this.passedAt), FAILING_STEP_MS);
+    if (this.failingFor < FAILING_MS) return;
+    const leaves = this.live.size === 0;
+    if (before < FAILING_MS) this.o.log(`tick: no pass has succeeded for ${FAILING_MS / 60_000} minutes; ${leaves ? "this process ends, and the next start tries again" : "the live runs go on, and nothing else starts until one succeeds"}`);
+    if (leaves) this.leaving.abort();
   }
 
   /** What comes before the work of a pass: its setup, the version check, and now and then the tick's own part. */

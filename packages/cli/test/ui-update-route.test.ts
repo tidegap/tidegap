@@ -96,9 +96,8 @@ function sourceCheckout(): string {
 }
 
 const host = (): UpdateHost => ({
-  taskRunning: () => taskRunning,
-  tickRunning: () => false,
-  tickLockStaleMs: 60_000,
+  liveWork: () => (taskRunning ? { why: "runs", ids: ["t-1"] } : undefined),
+  holdWork: () => expect.unreachable(),
   defaultDbPath: () => join(root, "data", "queue.db"),
   reloadPendingFile: "reload-pending",
   dispatcher: () => undefined,

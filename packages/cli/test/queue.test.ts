@@ -1489,6 +1489,48 @@ describe("queue cancel --release", () => {
     expect(look((s) => [s.get(id)!.status, s.runRegister().has(id)])).toEqual(["running", true]);
   });
 
+  it("of a cancelled task is refused while its tick still stops the run, and works once the stop is over", async () => {
+    const id = await running(process.ppid);
+    // A child that proves nothing: that alone does not keep the run from a release.
+    look((s) => s.setMeta("run_register", JSON.stringify({ [id]: { ...s.runRegister().get(id)!, child: { pid: "cut" } } })));
+    const exec = () => ({ status: 0, stdout: "Thu Nov  5 09:00:00 2026\n" });
+    await runQueueCancel(id, { db, feed, exec });
+    await expect(runQueueCancel(id, { db, feed, release: true, exec })).rejects.toThrow("a tick still stops it, so it cannot be released yet");
+    expect(look((s) => s.runRegister().has(id))).toBe(true);
+    look((s) => s.annotateEvent(id, "cancelled", { stopped_run: true }));
+    expect(await runQueueCancel(id, { db, feed, release: true, exec })).toContain("released");
+    expect(look((s) => s.runRegister().has(id))).toBe(false);
+  });
+
+  it("of a task cancelled after its run had ended works while the tick lives", async () => {
+    const id = await running(process.ppid);
+    // A time limit ended the run, its child proves nothing, and the task was queued again: no tick stops anything for the cancel.
+    look((s) => {
+      s.setMeta("run_register", JSON.stringify({ [id]: { ...s.runRegister().get(id)!, child: { pid: "cut" } } }));
+      s.upsert({ ...s.get(id)!, status: "scheduled" }, { kind: "attempt_failed", actor: "tick" });
+    });
+    const exec = () => ({ status: 0, stdout: "Thu Nov  5 09:00:00 2026\n" });
+    await runQueueCancel(id, { db, feed, exec });
+    expect(await runQueueCancel(id, { db, feed, release: true, exec })).toContain("released");
+    expect(look((s) => s.runRegister().has(id))).toBe(false);
+  });
+
+  it("a cancel without it works when the list of running tasks cannot be read, with --series too", async () => {
+    const s = new Scheduler({ dbPath: db, feed, signing: false });
+    const due = async (repeat?: "daily") =>
+      (await s.enqueueProviderCall({ type: "provider_call", provider: "anthropic", model: "m", prompt: "p" }, { deadline: new Date(Date.now() + 6 * 3_600_000), region: "DE", repeat })).taskId;
+    let ids: string[];
+    try {
+      ids = [await due(), await due("daily")];
+    } finally {
+      s.shutdown();
+    }
+    look((store) => store.setMeta("run_register", "{ cut"));
+    expect(await runQueueCancel(ids[0]!, { db, feed })).toContain("cancelled");
+    expect(await runQueueCancel(ids[1]!, { db, feed, series: true })).toContain("cancelled");
+    expect(look((store) => store.list({ status: "scheduled" }))).toEqual([]);
+  });
+
   it.each(["another run", "no run"])("is refused when the task has %s after the check, and changes nothing", async (now) => {
     const id = await running(process.ppid);
     const exec = () => {
