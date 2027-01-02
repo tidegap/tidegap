@@ -17,6 +17,7 @@ import { sdkFetch } from "./http.js";
 import { withLlmTimeout, type LlmRequestOptions } from "./timeout.js";
 import type {
   BatchHandle,
+  BatchRetrieveOptions,
   BatchRetrieveResult,
   DispatchOptions,
   DispatchResult,
@@ -95,8 +96,8 @@ interface AnthropicMessagesClient {
     create(req: unknown, options?: LlmRequestOptions): Promise<unknown>;
     batches: {
       create(req: unknown): Promise<unknown>;
-      retrieve(batchId: string): Promise<unknown>;
-      results(batchId: string): Promise<AsyncIterable<unknown>>;
+      retrieve(batchId: string, options?: { signal?: AbortSignal }): Promise<unknown>;
+      results(batchId: string, options?: { signal?: AbortSignal }): Promise<AsyncIterable<unknown>>;
     };
   };
 }
@@ -182,9 +183,10 @@ export class AnthropicAdapter implements ProviderAdapter {
    * yields one entry per request with a `result` union (succeeded /
    * errored / expired / canceled).
    */
-  async retrieveBatch(batchId: string): Promise<BatchRetrieveResult> {
+  async retrieveBatch(batchId: string, options: BatchRetrieveOptions = {}): Promise<BatchRetrieveResult> {
     const client = await this.getClient();
-    const batch = (await client.messages.batches.retrieve(batchId)) as {
+    const request = options.signal ? [{ signal: options.signal }] : [];
+    const batch = (await client.messages.batches.retrieve(batchId, ...request)) as {
       processing_status?: string;
     };
     if (batch.processing_status !== "ended") {
@@ -195,7 +197,8 @@ export class AnthropicAdapter implements ProviderAdapter {
     let sawExpired = false;
     let sawError = false;
     let firstError: string | undefined;
-    const iterable = await client.messages.batches.results(batchId);
+    options.onDownload?.();
+    const iterable = await client.messages.batches.results(batchId, ...request);
     for await (const entry of iterable) {
       const e = entry as {
         result?: {

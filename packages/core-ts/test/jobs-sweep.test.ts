@@ -21,6 +21,7 @@ import {
   Scheduler,
   sweepJobs,
   TaskActionError,
+  TaskStore,
   updateJob,
 } from "../src/index.js";
 import type { ProviderAdapter, TaskRecord, TickDetails } from "../src/index.js";
@@ -1142,6 +1143,64 @@ describe("wake for jobs: the decision after the run (KTD9)", () => {
     // A second sweep writes nothing more.
     await sweepJobs(h.s);
     expect(events(run.taskId)).toHaveLength(1);
+  });
+
+  /** The third failed slot of a job bound to a session; the sweep that pauses it has not run. */
+  async function thirdFailure(): Promise<{ jobId: string; runId: string }> {
+    const j = await job(h.s, { wake: FAILURES });
+    const current = h.store.getJob(j.jobId)!;
+    expect(h.store.updateJobIf({ ...current, consecutiveFailures: 2, retryUsed: 1 }, current.revision)).toBe(true);
+    const run = await runPending(j.jobId, llm({ fail: "boom" }));
+    return { jobId: j.jobId, runId: run.taskId };
+  }
+  /** What another process reads in the ledger file. */
+  const onDisk = (jobId: string, runId: string) => {
+    const other = new TaskStore({ dbPath: h.dbPath });
+    try {
+      return { status: other.getJob(jobId)!.status, notices: other.listTaskEvents(runId).filter((e) => e.kind === "session_notice").map((e) => e.details) };
+    } finally {
+      other.close();
+    }
+  };
+
+  it("a process that dies right after the update that pauses a job: the notice is in the ledger", async () => {
+    const { jobId, runId } = await thirdFailure();
+    let seen: ReturnType<typeof onDisk> | undefined;
+    const atomically = h.store.atomically.bind(h.store);
+    h.store.atomically = ((fn: () => unknown) => {
+      const done = atomically(fn);
+      if (!seen && h.store.getJob(jobId)!.status === "paused") {
+        seen = onDisk(jobId, runId);
+        throw new Error("the process died");
+      }
+      return done;
+    }) as typeof h.store.atomically;
+    await sweepJobs(h.s);
+    expect(seen).toMatchObject({ status: "paused", notices: [{ reasons: ["failed"], wake: true }] });
+  });
+
+  it("a process that dies inside that update leaves neither the pause nor the notice, and the next sweep writes both once", async () => {
+    const { jobId, runId } = await thirdFailure();
+    const write = h.store.updateJobIf.bind(h.store);
+    h.store.updateJobIf = (next, revision) => {
+      write(next, revision);
+      throw new Error("the process died");
+    };
+    await sweepJobs(h.s);
+    expect(onDisk(jobId, runId)).toEqual({ status: "active", notices: [] });
+    h.store.updateJobIf = write;
+    await sweepJobs(h.s);
+    await sweepJobs(h.s);
+    expect(onDisk(jobId, runId)).toMatchObject({ status: "paused", notices: [{ reasons: ["failed"] }] });
+    expect(onDisk(jobId, runId).notices).toHaveLength(1);
+  });
+
+  it("a sweep of one job leaves the others as they are", async () => {
+    const [a, b] = [await job(h.s), await job(h.s)];
+    await runPending(a.jobId, says("ok"));
+    await runPending(b.jobId, says("ok"));
+    expect((await sweepJobs(h.s, new Date(), { jobId: b.jobId })).materialized).toEqual([`${b.jobId}~2`]);
+    expect(h.store.getJob(a.jobId)!.pendingTaskId).toBe(`${a.jobId}~1`);
   });
 
   it("the wake pattern tests the run's output, never its summary", async () => {

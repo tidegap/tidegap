@@ -130,9 +130,11 @@ export interface DueRun extends SlotRun {
   deadline?: string;
 }
 
+type Planned = Pick<DueRun, "taskId" | "scheduledFor" | "deadline">;
+
 /** Oldest planned start, then earliest deadline (none last), then id. */
-function byStart(a: DueRun, b: DueRun): number {
-  const deadline = (r: DueRun) => (r.deadline ? Date.parse(r.deadline) : Number.MAX_VALUE);
+export function byStart(a: Planned, b: Planned): number {
+  const deadline = (r: Planned) => (r.deadline ? Date.parse(r.deadline) : Number.MAX_VALUE);
   return (
     Date.parse(a.scheduledFor) - Date.parse(b.scheduledFor) ||
     deadline(a) - deadline(b) ||

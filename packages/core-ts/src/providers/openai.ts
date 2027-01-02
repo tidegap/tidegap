@@ -16,6 +16,7 @@ import { sdkFetch } from "./http.js";
 import { withLlmTimeout, type LlmRequestOptions } from "./timeout.js";
 import type {
   BatchHandle,
+  BatchRetrieveOptions,
   BatchRetrieveResult,
   DispatchOptions,
   DispatchResult,
@@ -41,11 +42,11 @@ interface OpenAIClient {
   };
   files: {
     create(req: unknown): Promise<unknown>;
-    content(fileId: string): Promise<unknown>;
+    content(fileId: string, options?: { signal?: AbortSignal }): Promise<unknown>;
   };
   batches: {
     create(req: unknown): Promise<unknown>;
-    retrieve(batchId: string): Promise<unknown>;
+    retrieve(batchId: string, options?: { signal?: AbortSignal }): Promise<unknown>;
   };
 }
 
@@ -195,9 +196,10 @@ export class OpenAIAdapter implements ProviderAdapter {
    * completed we download the `output_file_id` content (JSONL, one line
    * per request) and parse the chat-completion `response.body`.
    */
-  async retrieveBatch(batchId: string): Promise<BatchRetrieveResult> {
+  async retrieveBatch(batchId: string, options: BatchRetrieveOptions = {}): Promise<BatchRetrieveResult> {
     const client = await this.getClient();
-    const batch = (await client.batches.retrieve(batchId)) as {
+    const request = options.signal ? [{ signal: options.signal }] : [];
+    const batch = (await client.batches.retrieve(batchId, ...request)) as {
       status?: string;
       output_file_id?: string;
       error_file_id?: string;
@@ -223,7 +225,8 @@ export class OpenAIAdapter implements ProviderAdapter {
     if (!batch.output_file_id) {
       return { status: "failed", error: "OpenAI batch completed with no output file" };
     }
-    const content = (await client.files.content(batch.output_file_id)) as {
+    options.onDownload?.();
+    const content = (await client.files.content(batch.output_file_id, ...request)) as {
       text?: () => Promise<string>;
     };
     const jsonl =

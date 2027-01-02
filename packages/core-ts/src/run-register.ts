@@ -1,7 +1,8 @@
 /**
- * The run register: one entry per live direct run, in one `meta` value of
- * the ledger. The claim writes the entry with the row's status and its
- * `dispatched` event; the write that settles the row removes it. A cancel
+ * The run register: one entry per live direct run and per live batch call,
+ * in one `meta` value of the ledger. The claim writes the entry with the
+ * row's status (and, for a direct run, its `dispatched` event); the write
+ * that settles the row removes it. A cancel
  * leaves it, because the cancelled work may still run: until the entry is
  * gone, the task and its job start no other run. No entry ends by its age.
  */
@@ -15,13 +16,20 @@ import type { TaskRecord } from "./types.js";
 /** The meta key: a JSON object, task id to {@link RunEntry}. Absent while no run is live. */
 export const RUN_REGISTER_META_KEY = "run_register";
 
+/** What a batch call does: send the row to a Batch API, or ask for its batch. */
+export type BatchPhase = "batch_submit" | "batch_poll";
+
 export interface RunEntry extends SlotRun {
-  /** The id of the run's `dispatched` event: the run's identity. */
+  /** The id of the run's `dispatched` event: the run's identity. A batch call has the row's newest one, 0 when it has none. */
   dispatchId: number;
   /** The process that holds the run, as in the event's `tick`. */
   owner: TickDetails;
-  /** `summary`: the command of the run has ended and its summarize step may have started. */
-  phase: "claimed" | "summary";
+  /**
+   * `summary`: the command of the run has ended and its summarize step may
+   * have started. `batch_submit` and `batch_poll`: a call to a Batch API,
+   * which takes no run slot.
+   */
+  phase: "claimed" | "summary" | BatchPhase;
   /** The process that does the work now; absent before one is registered and once the command has ended. */
   child?: RunChild;
 }
@@ -70,6 +78,11 @@ export function interruptedSteps(entry: RunEntry | undefined): { steps?: string[
   return entry?.phase === "summary" ? { steps: ["command", "prompt"] } : {};
 }
 
+/** Whether the entry is a batch call: it holds its row and its job, and no run slot. */
+export function isBatchEntry(entry: RunEntry | undefined): boolean {
+  return entry?.phase === "batch_submit" || entry?.phase === "batch_poll";
+}
+
 /** The live runs by task id. An unreadable value, or an entry without its identity, counts as none. */
 export function parseRunRegister(raw: string | undefined): Map<string, RunEntry> {
   const out = new Map<string, RunEntry>();
@@ -106,17 +119,23 @@ export interface ClaimRunOptions {
    * `no_run` (the caller settles the row without a run).
    */
   describe(row: TaskRecord<unknown>): RunStart | "batch" | "no_run";
-  /** The caller already moved the row to `running` (a batch submit that failed): claim that row, due or not. */
-  held?: boolean;
   /** Run slots in all; omitted: no slot limit. */
   maxRuns?: number;
   /** True for a `quota_reset` row whose stored reset has passed (`quotaResetPassed`). */
   windowPassed?(row: TaskRecord<unknown>): boolean;
 }
 
+export interface ClaimBatchOptions {
+  phase: BatchPhase;
+  owner: TickDetails;
+  /** Whether the row, as it is now, still goes to the Batch API (a submit only). */
+  accepts?(row: TaskRecord<unknown>): boolean;
+  windowPassed?(row: TaskRecord<unknown>): boolean;
+}
+
 export type ClaimResult =
   | { claimed: true; record: TaskRecord<unknown>; dispatchId: number }
-  /** `moved_on`: the row has another status now. */
+  /** `moved_on`: the row has another status now, or the Batch API no longer takes it. */
   | { claimed: false; why: "moved_on" | "not_due" | "window_passed" | "batch" | "no_run" }
   /** Another run of the job is `running` or `submitted`. */
   | { claimed: false; why: "job_active"; activeTaskId: string }
