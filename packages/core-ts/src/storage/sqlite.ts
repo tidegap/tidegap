@@ -85,7 +85,7 @@ import {
 import { isChannelKind } from "../channels/kinds/index.js";
 import { snakeToCamelKey } from "../sign.js";
 import { EVENT_KINDS, type Channel, type EventKind } from "../channels/types.js";
-import { isBatchEntry, parseRunRegister, RUN_REGISTER_META_KEY, type ClaimBatchOptions, type ClaimResult, type ClaimRunOptions, type RunEntry, type RunStep } from "../run-register.js";
+import { isBatchEntry, parseRunRegister, parseWorkOwner, RUN_REGISTER_META_KEY, WORK_OWNER_META_KEY, type ClaimBatchOptions, type ClaimResult, type ClaimRunOptions, type RunEntry, type RunStep } from "../run-register.js";
 import { earlierRunWait, isDue, slotLimits, slotWait, type SlotRun, type SlotWait } from "../run-slots.js";
 import { isTaskEventKind, normalizeActor, type TaskEvent, type TaskEventActor, type TaskEventInput, type TaskEventKind } from "../task-events.js";
 
@@ -1743,6 +1743,7 @@ export class TaskStore {
    */
   claimRun(taskId: string, opts: ClaimRunOptions): ClaimResult {
     return this.tx((): ClaimResult => {
+      if (!this.hasWorkRight(opts)) return { claimed: false, why: "other_owner" };
       const row = this.get(taskId);
       if (row?.status !== "scheduled") return { claimed: false, why: "moved_on" };
       if (!isDue(row, opts.now)) return { claimed: false, why: "not_due" };
@@ -1776,6 +1777,7 @@ export class TaskStore {
    */
   claimBatch(taskId: string, opts: ClaimBatchOptions): ClaimResult {
     return this.tx((): ClaimResult => {
+      if (!this.hasWorkRight(opts)) return { claimed: false, why: "other_owner" };
       const row = this.get(taskId);
       const submit = opts.phase === "batch_submit";
       if (row?.status !== (submit ? "scheduled" : "submitted")) return { claimed: false, why: "moved_on" };
@@ -1791,6 +1793,11 @@ export class TaskStore {
       this.writeRunRegister(register);
       return { claimed: true, record: { ...row, status: "running" }, dispatchId };
     });
+  }
+
+  /** Whether the claimer has the right to start work now, when its claim asks for it. */
+  private hasWorkRight({ owner, checkRight }: Pick<ClaimRunOptions, "owner" | "checkRight">): boolean {
+    return !checkRight || parseWorkOwner(this.getMeta(WORK_OWNER_META_KEY))?.id === owner.id;
   }
 
   /** What holds back any claim of a `scheduled` row: a passed usage window, or an earlier run of it or of its job. */

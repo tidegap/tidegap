@@ -153,13 +153,13 @@ describe("the child of a dead tick, fake machine", () => {
     expect(settled(id)).toBe(true);
   });
 
-  it("that even SIGKILL does not end holds the tick for 10 s, and its row stays", async () => {
+  it("that even SIGKILL does not end is waited for 20 s, and its row stays", async () => {
     const m = machine();
     const s = nextTick(m.reads);
     const id = await leftRun(s, KID);
-    await endLeftovers(s, m.reads, { clock: m.clock });
+    expect(await endLeftovers(s, m.reads, { clock: m.clock })).toBe(false);
     await s.tick({});
-    expect(m.at()).toBe(10_000);
+    expect(m.at()).toBe(20_000);
     expect(store.get(id)!.status).toBe("running");
     expect(store.runRegister().has(id)).toBe(true);
   });
@@ -216,7 +216,7 @@ describe("the child of a dead tick, fake machine", () => {
     ["the table does not list the parent of this tick", { unlisted: process.ppid }],
     ["the table does not list the parent of its parent", { unlisted: GRANDPARENT }],
     ["the table does not list pid 1", { unlisted: 1 }],
-    ["the read took so long that no SIGKILL would fit", { tableMs: 3_000 }],
+    ["the read took so long that no SIGKILL would fit", { tableMs: 6_000 }],
   ] satisfies [string, MachineOptions][])("a proven child gets no signal when %s, and its row stays", async (_name, opts) => {
     const m = machine(opts);
     const s = nextTick(m.reads);
@@ -239,7 +239,7 @@ describe("the child of a dead tick, fake machine", () => {
     const m = machine({ other: () => (m.sent.length === 0 ? OTHER.start : LATER), endsOn: "SIGTERM" });
     const s = nextTick(m.reads);
     const [first, second] = [await leftRun(s, KID), await leftRun(s, OTHER)];
-    await endLeftovers(s, m.reads, { clock: m.clock, draw: () => 0 });
+    await endLeftovers(s, m.reads, { clock: m.clock });
     expect(m.sent).toEqual(["SIGTERM@0"]);
     await s.tick({});
     expect([settled(first), settled(second)]).toEqual([true, true]);
@@ -250,34 +250,42 @@ describe("the child of a dead tick, fake machine", () => {
     const s = nextTick(m.reads);
     await leftRun(s, KID);
     await leftRun(s, OTHER);
-    await endLeftovers(s, m.reads, { clock: m.clock, draw: () => 0 });
+    await endLeftovers(s, m.reads, { clock: m.clock });
     expect(m.sent).toEqual(["SIGTERM@0", "SIGTERM@0 other", "SIGKILL@5000"]);
   });
 
-  it("two at once with 2 s a read: both signals of the first fit in the 10 s, the second waits for the next tick", async () => {
-    const m = machine({ tableMs: 2_000, other: () => OTHER.start });
+  it("two at once with 5 s a read, the longest: each gets both signals, one after the other", async () => {
+    const m = machine({ tableMs: 5_000, other: () => OTHER.start });
     const s = nextTick(m.reads);
     await leftRun(s, KID);
-    const second = await leftRun(s, OTHER);
-    await endLeftovers(s, m.reads, { clock: m.clock, draw: () => 0 });
-    expect(m.sent).toEqual(["SIGTERM@2000", "SIGKILL@9000"]);
-    expect(m.at()).toBe(10_000);
-    expect(store.runRegister().has(second)).toBe(true);
+    await leftRun(s, OTHER);
+    await endLeftovers(s, m.reads, { clock: m.clock });
+    expect(m.sent).toEqual(["SIGTERM@5000", "SIGKILL@15000", "SIGTERM@25000 other", "SIGKILL@35000 other"]);
   });
 
-  it.each([
-    [0, []],
-    [0.5, ["SIGTERM@2000 other"]],
-    [0.99, ["SIGTERM@2000 other"]],
-  ])("with 2 s a read, a group that is never proved does not take the one read of every tick: a draw of %d", async (draw, sent) => {
-    const m = machine({ tableMs: 2_000, leader: () => null, helper: () => KID.start, other: () => OTHER.start, endsOn: "SIGTERM" });
+  it("with slow reads, a group that is never proved does not keep the next one waiting", async () => {
+    const m = machine({ tableMs: 5_000, leader: () => null, helper: () => KID.start, other: () => OTHER.start, endsOn: "SIGTERM" });
     const s = nextTick(m.reads);
     const unproved = await leftRun(s, KID);
     const proved = await leftRun(s, OTHER);
-    await endLeftovers(s, m.reads, { clock: m.clock, draw: () => draw });
+    expect(await endLeftovers(s, m.reads, { clock: m.clock })).toBe(true);
     await s.tick({});
+    expect(m.sent).toEqual(["SIGTERM@10000 other"]);
+    expect([settled(unproved), settled(proved)]).toEqual([false, true]);
+  });
+
+  it.each([
+    ["before the SIGTERM", 0, []],
+    ["before the SIGKILL", 5_000, ["SIGTERM@0"]],
+  ])("gets no signal more when another process took the right to start work %s", async (_when, at, sent) => {
+    const m = machine();
+    const s = nextTick(m.reads);
+    const id = await leftRun(s, KID);
+    const take = s.takeWork.bind(s);
+    vi.spyOn(s, "takeWork").mockImplementation(() => m.at() < at && take());
+    await endLeftovers(s, m.reads, { clock: m.clock });
     expect(m.sent).toEqual(sent);
-    expect([settled(unproved), settled(proved)]).toEqual([false, sent.length > 0]);
+    expect(store.runRegister().has(id)).toBe(true);
   });
 
   it.each([null, "4344", 7, {}])("an entry whose child is %j stops nothing: the other run is ended, status names both, --release may free it", async (child) => {
@@ -340,11 +348,14 @@ describe("the child of a dead tick, fake machine", () => {
     expect(releaseRefusal(store.runRegister().get(id)!, { tickRuns: false, reads: m.reads })).toBeUndefined();
   });
 
-  it("a proven child: status says that the next tick ends it, and --release is refused", async () => {
+  it("a proven child: status promises no end of it, and --release is refused", async () => {
     const m = machine();
     const id = await leftRun(nextTick(m.reads), KID);
     expect(heldBackRuns(store, { tickRuns: false, now: new Date(), reads: m.reads })).toEqual([{ task_id: id, pid: KID.pid, state: "ending" }]);
-    expect(releaseRefusal(store.runRegister().get(id)!, { tickRuns: false, reads: m.reads })).toContain("still works");
+    const line = heldBackLine({ task_id: id, pid: KID.pid, state: "ending" }, id);
+    const refusal = releaseRefusal(store.runRegister().get(id)!, { tickRuns: false, reads: m.reads });
+    expect(refusal).toContain("still works");
+    for (const text of [line, refusal]) expect(text).toContain("The next tick tries to end it; if it stays, end it yourself");
   });
 
   it("a cancelled run whose owner cannot be judged keeps its entry; status names it, and --release may free it", async () => {

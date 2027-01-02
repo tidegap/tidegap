@@ -57,66 +57,106 @@ import { EIA_NOTICE_META_KEY, type PassSetup } from "./setup.js";
 /** How long the queue waits for one step; then it logs the step and goes on without it. */
 export const FINISH_STEP_MS = 60_000;
 
-/** How long a `tick --once` waits, after its work, for the steps its queue went on without. */
+/** How long a tick with nothing else to do waits for its queue before it ends without it; a tick that is not stopped, from the last piece that ended. */
 export const LEFT_STEPS_MS = 5 * 60_000;
 
 /**
  * Reports each ended run by itself, once, in the order the runs end: its
  * job's sweep; its result file, session notice and wake; the carbon budget
- * check; the channel events of the run and its job. {@link endTick} then
- * does what belongs to the tick. Nothing that starts work waits for the
- * queue. It takes no lock: the caller holds the tick lock.
+ * check; the channel events of the run and its job. {@link endTick} does
+ * what belongs to the tick. Nothing that starts work waits for the queue. It
+ * takes no lock: the caller holds the tick lock, and keeps it and the
+ * scheduler until {@link busy} is false.
  *
  * Each step has {@link FINISH_STEP_MS}. A step over it goes on beside the
  * queue and settles its own marks. What it has not done when the process
- * ends, a later tick does from the ledger, except the messages of a done or
- * failed task and of a summary or notice it had already claimed.
+ * ends, a later tick does from the ledger, except what {@link lost} names.
  */
 export class FinishQueue {
   private tail: Promise<void> = Promise.resolve();
   /** Completed runs the carbon budget was not checked for, in the order they ended. */
   private unchecked: string[] = [];
   /** Runs that {@link endTick} reports: with the daily summary, or after one more sweep of a job that had not recorded them. */
-  private readonly withSummary: TickResultEntry[] = [];
-  private readonly round = newEmitRound();
-  private readonly leftSteps = new Set<Promise<void>>();
-  private open = true;
-  /** What the job sweeps did, one line each, for the tick's message. */
-  readonly jobLines: string[] = [];
-  /** What went wrong, one line each, for the tick's message. */
-  readonly warnings: string[] = [];
+  private withSummary: TickResultEntry[] = [];
+  private round = newEmitRound();
+  /** Pieces of work that are queued or under way, the steps over their time too. */
+  private open = 0;
+  private onIdle: Array<() => void> = [];
+  private tickEnds: Promise<void> | undefined;
+  /** What cannot be sent by a later tick, from its run's end until it is sent. */
+  private readonly unsent = new Set<string>();
 
-  /** `scheduler` is absent when the tick has nothing to run. */
+  /**
+   * `setup` gives the setup of the last pass, `log` takes what the job sweeps
+   * did and what went wrong, one line each. `scheduler` is absent when the
+   * tick has nothing to run.
+   */
   constructor(
     private readonly opts: TickCommandOptions,
     private readonly dbPath: string,
-    private readonly setup: PassSetup,
+    private readonly setup: () => PassSetup,
+    private readonly log: (line: string) => void,
     private readonly scheduler?: Scheduler,
   ) {}
 
   /** Queue the report of a run that completed or failed. */
   add(entry: TickResultEntry): void {
     if (entry.status === "completed") this.unchecked.push(entry.taskId);
-    this.tail = this.tail.then(() => this.finish(entry));
+    this.unsent.add(messageOf(entry));
+    void this.queue(() => this.finish(entry));
   }
 
-  /** Report what is queued, then sweep every job, send the events of the tick itself and do the housekeeping. */
-  async endTick(): Promise<void> {
-    await this.tail;
-    await this.step("the job sweep", () => this.sweepJobs());
-    await this.step("the channel events", () => this.emit(this.withSummary));
-    sweepHousekeeping(this.dbPath, this.setup.eiaNoticeDay());
-    this.open = false;
+  /**
+   * Queue the part of the tick itself: sweep every job, send the events of the
+   * tick and do the housekeeping. A process that stays does it again and again;
+   * one that is still queued stands for the next. Settles when it is done.
+   */
+  endTick(): Promise<void> {
+    this.tickEnds ??= this.queue(async () => {
+      this.tickEnds = undefined;
+      await this.step("the job sweep", () => this.sweepJobs());
+      await this.step("the channel events", async () => {
+        const event = "the events of the tick";
+        this.unsent.add(event);
+        await this.emit(this.withSummary.splice(0)).finally(() => this.unsent.delete(event));
+      });
+      await this.step("the housekeeping", async () => sweepHousekeeping(this.dbPath, this.setup().eiaNoticeDay()));
+      this.round = newEmitRound();
+    });
+    return this.tickEnds;
   }
 
-  /** Settles when every queued run is reported. */
-  drained(): Promise<void> {
-    return this.tail;
+  /** How many pieces of work are queued or under way, a step that the queue went on without too. */
+  get left(): number {
+    return this.open;
   }
 
-  /** Settles when the steps the queue went on without have ended; undefined when there are none. */
-  left(): Promise<unknown> | undefined {
-    return this.leftSteps.size > 0 ? Promise.all(this.leftSteps) : undefined;
+  /** Whether something is {@link left}. */
+  get busy(): boolean {
+    return this.open > 0;
+  }
+
+  /** Settles when the queue is not {@link busy}. */
+  settled(): Promise<void> {
+    return this.busy ? new Promise((resolve) => this.onIdle.push(resolve)) : Promise.resolve();
+  }
+
+  /** The messages that nobody sends when the process ends now. */
+  lost(): string[] {
+    return [...this.unsent];
+  }
+
+  private queue(work: () => Promise<void>): Promise<void> {
+    this.tail = this.tail.then(work);
+    return this.during(this.tail);
+  }
+
+  /** Count `work`, which never rejects, as {@link busy} until it settles. */
+  private during(work: Promise<void>): Promise<void> {
+    this.open++;
+    return work.finally(() => {
+      if (--this.open === 0) for (const idle of this.onIdle.splice(0)) idle();
+    });
   }
 
   private async finish(entry: TickResultEntry): Promise<void> {
@@ -154,34 +194,28 @@ export class FinishQueue {
 
   private async sweepJobs(jobId?: string): Promise<void> {
     if (!this.scheduler) return;
-    const swept = await sweepJobs(this.scheduler, new Date(), { sleepNow: this.setup.sleepNow(), jobId });
-    for (const line of swept.messages) this.say(this.jobLines, line);
+    const swept = await sweepJobs(this.scheduler, new Date(), { sleepNow: this.setup().sleepNow(), jobId });
+    for (const line of swept.messages) this.log(line);
   }
 
   private async emit(results: readonly TickResultEntry[], jobs?: ReadonlySet<string>): Promise<void> {
-    const log = (line: string) => this.say(this.warnings, line);
-    const sent = await emitTickEvents(this.opts, this.dbPath, this.setup, { results, jobs, round: this.round, log });
-    if (!sent) this.withSummary.push(...results);
+    const sent = await emitTickEvents(this.opts, this.dbPath, this.setup(), { results, jobs, round: this.round, log: this.log });
+    if (sent) for (const entry of results) this.unsent.delete(messageOf(entry));
+    else this.withSummary.push(...results);
   }
 
   /** Run `work` for at most {@link FINISH_STEP_MS}; its error is one line, never a throw. */
   private async step(what: string, work: () => Promise<void>): Promise<void> {
     const ended = (async () => work())().catch((err: unknown) => {
-      this.say(this.warnings, `tidegap: ${what} failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.log(`tidegap: ${what} failed: ${err instanceof Error ? err.message : String(err)}`);
     });
     if (await endsWithin(ended, FINISH_STEP_MS)) return;
-    this.say(this.warnings, `tidegap: ${what} took more than ${FINISH_STEP_MS / 1000} s; the tick went on without waiting for it`);
-    this.leftSteps.add(ended);
-    void ended.then(() => this.leftSteps.delete(ended));
-  }
-
-  /** A line for the tick's message; for the log when that message is out. */
-  private say(lines: string[], line: string): void {
-    if (this.open) lines.push(line);
-    // eslint-disable-next-line no-console
-    else console.warn(line);
+    this.log(`tidegap: ${what} took more than ${FINISH_STEP_MS / 1000} s; the tick went on without waiting for it`);
+    void this.during(ended);
   }
 }
+
+const messageOf = (entry: TickResultEntry) => `the message of ${entry.taskId}`;
 
 /** Whether `work` settles within `ms`. */
 export async function endsWithin(work: Promise<unknown>, ms: number): Promise<boolean> {

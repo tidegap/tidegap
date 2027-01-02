@@ -32,7 +32,19 @@ import { handoffCwdError, outputPathError, profileTools, resultPathError, sameTo
 import { mockGridFeed } from "./grid.js";
 import { BATCH_DOWNLOAD_LIMIT_MS, BATCH_LATE_DOWNLOAD_LIMIT_MS, BatchLane, BatchTimeLimitError, retrieveWithinLimits, type BatchCall } from "./batch-lane.js";
 import type { DispatchOptions, ModelUsage, ProviderAdapter, RunDetails } from "./providers/base.js";
-import { interruptedSteps, isBatchEntry, runIsOver, type BatchPhase, type ChildState, type ClaimResult, type RunEntry, type RunStep } from "./run-register.js";
+import {
+  interruptedSteps,
+  isBatchEntry,
+  parseWorkOwner,
+  runIsOver,
+  WORK_OWNER_META_KEY,
+  type BatchPhase,
+  type ChildState,
+  type ClaimResult,
+  type RunEntry,
+  type RunStep,
+  type WorkOwner,
+} from "./run-register.js";
 import type { RunSession } from "./run-session.js";
 import { deferRetryAt } from "./providers/defer.js";
 import {
@@ -166,8 +178,14 @@ const BATCH_MIN_LEAD_MS = 24 * 60 * 60 * 1000;
 
 /** The time one pass waits for forecasts; the rows it did not reach wait for the next pass. */
 const PASS_PLAN_MS = 20_000;
-/** After this many passes a row whose usage window could not be planned again starts as it is. */
-const REPAIR_PASSES = 3;
+/** After this many tries a row whose usage window could not be planned again starts as it is. */
+const REPAIR_TRIES = 3;
+/** The same after this time, for a row whose turn to be planned did not come. */
+const REPAIR_WAIT_MS = 10 * 60_000;
+/** How often the process that may start work renews its mark in the ledger. */
+const WORK_BEAT_MS = 60_000;
+/** A mark this old ends the right of its process when nobody can tell whether that process lives. */
+const WORK_BEAT_LIMIT_MS = 10 * 60_000;
 
 const DEFAULT_REGION = "US-CAL-CISO";
 const MAX_HORIZON_HOURS = 72;
@@ -228,6 +246,8 @@ export interface PassResult {
   started: StartedRun[];
   /** The log lines of its sweeps. */
   messages: string[];
+  /** Another process has the right to start work on this ledger ({@link Scheduler.takeWork}): nothing was claimed. */
+  refused: boolean;
 }
 
 /** Providers `enqueueProviderCall` accepts. Keep in sync with {@link ProviderName}. */
@@ -305,9 +325,10 @@ export interface SchedulerOptions {
    * `thresholdG` and, on the first crossing per (window, threshold), records
    * a DB marker and invokes {@link SchedulerOptions.onCarbonAlert}. Distinct
    * from the per-task `carbonBudgetG` hard cap. Requires a store (dbPath) —
-   * the marker lives in the ledger. Omit to disable.
+   * the marker lives in the ledger. Omit to disable. A getter is called at
+   * every check, so a long-lived host can follow a changed setting.
    */
-  carbonBudget?: CarbonBudgetConfig;
+  carbonBudget?: CarbonBudgetConfig | (() => CarbonBudgetConfig | undefined);
   /**
    * Hook fired exactly once per (window, threshold) when the aggregate
    * carbon budget is first crossed inside `tick()`. Receives the crossing
@@ -455,6 +476,8 @@ interface HeldRun extends HoldIds {
   unwritten?: () => boolean;
   /** Ends the wait of {@link Scheduler.holding} for `unwritten`. */
   settled?: () => void;
+  /** Ends a call to a provider that is under way, and settles the run as interrupted ({@link Scheduler.stopCalls}); absent for work that has no such call now. */
+  interrupt?: () => void;
   /** This process stopped the run (a time limit, a cancel, its own stop) instead of seeing it end: its child may still be ending. */
   stopped?: boolean;
 }
@@ -472,6 +495,10 @@ type RefusedRun = Extract<PreparedRun, { run: false }>;
 
 /** What the claims of one tick or pass share. */
 interface ClaimContext {
+  /** A pass checks {@link Scheduler.takeWork} before its first claim, and the ledger checks it again in each one. Undefined: not asked yet. */
+  mayWork?: boolean;
+  /** Set for a pass. */
+  checkRight?: boolean;
   adapters: TickAdapters;
   /** The rows whose wait is logged. */
   waiting: Set<string>;
@@ -506,7 +533,7 @@ export class Scheduler {
   // this scheduler instance (see `getSigningKey`).
   private signingConfig: false | { keyPath?: string };
   private signingKey: SigningKeyPair | undefined;
-  private readonly carbonBudget: CarbonBudgetConfig | undefined;
+  private readonly carbonBudgetOption: SchedulerOptions["carbonBudget"];
   private readonly onCarbonAlert:
     | ((alert: CarbonAlert) => void | Promise<void>)
     | undefined;
@@ -519,14 +546,25 @@ export class Scheduler {
   private probe: OwnerProbe | undefined;
   private readonly runLimitSettings: () => RunLimitSettings;
   private readonly maxRuns: number;
-  /** What passes remember between each other: the batch lane, the usage limits met, the rows whose forecast is still out, and how many passes tried to plan a passed usage window again. */
+  /** What passes remember between each other: the batch lane, the usage limits met, the rows whose forecast is still out, and since when and how often passes tried to plan a passed usage window again. */
   private readonly batchLane = new BatchLane();
   private readonly usageHolds = new UsageHolds();
   private readonly planningRows = new Set<string>();
-  private repairTries = new Map<string, number>();
+  private repairs = new Map<string, { tries: number; since: number }>();
+  /** The due rows the last pass looked at, each with its planned start. */
+  private seenDue = new Set<string>();
+  /** The due rows that the passes said are waiting, so that each wait is one log line. */
+  private readonly toldWaiting = new Set<string>();
+  /** This tick took the right of {@link takeWork} and did not give it back. */
+  private tookWork = false;
 
   private defaultRegion(): string {
     const option = this.defaultRegionOption;
+    return typeof option === "function" ? option() : option;
+  }
+
+  private carbonBudget(): CarbonBudgetConfig | undefined {
+    const option = this.carbonBudgetOption;
     return typeof option === "function" ? option() : option;
   }
 
@@ -540,7 +578,7 @@ export class Scheduler {
       this.store = new TaskStore({ dbPath: opts.dbPath });
     }
     this.signingConfig = opts.signing ?? {};
-    this.carbonBudget = opts.carbonBudget;
+    this.carbonBudgetOption = opts.carbonBudget;
     this.onCarbonAlert = opts.onCarbonAlert;
     this.quotaConfig = opts.quotaConfig;
     this.limitReset = opts.limitReset;
@@ -584,32 +622,33 @@ export class Scheduler {
   getCarbonBudgetStatus(
     at: Date = new Date(),
   ): import("./budget.js").CarbonBudgetStatus | undefined {
-    if (!this.carbonBudget || !this.store) return undefined;
-    const rows = this.completedInWindow(this.store, this.carbonBudget.windowKind, at);
-    const usage = carbonBudgetUsage(rows, this.carbonBudget.windowKind, at);
+    const budget = this.carbonBudget();
+    if (!budget || !this.store) return undefined;
+    const rows = this.completedInWindow(this.store, budget.windowKind, at);
+    const usage = carbonBudgetUsage(rows, budget.windowKind, at);
     let alerted = false;
     try {
       alerted = this.store.hasBudgetAlert(
-        this.carbonBudget.windowKind,
+        budget.windowKind,
         usage.windowStart,
-        this.carbonBudget.thresholdG,
+        budget.thresholdG,
       );
     } catch {
       // best-effort: a probe failure just reports "not yet alerted"
     }
     const pct =
-      this.carbonBudget.thresholdG > 0
-        ? Math.round((usage.usedG / this.carbonBudget.thresholdG) * 100)
+      budget.thresholdG > 0
+        ? Math.round((usage.usedG / budget.thresholdG) * 100)
         : 0;
     return {
-      windowKind: this.carbonBudget.windowKind,
+      windowKind: budget.windowKind,
       windowStart: usage.windowStart,
       windowEnd: usage.windowEnd,
-      thresholdG: this.carbonBudget.thresholdG,
+      thresholdG: budget.thresholdG,
       usedG: usage.usedG,
       pct,
       taskCount: usage.taskCount,
-      exceeded: usage.usedG >= this.carbonBudget.thresholdG,
+      exceeded: usage.usedG >= budget.thresholdG,
       alerted,
     };
   }
@@ -641,7 +680,7 @@ export class Scheduler {
    * hook. A restart re-runs this harmlessly — the marker is already there.
    */
   async checkCarbonBudget(completedTaskIds: readonly string[]): Promise<void> {
-    const budget = this.carbonBudget;
+    const budget = this.carbonBudget();
     if (!budget || !this.store || completedTaskIds.length === 0) return;
     const at = new Date();
     let rows: TaskRecord<unknown>[];
@@ -1149,6 +1188,10 @@ export class Scheduler {
    * `TickResult` summarising what happened. Closure-based tasks
    * (`enqueue` / `defer`) are NOT touched by this method — only this
    * process can run those.
+   *
+   * One row after another, and it returns once all have ended. It is for
+   * hosts without the tick lock, such as OpenClaw and callers of the library;
+   * `tidegap tick` makes passes ({@link pass}).
    */
   async tick(adapters: TickAdapters, opts: TickOptions = {}): Promise<TickResult> {
     const results: TickResultEntry[] = [];
@@ -1323,7 +1366,7 @@ export class Scheduler {
     // check the rolling window against the configured threshold and fire
     // the alert hook once per (window, threshold). No-op unless a budget is
     // configured. Fail-soft: never let the budget check disturb the tick.
-    if (this.carbonBudget && !opts.onEnded) {
+    if (this.carbonBudgetOption && !opts.onEnded) {
       const completedIds = results
         .filter((e) => e.status === "completed")
         .map((e) => e.taskId);
@@ -1357,7 +1400,8 @@ export class Scheduler {
   async pass(adapters: TickAdapters, opts: TickOptions = {}): Promise<PassResult> {
     const { store, lockedTick } = this;
     if (!store || !lockedTick) throw new Error("pass: needs a ledger and the tick lock");
-    const out: PassResult = { entries: [], started: [], messages: [] };
+    const out: PassResult = { entries: [], started: [], messages: [], refused: false };
+    this.seenDue = new Set();
     const step = async (what: string, work: () => void | Promise<void>): Promise<void> => {
       try {
         await work();
@@ -1371,10 +1415,11 @@ export class Scheduler {
     });
     const claim: ClaimContext = {
       adapters,
-      waiting: new Set(),
+      waiting: this.toldWaiting,
       deferrals: this.usageHolds,
       maxRuns: this.maxRuns,
-      windowPassed: (row) => (this.repairTries.get(repairKey(row)) ?? 0) < REPAIR_PASSES && quotaResetPassed(quota, row, new Date()),
+      windowPassed: (row) => !this.repairGivenUp(row) && quotaResetPassed(quota, row, new Date()),
+      checkRight: true,
     };
 
     // ---- (1) What dead owners left, and the jobs ----
@@ -1395,26 +1440,84 @@ export class Scheduler {
     await startDue();
 
     // ---- (3) Plan: passed usage windows first, then the rest ----
+    let planned = true;
     await step("could not plan", async () => {
-      out.messages.push(...(await this.planRows(quota, opts.signal)));
+      const plan = await this.planRows(quota, opts.signal);
+      planned = plan.rows > 0;
+      out.messages.push(...plan.messages);
     });
 
-    // ---- (4) Start what became due ----
-    await startDue();
+    // ---- (4) Start what became due; with nothing to plan, no time passed ----
+    if (planned) await startDue();
+    out.refused = claim.mayWork === false;
     return out;
+  }
+
+  /**
+   * The due rows that the last pass did not look at: what became due since.
+   * A host that is about to exit asks, so that such a row does not wait for
+   * its next start.
+   */
+  hasNewDue(adapters: TickAdapters, opts: TickOptions = {}): boolean {
+    return this.dueRows(adapters, opts, new Set()).some((row) => !this.seenDue.has(dueKey(row)));
+  }
+
+  /**
+   * Take the right to start work on this ledger, or keep it: one `meta` key
+   * names the process that has it. The tick lock is a file, and two processes
+   * that meet over an old one can both believe that they hold it; the ledger
+   * lets one of them through. False while another holder lives, or for
+   * {@link WORK_BEAT_LIMIT_MS} after its last mark when nobody can tell.
+   * Throws when the ledger does.
+   */
+  takeWork(): boolean {
+    const { store, lockedTick } = this;
+    if (!store || !lockedTick) return false;
+    const now = Date.now();
+    const raw = store.getMeta(WORK_OWNER_META_KEY);
+    const holder = parseWorkOwner(raw);
+    if (holder?.id === lockedTick.tick.id) {
+      if (Math.abs(now - holder.beat) < WORK_BEAT_MS) return true;
+    } else if (holder && !this.workEnded(holder, lockedTick, now)) {
+      return false;
+    }
+    const mine: WorkOwner = { ...lockedTick.tick, kind: "tick", beat: now };
+    return (this.tookWork = store.setMetaIf(WORK_OWNER_META_KEY, raw, JSON.stringify(mine)));
+  }
+
+  /** Give the right of {@link takeWork} back, when this tick has it. */
+  releaseWork(): void {
+    if (!this.tookWork) return;
+    const { store, lockedTick } = this;
+    const raw = store?.getMeta(WORK_OWNER_META_KEY);
+    if (raw !== undefined && parseWorkOwner(raw)?.id === lockedTick?.tick.id) store!.setMetaIf(WORK_OWNER_META_KEY, raw, undefined);
+    // Last: after a busy ledger the next call tries again.
+    this.tookWork = false;
+  }
+
+  /** Whether the holder of the right has ended, or has lost it by its age. */
+  private workEnded(holder: WorkOwner, locked: LockedTick, now: number): boolean {
+    let running: boolean | undefined;
+    try {
+      running = locked.isRunning(holder, this.tickProbe(locked));
+    } catch {
+      // nobody can tell: the age decides
+    }
+    return running === undefined ? Math.abs(now - holder.beat) >= WORK_BEAT_LIMIT_MS : !running;
+  }
+
+  /** {@link takeWork}, once in a pass. A claim that the ledger refused meanwhile ends the right for the rest of it. */
+  private mayWork(claim: ClaimContext): boolean {
+    return (claim.mayWork ??= this.takeWork());
   }
 
   /** Try the outcomes again that the ledger refused ({@link HeldRun.unwritten}). One that lands, or whose row moved on, ends its hold. */
   private writeOutcomes(): void {
-    for (const run of this.held.values()) {
-      if (!run.unwritten) continue;
-      try {
-        if (!run.unwritten()) {
-          // eslint-disable-next-line no-console
-          console.warn(`[tidegap/scheduler] task ${run.record.taskId} moved on before its outcome could be written; the outcome is dropped`);
-        }
-      } catch {
-        continue; // refused again: the next pass tries
+    const refused = [...this.held.values()].filter((run) => run.unwritten);
+    for (const [run, hit] of writeAgain(refused, (r) => r.unwritten!(), refused.length)) {
+      if (!hit) {
+        // eslint-disable-next-line no-console
+        console.warn(`[tidegap/scheduler] task ${run.record.taskId} moved on before its outcome could be written; the outcome is dropped`);
       }
       // Before the release: a run that has not looked yet must not wait for a later try.
       run.unwritten = undefined;
@@ -1427,25 +1530,44 @@ export class Scheduler {
   private startBatchCall(store: TaskStore, locked: LockedTick, claim: ClaimContext, out: PassResult): void {
     for (const run of this.held.values()) if (run.phase !== "provider_call") return;
     const { adapters } = claim;
+    // Without an adapter that can poll, no call can be made: no read at all.
+    if (!BATCH_PROVIDERS.some((p) => typeof adapters[p]?.retrieveBatch === "function")) return;
     const submitted = store.list({ status: "submitted" }).filter((row) => row.batchId);
     const submits = this.collectBatchSubmitCandidates(adapters, new Set());
     for (const call of this.batchLane.order(submits, submitted)) {
+      if (!this.mayWork(claim)) return;
       const record = { ...call.row };
       const entryId = this.claimBatch(store, locked, call.phase, record, claim);
       if (entryId === undefined) continue;
       this.batchLane.started(call);
       const work = (): Promise<TickResultEntry | undefined> =>
-        call.phase === "batch_submit" ? this.submitBatch(record, adapters) : this.pollBatch(record, adapters);
+        call.phase === "batch_submit" ? this.submitBatch(record, adapters) : this.pollUntilStopped(record, adapters);
       out.started.push(this.startWork(record, call.phase, work, { entryId }));
       return;
     }
+  }
+
+  /** {@link pollBatch}, until {@link stopCalls}: the row then goes back to `submitted`, and a late answer changes nothing. A poll that has settled the row keeps its outcome, also while that waits for the ledger. */
+  private pollUntilStopped(record: TaskRecord<unknown>, adapters: TickAdapters): Promise<TickResultEntry> {
+    const run = this.held.get(record.taskId)!;
+    const stopped = new Promise<TickResultEntry>((resolve) => {
+      run.interrupt = () => {
+        if (record.status !== "running") return;
+        this.failHeldRun(run);
+        resolve({ taskId: record.taskId, status: "submitted" });
+      };
+    });
+    return Promise.race([this.pollBatch(record, adapters), stopped]);
   }
 
   /** Claim and start the due rows that get a run slot, oldest planned start first; settle those that get no run. */
   private startDue(store: TaskStore, locked: LockedTick, claim: ClaimContext, opts: TickOptions, out: PassResult): void {
     const { adapters, deferrals } = claim;
     for (const row of this.dueRows(adapters, opts, new Set()).sort(byStart)) {
-      if (opts.signal?.aborted) return;
+      if (opts.signal?.aborted || !this.mayWork(claim)) return;
+      // The batch lane's: not seen, so that a row planned after it ran gets one more pass ({@link hasNewDue}).
+      if (this.isBatchCandidate(row, adapters, Date.now())) continue;
+      this.seenDue.add(dueKey(row));
       const record = { ...row };
       const got = this.claimRun(store, locked, record, claim);
       if (!got) continue;
@@ -1494,8 +1616,9 @@ export class Scheduler {
    * by itself; its row is skipped until it answers, and its late write
    * misses when the row started meanwhile.
    */
-  private async planRows(quota: QuotaResetConfig, signal?: AbortSignal): Promise<string[]> {
+  private async planRows(quota: QuotaResetConfig, signal?: AbortSignal): Promise<{ messages: string[]; rows: number }> {
     const messages: string[] = [];
+    let rows = 0;
     let over = false;
     let end!: () => void;
     const limit = new Promise<void>((resolve) => {
@@ -1507,29 +1630,36 @@ export class Scheduler {
     const timer = setTimeout(end, PASS_PLAN_MS);
     signal?.addEventListener("abort", end, { once: true });
     if (signal?.aborted) end();
-    /** Runs the steps in time; returns the rows whose step ended with an error. */
-    const run = async (work: PlanWork): Promise<Set<string>> => {
-      const failed = new Set<string>();
+    /** Runs the steps in time; returns the rows that had their try, with whether it ended with an error. */
+    const run = async (work: PlanWork): Promise<Map<string, boolean>> => {
+      const tried = new Map<string, boolean>();
       messages.push(...work.messages);
+      rows += work.steps.length;
       for (const step of work.steps) {
-        if (over) break;
-        if (this.planningRows.has(step.taskId)) continue;
+        // A forecast that is still out is the try of this pass too.
+        if (this.planningRows.has(step.taskId)) tried.set(step.taskId, false);
+        if (over || tried.has(step.taskId)) continue;
         this.planningRows.add(step.taskId);
         const done = step.run().finally(() => this.planningRows.delete(step.taskId));
         const result = await Promise.race([done, limit]);
         if (result?.message !== undefined) messages.push(result.message);
-        if (result?.failed) failed.add(step.taskId);
+        tried.set(step.taskId, result?.failed === true);
       }
-      return failed;
+      return tried;
     };
     try {
-      const repairs = quotaRepairs(this, quota, new Date());
-      const failed = await run(repairs);
+      const now = Date.now();
+      const work = quotaRepairs(this, quota, new Date(now));
+      const seen = (step: { taskId: string; deadline?: string }) => this.repairs.get(repairKey(step)) ?? { tries: 0, since: now };
+      // The rows with the fewest tries first, so each one gets its turn.
+      work.steps.sort((a, b) => seen(a).tries - seen(b).tries);
+      const tried = await run(work);
       // A row planned again has another deadline, so its count ends here.
-      this.repairTries = new Map(
-        repairs.steps.map((step) => {
-          const key = repairKey(step);
-          return [key, failed.has(step.taskId) ? REPAIR_PASSES : (this.repairTries.get(key) ?? 0) + 1];
+      this.repairs = new Map(
+        work.steps.map((step) => {
+          const { tries, since } = seen(step);
+          const failed = tried.get(step.taskId);
+          return [repairKey(step), { since, tries: failed === undefined ? tries : failed ? REPAIR_TRIES : tries + 1 }];
         }),
       );
       if (!over) await run(replanWork(this, new Date()));
@@ -1537,7 +1667,13 @@ export class Scheduler {
       clearTimeout(timer);
       signal?.removeEventListener("abort", end);
     }
-    return messages;
+    return { messages, rows };
+  }
+
+  /** Whether a row whose usage window passed starts as it is: it had its tries, or waited its time. */
+  private repairGivenUp(row: { taskId: string; deadline?: string }): boolean {
+    const seen = this.repairs.get(repairKey(row));
+    return seen !== undefined && (seen.tries >= REPAIR_TRIES || Date.now() - seen.since >= REPAIR_WAIT_MS);
   }
 
   /**
@@ -1651,7 +1787,7 @@ export class Scheduler {
     return false;
   }
 
-  /** One log line per tick for a due row that stays `scheduled`. */
+  /** One log line for a due row that stays `scheduled`: per tick, or for a process that makes passes until the row is claimed. */
   private logWaiting(record: TaskRecord<unknown>, waiting: Set<string>, text: string): void {
     if (waiting.has(record.taskId)) return;
     waiting.add(record.taskId);
@@ -1671,14 +1807,16 @@ export class Scheduler {
     store: TaskStore,
     locked: LockedTick,
     record: TaskRecord<unknown>,
-    { adapters, waiting, deferrals, maxRuns, windowPassed }: ClaimContext,
+    claim: ClaimContext,
   ): DirectClaim | undefined {
+    const { adapters, deferrals, maxRuns, windowPassed, checkRight } = claim;
     const now = Date.now();
     let fresh = record;
     let prepared: PreparedRun | undefined;
-    const result = this.lockedClaim(record, waiting, `task ${record.taskId}`, () =>
+    const result = this.lockedClaim(record, claim, `task ${record.taskId}`, () =>
       store.claimRun(record.taskId, {
         owner: locked.tick,
+        checkRight,
         now,
         maxRuns,
         windowPassed,
@@ -1718,22 +1856,28 @@ export class Scheduler {
     locked: LockedTick,
     phase: BatchPhase,
     record: TaskRecord<unknown>,
-    { adapters, waiting, windowPassed }: ClaimContext,
+    claim: ClaimContext,
   ): number | undefined {
+    const { adapters, windowPassed, checkRight } = claim;
     const what = phase === "batch_submit" ? `task ${record.taskId} for batch submit` : `submitted task ${record.taskId}`;
     const accepts = (row: TaskRecord<unknown>) => this.isBatchCandidate(row, adapters, Date.now());
-    const result = this.lockedClaim(record, waiting, what, () => store.claimBatch(record.taskId, { phase, owner: locked.tick, accepts, windowPassed }));
+    const result = this.lockedClaim(record, claim, what, () => store.claimBatch(record.taskId, { phase, owner: locked.tick, accepts, windowPassed, checkRight }));
     if (!result?.claimed) return undefined;
     Object.assign(record, result.record);
     return result.dispatchId;
   }
 
   /** Try a claim, once more when dead runs held it back; logs why the row waits. Undefined when the claim threw, which never aborts the tick. */
-  private lockedClaim(record: TaskRecord<unknown>, waiting: Set<string>, what: string, claim: () => ClaimResult): ClaimResult | undefined {
+  private lockedClaim(record: TaskRecord<unknown>, context: ClaimContext, what: string, claim: () => ClaimResult): ClaimResult | undefined {
+    const { waiting } = context;
     try {
       let result = claim();
       if (!result.claimed && result.why === "earlier_run" && this.endDeadRuns()) result = claim();
-      if (result.claimed) return result;
+      if (result.claimed) {
+        waiting.delete(record.taskId);
+        return result;
+      }
+      if (result.why === "other_owner") context.mayWork = false;
       if (result.why === "job_active") {
         this.logWaiting(record, waiting, `job ${record.jobId}: another run is active (${result.activeTaskId}), waiting`);
       } else if (result.why === "earlier_run") {
@@ -2925,7 +3069,7 @@ export class Scheduler {
    * elsewhere), so a retry can never overlap the run; `end` stops the watch
    * when the run settles.
    */
-  private cancelWatch(taskId: string): { signal: AbortSignal; end: () => void } {
+  private cancelWatch(taskId: string): { signal: AbortSignal; abort: () => void; end: () => void } {
     const controller = new AbortController();
     const timer = setInterval(() => {
       let status: TaskStatus | undefined;
@@ -2939,7 +3083,7 @@ export class Scheduler {
       controller.abort();
     }, RUN_STATUS_CHECK_MS);
     timer.unref?.();
-    return { signal: controller.signal, end: () => clearInterval(timer) };
+    return { signal: controller.signal, abort: () => controller.abort(), end: () => clearInterval(timer) };
   }
 
   /**
@@ -3271,16 +3415,34 @@ export class Scheduler {
   }
 
   /** {@link failHeldRuns} for one row; true when it failed it or queued it again. */
-  private failHeldRun({ record, phase }: HeldRun): boolean {
+  private failHeldRun(run: HeldRun): boolean {
+    const { record, phase } = run;
     if (phase === "batch_poll") {
       this.writeIf(record, { ...record, status: "submitted", completedAt: undefined, error: undefined }, ["running"]);
       return false;
     }
+    return this.failInterrupted(run).status === "retrying" || record.status === "failed";
+  }
+
+  /** Settle a run whose process stops. Its next attempt keeps the fallback time; a later pass plans it. */
+  private failInterrupted({ record, phase }: HeldRun): TickResultEntry {
     const failure = interruption(phase === "batch_submit", this.store?.runRegister().get(record.taskId));
     if (record.jobId) failure.details = { ...failure.details, job_id: record.jobId };
-    // The next attempt keeps its fallback time; replanSweep plans it before a later tick.
-    const entry = this.failRun(record, failure);
-    return entry.status === "retrying" || record.status === "failed";
+    return this.failRun(record, failure);
+  }
+
+  /**
+   * The first stop of the process: end the calls to providers that are under
+   * way, each settled as in {@link failHeldRuns}. The runs with a child
+   * process settle when their runner has stopped it. A Batch submit goes on:
+   * the provider may have taken it, and only its answer names the batch.
+   */
+  stopCalls(): void {
+    for (const run of this.held.values()) {
+      const { interrupt } = run;
+      run.interrupt = undefined;
+      interrupt?.();
+    }
   }
 
   /** Cancel and clean up timers. Mostly for tests. */
@@ -3913,6 +4075,17 @@ export class Scheduler {
     const progress = this.progressFor(record.taskId);
     const watch = this.cancelWatch(record.taskId);
     const dispatchId = claim?.dispatchId;
+    const run = this.held.get(record.taskId);
+    let interrupted = false;
+    // A runner with a child process stops it itself, and the run ends with it.
+    const stopped = new Promise<never>((_, reject) => {
+      if (!run || spec.provider === "command" || spec.provider === "claude-code") return;
+      run.interrupt = () => {
+        interrupted = true;
+        reject(new Error(JOB_INTERRUPTED_ERROR));
+        watch.abort();
+      };
+    });
     let refused = false;
     let notRecorded: unknown;
     const recordStep = async (step: RunStep): Promise<boolean> => {
@@ -3929,7 +4102,7 @@ export class Scheduler {
       // Batch routing (deadline > 24h) is handled by the dedicated
       // submit/poll sweeps in tick(); by the time a task reaches this
       // sync due-sweep it is a genuine synchronous call.
-      result = await retryWithBackoff(
+      const call = retryWithBackoff(
         () =>
           adapter.dispatch(spec.model, spec.prompt, {
             temperature: spec.temperature,
@@ -3945,8 +4118,10 @@ export class Scheduler {
           }),
         watch.signal,
       ).finally(() => progress?.close());
+      result = await Promise.race([call, stopped]);
       if (watch.signal.aborted || stoppedByCap(result)) this.markStopped(record.taskId);
     } catch (err) {
+      if (interrupted) return this.failInterrupted(run!);
       const aborted = watch.signal.aborted || refused;
       if (aborted || stoppedByCap(err) || failureFactsOf(err).interrupted) this.markStopped(record.taskId);
       if (aborted) return this.stoppedRun(record);
@@ -3961,6 +4136,7 @@ export class Scheduler {
       return this.planRetryWindow(this.failRunWith(record, err));
     } finally {
       watch.end();
+      if (run) run.interrupt = undefined;
     }
     const durationMs = Date.now() - start;
     deferrals?.completed?.(deferKey, startedAt);
@@ -4543,19 +4719,22 @@ const QUEUE_AGAIN_REFUSALS = 3;
 
 /** Try the refused writes again, in turn. Returns the entries of the rows that moved on meanwhile; the ones still refused stay in `unqueued`. */
 function queueAgain(unqueued: UnqueuedRun[]): TickResultEntry[] {
-  const out: TickResultEntry[] = [];
-  let refusals = 0;
-  while (unqueued.length > 0 && refusals < QUEUE_AGAIN_REFUSALS) {
-    const run = unqueued.shift()!;
+  return writeAgain(unqueued, (run) => run.write(), QUEUE_AGAIN_REFUSALS).flatMap(([, entry]) => entry ?? []);
+}
+
+/** Make refused writes again, in turn, until `refusals` of them are refused once more. Returns the made ones with their results; the others stay in `waiting`. */
+function writeAgain<T, R>(waiting: T[], write: (item: T) => R, refusals: number): Array<[T, R]> {
+  const made: Array<[T, R]> = [];
+  for (let left = refusals; waiting.length > 0 && left > 0; ) {
+    const item = waiting.shift()!;
     try {
-      const entry = run.write();
-      if (entry) out.push(entry);
+      made.push([item, write(item)]);
     } catch {
-      refusals++;
-      unqueued.push(run);
+      left--;
+      waiting.push(item);
     }
   }
-  return out;
+  return made;
 }
 
 /** The failure of work whose process stopped: a run, or a batch submit, which the provider may have taken and which never runs again. */
@@ -4563,6 +4742,11 @@ function interruption(submit: boolean, entry: RunEntry | undefined): RunFailure 
   if (submit) return { error: BATCH_SUBMIT_INTERRUPTED_ERROR, facts: { interrupted: "batch_submit" }, details: { reason: "interrupted", phase: "batch_submit" } };
   const steps = interruptedSteps(entry);
   return { error: JOB_INTERRUPTED_ERROR, facts: { interrupted: "run", ...steps }, details: { reason: "interrupted", ...steps } };
+}
+
+/** One planned start of a row. */
+function dueKey(row: { taskId: string; scheduledFor?: string }): string {
+  return `${row.taskId} ${row.scheduledFor ?? ""}`;
 }
 
 /** One usage window of a row: planned again, the row has another deadline. */

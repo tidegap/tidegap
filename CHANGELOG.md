@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`tidegap queue cancel <id> --release`.** It frees a run whose end cannot be proved, so that it no longer holds back its job or a retry of its task. It also cancels the task when that is still open. `tidegap status` names such a run, its process and this command (`held_runs` in `--json`). It signals no process, and it is refused while a tick still runs the work.
 
+### Changed
+
+- **Schedules, planning and batch work go on while a long task runs.** Before, one long run held all of them until it ended. Due tasks still run one at a time.
+- **One tick process stays while work is left.** It ends when no run, no message and no newly due task is left. A `tidegap tick` beside it says that another tick process is running, and starts nothing.
+- **`tidegap tick` prints each start and each result when it happens.** Before, it printed them at the end. A carbon budget alert is also printed at once.
+- **`tidegap tick --once` exits 130 after Ctrl-C and 143 after SIGTERM.** It stops its run and records it first. `--daemon` still exits 0.
+
 ### Fixed
 
 - **A command or `claude` process that a dead tick left behind is ended before its task runs again.** Before, the next tick could start a second copy beside it. Tidegap signals the process only when its pid and its start time are the recorded ones. A cancelled or timed-out run that does not stop holds back the next run in the same way: `tidegap queue retry` and `tidegap queue run` say that the task waits for it.
@@ -23,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A batch status check that hangs no longer holds the tick.** Tidegap stops it after 60 seconds, and a result download after 5 minutes, or after 30 minutes when the task is past its deadline. A second try after a failed download shares the time of the first. The batch stays at the provider, and the next tick asks again.
 - **The wait before a job's retry counts from the end of the failed run.** Before, it counted from the end of the tick, so a retry near the deadline can now run where there was none.
 - **Quiet hours and the pause after a failed send are read when a run ends.** Before, they were read at the end of the tick.
+- **A tick that cannot open its lock file starts nothing and exits 1.** Before, it worked without the lock, and two ticks could run side by side.
+- **A tick lock is not taken from a live process because it is old, and the lock of a dead process is taken at once.**
+- **A result that the ledger refuses to store is not lost when the tick would end.** The tick stays and tries again.
+- **A tick that runs while another version is installed ends after its current run.** The next start runs the new version.
 
 ## [0.37.2] — 2026-12-28
 

@@ -7,20 +7,25 @@
  * for a dead one's.
  */
 
-import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { mockGridFeed, ownStartedAt, Scheduler, START_TIME_TOLERANCE_MS, TaskStore } from "@tidegap/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mockGridFeed, ownStartedAt, Scheduler, START_TIME_TOLERANCE_MS, TaskStore, WORK_OWNER_META_KEY } from "@tidegap/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { runTickOnce, TICK_BUSY_MESSAGE } from "../src/commands/tick.js";
+import { runTick, runTickOnce, TICK_BUSY_MESSAGE, TICK_LOCK_STALE_MS, tickRunning, type TickCommandOptions } from "../src/commands/tick.js";
 import { processStartedAt } from "../src/run/child-identity.js";
+import * as leftovers from "../src/run/leftovers.js";
+import { Coordinator } from "../src/run/coordinator.js";
+import { setUpPass } from "../src/run/setup.js";
 import type { ProbeExec } from "../src/platform/probe.js";
+
+vi.mock("../src/run/leftovers.js", async (original) => ({ ...(await original<typeof leftovers>()) }));
 
 const entry = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
@@ -38,6 +43,8 @@ let dbPath: string;
 let server: Server;
 let calls: number;
 const saved = new Map<string, string | undefined>();
+/** The tick processes of a test. */
+const processes: { child: ChildProcess; closed: Promise<unknown> }[] = [];
 
 /** A fake Ollama that answers each chat call after `delayMs`, so the first tick still runs while the second starts. */
 async function fakeOllama(delayMs: number): Promise<string> {
@@ -57,8 +64,8 @@ async function fakeOllama(delayMs: number): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-/** One due Ollama row in a region with no live feed (the mock forecast answers). */
-function dueRow(taskId = "due"): void {
+/** One due row, for Ollama by default, in a region with no live feed (the mock forecast answers). */
+function dueRow(taskId = "due", body: object = { provider: "ollama", model: "m", prompt: "p" }): void {
   const store = new TaskStore({ dbPath });
   try {
     store.upsert({
@@ -67,7 +74,7 @@ function dueRow(taskId = "due"): void {
       enqueuedAt: new Date(Date.now() - 60_000).toISOString(),
       scheduledFor: new Date(Date.now() - 1_000).toISOString(),
       region: "US-MIDA-PJM",
-      bodyJson: JSON.stringify({ type: "provider_call", provider: "ollama", model: "m", prompt: "p" }),
+      bodyJson: JSON.stringify({ type: "provider_call", ...body }),
       deadline: new Date(Date.now() + 3_600_000).toISOString(),
     });
   } finally {
@@ -94,6 +101,10 @@ beforeEach(() => {
   process.env.TIDEGAP_CLAUDE_CODE = "0";
 });
 afterEach(async () => {
+  for (const { child, closed } of processes.splice(0)) {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await closed.catch(() => undefined);
+  }
   for (const [k, v] of saved) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
@@ -101,6 +112,53 @@ afterEach(async () => {
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   rmSync(dir, { recursive: true, force: true });
 });
+
+interface TickProcess {
+  pid: number;
+  signal(signal: NodeJS.Signals): void;
+  closed: Promise<{ code: number | null; out: string }>;
+}
+
+/** `tidegap tick` of the built CLI in its own process, with its own home. */
+function tickProcess(ollama = "http://127.0.0.1:9", args = ["--once"]): TickProcess {
+  const home = join(dir, "home");
+  mkdirSync(home, { recursive: true });
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: home,
+    TIDEGAP_HOME: join(home, ".tidegap"),
+    OLLAMA_HOST: ollama,
+    TIDEGAP_CLAUDE_CODE: "0",
+    TIDEGAP_NO_NOTIFY: "1",
+    TIDEGAP_UPDATE_CHECK: "off",
+    NO_COLOR: "1",
+  };
+  const child = spawn(process.execPath, [entry, "tick", ...args, "--db", dbPath, "--no-notify"], { env, cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  child.stdout.on("data", (c) => (out += c));
+  child.stderr.on("data", (c) => (out += c));
+  const closed = new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, out }));
+  });
+  // Ends with the test when an assertion failed before it did.
+  processes.push({ child, closed });
+  return { pid: child.pid!, signal: (signal) => void child.kill(signal), closed };
+}
+
+/** Polls until `check` holds, for 20 s at most; a tick process that ended before says what it printed. */
+async function until(check: () => boolean, tick?: TickProcess): Promise<void> {
+  let ended: string | undefined;
+  void tick?.closed.then((r) => (ended = r.out));
+  for (const by = Date.now() + 20_000; !check(); await new Promise((r) => setTimeout(r, 25))) {
+    if (ended !== undefined || Date.now() > by) throw new Error(`waited in vain: ${ended ?? "20 s"}`);
+  }
+}
+
+const tickHere = (extra: Partial<TickCommandOptions> = {}) =>
+  runTickOnce({ db: dbPath, envFile: join(dir, "no-env"), budgetConfig: join(dir, "no-config"), notify: false, sleepNow: null, exec: realExec, ...extra });
+
+const lockFile = () => `${dbPath}.tick.lock`;
 
 describe("two ticks at once", () => {
   it("in one process: one dispatches the row, the other is busy and dispatches nothing", async () => {
@@ -119,28 +177,9 @@ describe("two ticks at once", () => {
   it("in two processes: the provider is called once and the row is dispatched once", async () => {
     const host = await fakeOllama(4_000);
     dueRow();
-    const home = join(dir, "home");
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH,
-      HOME: home,
-      TIDEGAP_HOME: join(home, ".tidegap"),
-      OLLAMA_HOST: host,
-      TIDEGAP_CLAUDE_CODE: "0",
-      TIDEGAP_NO_NOTIFY: "1",
-      TIDEGAP_UPDATE_CHECK: "off",
-      NO_COLOR: "1",
-    };
-    const run = () =>
-      new Promise<string>((resolve, reject) => {
-        const child = spawn(process.execPath, [entry, "tick", "--once", "--db", dbPath, "--no-notify"], { env, cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
-        let out = "";
-        child.stdout.on("data", (c) => (out += c));
-        child.on("error", reject);
-        child.on("close", () => resolve(out.trim()));
-      });
-    const outs = await Promise.all([run(), run()]);
+    const outs = (await Promise.all([tickProcess(host).closed, tickProcess(host).closed])).map((r) => r.out.trim());
     expect(outs.filter((o) => o === TICK_BUSY_MESSAGE), outs.join(" | ")).toHaveLength(1);
-    expect(outs.filter((o) => /^tick: 1 inspected, 1 dispatched, 0 failed/.test(o)), outs.join(" | ")).toHaveLength(1);
+    expect(outs.filter((o) => /^tick: 1 inspected, 1 dispatched, 0 failed/m.test(o)), outs.join(" | ")).toHaveLength(1);
     expect(calls).toBe(1);
     expect(dispatchedEvents()).toBe(1);
   }, 30_000);
@@ -174,6 +213,302 @@ describe("two ticks at once", () => {
       b.close();
     }
   });
+});
+
+describe("who holds the lock", () => {
+  /** A lock file with this text, last touched longer ago than a lock without a known holder may be. */
+  function oldLock(text: string): void {
+    writeFileSync(lockFile(), text);
+    const old = new Date(Date.now() - TICK_LOCK_STALE_MS - 5_000);
+    utimesSync(lockFile(), old, old);
+  }
+  const startOfParent = () => processStartedAt(process.ppid, realExec)!;
+
+  it("an old lock whose holder lives is not taken", async () => {
+    oldLock(`${process.ppid} ${startOfParent()}\n`);
+    expect(await tickHere()).toEqual({ exitCode: 0, message: TICK_BUSY_MESSAGE });
+    expect(existsSync(lockFile())).toBe(true);
+  });
+
+  it("an old lock whose pid is another process now, or whose holder nobody can judge, is taken", async () => {
+    oldLock(`${process.ppid} 2001-01-01T00:00:00.000Z\n`);
+    // Only ps on macOS reads a start time that proves it; elsewhere the age decides, with the same end.
+    expect((await tickHere()).message).not.toBe(TICK_BUSY_MESSAGE);
+    oldLock(`${process.ppid} ${startOfParent()}\n`);
+    expect((await tickHere({ exec: () => ({ status: null }) })).message).not.toBe(TICK_BUSY_MESSAGE);
+  });
+
+  it("a fresh lock whose holder died is taken at once", async () => {
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(lockFile(), `${gone} ${new Date().toISOString()}\n`);
+    expect(tickRunning(dbPath)).toBe(false);
+    expect((await tickHere()).message).not.toBe(TICK_BUSY_MESSAGE);
+    expect(existsSync(lockFile())).toBe(false);
+  });
+
+  it("a lock that cannot be opened: the error is told and nothing is started", async (ctx) => {
+    if (process.getuid?.() === 0) return ctx.skip();
+    process.env.OLLAMA_HOST = await fakeOllama(0);
+    dueRow();
+    chmodSync(dir, 0o500);
+    try {
+      const { exitCode, message } = await tickHere();
+      expect(exitCode).toBe(1);
+      expect(message).toMatch(/^tick: cannot open the tick lock: .*; nothing was started$/);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(calls).toBe(0);
+    expect(dispatchedEvents()).toBe(0);
+  });
+
+  it("two processes that both believe they hold it: one claims, the other starts nothing and exits", async () => {
+    const host = await fakeOllama(3_000);
+    process.env.OLLAMA_HOST = host;
+    dueRow();
+    const other = tickProcess(host);
+    await until(() => calls === 1);
+    dueRow("second");
+    // What a third process does that judged the old lock file before this one replaced it.
+    rmSync(lockFile());
+    const { exitCode, message } = await tickHere();
+    expect(exitCode).toBe(0);
+    expect(message).toContain("tick: another process works on this ledger; this one starts nothing");
+    expect(dispatchedEvents("second")).toBe(0);
+    expect((await other.closed).out).toMatch(/^tick: 2 inspected, 2 dispatched, 0 failed$/m);
+    expect(calls).toBe(2);
+  }, 30_000);
+});
+
+describe("how long the lock is held", () => {
+  /** A second tick finds the first at work. */
+  const held = async () => existsSync(lockFile()) && (await tickHere()).message === TICK_BUSY_MESSAGE;
+
+  it("while a run is left", async () => {
+    process.env.OLLAMA_HOST = await fakeOllama(500);
+    dueRow();
+    const tick = tickHere();
+    await until(() => calls === 1);
+    expect(await held()).toBe(true);
+    expect((await tick).message).toMatch(/^tick: 1 inspected, 1 dispatched, 0 failed/);
+    expect(existsSync(lockFile())).toBe(false);
+  });
+
+  it("while a batch call is left", async () => {
+    let answer!: () => void;
+    const pass = vi.spyOn(Scheduler.prototype, "pass").mockResolvedValueOnce({
+      entries: [],
+      started: [{ taskId: "b", phase: "batch_submit", done: new Promise((resolve) => (answer = () => resolve({ taskId: "b", status: "submitted" }))) }],
+      messages: [],
+      refused: false,
+    });
+    try {
+      process.env.OLLAMA_HOST = "http://127.0.0.1:9";
+      const tick = tickHere();
+      await until(() => pass.mock.calls.length === 1);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await held()).toBe(true);
+      answer();
+      await tick;
+      expect(existsSync(lockFile())).toBe(false);
+    } finally {
+      pass.mockRestore();
+    }
+  });
+
+  it("while an outcome is left that the ledger refused", async () => {
+    process.env.OLLAMA_HOST = await fakeOllama(0);
+    dueRow();
+    const write = TaskStore.prototype.transitionIf;
+    let refuse = true;
+    let refused = 0;
+    const spy = vi.spyOn(TaskStore.prototype, "transitionIf").mockImplementation(function (this: TaskStore, ...args) {
+      if (args[0].status === "completed" && refuse) {
+        refused++;
+        throw new Error("database is locked");
+      }
+      return write.apply(this, args);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const stop = new AbortController();
+    try {
+      const tick = tickHere({ signal: stop.signal });
+      await until(() => refused > 0);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(await held()).toBe(true);
+      refuse = false;
+      stop.abort();
+      await tick;
+      expect(existsSync(lockFile())).toBe(false);
+      const store = new TaskStore({ dbPath });
+      expect(store.get("due")!.status).toBe("completed");
+      store.close();
+    } finally {
+      spy.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("while a leftover child is being ended", async () => {
+    process.env.OLLAMA_HOST = "http://127.0.0.1:9";
+    let end!: (ended: boolean) => void;
+    const spy = vi.spyOn(leftovers, "endLeftovers").mockImplementationOnce(() => new Promise((resolve) => (end = resolve)));
+    try {
+      const tick = tickHere();
+      await until(() => spy.mock.calls.length === 1);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await held()).toBe(true);
+      end(false);
+      await tick;
+      expect(existsSync(lockFile())).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("while finish work is left", async () => {
+    process.env.OLLAMA_HOST = await fakeOllama(0);
+    dueRow();
+    const store = new TaskStore({ dbPath });
+    store.insertChannel({ id: "w", kind: "webhook", enabled: true, events: ["task_done"], config: {}, createdAt: new Date().toISOString() });
+    store.close();
+    let send!: () => void;
+    const tick = tickHere({ channelSend: () => new Promise<void>((resolve) => (send = resolve)) });
+    await until(() => send !== undefined);
+    expect(await held()).toBe(true);
+    send();
+    await tick;
+    expect(existsSync(lockFile())).toBe(false);
+  });
+
+  it("the daemon frees it, and the right to start work, between two rounds", async () => {
+    process.env.OLLAMA_HOST = await fakeOllama(0);
+    dueRow();
+    const daemon = tickProcess(process.env.OLLAMA_HOST, ["--daemon", "--interval", "3600"]);
+    await until(() => calls === 1 && !existsSync(lockFile()));
+    const store = new TaskStore({ dbPath });
+    expect(store.getMeta(WORK_OWNER_META_KEY)).toBeUndefined();
+    store.close();
+    expect((await tickHere()).message).toMatch(/^tick: 0 inspected/);
+    daemon.signal("SIGTERM");
+    expect((await daemon.closed).code).toBe(0);
+  }, 30_000);
+});
+
+describe("the signals of a tick process", () => {
+  const pidFile = () => join(dir, "pid");
+  const running = () => existsSync(pidFile()) && readFileSync(pidFile(), "utf8").trim() !== "";
+  const childPid = () => Number(readFileSync(pidFile(), "utf8"));
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /** A due one-off command that writes its pid and then works for 30 s. */
+  function dueCommand(taskId: string, before = ""): void {
+    const run = `${before}echo $$ > '${pidFile()}'; sleep 30; sleep 30`;
+    dueRow(taskId, { provider: "command", model: "none", prompt: "", command: { run, origin: "cli", timeoutS: 600 } });
+  }
+
+  it.each([
+    ["SIGINT", ["--once"], 130],
+    ["SIGTERM", ["--once"], 143],
+    ["SIGINT", ["--daemon"], 0],
+    ["SIGTERM", ["--daemon"], 0],
+  ] as const)("%s to tick %s: starts nothing new, stops the run, settles it and exits with %i", async (signal, args, code) => {
+    dueCommand("a");
+    const tick = tickProcess(undefined, [...args]);
+    await until(running, tick);
+    dueRow("b");
+    tick.signal(signal);
+    expect((await tick.closed).code).toBe(code);
+    expect(alive(childPid())).toBe(false);
+    const store = new TaskStore({ dbPath });
+    try {
+      expect(store.get("a")!.status).not.toBe("running");
+      expect(store.runRegister().size).toBe(0);
+      expect(store.get("b")!.status).toBe("scheduled");
+      expect(store.getMeta(WORK_OWNER_META_KEY)).toBeUndefined();
+    } finally {
+      store.close();
+    }
+    expect(existsSync(lockFile())).toBe(false);
+  }, 30_000);
+
+  it("the stop of a process with two live commands ends both and settles both rows", async () => {
+    dueCommand("a", `echo $$ > '${join(dir, "pid-a")}'; `);
+    dueCommand("b", `echo $$ > '${join(dir, "pid-b")}'; `);
+    const pids = () => ["pid-a", "pid-b"].map((f) => (existsSync(join(dir, f)) ? Number(readFileSync(join(dir, f), "utf8")) : 0));
+    const stop = new AbortController();
+    const onSignal = () => stop.abort();
+    const before = new Set<unknown>(process.listeners("SIGINT"));
+    process.on("SIGINT", onSignal);
+    const opts: TickCommandOptions = { db: dbPath, envFile: join(dir, "no-env"), budgetConfig: join(dir, "no-config"), notify: false, sleepNow: null, exec: realExec, signal: stop.signal };
+    const setup = await setUpPass(opts, dbPath, "manual");
+    const coordinator = new Coordinator({
+      opts,
+      dbPath,
+      lockedTick: { tick: { id: "here", pid: process.pid, started_at: new Date().toISOString() }, isRunning: () => false, child: (entry) => leftovers.childState(entry, leftovers.hostChildReads(realExec)) },
+      setup,
+      setUp: async () => setup,
+      log: () => undefined,
+      total: 6,
+    });
+    const ended = coordinator.run();
+    await until(() => pids().every((pid) => pid > 0));
+    const live = pids();
+    expect(live.map(alive)).toEqual([true, true]);
+    // What a real signal calls, without one to the test worker: the stop above and the runner's own.
+    for (const listener of process.listeners("SIGINT")) if (!before.has(listener)) listener("SIGINT");
+    await ended;
+    process.off("SIGINT", onSignal);
+    expect(live.map(alive)).toEqual([false, false]);
+    const store = new TaskStore({ dbPath });
+    expect([store.get("a")!.status, store.get("b")!.status]).not.toContain("running");
+    expect(store.runRegister().size).toBe(0);
+    store.close();
+  }, 30_000);
+
+  it("a second SIGTERM while the child still lives: exits with 143 at once, and the entry of the run stays", async () => {
+    dueCommand("a", "trap '' TERM; ");
+    const tick = tickProcess();
+    await until(running, tick);
+    tick.signal("SIGTERM");
+    await new Promise((r) => setTimeout(r, 1_200));
+    expect(alive(childPid())).toBe(true);
+    tick.signal("SIGTERM");
+    const { code, out } = await tick.closed;
+    expect(code).toBe(143);
+    expect(out).toContain("[tidegap] tick: second SIGTERM, exiting now; 1 run(s) in flight failed as interrupted");
+    const store = new TaskStore({ dbPath });
+    expect([...store.runRegister().keys()]).toEqual(["a"]);
+    store.close();
+    expect(existsSync(lockFile())).toBe(false);
+  }, 30_000);
+});
+
+it("the daemon leaves when another version is installed", async () => {
+  process.env.OLLAMA_HOST = "http://127.0.0.1:9";
+  let installed = "1.0.0";
+  const log: string[] = [];
+  const spy = vi.spyOn(console, "log").mockImplementation((line: string) => {
+    log.push(line);
+    installed = "1.1.0";
+  });
+  const error = vi.spyOn(console, "error").mockImplementation((line: string) => void log.push(line));
+  try {
+    const opts: TickCommandOptions = { db: dbPath, envFile: join(dir, "no-env"), budgetConfig: join(dir, "no-config"), notify: false, sleepNow: null };
+    expect(await runTick({ ...opts, daemon: true, interval: 1, installedVersion: () => installed })).toBe(1);
+  } finally {
+    error.mockRestore();
+    spy.mockRestore();
+  }
+  expect(log.some((l) => l.includes("version 1.1.0 is installed and this process runs 1.0.0"))).toBe(true);
+  expect(log.at(-1)).toContain("no task runs until you start it again");
 });
 
 /**

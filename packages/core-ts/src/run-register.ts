@@ -100,6 +100,27 @@ export function parseRunRegister(raw: string | undefined): Map<string, RunEntry>
   return out;
 }
 
+/** Ledger meta key: the one process that may start work on this ledger ({@link WorkOwner}). */
+export const WORK_OWNER_META_KEY = "work_owner";
+
+/** The process that may start work: a tick, or an update or install that keeps ticks from it. */
+export interface WorkOwner extends TickDetails {
+  kind: "tick" | "update" | "install";
+  /** Epoch ms of its last mark. */
+  beat: number;
+}
+
+/** The process a stored {@link WORK_OWNER_META_KEY} names; undefined without one, and for a value that names none. */
+export function parseWorkOwner(raw: string | undefined): WorkOwner | undefined {
+  if (raw === undefined) return undefined;
+  try {
+    const value = JSON.parse(raw) as Partial<WorkOwner> | null;
+    return typeof value?.id === "string" && Number.isInteger(value.pid) && Number.isFinite(value.beat) ? (value as WorkOwner) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** How a claimed run starts: its slot facts and the one `dispatched` event of the attempt. */
 export interface RunStart {
   project?: string;
@@ -111,6 +132,8 @@ export interface RunStart {
 
 export interface ClaimRunOptions {
   owner: TickDetails;
+  /** Claim only while `owner` has the right to start work ({@link WORK_OWNER_META_KEY}). */
+  checkRight?: boolean;
   /** Epoch ms the row must be due at. */
   now: number;
   /**
@@ -128,6 +151,7 @@ export interface ClaimRunOptions {
 export interface ClaimBatchOptions {
   phase: BatchPhase;
   owner: TickDetails;
+  checkRight?: boolean;
   /** Whether the row, as it is now, still goes to the Batch API (a submit only). */
   accepts?(row: TaskRecord<unknown>): boolean;
   windowPassed?(row: TaskRecord<unknown>): boolean;
@@ -137,6 +161,8 @@ export type ClaimResult =
   | { claimed: true; record: TaskRecord<unknown>; dispatchId: number }
   /** `moved_on`: the row has another status now, or the Batch API no longer takes it. */
   | { claimed: false; why: "moved_on" | "not_due" | "window_passed" | "batch" | "no_run" }
+  /** Another process has the right to start work. */
+  | { claimed: false; why: "other_owner" }
   /** Another run of the job is `running` or `submitted`. */
   | { claimed: false; why: "job_active"; activeTaskId: string }
   | { claimed: false; why: "earlier_run" | "slot_full"; wait: SlotWait };

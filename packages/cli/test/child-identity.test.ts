@@ -20,6 +20,15 @@ import { ClaudeCodeAdapter, LateStartError } from "../src/providers/claude-code.
 import { CommandAdapter } from "../src/providers/command.js";
 import { membersOf, processTable, provenGroup, registerChild, startIdentity, type IdentityReads } from "../src/run/child-identity.js";
 
+/** Set: the program that runs instead of `/bin/ps`. */
+let slowPs: string | undefined;
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  const execFile = ((file: string, ...rest: unknown[]) =>
+    (real.execFile as (...args: unknown[]) => unknown)(slowPs !== undefined && file === "/bin/ps" ? slowPs : file, ...rest)) as typeof real.execFile;
+  return { ...real, execFile };
+});
+
 const DIST = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
 
 let root: string;
@@ -27,6 +36,7 @@ beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "tidegap-child-identity-")));
 });
 afterEach(() => {
+  slowPs = undefined;
   vi.restoreAllMocks();
   rmSync(root, { recursive: true, force: true });
 });
@@ -104,6 +114,18 @@ describe("startIdentity", () => {
     expect(await startIdentity(77, linux("boot-a", "x"))).toBeNull();
     expect(await startIdentity(77, { platform: "win32", ps: fail, file: fail })).toBeNull();
   });
+
+  // Skipped inside, not with `runIf`: the README's test count is the same on every system.
+  it("macOS: a ps that hangs holds the child back for 2 s, not longer", async (ctx) => {
+    if (process.platform !== "darwin") return ctx.skip();
+    slowPs = join(root, "ps");
+    writeFileSync(slowPs, "#!/bin/sh\nexec /bin/sleep 20\n");
+    chmodSync(slowPs, 0o755);
+    const from = Date.now();
+    expect(await startIdentity(process.pid)).toBeNull();
+    expect(Date.now() - from).toBeGreaterThanOrEqual(1_900);
+    expect(Date.now() - from).toBeLessThan(5_000);
+  }, 10_000);
 
   it("a child whose start cannot be read is registered as not proved and may act", async () => {
     const steps: RunStep[] = [];

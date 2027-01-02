@@ -1,11 +1,12 @@
 /**
- * `tidegap tick` — drain due provider-call tasks.
+ * `tidegap tick` — run due tasks.
  *
- * One-shot by default; `--daemon` loops on the supplied interval until
- * SIGINT or SIGTERM, and a second one ends it at once. Reads API keys from
- * the environment and constructs the matching adapters lazily. If neither
- * key is set we still exit 0 with a warning — useful for "this cron only
- * kicks in once a key is added".
+ * One process works on a ledger, under its tick lock, until nothing is left
+ * (`run/coordinator.ts`). `--daemon` starts again on the supplied interval.
+ * SIGINT or SIGTERM ends the work, and a second one ends the process at once.
+ * Reads API keys from the environment and constructs the matching adapters
+ * lazily. If neither key is set we still exit 0 with a warning — useful for
+ * "this cron only kicks in once a key is added".
  */
 
 import {
@@ -13,21 +14,17 @@ import {
   defaultLedgerShown,
   isDefaultLedger,
   LAST_TICK_META_KEY,
-  loadRunLimitSettings,
   ownProcess,
-  prepareTick,
-  Scheduler,
   tickGone,
   TaskStore,
   writeTickSleep,
-  type CarbonAlert,
   type SleepReading,
   type LockedTick,
   type OwnerProbe,
   type TickDetails,
 } from "@tidegap/core";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -37,15 +34,16 @@ import type { ProbeExec } from "../platform/probe.js";
 import { readSleep } from "../platform/sleep.js";
 import type { ChannelSender } from "../channels/emit.js";
 import { FORCED_STOP_GAP_MS } from "../jobs/run-shell.js";
-import { clockLabel, type HostLimitsOptions } from "../usage/index.js";
-import { tryFileLock, type FileLock } from "../atomic-file.js";
+import type { HostLimitsOptions } from "../usage/index.js";
 import { installLogStamps, removeLogStamps } from "../log-stamp.js";
 import { processStartedAt } from "../run/child-identity.js";
-import { childState, endLeftovers, hostChildReads } from "../run/leftovers.js";
+import { Coordinator, type TickLog } from "../run/coordinator.js";
+import { childState, hostChildReads } from "../run/leftovers.js";
 import { endsWithin, FinishQueue, LEFT_STEPS_MS, type NotifySpawner } from "../run/finish.js";
 import { setUpPass } from "../run/setup.js";
+import { takeTickLock, TICK_LOCK_STALE_MS, tickRunning } from "../run/tick-lock.js";
 import { rotateOwnLog } from "../logs/rotate.js";
-import { checkForUpdateWhenStale, type UpdateCheckOptions } from "../update/cache.js";
+import { checkForUpdateWhenStale, packageVersion, type UpdateCheckOptions } from "../update/cache.js";
 
 export interface TickCommandOptions {
   db?: string;
@@ -80,14 +78,16 @@ export interface TickCommandOptions {
   sleepNow?: SleepReading | null;
   /** Job secrets file; default `~/.config/tidegap/job-secrets.json`. */
   jobSecretsFile?: string;
-  /** The daemon's stop: once aborted, the tick dispatches no further row. */
+  /** The stop of the process: once aborted, the tick starts nothing more, stops its runs and returns. */
   signal?: AbortSignal;
-  /** Ends the process on a forced daemon stop (tests); default `process.exit`. */
+  /** Ends the process on a second stop signal (tests); default `process.exit`. */
   exit?: (code: number) => void;
   /** Runs `ps` for the process start times of the tick lock rule (tests); default {@link defaultExec}. */
   exec?: ProbeExec;
   /** The update check's inputs (tests); default the Tidegap home's cache, this env and the env file. */
   updateCheck?: UpdateCheckOptions;
+  /** The version on disk (tests); default the package.json of this copy, read again in each pass. */
+  installedVersion?: () => string | undefined;
 }
 
 /** Who started a tick: the unit (launchd, systemd, a `tick --daemon` loop) or a person. */
@@ -118,12 +118,13 @@ export function stampsOnceLog(env: NodeJS.ProcessEnv, isTTY: boolean | undefined
 export interface TickRunResult {
   exitCode: number;
   message: string;
-  /** Settles when the finish steps that the tick went on without have ended; absent when there are none. */
-  left?: Promise<unknown>;
+  /** Another version is installed, so this process starts nothing more. */
+  outdated?: boolean;
 }
 
 // The default ledger and its rule live in the core, so the MCP server applies the same one.
 export { defaultDbPath, defaultLedgerShown, isDefaultLedger };
+export { TICK_LOCK_STALE_MS, tickRunning };
 export { buildAdapters, EIA_NOTICE_META_KEY, missingProviderKeysForPending } from "../run/setup.js";
 
 /**
@@ -147,25 +148,8 @@ function recordBusyTick(dbPath: string, sleepNow: SleepReading | null): void {
   }
 }
 
-/** A tick lock this old belongs to a tick that died; a running tick touches it every {@link TICK_LOCK_TOUCH_MS}. */
-export const TICK_LOCK_STALE_MS = 60_000;
-const TICK_LOCK_TOUCH_MS = 10_000;
-
-/**
- * Whether a Node tick runs on this ledger now: its tick lock is there and
- * was touched within {@link TICK_LOCK_STALE_MS} of `now`.
- */
-export function tickRunning(dbPath: string, now: Date = new Date()): boolean {
-  if (dbPath === ":memory:") return false;
-  try {
-    return Math.abs(now.getTime() - statSync(`${dbPath}.tick.lock`).mtimeMs) < TICK_LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
-}
-
 /** The message of a tick that found another one running. */
-export const TICK_BUSY_MESSAGE = "tick: another tick is running; skipped";
+export const TICK_BUSY_MESSAGE = "tick: another tick process is running and starts the due tasks itself, or an update or install holds them back; this one started nothing";
 
 /**
  * Whether the process a `dispatched` event's `tick` names still runs (the
@@ -193,167 +177,101 @@ function lockedTick(exec: ProbeExec | undefined): LockedTick {
 }
 
 /**
- * What a forced daemon exit must close for the tick in flight (KTD2): it
- * settles the rows the tick's scheduler holds in `running`, each by what it
- * was doing (`Scheduler.failHeldRuns`), and releases the tick lock, which
- * `process.exit` would leave for {@link TICK_LOCK_STALE_MS}. Returns how many
- * rows it failed. Set while a locked tick runs; synchronous, like the ledger
- * store.
+ * Ends the tick in flight for a process that exits now: settles the runs it
+ * holds (`Coordinator.forceStop`) and releases the tick lock, which
+ * `process.exit` would leave. Returns what that ends, for the log. Set while a
+ * tick has the lock; synchronous, like the ledger store.
  */
-let tickInFlight: (() => number) | undefined;
+let tickInFlight: (() => string[]) | undefined;
+
+/** What the process around a tick gives it. */
+export interface TickHost {
+  /** Takes each line as it happens; without it the lines follow the summary in the message, and those of single runs are left out. */
+  log?: TickLog;
+  /** Done again and again while the tick stays for long work. */
+  housekeeping?: () => void;
+  /** The version whose code this process runs. */
+  version?: string;
+}
 
 /**
- * One tick under `<ledger>.tick.lock`: the launchd tick and a manual
+ * One tick under `<ledger>.tick.lock`: it works until nothing is left, which
+ * can take as long as its longest run. The launchd tick and a manual
  * `tidegap tick` would otherwise both send the daily summary and the same
- * alerts. A second tick exits 0 at once with {@link TICK_BUSY_MESSAGE}. The
- * lock is the env and secrets files' lock (`tryFileLock`): a stale one,
- * left by a crashed tick, is taken over.
+ * alerts. A second tick exits 0 at once with {@link TICK_BUSY_MESSAGE}. A
+ * lock that cannot be opened proves nothing about other ticks, so nothing is
+ * started then.
  */
-export async function runTickOnce(
-  opts: TickCommandOptions = {},
-): Promise<TickRunResult> {
+export async function runTickOnce(opts: TickCommandOptions = {}, host: TickHost = {}): Promise<TickRunResult> {
   const dbPath = opts.db ?? defaultDbPath();
-  if (dbPath === ":memory:") return tickBody(opts, dbPath);
-  let lock: FileLock | undefined;
-  try {
-    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
-    lock = tryFileLock(`${dbPath}.tick`, TICK_LOCK_STALE_MS);
-  } catch {
-    // An unwritable ledger folder: run without the lock; the tick reports the ledger problem.
-    return tickBody(opts, dbPath);
-  }
-  if (!lock) {
-    recordBusyTick(dbPath, opts.sleepNow !== undefined ? opts.sleepNow : readSleep());
-    return { exitCode: 0, message: TICK_BUSY_MESSAGE };
-  }
-  const held = lock;
-  const touch = setInterval(() => held.touch(), TICK_LOCK_TOUCH_MS);
-  touch.unref();
-  const running: TickRun = { lockedTick: lockedTick(opts.exec) };
-  tickInFlight = () => {
+  let lock: ReturnType<typeof takeTickLock>;
+  if (dbPath !== ":memory:") {
     try {
-      return running.scheduler?.failHeldRuns().length ?? 0;
-    } finally {
-      held.release();
+      mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+      lock = takeTickLock(dbPath, opts.exec);
+    } catch (err) {
+      return { exitCode: 1, message: `tick: cannot open the tick lock: ${err instanceof Error ? err.message : String(err)}; nothing was started` };
     }
-  };
+    if (!lock) {
+      recordBusyTick(dbPath, opts.sleepNow !== undefined ? opts.sleepNow : readSleep());
+      return { exitCode: 0, message: TICK_BUSY_MESSAGE };
+    }
+  }
   try {
-    return await tickBody(opts, dbPath, running);
+    return await lockedRound(opts, dbPath, host, () => lock?.release());
   } finally {
     tickInFlight = undefined;
-    clearInterval(touch);
-    held.release();
+    lock?.release();
   }
 }
 
-/** What a locked tick shares with its body: the tick's details, and the scheduler once it is built. */
-interface TickRun {
-  scheduler?: Scheduler;
-  lockedTick?: LockedTick;
-}
+async function lockedRound(opts: TickCommandOptions, dbPath: string, host: TickHost, releaseLock: () => void): Promise<TickRunResult> {
+  let coordinator: Coordinator | undefined;
+  tickInFlight = () => {
+    try {
+      return coordinator?.forceStop() ?? [];
+    } finally {
+      releaseLock();
+    }
+  };
+  const lines: string[] = [];
+  const log: TickLog = host.log ?? ((line, run) => void (run || lines.push(line)));
+  const message = (summary: string) => [summary, ...lines].join("\n");
 
-async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickRun = {}): Promise<TickRunResult> {
-  const setup = await setUpPass(opts, dbPath, opts.startedBy ?? tickStartedBy(process.env, opts.daemon));
-  const { runners, quotaConfig, missingKeys } = setup;
+  const startedBy = opts.startedBy ?? tickStartedBy(process.env, opts.daemon);
+  const setup = await setUpPass(opts, dbPath, startedBy);
   if (setup.idle) {
-    const finish = new FinishQueue(opts, dbPath, setup);
-    await finish.endTick();
+    const finish = new FinishQueue(opts, dbPath, () => setup, log);
+    void finish.endTick();
+    await endsWithin(finish.settled(), LEFT_STEPS_MS);
     // Loud warning when pending provider tasks exist but no adapter is
     // configured (no ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY /
     // OLLAMA_HOST).
     const detail =
-      missingKeys.length > 0
-        ? `; pending tasks need ${missingKeys.join(" / ")} — set them in ~/.config/tidegap/env`
+      setup.missingKeys.length > 0
+        ? `; pending tasks need ${setup.missingKeys.join(" / ")} — set them in ~/.config/tidegap/env`
         : "";
     return {
       exitCode: 0,
-      message:
+      message: message(
         `tick: no adapters configured (set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY, or OLLAMA_HOST for local, ` +
-        `or install Claude Code (\`claude\` on PATH, or TIDEGAP_CLAUDE_BIN)); nothing to dispatch${detail}` +
-        finish.warnings.map((w) => `\n${w}`).join(""),
-      left: finish.left(),
+          `or install Claude Code (\`claude\` on PATH, or TIDEGAP_CLAUDE_BIN)); nothing to dispatch${detail}`,
+      ),
     };
   }
-  const sleepNow = setup.sleepNow();
-  const scheduler = new Scheduler({
+  coordinator = new Coordinator({
+    opts,
     dbPath,
-    actor: "tick",
-    // A quota_reset series rolls to the label's next reset (ui v2).
-    quotaConfig: () => quotaConfig,
-    defaultRegion: setup.region,
-    // Same feed the MCP server uses, so the receipt's dispatch-time
-    // intensity comes from the region's live feed (mock only as fallback).
-    feed: setup.feed,
-    // Stored on each `dispatched` event: the job sweep counts a run's age on awake time.
-    sleepCounter: () => sleepNow,
-    runLimits: () => loadRunLimitSettings(opts.budgetConfig !== undefined ? { path: opts.budgetConfig } : {}),
-    ...(running.lockedTick ? { lockedTick: running.lockedTick } : {}),
-    ...(setup.carbonBudget
-      ? {
-          carbonBudget: setup.carbonBudget,
-          // At once, not with the tick's message: the ledger marks the alert as
-          // fired here, so a tick that throws or is stopped would lose it.
-          onCarbonAlert: (a: CarbonAlert) => {
-            // eslint-disable-next-line no-console
-            console.log(
-              `!! CARBON BUDGET ALERT: ${a.windowKind} carbon budget crossed — ` +
-                `${a.actualG} gCO2e used this window vs ${a.thresholdG} g threshold ` +
-                `(crossed by task ${a.taskIdThatCrossed}). ` +
-                `Window started ${a.windowStart}.`,
-            );
-          },
-        }
-      : {}),
+    lockedTick: lockedTick(opts.exec),
+    setup,
+    setUp: (before, evidence) => setUpPass(opts, dbPath, startedBy, { before, evidence }),
+    log,
+    housekeeping: host.housekeeping,
+    version: host.version,
+    installed: opts.installedVersion ?? packageVersion,
   });
-  runners.ledger.of = () => scheduler.ledger();
-  running.scheduler = scheduler;
-  const finish = new FinishQueue(opts, dbPath, setup, scheduler);
-  try {
-    // First: a run that a dead tick left behind is ended before any sweep settles or claims its row.
-    await endLeftovers(scheduler, hostChildReads(opts.exec), { signal: opts.signal });
-    // Shared pre-tick step (same as the OpenClaw loop): record last_tick_at,
-    // run the job sweep, and re-resolve quota_reset tasks whose weekly reset
-    // already passed, so they are rescheduled through the window picker, not
-    // dispatched late.
-    const preTick = await prepareTick(scheduler, { quotaConfig, sleepNow });
-    // With no LLM adapter at all (a machine kept for command jobs), a due
-    // prompt row waits for a host that can run it instead of failing. With
-    // some keys, a row for a missing provider still fails loudly.
-    //
-    // Each run is reported as it ends, beside the runs that follow it.
-    const result = await scheduler.tick(runners.adapters, {
-      holdUnserved: runners.llmCount === 0,
-      signal: opts.signal,
-      onEnded: (entry) => finish.add(entry),
-    });
-    // Then the jobs whose occurrence did not end here, and the tick itself.
-    await finish.endTick();
-    let msg = `tick: ${result.inspected} inspected, ${result.dispatched} dispatched, ${result.failed} failed`;
-    if (result.deferred > 0) {
-      const first = Math.min(
-        ...result.results.filter((e) => e.status === "deferred" && e.retryAt).map((e) => Date.parse(e.retryAt!)),
-      );
-      msg += `, ${result.deferred} deferred until ${clockLabel(new Date(first), new Date())}`;
-    }
-    if (result.retrying > 0) {
-      const next = Math.min(...result.results.filter((e) => e.status === "retrying" && e.retryAt).map((e) => Date.parse(e.retryAt!)));
-      msg += `, ${result.retrying} to retry from ${clockLabel(new Date(next), new Date())}`;
-    }
-    for (const line of [...preTick, ...finish.jobLines]) msg += `\n${line}`;
-    for (const line of setup.claudeWarnings) msg += `\n${line}`;
-    for (const w of finish.warnings) msg += `\n${w}`;
-    if (missingKeys.length > 0) {
-      msg +=
-        `\n!! WARNING: pending tasks need ${missingKeys.join(" / ")} ` +
-        `but that key is not set — those tasks cannot dispatch. ` +
-        `Add it to ~/.config/tidegap/env.`;
-    }
-    return { exitCode: result.failed > 0 ? 1 : 0, message: msg, left: finish.left() };
-  } finally {
-    // After an error too: a run that ended is still reported.
-    await finish.drained();
-    scheduler.shutdown();
-  }
+  const { exitCode, message: summary, outdated } = await coordinator.run();
+  return { exitCode, message: message(summary), ...(outdated ? { outdated } : {}) };
 }
 
 const TICK_LOGS = ["tick.log", "ui-tick.log"] as const;
@@ -363,75 +281,102 @@ function updateCheckAfterTick(opts: TickCommandOptions): Promise<unknown> {
   return checkForUpdateWhenStale({ ...(opts.envFile !== undefined ? { envFile: opts.envFile } : {}), ...opts.updateCheck });
 }
 
+/**
+ * Run `work` with the stop of a tick: SIGINT or SIGTERM aborts the signal it
+ * gets, and the tick then starts nothing more, stops its runs and settles
+ * them. A later one, at least {@link FORCED_STOP_GAP_MS} after the first, ends
+ * the process at once (KD1): the rows the tick holds settle by phase (a
+ * provider call or a Batch submit fails, a Batch poll goes back to
+ * `submitted`), the lock is released, and the exit listeners of the runner and
+ * the claude-code adapter send SIGKILL to every group the tick started. One
+ * that is still alive keeps its entry, and the next tick ends it. Returns the
+ * signal that stopped it, with the result.
+ */
+async function stoppable<T>(opts: TickCommandOptions, work: (stop: AbortSignal) => Promise<T>): Promise<{ result: T; stoppedBy: NodeJS.Signals | undefined }> {
+  const stop = new AbortController();
+  const exit = opts.exit ?? ((code: number) => process.exit(code));
+  let first: { signal: NodeJS.Signals; at: number } | undefined;
+  const onSignal = (signal: NodeJS.Signals) => {
+    if (!first) {
+      first = { signal, at: Date.now() };
+      stop.abort();
+      return;
+    }
+    if (Date.now() - first.at < FORCED_STOP_GAP_MS) return;
+    let ended: string[] = [];
+    try {
+      ended = tickInFlight?.() ?? [];
+    } finally {
+      // eslint-disable-next-line no-console
+      console.error([`[tidegap] tick${opts.daemon ? " daemon" : ""}: second ${signal}, exiting now`, ...ended].join("; "));
+      exit(exitCodeOf(signal));
+    }
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  try {
+    return { result: await work(stop.signal), stoppedBy: (first as { signal: NodeJS.Signals } | undefined)?.signal };
+  } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+  }
+}
+
+/** The exit code of a process that `signal` ended. */
+const exitCodeOf = (signal: NodeJS.Signals) => 128 + osConstants.signals[signal];
+
 export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
+  const host: TickHost = {
+    // eslint-disable-next-line no-console
+    log: (line) => console.log(line),
+    housekeeping: () => {
+      rotateOwnLog(TICK_LOGS);
+      // Not awaited: no run waits on the registry; the lock keeps two checks apart.
+      void updateCheckAfterTick(opts);
+    },
+    version: (opts.installedVersion ?? packageVersion)(),
+  };
   if (opts.daemon) {
     const interval = Math.max(1, opts.interval ?? 60);
     // Each line in the daemon's log starts with its UTC time; launchd and systemd add none.
     installLogStamps();
-    // SIGINT or SIGTERM: the tick dispatches no further row (a running
-    // command is stopped by the runner's own handler), and the sleep wakes.
-    // A later one, at least FORCED_STOP_GAP_MS after the first, ends the
-    // process at once (KD1): the rows the tick holds settle by phase (a
-    // provider call or a Batch submit fails, a Batch poll goes back to
-    // `submitted`), the lock is released, and the exit listeners of the
-    // runner and the claude-code adapter send SIGKILL to every group the
-    // tick started.
-    const stop = new AbortController();
-    const exit = opts.exit ?? ((code: number) => process.exit(code));
-    let firstStopAt: number | undefined;
-    const onSignal = (signal: NodeJS.Signals) => {
-      if (firstStopAt === undefined) {
-        firstStopAt = Date.now();
-        stop.abort();
-        return;
-      }
-      if (Date.now() - firstStopAt < FORCED_STOP_GAP_MS) return;
-      let failed = 0;
-      try {
-        failed = tickInFlight?.() ?? 0;
-      } finally {
-        // eslint-disable-next-line no-console
-        console.error(
-          `[tidegap] tick daemon: second ${signal}, exiting now` +
-            (failed > 0 ? `; ${failed} run(s) in flight failed as interrupted` : ""),
-        );
-        exit(128 + osConstants.signals[signal]);
-      }
-    };
-    process.on("SIGINT", onSignal);
-    process.on("SIGTERM", onSignal);
-    // After the listeners: a stop that follows this line at once ends the daemon with exit 0.
-    // eslint-disable-next-line no-console
-    console.log(`[tidegap] tick daemon: every ${interval}s, db=${opts.db ?? defaultDbPath()}`);
-    let left: Promise<unknown> | undefined;
+    let outdated = false;
     try {
-      while (!stop.signal.aborted) {
-        rotateOwnLog(TICK_LOGS);
-        const result = await runTickOnce({ ...opts, signal: stop.signal });
+      await stoppable(opts, async (stop) => {
+        // After the listeners: a stop that follows this line at once ends the daemon with exit 0.
         // eslint-disable-next-line no-console
-        console.log(result.message);
-        if (result.left) left = Promise.all([left, result.left]);
-        // Not awaited: the next tick never waits on the registry; the lock keeps two checks apart.
-        void updateCheckAfterTick(opts);
-        await delay(interval * 1000, undefined, { signal: stop.signal }).catch(() => undefined);
-      }
-      if (left) await endsWithin(left, LEFT_STEPS_MS);
+        console.log(`[tidegap] tick daemon: every ${interval}s, db=${opts.db ?? defaultDbPath()}`);
+        while (!stop.aborted) {
+          rotateOwnLog(TICK_LOGS);
+          const result = await runTickOnce({ ...opts, signal: stop }, host);
+          // eslint-disable-next-line no-console
+          console.log(result.message);
+          if (result.outdated) {
+            outdated = true;
+            // eslint-disable-next-line no-console
+            console.error("[tidegap] tick daemon: ends because another version is installed; no task runs until you start it again");
+            return;
+          }
+          void updateCheckAfterTick(opts);
+          await delay(interval * 1000, undefined, { signal: stop }).catch(() => undefined);
+        }
+      });
     } finally {
-      process.removeListener("SIGINT", onSignal);
-      process.removeListener("SIGTERM", onSignal);
       removeLogStamps();
     }
-    return 0;
+    // Not a stop that somebody asked for: a supervisor that restarts a failed service must see it.
+    return outdated ? 1 : 0;
   }
   // Kept until the process exits, so an error the CLI prints after a throw is stamped too.
   if (stampsOnceLog(process.env, process.stdout.isTTY)) installLogStamps();
   rotateOwnLog(TICK_LOGS);
-  const result = await runTickOnce(opts);
-  // eslint-disable-next-line no-console
-  console.log(result.message);
-  // Awaited, so the process does not exit under the request; it ends within the check's timeout.
-  await updateCheckAfterTick(opts);
-  // The CLI exits the process next, which would cut a message that is still on its way.
-  if (result.left) await endsWithin(result.left, LEFT_STEPS_MS);
-  return result.exitCode;
+  const { result, stoppedBy } = await stoppable(opts, async (stop) => {
+    const ended = await runTickOnce({ ...opts, signal: stop }, host);
+    // eslint-disable-next-line no-console
+    console.log(ended.message);
+    // Awaited, so the process does not exit under the request; it ends within the check's timeout.
+    if (!stop.aborted) await updateCheckAfterTick(opts);
+    return ended;
+  });
+  return stoppedBy ? exitCodeOf(stoppedBy) : result.exitCode;
 }

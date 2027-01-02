@@ -1,6 +1,6 @@
 /**
  * The processes that runs of this ledger left behind: what state the
- * recorded child of a run is in, how the head of a tick ends one whose
+ * recorded child of a run is in, how a tick ends one whose
  * owner died, and the facts `tidegap status` and `queue cancel --release`
  * read.
  *
@@ -25,10 +25,12 @@ import { membersOf, processStartedAt, processTable, provenGroup, startIdentitySy
 
 /** Time between SIGTERM and SIGKILL of a leftover group. */
 const KILL_GRACE_MS = 5_000;
-/** The longest the head of a tick waits for leftover groups, all together. */
-const LEFTOVER_LIMIT_MS = 10_000;
-/** No SIGTERM goes out later than this: a leader that ends on it leaves its group unproved, so the SIGKILL must still fit. */
-const TERM_LIMIT_MS = 3_000;
+/** The longest {@link endLeftovers} waits for the groups of one batch, all together. */
+const LEFTOVER_LIMIT_MS = 20_000;
+/** A batch takes no further run after this; its first one is always served. */
+const BATCH_MS = 1_000;
+/** No SIGTERM goes out later than this in a batch: a leader that ends on it leaves its group unproved, so the SIGKILL must still fit. A read begun within {@link BATCH_MS} fits up to the limit of one `ps`, 5 s. */
+const TERM_LIMIT_MS = 6_000;
 /** How often a signalled group is asked for a member. */
 const GROUP_CHECK_MS = 100;
 
@@ -70,6 +72,12 @@ export interface LeftoverClock {
   wait(ms: number): Promise<unknown>;
 }
 
+export interface LeftoverOptions {
+  clock?: LeftoverClock;
+  /** The stop of the tick: once aborted, no signal is sent. */
+  signal?: AbortSignal;
+}
+
 const hostClock: LeftoverClock = { now: () => performance.now(), wait: (ms) => delay(ms) };
 
 /** The recorded pid of a run's child; undefined when there is none a process can have: the entry is JSON from the ledger. */
@@ -77,47 +85,58 @@ function childPid({ child }: RunEntry): number | undefined {
   return Number.isInteger(child?.pid) && child!.pid > 1 ? child!.pid : undefined;
 }
 
-/** A group that got SIGTERM in this pass. */
+/** A group that got SIGTERM in this batch. */
 interface StoppingGroup {
   run: RunEntry;
   pgid: number;
   /** Its processes in the read right before the SIGTERM. */
   members: RunChild[];
   termAt: number;
-  /** `killed`: it got SIGKILL. `lost`: it may be another group now, so nothing more is sent and the pass does not wait for it. */
+  /** `killed`: it got SIGKILL. `lost`: it may be another group now, so nothing more is sent and the batch does not wait for it. */
   state: "stopping" | "killed" | "lost";
 }
 
 /**
- * The head of a locked tick: end the children of runs whose owner is gone,
- * then remove the entries of the runs that are over. Each group has its own
- * reads, its own SIGTERM and its own 5 s until SIGKILL, with a look every
- * 100 ms; the whole pass starts no signal and no wait after 10 s. What is
- * left then keeps its entry for the next tick, and so does a run whose entry
- * cannot be read: it holds no other run back. When the reads are slow, one
- * group is served in a tick, so each tick starts at a random one: a group
- * that is never proved does not keep the others waiting for ever. The
- * `running` rows are settled by the tick's own checks, which read the same
- * state.
+ * End the children of runs whose owner is gone, then remove the entries of
+ * the runs that are over; true when one ended, so that a pass can settle its
+ * row or start what waited for it. It runs beside the
+ * passes of the tick, and each call serves every such run once, in batches,
+ * so slow reads and a group that is never proved do not keep the others
+ * waiting. Each group has its own reads, its own SIGTERM and its own 5 s until
+ * SIGKILL, with a look every 100 ms. What is left then keeps its entry for the
+ * next call, and so does a run whose entry cannot be read. Only the process
+ * with the right to start work ({@link Scheduler.takeWork}) sends a signal.
+ * The `running` rows are settled by the passes, which read the same state.
  */
-export async function endLeftovers(scheduler: Scheduler, reads: ChildReads, opts: { clock?: LeftoverClock; draw?: () => number; signal?: AbortSignal } = {}): Promise<void> {
+export async function endLeftovers(scheduler: Scheduler, reads: ChildReads, opts: LeftoverOptions = {}): Promise<boolean> {
   const clock = opts.clock ?? hostClock;
-  const from = clock.now();
   const runs = scheduler.ownerlessRuns();
-  if (runs.length === 0) return;
+  let ended = false;
+  while (runs.length > 0 && !opts.signal?.aborted) {
+    if (await endBatch(scheduler, reads, runs, clock, opts.signal)) ended = true;
+    if (scheduler.endDeadRuns()) ended = true;
+    // The passes get their turn between two batches.
+    if (runs.length > 0) await clock.wait(0);
+  }
+  return ended;
+}
+
+/** One batch of {@link endLeftovers}: takes its runs off the head of `runs`; true when a group it signalled is gone. */
+async function endBatch(scheduler: Scheduler, reads: ChildReads, runs: RunEntry[], clock: LeftoverClock, signal?: AbortSignal): Promise<boolean> {
+  const from = clock.now();
   const passed = () => clock.now() - from;
-  const inTime = (limit: number) => passed() < limit && !opts.signal?.aborted;
+  const inTime = (limit: number) => passed() < limit && !signal?.aborted;
   const groups: StoppingGroup[] = [];
   const stop = (run: RunEntry): void => {
     const pgid = childPid(run);
-    if (pgid === undefined || typeof run.child!.start !== "string" || reads.signal(pgid, 0) === "gone" || !inTime(TERM_LIMIT_MS)) return;
+    if (pgid === undefined || typeof run.child!.start !== "string" || reads.signal(pgid, 0) === "gone" || !inTime(TERM_LIMIT_MS) || !scheduler.takeWork()) return;
     const table = reads.table();
     // The read may have taken long. From it to the signal nothing else happens.
     if (!inTime(TERM_LIMIT_MS) || !provenGroup(pgid, [run.child!], table) || reads.signal(pgid, "SIGTERM") !== "sent") return;
     groups.push({ run, pgid, members: membersOf(table, pgid), termAt: passed(), state: "stopping" });
   };
   const kill = (group: StoppingGroup): void => {
-    if (group.state !== "stopping" || passed() - group.termAt < KILL_GRACE_MS || !inTime(LEFTOVER_LIMIT_MS)) return;
+    if (group.state !== "stopping" || passed() - group.termAt < KILL_GRACE_MS || !inTime(LEFTOVER_LIMIT_MS) || !scheduler.takeWork()) return;
     const table = reads.table();
     // A failed read is read again at the next look.
     if (!table || !inTime(LEFTOVER_LIMIT_MS)) return;
@@ -132,14 +151,16 @@ export async function endLeftovers(scheduler: Scheduler, reads: ChildReads, opts
       console.warn(`[tidegap] could not end the earlier run of ${run.taskId}: ${err instanceof Error ? err.message : String(err)}; the run keeps its entry`);
     }
   };
-  const first = Math.floor((opts.draw ?? Math.random)() * runs.length);
-  for (const run of [...runs.slice(first), ...runs.slice(0, first)]) contained(run, () => stop(run));
+  do {
+    const run = runs.shift()!;
+    contained(run, () => stop(run));
+  } while (runs.length > 0 && inTime(BATCH_MS));
   const isLeft = (group: StoppingGroup) => group.state !== "lost" && reads.signal(group.pgid, 0) !== "gone";
   while (groups.some(isLeft) && inTime(LEFTOVER_LIMIT_MS)) {
     for (const group of groups) if (isLeft(group)) contained(group.run, () => kill(group));
     await clock.wait(GROUP_CHECK_MS);
   }
-  scheduler.endDeadRuns();
+  return groups.some((group) => group.state !== "lost" && !isLeft(group));
 }
 
 /** Whether the owner of a run has ended, asked from outside the tick; undefined when the host cannot tell. */
@@ -154,8 +175,8 @@ export interface HeldBackRun {
   /** The child, or the tick process for `owner_unproved`; absent when the entry holds no pid that can be read. */
   pid?: number;
   /**
-   * `ending`: the next tick ends the process. `unproved`: only the user can
-   * say that it has ended. `owner_unproved`: the same for the tick of a run
+   * `ending`: the process is proven to be the run's child, and ticks try to
+   * end it. `unproved`: only the user can say that it has ended. `owner_unproved`: the same for the tick of a run
    * that left `running`. `no_owner`: no tick recorded the run.
    */
   state: "ending" | "unproved" | "owner_unproved" | "no_owner";
@@ -195,7 +216,7 @@ export function heldBackRuns(store: TaskStore, opts: { tickRuns: boolean; now: D
 export function heldBackLine(run: HeldBackRun, id: string): string {
   if (run.state === "no_owner") return `${id} is running, but no tick is recorded for it. If nothing runs it any more, run \`tidegap queue cancel ${id}\`.`;
   const left = `${run.pid === undefined ? "the process" : `process ${run.pid}`} of an earlier run of ${id}`;
-  if (run.state === "ending") return `${left} still runs; the next tick ends it, and ${id} waits until then.`;
+  if (run.state === "ending") return `${left} still runs, and ${id} waits until it has ended. The next tick tries to end it; if it stays, end it yourself.`;
   const release = `\`tidegap queue cancel ${id} --release\``;
   if (run.state === "owner_unproved") return `it is not proved that process ${run.pid}, the tick of an earlier run of ${id}, has ended, so its task or job waits. When no tick runs, ${release} frees it, and cancels ${id} if it is still open.`;
   if (run.pid === undefined) return `it is not proved that ${left} has ended, and its pid cannot be read, so its task or job waits. If it has ended, ${release} frees the task or job, and cancels ${id} if it is still open.`;
@@ -212,5 +233,5 @@ export function heldBackLine(run: HeldBackRun, id: string): string {
 export function releaseRefusal(run: RunEntry, opts: { tickRuns: boolean; exec?: ProbeExec; reads?: ChildReads }): string | undefined {
   if (!(ownerEnded(run, opts.exec) ?? !opts.tickRuns)) return "a tick still runs it, so it cannot be released; `tidegap queue cancel` without --release stops it";
   if (childState(run, opts.reads ?? hostChildReads(opts.exec)) !== "live") return undefined;
-  return `process ${run.child!.pid} of that run still works; the next tick ends it, so it cannot be released`;
+  return `process ${run.child!.pid} of that run still works, so it cannot be released. The next tick tries to end it; if it stays, end it yourself`;
 }

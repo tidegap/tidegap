@@ -508,7 +508,8 @@ describe("tidegap tick with jobs", () => {
 
   it("with an Anthropic key, a due openai row still fails with the no-adapter message", async () => {
     process.env.ANTHROPIC_API_KEY = "test-key";
-    const prompt = await dueJob({ title: "Mail", template: { runner: "prompt", prompt: "check my mail", provider: "openai", tools: "none" } });
+    // The window puts the next occurrence on tomorrow. Without one, an occurrence that never ran can be followed by one that is due now.
+    const prompt = await dueJob({ title: "Mail", window: { start: "00:00", end: "23:59" }, template: { runner: "prompt", prompt: "check my mail", provider: "openai", tools: "none" } });
     const base = tickOpts();
     const r = await runTickOnce({ ...base, claudeLookup: { ...base.claudeLookup!, isExecutable: () => false } });
     expect(r.message).toContain("0 dispatched, 1 failed");

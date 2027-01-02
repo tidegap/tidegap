@@ -4,7 +4,7 @@
  * waits for a report.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -82,6 +82,13 @@ describe("the finish queue", () => {
   };
   afterEach(() => scheduler.shutdown());
 
+  let lines: string[];
+  async function queue(): Promise<FinishQueue> {
+    const setup = await setUpPass(options(), dbPath, "manual");
+    lines = [];
+    return new FinishQueue(options(), dbPath, () => setup, (line) => void lines.push(line), scheduler);
+  }
+
   /** A run that completed just now, with 3 g on its receipt and a result file to write. */
   function completed(taskId: string): { taskId: string; status: "completed" } {
     const now = new Date().toISOString();
@@ -106,9 +113,9 @@ describe("the finish queue", () => {
 
   it("two runs end together: two result files and two channel events, in the order the runs ended, before the tick ends", async () => {
     open(1000);
-    const finish = new FinishQueue(options(), dbPath, await setUpPass(options(), dbPath, "manual"), scheduler);
+    const finish = await queue();
     for (const entry of [completed("b"), completed("a")]) finish.add(entry);
-    await finish.drained();
+    await finish.settled();
     expect(sent).toEqual(["task_done b", "task_done a"]);
     for (const id of ["a", "b"]) {
       expect(readFileSync(join(dir, "work", `${id}.md`), "utf8")).toBe(`answer of ${id}`);
@@ -117,8 +124,8 @@ describe("the finish queue", () => {
     }
     await finish.endTick();
     expect(sent).toHaveLength(2);
-    expect(finish.warnings).toEqual([]);
-    expect(finish.left()).toBeUndefined();
+    expect(lines).toEqual([]);
+    expect(finish.busy).toBe(false);
   });
 
   it("a run held for a due daily summary sends its own message when another process sent that summary", async () => {
@@ -128,10 +135,11 @@ describe("the finish queue", () => {
       s.setMeta(DIGEST_AT_META_KEY, "00:00");
       s.setMeta(DIGEST_LAST_META_KEY, new Date(Date.now() - 30 * 3_600_000).toISOString());
     });
-    const finish = new FinishQueue(options(), dbPath, await setUpPass(options(), dbPath, "manual"), scheduler);
+    const finish = await queue();
     finish.add(completed("a"));
-    await finish.drained();
+    await finish.settled();
     expect(sent).toEqual([]);
+    expect(finish.lost()).toEqual(["the message of a"]);
     ledger((s) => s.setMeta(DIGEST_LAST_META_KEY, new Date().toISOString()));
     await finish.endTick();
     expect(sent).toEqual(["task_done a"]);
@@ -139,7 +147,7 @@ describe("the finish queue", () => {
 
   it("the carbon alert names the run that crossed the budget, not the first one reported", async () => {
     open(5);
-    const finish = new FinishQueue(options(), dbPath, await setUpPass(options(), dbPath, "manual"), scheduler);
+    const finish = await queue();
     for (const entry of [completed("first"), completed("second"), completed("third")]) finish.add(entry);
     await finish.endTick();
     expect(alerts.map((a) => a.taskIdThatCrossed)).toEqual(["second"]);
@@ -147,12 +155,12 @@ describe("the finish queue", () => {
 
   it("a step that throws is one warning; the steps and runs after it still go", async () => {
     open(1000);
-    const finish = new FinishQueue(options(), dbPath, await setUpPass(options(), dbPath, "manual"), scheduler);
+    const finish = await queue();
     scheduler.checkCarbonBudget = async () => Promise.reject(new Error("no budget"));
     for (const entry of [completed("a"), completed("b")]) finish.add(entry);
     await finish.endTick();
     expect(sent).toEqual(["task_done a", "task_done b"]);
-    expect(finish.warnings).toEqual(["a", "b"].map((id) => `tidegap: the carbon budget check of ${id} failed: no budget`));
+    expect(lines).toEqual(["a", "b"].map((id) => `tidegap: the carbon budget check of ${id} failed: no budget`));
   });
 });
 
@@ -173,7 +181,7 @@ describe("a tick and its finish queue", () => {
       }),
     );
 
-  it("a channel that hangs: the next run starts and its outcome is written first; the step ends after 60 s and the tick goes on", async () => {
+  it("a channel that hangs: the next run starts and its outcome is written first; after 60 s the other reports go on, and the tick keeps its lock until the step has ended", async () => {
     answers();
     due("a", 2_000);
     due("b", 1_000);
@@ -200,15 +208,16 @@ describe("a tick and its finish queue", () => {
     await vi.advanceTimersByTimeAsync(FINISH_STEP_MS - 1);
     expect(started).toEqual(["task_done a"]);
     await vi.advanceTimersByTimeAsync(1);
-    for (let i = 0; i < 2_000 && !over; i++) await turn();
-    expect(over).toBe(true);
+    for (let i = 0; i < 2_000 && !sent.includes("task_done b"); i++) await turn();
+    expect(sent).toEqual(["task_done b"]);
+    expect(over).toBe(false);
+    expect(existsSync(`${dbPath}.tick.lock`)).toBe(true);
+    // No later tick sends its message again.
+    release();
     const result = await tick;
+    expect(existsSync(`${dbPath}.tick.lock`)).toBe(false);
     expect(result.message).toContain("tick: 2 inspected, 2 dispatched, 0 failed");
     expect(result.message).toContain("the channel events of a took more than 60 s; the tick went on without waiting for it");
-    expect(sent).toEqual(["task_done b"]);
-    // The step that was left ends by itself, and no later tick sends its message again.
-    release();
-    await result.left;
     await runTickOnce(options());
     expect(sent).toEqual(["task_done b", "task_done a"]);
   });
@@ -246,8 +255,8 @@ describe("a tick and its finish queue", () => {
   });
 
   it.each([
-    { refused: 1, status: "paused", pauseLines: 1 },
-    { refused: 2, status: "active", pauseLines: 0 },
+    { refused: 2, status: "paused", pauseLines: 1 },
+    { refused: 3, status: "active", pauseLines: 0 },
   ])("a job sweep refused $refused time(s) at the third failure: the run waits for the sweep at the end of the tick and sends one message", async ({ refused, status, pauseLines }) => {
     const jobId = await thirdFailure();
     const notice = vi.spyOn(TaskStore.prototype, "recordSessionNotice");
@@ -264,7 +273,7 @@ describe("a tick and its finish queue", () => {
     expect(message.split("\n").filter((l) => l.startsWith(`paused job ${jobId}`))).toHaveLength(pauseLines);
   });
 
-  it.each([false, true])("prints the carbon alert once, when the run that crossed the budget ends (the tick throws after it: %s)", async (throws) => {
+  it.each([false, true])("prints the carbon alert once, when the run that crossed the budget ends (the next pass throws: %s)", async (throws) => {
     answers();
     due("a", 1_000);
     // The budget is used up before the tick, so the first run to end crosses it at any intensity of the mock grid.
@@ -283,17 +292,16 @@ describe("a tick and its finish queue", () => {
     const out: string[] = [];
     vi.spyOn(console, "log").mockImplementation((line: string) => void out.push(line));
     if (throws) {
-      const tick = Scheduler.prototype.tick;
-      vi.spyOn(Scheduler.prototype, "tick").mockImplementation(async function (this: Scheduler, ...args) {
-        await tick.apply(this, args);
-        throw new Error("the tick broke");
+      const pass = Scheduler.prototype.pass;
+      let passes = 0;
+      vi.spyOn(Scheduler.prototype, "pass").mockImplementation(async function (this: Scheduler, ...args) {
+        if (passes++ > 0) throw new Error("the pass broke");
+        return pass.apply(this, args);
       });
     }
-    await runTickOnce(options({ budgetConfig: join(dir, "budget") })).then(
-      (r) => out.push(r.message),
-      (err: Error) => out.push(err.message),
-    );
-    expect(out.at(-1)).toContain(throws ? "the tick broke" : "1 dispatched");
+    const { message } = await runTickOnce(options({ budgetConfig: join(dir, "budget") }));
+    expect(message).toContain("1 dispatched");
+    expect(message.includes("a pass failed: the pass broke; the next one tries again")).toBe(throws);
     expect(out.join("\n").match(/CARBON BUDGET ALERT: daily .* \(crossed by task a\)/g)).toHaveLength(1);
   });
 });
@@ -301,10 +309,11 @@ describe("a tick and its finish queue", () => {
 describe("the setup of a pass", () => {
   it("keeps the adapters of the last pass while the settings are the same, and builds new ones after a change", async () => {
     const first = await setUpPass(options(), dbPath, "manual");
-    const same = await setUpPass(options(), dbPath, "manual", first);
+    const same = await setUpPass(options(), dbPath, "manual", { before: first });
     expect(same.runners.adapters).toBe(first.runners.adapters);
+    expect(same.feed).toBe(first.feed);
     process.env.OLLAMA_HOST = "http://other.test";
-    const changed = await setUpPass(options(), dbPath, "manual", same);
+    const changed = await setUpPass(options(), dbPath, "manual", { before: same });
     expect(changed.runners.adapters).not.toBe(first.runners.adapters);
   });
 });

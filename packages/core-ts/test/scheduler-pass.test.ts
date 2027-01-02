@@ -6,11 +6,11 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createJob, JOB_INTERRUPTED_ERROR, ProviderDeferError, Scheduler } from "../src/index.js";
+import { createJob, JOB_INTERRUPTED_ERROR, mockGridFeed, parseWorkOwner, ProviderDeferError, Scheduler, WORK_OWNER_META_KEY } from "../src/index.js";
 import type { SchedulerOptions, TaskRecord } from "../src/index.js";
 import { quotaResetConfigFromValues, resolveQuotaDeadline } from "../src/quota.js";
 import { PROMPT_JOB } from "./jobs-harness.js";
-import { A, body, counting, H, iso, MIN, never, NOW, passHarness, settle, type PassHarness } from "./pass-harness.js";
+import { A, B, body, counting, H, iso, MIN, never, NOW, passHarness, settle, type PassHarness } from "./pass-harness.js";
 
 let h: PassHarness;
 const start = (opts: Partial<SchedulerOptions> = {}) => (h = passHarness(opts));
@@ -285,6 +285,23 @@ describe("usage limits", () => {
     }
     expect(started).toEqual([[], [], ["window"]]);
   });
+
+  it("counts no try for a repair whose turn did not come, and starts it as it is after 10 minutes", async () => {
+    const { s, put } = start({ quotaConfig: () => resets, maxRuns: 10 });
+    vi.spyOn(s, "rescheduleIfPending").mockImplementation(never);
+    for (const id of ["w0", "w1", "w2", "w3", "w4"]) put(id, { ...passed, originCwd: `/${id}` });
+    const started: string[][] = [];
+    const pass = async () => {
+      const made = s.pass({ anthropic: counting({ direct: never }).adapter });
+      await vi.advanceTimersByTimeAsync(20_000);
+      started.push(ids((await made).started));
+    };
+    for (let i = 0; i < 3; i++) await pass();
+    expect(started).toEqual([[], [], ["w0"]]);
+    await vi.advanceTimersByTimeAsync(10 * MIN);
+    await pass();
+    expect(started[3]!.sort()).toEqual(["w1", "w2", "w3", "w4"]);
+  });
 });
 
 describe("an outcome that the ledger refuses", () => {
@@ -343,6 +360,23 @@ describe("an outcome that the ledger refuses", () => {
     }
   });
 
+  it("of a batch poll stays when the calls are stopped: the answer is stored, and nothing asks for it again", async () => {
+    const { s, put, status } = start();
+    put("poll", { status: "submitted", batchId: "batch-1", deadline: iso(NOW + 48 * H) });
+    const c = counting({ poll: async () => ({ status: "completed", results: [{ text: "ok", model: "m", provider: "anthropic", raw: null }] }) });
+    refuse(1);
+    const { started } = await s.pass({ anthropic: c.adapter });
+    await settle();
+    expect(status("poll")).toBe("running");
+    s.stopCalls();
+    await settle();
+    expect(status("poll")).toBe("running");
+    await s.pass({ anthropic: c.adapter });
+    expect(await started[0]!.done).toMatchObject({ taskId: "poll", status: "completed" });
+    expect(status("poll")).toBe("completed");
+    expect(c.polls).toEqual(["batch-1"]);
+  });
+
   it("is tried once more when the process is told to stop", async () => {
     const { s, put, status } = start();
     put("a");
@@ -352,5 +386,160 @@ describe("an outcome that the ledger refuses", () => {
     expect(status("a")).toBe("running");
     s.failHeldRuns();
     expect(status("a")).toBe("completed");
+  });
+});
+
+describe("the right to start work", () => {
+  const owner = () => parseWorkOwner(h.store.getMeta(WORK_OWNER_META_KEY));
+  const hold = (beat: number) => h.store.setMeta(WORK_OWNER_META_KEY, JSON.stringify({ ...B, kind: "tick", beat }));
+
+  it("is taken with the first claim, not by an idle pass, and given back", async () => {
+    const { s, put, store } = start();
+    await s.pass({ anthropic: counting().adapter });
+    expect(owner()).toBeUndefined();
+    put("a");
+    await s.pass({ anthropic: counting().adapter });
+    expect(owner()).toMatchObject({ ...A, kind: "tick", beat: NOW });
+    hold(NOW);
+    s.releaseWork();
+    expect(owner()!.id).toBe(B.id);
+    store.deleteMeta(WORK_OWNER_META_KEY);
+    expect(s.takeWork()).toBe(true);
+    vi.spyOn(store, "setMetaIf").mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+    expect(() => s.releaseWork()).toThrow("database is locked");
+    s.releaseWork();
+    expect(store.getMeta(WORK_OWNER_META_KEY)).toBeUndefined();
+  });
+
+  it.each([
+    ["ended", () => false, 0, true],
+    ["lives, with an old mark", () => true, 60 * MIN, false],
+    ["may live, with a mark of 9 minutes ago", () => undefined, 9 * MIN, false],
+    ["may live, with a mark of 10 minutes ago", () => undefined, 10 * MIN, true],
+  ])("a holder that %s", async (_what, isRunning, age, taken) => {
+    const { s, put, status } = start({ lockedTick: { tick: A, isRunning } });
+    hold(NOW - age);
+    put("a");
+    put("batch", { deadline: iso(NOW + 48 * H) });
+    const c = counting({ direct: never });
+    const pass = await s.pass({ anthropic: c.adapter });
+    expect(pass.refused).toBe(!taken);
+    expect(ids(pass.started).sort()).toEqual(taken ? ["a", "batch"] : []);
+    expect(status("a")).toBe(taken ? "running" : "scheduled");
+    expect(owner()!.id).toBe(taken ? A.id : B.id);
+  });
+
+  it("goes to one of two processes that both believe they hold the lock", async () => {
+    const { s, put, store } = start({ maxRuns: 5, lockedTick: { tick: A, isRunning: () => true } });
+    const other = new Scheduler({ dbPath: h.dbPath, feed: mockGridFeed(), signing: false, maxRuns: 5, lockedTick: { tick: B, isRunning: () => true } });
+    try {
+      const c = counting({ direct: never });
+      put("a", { originCwd: "/a" });
+      // Both read a free key; the other one writes first.
+      const write = store.setMetaIf.bind(store);
+      vi.spyOn(store, "setMetaIf").mockImplementationOnce((...args) => {
+        expect(other.takeWork()).toBe(true);
+        return write(...args);
+      });
+      expect(await s.pass({ anthropic: c.adapter })).toMatchObject({ refused: true, started: [] });
+      expect(ids((await other.pass({ anthropic: c.adapter })).started)).toEqual(["a"]);
+      put("b", { originCwd: "/b" });
+      expect(await s.pass({ anthropic: c.adapter })).toMatchObject({ refused: true, started: [] });
+      expect(ids((await other.pass({ anthropic: c.adapter })).started)).toEqual(["b"]);
+    } finally {
+      other.shutdown();
+    }
+  });
+
+  it("is checked again inside each claim", async () => {
+    const { s, put, store } = start({ maxRuns: 5 });
+    put("a", { originCwd: "/a", scheduledFor: iso(NOW - 2 * MIN) });
+    put("b", { originCwd: "/b" });
+    const claim = store.claimRun.bind(store);
+    vi.spyOn(store, "claimRun").mockImplementation((id, opts) => {
+      if (id === "b") hold(NOW);
+      return claim(id, opts);
+    });
+    const pass = await s.pass({ anthropic: counting({ direct: never }).adapter });
+    expect(ids(pass.started)).toEqual(["a"]);
+    expect(pass.refused).toBe(true);
+    expect(store.claimBatch("b", { phase: "batch_submit", owner: A, checkRight: true })).toEqual({ claimed: false, why: "other_owner" });
+  });
+});
+
+describe("the end of the process", () => {
+  it("names a row that became due after the pass, and none that the pass left", async () => {
+    const { s, put } = start();
+    const adapters = { anthropic: counting({ direct: never }).adapter };
+    put("a", { scheduledFor: iso(NOW - 2 * MIN) });
+    put("b");
+    put("later", { scheduledFor: iso(NOW + MIN) });
+    await s.pass(adapters);
+    expect(s.hasNewDue(adapters)).toBe(false);
+    await vi.advanceTimersByTimeAsync(MIN);
+    expect(s.hasNewDue(adapters)).toBe(true);
+  });
+
+  it("names a batch row that became due while the pass planned, and the next pass submits it", async () => {
+    const mock = mockGridFeed();
+    const { s, put, status } = start({
+      feed: {
+        source: mock.source,
+        fetchForecast(region, hours) {
+          put("batch", { deadline: iso(NOW + 48 * H) });
+          return mock.fetchForecast(region, hours);
+        },
+      },
+    });
+    const adapters = { anthropic: counting().adapter };
+    put("unplanned", { scheduledFor: iso(NOW + 5 * H), notBefore: iso(NOW + H), deadline: iso(NOW + 20 * H) });
+    expect((await s.pass(adapters)).started).toEqual([]);
+    expect(status("batch")).toBe("scheduled");
+    expect(s.hasNewDue(adapters)).toBe(true);
+    const { started } = await s.pass(adapters);
+    expect(ids(started)).toEqual(["batch"]);
+    expect(await started[0]!.done).toMatchObject({ status: "submitted" });
+    expect(s.hasNewDue(adapters)).toBe(false);
+  });
+
+  it("ends a provider call as interrupted, and a poll as submitted; a submit goes on", async () => {
+    const { s, put, store, status } = start();
+    let answer!: () => void;
+    const c = counting({ direct: never, poll: never, submit: () => new Promise<void>((resolve) => (answer = resolve)) });
+    const adapters = { anthropic: c.adapter };
+    put("direct");
+    put("poll", { status: "submitted", batchId: "batch-1", deadline: iso(NOW + 48 * H) });
+    const first = await s.pass(adapters);
+    expect(ids(first.started).sort()).toEqual(["direct", "poll"]);
+    s.stopCalls();
+    const ended = await Promise.all(first.started.map((run) => run.done));
+    expect(ended.map((e) => e!.status).sort()).toEqual(["retrying", "submitted"]);
+    expect(store.listTaskEvents("direct").at(-1)).toMatchObject({ kind: "attempt_failed", details: { reason: "interrupted" } });
+    expect(status("poll")).toBe("submitted");
+    expect(store.runRegister().size).toBe(0);
+
+    put("submit", { deadline: iso(NOW + 48 * H) });
+    const second = await s.pass(adapters);
+    const submit = second.started.find((run) => run.taskId === "submit")!;
+    s.stopCalls();
+    await settle();
+    expect(status("submit")).toBe("running");
+    answer();
+    expect(await submit.done).toMatchObject({ status: "submitted" });
+    expect(store.get("submit")!.batchId).toBe("batch-p");
+  });
+
+  it("reads the carbon budget at each check", async () => {
+    let thresholdG = 1e9;
+    const alerts: number[] = [];
+    const { s, put } = start({ carbonBudget: () => ({ windowKind: "daily", thresholdG }), onCarbonAlert: (a) => void alerts.push(a.thresholdG) });
+    put("a");
+    await (await s.pass({ anthropic: counting().adapter })).started[0]!.done;
+    await s.checkCarbonBudget(["a"]);
+    thresholdG = 1e-9;
+    await s.checkCarbonBudget(["a"]);
+    expect(alerts).toEqual([1e-9]);
   });
 });
