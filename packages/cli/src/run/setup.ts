@@ -18,6 +18,7 @@ import {
   OpenAIAdapter,
   parseKeyValues,
   regionDataSource,
+  RunRegisterError,
   stripControlChars,
   TaskStore,
   TICK_BY_META_KEY,
@@ -381,8 +382,9 @@ function hasUnfinishedRuns(dbPath: string): boolean {
   try {
     store = new TaskStore({ dbPath });
     return store.list({ runningOrClosure: true, limit: 1 }).length > 0 || store.runRegister().size > 0;
-  } catch {
-    return false;
+  } catch (err) {
+    // A tick says that the register cannot be read.
+    return err instanceof RunRegisterError;
   } finally {
     store?.close();
   }

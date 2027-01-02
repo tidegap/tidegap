@@ -61,6 +61,7 @@ import { runJobsSnippet } from "./commands/jobs-snippet.js";
 import {
   runQueueCancel,
   runQueueCancelAll,
+  runQueueClearRuns,
   runQueueLater,
   runQueueList,
   runQueueReply,
@@ -523,11 +524,12 @@ export function buildProgram(): Command {
     .description("Cancel a pending task (a repeating task skips this occurrence), or with --all every queued and scheduled task")
     .option("--db <path>", "SQLite queue path", undefined)
     .option("--series", "Also end the task's repeating series; on a run of a job, end the job")
-    .option("--release", "Also free the run slot, the task and its job when `tidegap status` cannot prove that an earlier run ended; only after you saw that its process ended")
+    .option("--release", "Also free the run slot, the task and its job when `tidegap status` cannot prove that an earlier run ended; only after you saw that its process ended. Without a task id: clear the list of running tasks that `tidegap status` cannot read")
     .option("--all", "Cancel every queued and scheduled task; prints how many, and one line per task it could not cancel (exit 1)")
     .option("--status <status>", "With --all: only queued or only scheduled tasks")
     .action((taskId: string | undefined, opts: { db?: string; series?: boolean; release?: boolean; all?: boolean; status?: string }) => {
       const usage = (message: string) => write(() => Promise.reject(new UsageError(`queue cancel: ${message}`)));
+      if (taskId === undefined && opts.release && !opts.all && !opts.series && opts.status === undefined) return write(async () => runQueueClearRuns({ db: opts.db }));
       if ((taskId === undefined) === (opts.all !== true)) return usage(`pass a task id or --all${taskId !== undefined ? ", not both" : ""}`);
       if (opts.status !== undefined && !opts.all) return usage("--status goes with --all");
       if (opts.all) {

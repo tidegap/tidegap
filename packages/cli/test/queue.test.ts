@@ -14,6 +14,7 @@ import {
   runQueueLater,
   runQueueCancel,
   runQueueCancelAll,
+  runQueueClearRuns,
   runQueueList,
   runQueueReply,
   runQueueReschedule,
@@ -25,6 +26,7 @@ import {
   renderHookLine,
   renderSessionHookBlock,
 } from "../src/commands/queue.js";
+import { takeTickLock } from "../src/run/tick-lock.js";
 import { runJobsAdd } from "../src/commands/jobs.js";
 import { runQueueAdd } from "../src/commands/queue-add.js";
 import { defaultDbPath } from "../src/commands/tick.js";
@@ -1517,6 +1519,52 @@ describe("queue cancel --release", () => {
     const id = await running(NO_PID);
     look((s) => s.upsert({ ...s.get(id)!, status: "scheduled" }));
     expect(await runQueueRunNow(id, { db, feed })).toContain("waits for the earlier run of this task to stop");
+  });
+
+  describe("without a task id", () => {
+    it("clears a list of running tasks that cannot be read, and the task runs again", async () => {
+      const id = await running(NO_PID);
+      look((s) => {
+        s.setMeta("run_register", "{ cut");
+        s.upsert({ ...s.get(id)!, status: "scheduled" });
+      });
+      expect(await runQueueRunNow(id, { db, feed })).toContain("waits: the list of running tasks in the ledger cannot be read");
+      expect(runQueueClearRuns({ db })).toBe("released: the list of running tasks is cleared, and due tasks start at the next tick");
+      expect(look((s) => s.runRegister().size)).toBe(0);
+      expect(await runQueueRunNow(id, { db, feed })).toContain("runs on the next tick");
+    });
+
+    it("is refused when the list can be read, and keeps its runs", async () => {
+      const id = await running(NO_PID);
+      expect(() => runQueueClearRuns({ db })).toThrow("the list of running tasks can be read, so --release needs the id of one task");
+      expect(look((s) => s.runRegister().has(id))).toBe(true);
+      expect(() => runQueueClearRuns({ db: join(dir, "none.db") })).toThrow("can be read");
+      expect(existsSync(join(dir, "none.db"))).toBe(false);
+    });
+
+    it("is refused while a tick runs", async () => {
+      await running(NO_PID);
+      look((s) => s.setMeta("run_register", "{ cut"));
+      const lock = takeTickLock(db, () => ({ status: 1 }));
+      try {
+        expect(() => runQueueClearRuns({ db })).toThrow("a tick runs now");
+        expect(look((s) => s.getMeta("run_register"))).toBe("{ cut");
+      } finally {
+        lock!.release();
+      }
+    });
+
+    it("is a command: --release alone", async () => {
+      await running(NO_PID);
+      look((s) => s.setMeta("run_register", "[]"));
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await buildProgram().parseAsync(["node", "tidegap", "queue", "cancel", "--release", "--db", db]);
+        expect(log.mock.calls.flat().join("\n")).toContain("the list of running tasks is cleared");
+      } finally {
+        log.mockRestore();
+      }
+    });
   });
 
   it("cancels the row of a dead owner and removes its entry; a second time there is nothing to release", async () => {

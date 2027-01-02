@@ -9,7 +9,7 @@
 
 import { existsSync } from "node:fs";
 
-import { pendingProvidersFromStore, problemLine, stripControlChars, TaskStore, type DaemonFact, type Readiness } from "@tidegap/core";
+import { pendingProvidersFromStore, problemLine, RunRegisterError, stripControlChars, TaskStore, type DaemonFact, type Readiness } from "@tidegap/core";
 
 import { deliveryReport, statusDeliveryLine, type DeliveryOptions, type DeliveryReport } from "./delivery.js";
 import { gatherReadiness, type GatherReadinessOptions } from "../readiness.js";
@@ -57,15 +57,15 @@ function pendingByProvider(dbPath: string): Record<string, number> {
   }
 }
 
-/** The runs that hold back another one and that no process owns; none when the ledger does not exist. */
-function heldBack(dbPath: string, now: Date, exec: StatusCommandOptions["exec"]): HeldBackRun[] {
-  if (!existsSync(dbPath)) return [];
+/** The runs that hold back another one and that no process owns; none when the ledger does not exist. `unreadable`: the sentence when the list of runs cannot be read. */
+function heldBack(dbPath: string, now: Date, exec: StatusCommandOptions["exec"]): { runs: HeldBackRun[]; unreadable?: string } {
+  if (!existsSync(dbPath)) return { runs: [] };
   let store: TaskStore | undefined;
   try {
     store = new TaskStore({ dbPath });
-    return heldBackRuns(store, { tickRuns: tickRunning(dbPath), now, exec });
-  } catch {
-    return [];
+    return { runs: heldBackRuns(store, { tickRuns: tickRunning(dbPath), now, exec }) };
+  } catch (err) {
+    return { runs: [], ...(err instanceof RunRegisterError ? { unreadable: `Tasks will not run: ${err.message}.` } : {}) };
   } finally {
     store?.close();
   }
@@ -104,8 +104,8 @@ export function channelsLine(paired: number, unit: DaemonStatus): string | null 
   return `Channels:   telegram ${paired} paired; ${listener}`;
 }
 
-/** The status lines for a readiness result; `update` (the summary's `lines.update`) goes last. */
-export function renderStatus(r: Readiness, pending: Record<string, number>, now: Date, channels: string | null = null, delivery: string | null = null, update: string | null = null, held: readonly HeldBackRun[] = []): string {
+/** The status lines for a readiness result; `unreadable` says why no task starts although it is ready, and `update` (the summary's `lines.update`) goes last. */
+export function renderStatus(r: Readiness, pending: Record<string, number>, now: Date, channels: string | null = null, delivery: string | null = null, update: string | null = null, held: readonly HeldBackRun[] = [], unreadable?: string): string {
   const lines: string[] = [];
   lines.push(`Daemon:     ${DAEMON_TEXT[r.ticker.daemon]}`);
   lines.push(`Last tick:  ${r.ticker.last_tick_at ? `${tickAge(r.ticker.last_tick_at, r.ticker.slept_s, now)} (${r.ticker.last_tick_at})` : "never"}`);
@@ -120,8 +120,9 @@ export function renderStatus(r: Readiness, pending: Record<string, number>, now:
   for (const run of held) lines.push(`Held run:   ${heldBackLine(run, stripControlChars(run.task_id))}`);
   for (const note of r.notes) lines.push(`Note:       ${note}`);
   lines.push("");
+  if (unreadable) lines.push(unreadable);
   if (r.ready) {
-    lines.push("Tasks will run.");
+    if (!unreadable) lines.push("Tasks will run.");
   } else {
     lines.push(r.line ?? "Tasks will not run.");
     for (const p of r.problems.slice(1)) {
@@ -147,9 +148,10 @@ export async function runStatus(opts: StatusCommandOptions = {}): Promise<Status
   const readiness = await gatherReadiness({ ...opts, dbPath, now });
   const delivery = deliveryOf({ home: opts.home, ...opts.delivery });
   const update = updateFieldOnce(opts.home, opts.update);
-  const held = heldBack(dbPath, now, opts.exec);
+  const { runs: held, unreadable } = heldBack(dbPath, now, opts.exec);
+  const ready = readiness.ready && unreadable === undefined;
   const rendered = opts.json
-    ? JSON.stringify({ ...readiness, held_runs: held, delivery: delivery ?? null, update: update ?? null }, null, 2)
+    ? JSON.stringify({ ...readiness, ready, line: readiness.line ?? unreadable ?? null, held_runs: held, run_register_error: unreadable ?? null, delivery: delivery ?? null, update: update ?? null }, null, 2)
     : renderStatus(
         readiness,
         pendingByProvider(dbPath),
@@ -158,6 +160,7 @@ export async function runStatus(opts: StatusCommandOptions = {}): Promise<Status
         delivery ? statusDeliveryLine(delivery) : null,
         updateLine(update),
         held,
+        unreadable,
       );
-  return { exitCode: readiness.ready ? 0 : 1, rendered, readiness };
+  return { exitCode: ready ? 0 : 1, rendered, readiness };
 }

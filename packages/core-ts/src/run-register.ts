@@ -22,6 +22,8 @@ export type BatchPhase = "batch_submit" | "batch_poll";
 export interface RunEntry extends SlotRun {
   /** The id of the run's `dispatched` event: the run's identity. A batch call has the row's newest one, 0 when it has none. */
   dispatchId: number;
+  /** The identity of one batch claim, which writes no event of its own: two calls for one row share their `dispatchId`. */
+  token?: string;
   /** The process that holds the run, as in the event's `tick`. */
   owner: TickDetails;
   /**
@@ -32,6 +34,28 @@ export interface RunEntry extends SlotRun {
   phase: "claimed" | "summary" | BatchPhase;
   /** The process that does the work now; absent before one is registered and once the command has ended. */
   child?: RunChild;
+  /**
+   * Set when the stored entry has a wrong shape, with what is stored: a later
+   * write of the register puts that back. Such an entry holds its own task and
+   * job until the user frees it, takes no run slot, and nobody signals for it.
+   */
+  unread?: { stored: unknown };
+}
+
+/** What names one run or one batch call in the register ({@link runKey}). */
+export type RunKey = number | string;
+
+/** The identity of an entry: the token of a batch claim, else the run's `dispatchId`. */
+export function runKey(entry: RunEntry): RunKey {
+  return entry.token ?? entry.dispatchId;
+}
+
+/** The register as a whole cannot be read, so nobody knows what runs: no run may start. */
+export class RunRegisterError extends Error {
+  constructor() {
+    super("the list of running tasks in the ledger cannot be read, so no task starts; when no earlier task runs any more, `tidegap queue cancel --release` clears the list");
+    this.name = "RunRegisterError";
+  }
 }
 
 /** A child of a run, registered before it acts. It leads its own process group. */
@@ -83,21 +107,55 @@ export function isBatchEntry(entry: RunEntry | undefined): boolean {
   return entry?.phase === "batch_submit" || entry?.phase === "batch_poll";
 }
 
-/** The live runs by task id. An unreadable value, or an entry without its identity, counts as none. */
+/** The child of a run that nobody can find: it is never proven gone, and there is no pid to signal. */
+const UNKNOWN_CHILD: RunChild = { pid: 0, start: null };
+
+const PHASES: readonly unknown[] = ["claimed", "summary", "batch_submit", "batch_poll"] satisfies RunEntry["phase"][];
+
+/** The full form of a start identity on each platform. A cut one differs from the real one, which would prove the child gone. */
+const START_FORM = /^(darwin:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z|linux:[^:\s]+:\d+)$/;
+
+/** The entry as stored, or its readable parts with {@link RunEntry.unread}. */
+function readEntry(taskId: string, stored: unknown): RunEntry {
+  const entry = (stored ?? {}) as RunEntry;
+  const named =
+    entry.taskId === taskId && Number.isInteger(entry.dispatchId) && typeof entry.owner?.id === "string" && (entry.token === undefined || typeof entry.token === "string");
+  if (named && PHASES.includes(entry.phase)) {
+    const { child } = entry;
+    if (child === undefined) return entry;
+    const pidRead = child !== null && Number.isInteger(child.pid) && child.pid > 1;
+    if (pidRead && (child.start === null || (typeof child.start === "string" && START_FORM.test(child.start)))) return entry;
+    return { ...entry, child: pidRead ? { pid: child.pid, start: null } : UNKNOWN_CHILD, unread: { stored } };
+  }
+  // Without its phase nobody knows which steps the run has done, so it must not read as over.
+  const identity = named ? entry : { dispatchId: -1, owner: { id: "", pid: 0 } };
+  return {
+    ...identity,
+    taskId,
+    ...(typeof entry.jobId === "string" ? { jobId: entry.jobId } : {}),
+    long: false,
+    phase: "claimed",
+    child: UNKNOWN_CHILD,
+    unread: { stored },
+  };
+}
+
+/** The live runs by task id. Throws {@link RunRegisterError} when the value is no register: that is not "no run". */
 export function parseRunRegister(raw: string | undefined): Map<string, RunEntry> {
-  const out = new Map<string, RunEntry>();
-  if (raw === undefined) return out;
+  if (raw === undefined) return new Map();
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch {
-    return out;
+    throw new RunRegisterError();
   }
-  if (!value || typeof value !== "object") return out;
-  for (const [taskId, entry] of Object.entries(value as Record<string, Partial<RunEntry> | null>)) {
-    if (entry?.taskId === taskId && Number.isInteger(entry.dispatchId) && typeof entry.owner?.id === "string") out.set(taskId, entry as RunEntry);
-  }
-  return out;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new RunRegisterError();
+  return new Map(Object.entries(value).map(([taskId, stored]) => [taskId, readEntry(taskId, stored)]));
+}
+
+/** The stored form of the register. */
+export function writtenRunRegister(register: ReadonlyMap<string, RunEntry>): string {
+  return JSON.stringify(Object.fromEntries([...register].map(([taskId, entry]) => [taskId, entry.unread ? entry.unread.stored : entry])));
 }
 
 /** Ledger meta key: the one process that may start work on this ledger ({@link WorkOwner}). */
@@ -158,7 +216,8 @@ export interface ClaimBatchOptions {
 }
 
 export type ClaimResult =
-  | { claimed: true; record: TaskRecord<unknown>; dispatchId: number }
+  /** `token`: of a batch claim ({@link RunEntry.token}). */
+  | { claimed: true; record: TaskRecord<unknown>; dispatchId: number; token?: string }
   /** `moved_on`: the row has another status now, or the Batch API no longer takes it. */
   | { claimed: false; why: "moved_on" | "not_due" | "window_passed" | "batch" | "no_run" }
   /** Another process has the right to start work. */

@@ -169,4 +169,18 @@ describe("runs that hold back another one", () => {
     store.close();
     expect((await runStatus(opts({ db: db() }))).rendered).not.toContain("Held run:");
   });
+
+  it("a list of running tasks that cannot be read: tasks will not run, the command that clears it, exit 1; --json says the same", async () => {
+    const store = new TaskStore({ dbPath: db() });
+    store.setMeta(LAST_TICK_META_KEY, new Date(NOW.getTime() - 30_000).toISOString());
+    writeTickRunners(store, { at: new Date(NOW.getTime() - 30_000).toISOString(), providers: ["anthropic"], claude_lookup: "done" });
+    store.setMeta("run_register", "{ cut");
+    store.close();
+    const why = "Tasks will not run: the list of running tasks in the ledger cannot be read, so no task starts; when no earlier task runs any more, `tidegap queue cancel --release` clears the list.";
+    const res = await runStatus(opts({ db: db() }));
+    expect(res.exitCode).toBe(1);
+    expect(res.rendered).toContain(why);
+    expect(res.rendered).not.toContain("Tasks will run.");
+    expect(JSON.parse((await runStatus(opts({ db: db(), json: true }))).rendered)).toMatchObject({ ready: false, line: why, run_register_error: why, held_runs: [] });
+  });
 });

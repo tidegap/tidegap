@@ -54,6 +54,8 @@ import {
   formatBytes,
   taskAttachments,
   taskAttachmentsSkipped,
+  runKey,
+  RunRegisterError,
 } from "@tidegap/core";
 import type {
   TaskAttachment,
@@ -784,6 +786,17 @@ export function localDayBounds(day: string): { dayStart: Date; dayEnd: Date } {
   return { dayStart, dayEnd };
 }
 
+/** When a due run starts that no other run of its job holds back. */
+function dueText(store: TaskStore, taskId: string): string {
+  try {
+    if (!store.earlierRun(taskId)) return "runs on the next tick";
+    return "waits for the earlier run of this task to stop, and runs at a tick after that (`tidegap status` names a run that needs you)";
+  } catch (err) {
+    if (err instanceof RunRegisterError) return `waits: ${err.message}`;
+    throw err;
+  }
+}
+
 /**
  * The one line after every write: when it runs and whether a ticker is alive.
  * A due run waits while an earlier run of its task has not stopped, or
@@ -796,8 +809,8 @@ function nextTickLine(store: TaskStore, record: TaskRecord<unknown>): string {
   const active = due && record.jobId ? store.activeJobRun(record.taskId) : undefined;
   const when = active
     ? `waits for ${active}, another run of job ${record.jobId} that is active, and runs at a tick after it ends`
-    : due && store.earlierRun(record.taskId)
-      ? "waits for the earlier run of this task to stop, and runs at a tick after that (`tidegap status` names a run that needs you)"
+    : due
+      ? dueText(store, record.taskId)
       : "runs on the next tick";
   return `${when} (last tick: ${last ?? "never recorded"})`;
 }
@@ -852,7 +865,10 @@ export async function runQueueCancel(
   const entryNow = () => scheduler.ledger()?.runRegister().get(taskId);
   /** The checks judged `run` alone: a run that took its place meanwhile is not the one the user releases. */
   const sameRun = () => {
-    if (run && entryNow()?.dispatchId !== run.dispatchId) throw new Error(`queue cancel: ${taskId}: ${job ? "its job is ended, but its" : "its"} run changed during the check, so nothing is released; read \`tidegap status\` again`);
+    // Without --release the register is not read: a cancel also works while it cannot be.
+    if (!run) return;
+    const now = entryNow();
+    if (!now || runKey(now) !== runKey(run)) throw new Error(`queue cancel: ${taskId}: ${job ? "its job is ended, but its" : "its"} run changed during the check, so nothing is released; read \`tidegap status\` again`);
   };
   try {
     if (opts.release) {
@@ -864,7 +880,7 @@ export async function runQueueCancel(
     job = opts.series ? await endJobOfTask(scheduler, taskId, { actor: opts.actor ?? "cli" }) : undefined;
     sameRun();
     rec = scheduler.cancelTask(taskId, { series: opts.series === true && !job });
-    if (run) released = scheduler.ledger()!.endRun(taskId, run.dispatchId);
+    if (run) released = scheduler.ledger()!.endRun(taskId, runKey(run));
   } catch (err) {
     scheduler.shutdown();
     throw err;
@@ -875,6 +891,26 @@ export async function runQueueCancel(
   const ended = opts.series && rec.seriesId && !job ? ` (series ${rec.seriesId} ended)` : "";
   const extra = [...(job ? [`job ${safe(job.jobId)}: ended`] : []), ...(run ? [released ? "released: its earlier run no longer holds back another run" : "not released: the run has already ended"] : [])];
   return writeResult(scheduler, dbPath, rec, `${taskId}: ${rec.status}${ended}`, extra);
+}
+
+/**
+ * `tidegap queue cancel --release` without a task id: clears the list of
+ * running tasks when it cannot be read ({@link RunRegisterError}), so that
+ * tasks start again. The user says that no earlier task runs any more.
+ * Throws, with nothing written, while a tick runs or when the list can be read.
+ */
+export function runQueueClearRuns(opts: { db?: string } = {}): string {
+  const dbPath = opts.db ?? defaultDbPath();
+  const readable = "queue cancel: the list of running tasks can be read, so --release needs the id of one task; `tidegap status` names it";
+  if (!existsSync(dbPath)) throw new Error(readable);
+  if (tickRunning(dbPath)) throw new Error("queue cancel: a tick runs now, so the list of running tasks is not cleared; try again when it has ended");
+  const store = new TaskStore({ dbPath });
+  try {
+    if (!store.clearUnreadableRuns()) throw new Error(readable);
+  } finally {
+    store.close();
+  }
+  return "released: the list of running tasks is cleared, and due tasks start at the next tick";
 }
 
 /** The statuses `queue cancel --all --status` takes. */

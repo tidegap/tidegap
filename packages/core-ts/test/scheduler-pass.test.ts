@@ -1,6 +1,6 @@
 /** A pass and the runs it starts: they overlap, and each keeps to its own row. */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -344,7 +344,6 @@ describe("an outcome that the ledger refuses", () => {
     const { s, put, store } = start();
     const dir = mkdtempSync(join(tmpdir(), "tidegap-pass-out-"));
     try {
-      // The result file is written between the refused write and the end of the run.
       put("a", { scheduledFor: iso(NOW - 2 * MIN), originCwd: dir, bodyJson: body({ outputPath: join(dir, "a.json") }) });
       put("b");
       const refused = refuse(1);
@@ -355,6 +354,34 @@ describe("an outcome that the ledger refuses", () => {
       expect(await first.started[0]!.done).toMatchObject({ taskId: "a", status: "completed" });
       await settle();
       expect(store.runRegister().size).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["stored", "cancelled", "claimed again"])("is reported, with its result file, only when it was %s as the run's own", async (then) => {
+    const { s, put, store, status } = start();
+    const dir = mkdtempSync(join(tmpdir(), "tidegap-pass-out-"));
+    const file = join(dir, "a.json");
+    try {
+      put("a", { originCwd: dir, bodyJson: body({ outputPath: file }) });
+      refuse(1);
+      const { started } = await s.pass({ anthropic: counting().adapter });
+      await settle();
+      expect(existsSync(file)).toBe(false);
+      if (then !== "stored") store.transitionIf({ ...store.get("a")!, status: "cancelled" }, ["running"]);
+      if (then === "claimed again") {
+        store.endRun("a", store.runRegister().get("a")!.dispatchId);
+        store.transitionIf({ ...store.get("a")!, status: "scheduled" }, ["cancelled"]);
+        claimUnheld("a");
+      }
+      await s.pass({ anthropic: counting({ direct: never }).adapter });
+      const entry = await started[0]!.done;
+      const own = then === "stored";
+      expect(entry).toMatchObject(own ? { taskId: "a", status: "completed" } : { taskId: "a", status: "failed", dropped: true });
+      expect(existsSync(file)).toBe(own);
+      if (own) expect(status("a")).toBe("completed");
+      else expect(status("a")).not.toBe("completed");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

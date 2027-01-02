@@ -308,6 +308,37 @@ describe("the child of a dead tick, fake machine", () => {
     expect(releaseRefusal(store.runRegister().get(bad)!, look)).toBeUndefined();
   });
 
+  it.each([
+    ["a start that is cut", { child: { ...KID, start: KID.start!.slice(0, -5) } }, KID.pid],
+    ["a phase that is cut, without a child", { phase: "summ" }, undefined],
+    ["a phase that is cut, with a child", { phase: "summ", child: KID }, undefined],
+  ])("%s proves nothing: no signal, the row stays, status names it, --release may free it, another task runs", async (_name, damage, pid) => {
+    const m = machine();
+    const s = nextTick(m.reads);
+    const bad = await leftRun(s, undefined);
+    const good = await leftRun(s, undefined);
+    store.setMeta("run_register", JSON.stringify({ ...Object.fromEntries(store.runRegister()), [bad]: { ...store.runRegister().get(bad)!, ...damage } }));
+    await endLeftovers(s, m.reads, { clock: m.clock });
+    await s.tick({});
+    expect(m.sent).toEqual([]);
+    expect(settled(good)).toBe(true);
+    expect(store.get(bad)!.status).toBe("running");
+    const look = { rowRuns: true, tickRuns: false, now: new Date(), reads: m.reads };
+    const held = heldBackRuns(store, look);
+    expect(held).toEqual([{ task_id: bad, pid, state: "unproved" }]);
+    expect(heldBackLine(held[0]!, bad)).toContain(`tidegap queue cancel ${bad} --release`);
+    expect(releaseRefusal(store.runRegister().get(bad)!, look)).toBeUndefined();
+  });
+
+  it("status names an entry of the wrong shape also while a tick runs", async () => {
+    const m = machine({});
+    const id = await leftRun(nextTick(m.reads), KID);
+    const entry = store.runRegister().get(id)!;
+    store.setMeta("run_register", JSON.stringify({ [id]: { ...entry, dispatchId: "x" } }));
+    expect(heldBackRuns(store, { tickRuns: true, now: new Date(), reads: m.reads })).toEqual([{ task_id: id, pid: undefined, state: "unproved" }]);
+    expect(m.sent).toEqual([]);
+  });
+
   it("a read that fails for one group does not stop the tick nor the other group", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const m = machine({ other: () => OTHER.start, endsOn: "SIGTERM" });

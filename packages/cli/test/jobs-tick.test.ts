@@ -477,6 +477,13 @@ describe("tidegap tick with jobs", () => {
     expect(readiness.ticker.recent).toBe(true);
   });
 
+  it("with no LLM adapter and no job, a tick still says that the list of running tasks cannot be read", async () => {
+    ledger((s) => s.setMeta("run_register", "{ cut"));
+    const base = tickOpts();
+    const { message } = await runTickOnce({ ...base, claudeLookup: { ...base.claudeLookup!, isExecutable: () => false } });
+    expect(message).toContain("`tidegap queue cancel --release` clears the list");
+  });
+
   it("with no LLM adapter, the sweep still frees a command run left running by a dead tick", async () => {
     const { taskId } = await dueJob({ template: { runner: "command", command: "echo ok", cwd: root, secrets: [] } });
     vi.useFakeTimers({ toFake: ["Date"] });

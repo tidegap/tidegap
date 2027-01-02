@@ -277,6 +277,25 @@ describe("the end of the process", () => {
     expect(store.getMeta(WORK_OWNER_META_KEY)).toBeUndefined();
   });
 
+  it("a list of running tasks that cannot be read: nothing starts, the log says it once with the repair, and a pass after the repair starts the task", async () => {
+    lasts = { long: 5 * MIN };
+    put("long");
+    coordinate();
+    await advance(0);
+    const good = store.getMeta("run_register")!;
+    store.setMeta("run_register", "{ cut");
+    put("due", { originCwd: "/elsewhere" });
+    await advance(3 * MIN);
+    expect(ids()).toEqual(["long"]);
+    expect(log.filter((line) => line.includes("cannot be read"))).toEqual([
+      "the list of running tasks in the ledger cannot be read, so no task starts; when no earlier task runs any more, `tidegap queue cancel --release` clears the list",
+    ]);
+    store.setMeta("run_register", good);
+    await advance(5 * MIN);
+    expect(ids()).toEqual(["long", "due"]);
+    expect(status("long")).toBe("completed");
+  });
+
   it("starts a row that became due during the last pass before it exits", async () => {
     let once = true;
     base = {

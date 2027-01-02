@@ -11,9 +11,9 @@ import { join } from "node:path";
 import { createJob, DIGEST_AT_META_KEY, DIGEST_LAST_META_KEY, mockGridFeed, Scheduler, TaskStore, type CarbonAlert, type CarbonReceipt, type ChannelEvent } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChannelSender } from "../src/channels/emit.js";
+import { CHANNEL_LAST_META_PREFIX, type ChannelSender } from "../src/channels/emit.js";
 import { runTickOnce, type TickCommandOptions } from "../src/commands/tick.js";
-import { FINISH_STEP_MS, FinishQueue } from "../src/run/finish.js";
+import { CHANNEL_SEND_MS, FinishQueue } from "../src/run/finish.js";
 import { setUpPass } from "../src/run/setup.js";
 
 const KEYS = ["OLLAMA_HOST", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "TIDEGAP_CLAUDE_CODE", "TIDEGAP_TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "TIDEGAP_NO_NOTIFY"];
@@ -83,10 +83,10 @@ describe("the finish queue", () => {
   afterEach(() => scheduler.shutdown());
 
   let lines: string[];
-  async function queue(): Promise<FinishQueue> {
+  async function queue(extra: Partial<TickCommandOptions> = {}): Promise<FinishQueue> {
     const setup = await setUpPass(options(), dbPath, "manual");
     lines = [];
-    return new FinishQueue(options(), dbPath, () => setup, (line) => void lines.push(line), scheduler);
+    return new FinishQueue(options(extra), dbPath, () => setup, (line) => void lines.push(line), scheduler);
   }
 
   /** A run that completed just now, with 3 g on its receipt and a result file to write. */
@@ -141,6 +141,78 @@ describe("the finish queue", () => {
     expect(sent).toEqual([]);
     expect(finish.lost()).toEqual(["the message of a"]);
     ledger((s) => s.setMeta(DIGEST_LAST_META_KEY, new Date().toISOString()));
+    await finish.endTick();
+    expect(sent).toEqual(["task_done a"]);
+  });
+
+  describe("with a channel that is slow", () => {
+    let started: string[];
+    let end: Map<string, (err?: Error) => void>;
+    const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const last = () => ledger((s) => JSON.parse(s.getMeta(`${CHANNEL_LAST_META_PREFIX}slow`) ?? "null") as unknown);
+
+    /** Each send to `slow` ends when the test says so. */
+    async function slowQueue(): Promise<FinishQueue> {
+      open(1000);
+      ledger((s) => s.insertChannel({ id: "slow", kind: "webhook", enabled: true, events: ["task_done"], config: {}, createdAt: "2026-01-01T00:00:00.000Z" }));
+      started = [];
+      end = new Map();
+      return queue({
+        channelSend: async (channel, _message, event) => {
+          const what = `${channel.id} ${label(event)}`;
+          started.push(what);
+          if (channel.id === "slow") await new Promise<void>((resolve, reject) => end.set(what, (err) => (err ? reject(err) : resolve())));
+        },
+      });
+    }
+
+    it("sends to it one after the other in finish order, and to the other channel at once", async () => {
+      const finish = await slowQueue();
+      for (const entry of [completed("b"), completed("a")]) finish.add(entry);
+      await turn();
+      expect([...started].sort()).toEqual(["slow task_done b", "w task_done a", "w task_done b"]);
+      expect(started.filter((s) => s.startsWith("w"))).toEqual(["w task_done b", "w task_done a"]);
+      expect(finish.busy).toBe(true);
+      expect(finish.lost()).toEqual(["the message of b", "the message of a"]);
+      // The failure is recorded before the next send starts, so the success after it ends the backoff.
+      end.get("slow task_done b")!(new Error("down"));
+      await turn();
+      expect(started.at(-1)).toBe("slow task_done a");
+      expect(last()).toMatchObject({ ok: false, fails: 1 });
+      end.get("slow task_done a")!();
+      await finish.settled();
+      expect(last()).toMatchObject({ ok: true });
+      expect(last()).not.toHaveProperty("retry_at");
+      expect(finish.lost()).toEqual([]);
+    });
+
+    it("gives a message up after 60 s: the next one goes out beside it, and both are counted until they end", async () => {
+      const finish = await slowQueue();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      for (const entry of [completed("a"), completed("b")]) finish.add(entry);
+      await turn();
+      await vi.advanceTimersByTimeAsync(CHANNEL_SEND_MS - 1);
+      expect(started).not.toContain("slow task_done b");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(started).toContain("slow task_done b");
+      expect(lines).toEqual(["tidegap: slow: task_done took more than 60 s; the next message to it does not wait for it"]);
+      end.get("slow task_done b")!();
+      await turn();
+      expect(finish.lost()).toEqual(["the message of a"]);
+      end.get("slow task_done a")!();
+      await finish.settled();
+      expect(finish.lost()).toEqual([]);
+      expect(started).toHaveLength(4);
+    });
+  });
+
+  it("sends nothing for a run whose outcome was dropped, also when a later run of the task completed", async () => {
+    open(1000);
+    const finish = await queue();
+    finish.add({ ...completed("a"), status: "failed", error: "dropped", dropped: true });
+    await finish.endTick();
+    expect(sent).toEqual([]);
+    finish.add(completed("a"));
     await finish.endTick();
     expect(sent).toEqual(["task_done a"]);
   });
@@ -205,7 +277,7 @@ describe("a tick and its finish queue", () => {
     expect(ledger((s) => s.get("b"))!.status).toBe("completed");
     expect(started).toEqual(["task_done a"]);
 
-    await vi.advanceTimersByTimeAsync(FINISH_STEP_MS - 1);
+    await vi.advanceTimersByTimeAsync(CHANNEL_SEND_MS - 1);
     expect(started).toEqual(["task_done a"]);
     await vi.advanceTimersByTimeAsync(1);
     for (let i = 0; i < 2_000 && !sent.includes("task_done b"); i++) await turn();
@@ -217,7 +289,7 @@ describe("a tick and its finish queue", () => {
     const result = await tick;
     expect(existsSync(`${dbPath}.tick.lock`)).toBe(false);
     expect(result.message).toContain("tick: 2 inspected, 2 dispatched, 0 failed");
-    expect(result.message).toContain("the channel events of a took more than 60 s; the tick went on without waiting for it");
+    expect(result.message).toContain("w: task_done took more than 60 s; the next message to it does not wait for it");
     await runTickOnce(options());
     expect(sent).toEqual(["task_done b", "task_done a"]);
   });

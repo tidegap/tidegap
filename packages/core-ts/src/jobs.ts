@@ -1360,15 +1360,15 @@ function interrupted(
   sleepNow: SleepReading | null | undefined,
 ): "failed" | "submitted" | undefined {
   // Read before the evidence, and compared in the write: a run that another tick starts meanwhile is not the one judged here.
-  const dispatchId = dispatchedEvent(scheduler, row.taskId)?.id;
+  const entry = store.runRegister().get(row.taskId);
+  const run = entry?.token ?? dispatchedEvent(scheduler, row.taskId)?.id;
   const deadTick = scheduler.deadTickRun(row);
   if (deadTick === false) return undefined;
   if (deadTick === undefined && !olderThanLimits(scheduler, row, nowMs, sleepNow, false)) return undefined;
   if (row.batchId) {
-    const polls = store.transitionIf({ ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"], undefined, undefined, dispatchId);
+    const polls = store.transitionIf({ ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"], undefined, undefined, run);
     return polls ? "submitted" : undefined;
   }
-  const entry = store.runRegister().get(row.taskId);
   const submit = entry?.phase === "batch_submit";
   const steps = interruptedSteps(entry);
   const failed = store.transitionIf(
@@ -1381,7 +1381,7 @@ function interrupted(
       actor: "system",
       details: { job_id: job.jobId, reason: "interrupted", ...(submit ? { phase: entry.phase } : {}), ...steps, attempts: 1, failure_class: classifyFailure({ interrupted: submit ? "batch_submit" : "run", ...steps }) },
     },
-    dispatchId,
+    run,
   );
   return failed ? "failed" : undefined;
 }

@@ -5,7 +5,7 @@
  * directories under the hermetic home; no network.
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -32,17 +32,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CommandAdapter, summarizeInput, type CommandAdapterOptions } from "../src/providers/command.js";
 import { runShell, type RunShellResult } from "../src/jobs/run-shell.js";
+import { processTable, type ProcessTable } from "../src/run/child-identity.js";
 
 // `spawn` passes through; each call records how many SIGTERM listeners the
-// process had at that moment (the runner must listen before its shell runs).
-const spawnSeen = vi.hoisted(() => ({ sigtermListeners: [] as number[] }));
+// process had at that moment (the runner must listen before its shell runs),
+// and keeps the child.
+const spawnSeen = vi.hoisted(() => ({ sigtermListeners: [] as number[], last: undefined as import("node:child_process").ChildProcess | undefined }));
 vi.mock("node:child_process", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:child_process")>();
   return {
     ...real,
     spawn: ((...args: Parameters<typeof real.spawn>) => {
       spawnSeen.sigtermListeners.push(process.listenerCount("SIGTERM"));
-      return real.spawn(...args);
+      return (spawnSeen.last = real.spawn(...args));
     }) as typeof real.spawn,
   };
 });
@@ -66,6 +68,13 @@ const SECRET = "imap-fixture-Q7f3kLm9";
 // Key-shaped values are built at run time: no key-shaped literal in the repo.
 const OPENAI_FAKE = ["sk", "proj", "fixture".repeat(4)].join("-");
 const GEMINI_FAKE = ["AI", "za", "Fixture".repeat(5)].join("");
+
+/** The processes of this host; the hermetic home lets no default probe start `ps`. */
+const hostTable = () =>
+  processTable((cmd, args) => {
+    const r = spawnSync(cmd, args, { encoding: "utf8" });
+    return { status: r.status, stdout: r.stdout };
+  });
 
 let root: string;
 beforeEach(() => {
@@ -208,6 +217,7 @@ describe("runShell and the command time limit", () => {
       timeoutMs: 2_000,
       outputCapBytes: 1024,
       killGraceMs: 3_000,
+      processTable: hostTable,
     });
     expect(r.timedOut).toBe(true);
     // The probe saw the member alive, so the run waited the whole grace.
@@ -331,6 +341,116 @@ describe("runShell and the command time limit", () => {
       if (pgid > 1) process.kill(-pgid, "SIGKILL"); // the test's own group: the member it left
     }
   }, 15_000);
+
+  describe("the SIGKILL after the shell has been reaped needs the proof of its group", () => {
+    /** The process of the command that ignores SIGTERM; it ends by itself after 60 s at most. */
+    let member = 0;
+    beforeEach(() => {
+      member = 0;
+    });
+    afterEach(() => {
+      if (member > 1 && isAlive(member)) process.kill(member, "SIGKILL");
+    });
+    const STUBBORN = `trap "" TERM; i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done`;
+    /** The same processes after each id was given to one that started later. */
+    const reused = (table: ProcessTable | null) => new Map([...table!].map(([pid, row]) => [pid, { ...row, start: "darwin:2100-01-01T00:00:00.000Z" }]));
+
+    /** A run whose shell ends on SIGTERM and whose member does not, on a module of its own: a stop signal stays noted for the rest of a module's life. */
+    async function start(table: (real: ProcessTable | null, read: number) => ProcessTable | null, signal?: AbortSignal) {
+      vi.resetModules();
+      const { runShell: fresh } = await vi.importActual<typeof import("../src/jobs/run-shell.js")>("../src/jobs/run-shell.js");
+      const before = process.listeners("SIGTERM");
+      const memberFile = join(root, "member.pid");
+      let reads = 0;
+      const run = fresh({
+        command: `(${STUBBORN}) & echo $! > ${memberFile}; wait`,
+        cwd: root,
+        env: { PATH: "/usr/bin:/bin" },
+        timeoutMs: 60_000,
+        outputCapBytes: 1024,
+        killGraceMs: 500,
+        processTable: () => table(hostTable(), ++reads),
+        ...(signal ? { signal } : {}),
+      });
+      const [stopListener] = process.listeners("SIGTERM").filter((l) => !before.includes(l));
+      member = await pidWithin(memberFile);
+      expect(member).toBeGreaterThan(1);
+      return { run, reads: () => reads, tickStop: () => stopListener!("SIGTERM") };
+    }
+
+    /** With a listener beside the runner's, its stop raises no signal of its own. */
+    async function beside<T>(fn: () => Promise<T>): Promise<T> {
+      const other = () => {};
+      process.on("SIGTERM", other);
+      try {
+        return await fn();
+      } finally {
+        process.removeListener("SIGTERM", other);
+      }
+    }
+
+    async function stopBy(kind: string, table: (real: ProcessTable | null, read: number) => ProcessTable | null): Promise<number> {
+      return beside(async () => {
+        const cancel = new AbortController();
+        const { run, reads, tickStop } = await start(table, cancel.signal);
+        if (kind === "a cancel") cancel.abort();
+        else tickStop();
+        expect(await run).toMatchObject(kind === "a cancel" ? { cancelled: true } : { stoppedByTick: true });
+        return reads();
+      });
+    }
+
+    it.each(["a cancel", "the tick's stop"])("%s: a process of the command that ignores SIGTERM gets it", async (kind) => {
+      expect(await stopBy(kind, (real) => real)).toBe(2);
+      expect(await goneWithin5s(member)).toBe(true);
+    }, 15_000);
+
+    it.each([
+      ["a cancel", "every process in the group started after the SIGTERM", (real: ProcessTable | null, read: number) => (read === 1 ? real : reused(real))],
+      ["a cancel", "the processes cannot be read", () => null],
+      ["the tick's stop", "every process in the group started after the SIGTERM", (real: ProcessTable | null, read: number) => (read === 1 ? real : reused(real))],
+      ["the tick's stop", "the processes cannot be read", () => null],
+    ] as const)("%s: no SIGKILL when %s; the run settles", async (kind, _why, table) => {
+      await stopBy(kind, table);
+      // A SIGKILL sent before the run settled ends it well inside this time.
+      expect(await goneWithin(member, 500)).toBe(false);
+    }, 15_000);
+
+    it.each(["exit", "stop"])("the tick's %s sends none to the group of a shell that ended by itself", async (how) => {
+      const event = how === "exit" ? "exit" : "SIGTERM";
+      const listeners = () => process.listeners(event as "exit") as ((arg: unknown) => void)[];
+      const exitBefore = listeners();
+      const memberFile = join(root, "member.pid");
+      vi.resetModules();
+      const { runShell: fresh } = await vi.importActual<typeof import("../src/jobs/run-shell.js")>("../src/jobs/run-shell.js");
+      const run = fresh({
+        command: `(${STUBBORN}) & echo $! > ${memberFile}`,
+        cwd: root,
+        env: { PATH: "/usr/bin:/bin" },
+        timeoutMs: 60_000,
+        outputCapBytes: 1024,
+      });
+      const listener = listeners().find((l) => !exitBefore.includes(l))!;
+      const { killed, pid } = await beside(() => new Promise<{ killed: NodeJS.Signals[]; pid: number }>((resolve) => {
+        const child = spawnSeen.last!;
+        child.once("exit", () => {
+          const real = process.kill.bind(process);
+          const killed: NodeJS.Signals[] = [];
+          const spy = vi.spyOn(process, "kill").mockImplementation(((target: number, signal: NodeJS.Signals) => {
+            if (target === -child.pid!) killed.push(signal);
+            return target === -child.pid! ? true : real(target, signal);
+          }) as typeof process.kill);
+          listener(how === "exit" ? 0 : "SIGTERM");
+          spy.mockRestore();
+          resolve({ killed, pid: child.pid! });
+        });
+      }));
+      expect(killed).toEqual([]);
+      expect(await run).toMatchObject({ code: 0, pid, stoppedByTick: false });
+      member = await pidWithin(memberFile);
+      expect(isAlive(member)).toBe(true);
+    }, 15_000);
+  });
 
   /** The delays of the timers set while `run` runs. */
   async function timerDelays(run: () => Promise<unknown>): Promise<number[]> {
@@ -779,12 +899,12 @@ describe("runShell and the command time limit", () => {
       });
       try {
         expect((await linesWithin5s(runsLog, 1)).map((l) => JSON.parse(l))).toEqual([{ code: 0, signal: null, stoppedByTick: false }]);
-        // The stop still reached the group: the background member is gone.
-        expect(await goneWithin5s(readPid(bgPid))).toBe(true);
+        // No signal to the group of a shell that has been reaped: its id may name another group.
+        expect(await goneWithin(readPid(bgPid), 500)).toBe(false);
       } finally {
         child.kill("SIGKILL");
         await exited;
-        // A failed run leaves its background sleep: the test's own grandchild.
+        // The background sleep is left: the test's own grandchild.
         const bg = existsSync(bgPid) ? readPid(bgPid) : 0;
         if (bg > 1 && isAlive(bg)) process.kill(bg, "SIGKILL");
       }

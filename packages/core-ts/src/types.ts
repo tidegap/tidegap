@@ -584,6 +584,8 @@ export interface TickResultEntry {
   error?: string;
   /** ISO-8601 earliest start of the next attempt of a `deferred` or `retrying` entry. */
   retryAt?: string;
+  /** The row moved on before this outcome could be stored: the task's state is not this run's, and no message goes out for it. */
+  dropped?: true;
 }
 
 /** Aggregate result of one call to `Scheduler.tick`. */

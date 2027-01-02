@@ -39,8 +39,11 @@
  *   reuse that id while any member lives, and no portable API pins a group.
  *   A group stopped by its time limit or a cancel gets no signal after a
  *   probe found it empty, so its id could be taken by another group only
- *   inside one probe interval. The tick's stop sends its SIGKILL when the
- *   run settles, at most {@link PIPE_GRACE_MS} after the shell's exit.
+ *   inside one probe interval.
+ * - Once the shell has been reaped its group id may name another group, so a
+ *   SIGKILL then needs the proof of {@link provenGroup}: a process the group
+ *   had right before its SIGTERM is still in it. Without the proof no signal
+ *   is sent and what is left runs on; the register keeps the stopped run.
  * - The run ends when the shell exits, not when its pipes close: after the
  *   exit, {@link PIPE_GRACE_MS} for the last bytes, then the pipes are
  *   destroyed (the `runChild` settle rule).
@@ -66,11 +69,12 @@
  * Nothing here scrubs: the caller scrubs every string before it leaves.
  */
 
-import { MAX_TIMER_MS, progressLine } from "@tidegap/core";
+import { MAX_TIMER_MS, progressLine, type RunChild } from "@tidegap/core";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 
 import { signalGroup } from "../process-group.js";
+import { membersOf, processTable, provenGroup, type ProcessTable } from "../run/child-identity.js";
 import { ATTACH_DIR_ENV } from "./attachments.js";
 
 /** Time between SIGTERM and SIGKILL of the group on a timeout. */
@@ -113,16 +117,20 @@ export function childEnv(base: NodeJS.ProcessEnv, secrets: Record<string, string
   return { ...env, ...secrets, ...(attachDir !== undefined ? { [ATTACH_DIR_ENV]: attachDir } : {}) };
 }
 
-/** A live run as the tick's stop sees it: its SIGTERM-to-SIGKILL grace, and its mark for that stop. */
+/** A live run as the tick's stop sees it. */
 interface LiveRun {
+  /** Time between its SIGTERM and its SIGKILL. */
   graceMs: number;
-  onTickStop: () => void;
+  /** Called right before the SIGTERM of the tick's stop; false when the shell has been reaped, so the group gets none. */
+  onTickStop: () => boolean;
+  /** SIGKILL to its group, when the group is proven to be its own. */
+  endGroup: () => void;
 }
 
 /** Process groups of live runs. */
 const liveGroups = new Map<number, LiveRun>();
-/** Groups sent SIGTERM by a stop signal, each with its SIGKILL timer. */
-const stopping = new Map<number, NodeJS.Timeout>();
+/** Groups sent SIGTERM by a stop signal, each with its run and its SIGKILL timer. */
+const stopping = new Map<number, { run: LiveRun; timer: NodeJS.Timeout }>();
 /**
  * The stop signal the tick got, when (`Date.now()`), and whether its default
  * exit must follow (no other listener). Kept for the rest of the process: a
@@ -130,24 +138,13 @@ const stopping = new Map<number, NodeJS.Timeout>();
  */
 let stop: { signal: NodeJS.Signals; at: number; alone: boolean } | undefined;
 
-function stopGroup(pgid: number, graceMs: number): void {
-  signalGroup(pgid, "SIGTERM");
-  stopping.set(
-    pgid,
-    setTimeout(() => {
-      stopping.delete(pgid);
-      signalGroup(pgid, "SIGKILL");
-      settleStop();
-    }, graceMs),
-  );
-}
-
-/** SIGKILL to stopped groups now: their shell exited, or a second signal came. */
+/** SIGKILL to stopped groups now: their grace is over, their shell exited, or a second signal came. */
 function killStopped(pgids: readonly number[]): void {
   for (const pgid of pgids) {
-    clearTimeout(stopping.get(pgid));
+    const stopped = stopping.get(pgid);
+    clearTimeout(stopped?.timer);
     stopping.delete(pgid);
-    signalGroup(pgid, "SIGKILL");
+    stopped?.run.endGroup();
   }
   settleStop();
 }
@@ -178,7 +175,7 @@ function onStopSignal(signal: NodeJS.Signals): void {
 
 /** The tick's exit: SIGKILL at once, because exit listeners run synchronously. */
 function onExit(): void {
-  for (const pgid of new Set([...liveGroups.keys(), ...stopping.keys()])) signalGroup(pgid, "SIGKILL");
+  for (const run of liveGroups.values()) run.endGroup();
 }
 
 let hooked = false;
@@ -213,10 +210,10 @@ function unhookIfIdleLater(): void {
   setImmediate(() => setImmediate(unhookIfIdle));
 }
 
-/** The tick's stop of one live run: mark it, then SIGTERM to its group. */
+/** The tick's stop of one live run: mark it, then SIGTERM to its group, then SIGKILL after the grace. */
 function tickStop(pgid: number, run: LiveRun): void {
-  run.onTickStop();
-  stopGroup(pgid, run.graceMs);
+  if (run.onTickStop()) signalGroup(pgid, "SIGTERM");
+  stopping.set(pgid, { run, timer: setTimeout(() => killStopped([pgid]), run.graceMs) });
 }
 
 function trackGroup(pgid: number, run: LiveRun): void {
@@ -256,6 +253,8 @@ export interface RunShellInput {
    * does not run and `runShell` rejects with that error.
    */
   beforeRun?: (pid: number, held: () => boolean) => Promise<void>;
+  /** Reads the processes of this host (tests); default {@link processTable}. */
+  processTable?: () => ProcessTable | null;
 }
 
 export interface RunShellResult {
@@ -321,10 +320,36 @@ export function runShell(input: RunShellInput): Promise<RunShellResult> {
     const grace = input.killGraceMs ?? KILL_GRACE_MS;
     const pgid = child.pid !== undefined && child.pid > 1 ? child.pid : undefined;
     let stoppedByTick = false;
-    const onTickStop = () => {
-      if (child.exitCode === null && child.signalCode === null) stoppedByTick = true;
+    /** Node has not reaped the shell: its pid and its group id are still its own. */
+    const unreaped = () => child.exitCode === null && child.signalCode === null;
+    const readTable = input.processTable ?? (() => processTable());
+    /** The processes of the group right before its SIGTERM: what proves later that the group is still this run's. */
+    let members: RunChild[] = [];
+    const readMembers = () => {
+      // Only before the shell's exit: after it the group id may name another group, whose processes prove nothing.
+      if (pgid !== undefined) members = membersOf(readTable(), pgid);
     };
-    if (pgid !== undefined) trackGroup(pgid, { graceMs: grace, onTickStop });
+    const killGroup = (signal: NodeJS.Signals) => {
+      if (pgid === undefined || signalGroup(pgid, signal) === "sent") return;
+      try {
+        child.kill(signal);
+      } catch {
+        /* already gone */
+      }
+    };
+    const endGroup = () => {
+      if (unreaped()) return killGroup("SIGKILL");
+      // No stop was under way: there is nothing to prove it with, and no need to read.
+      if (pgid === undefined || members.length === 0) return;
+      if (provenGroup(pgid, members, readTable())) signalGroup(pgid, "SIGKILL");
+    };
+    const onTickStop = () => {
+      if (!unreaped()) return false;
+      stoppedByTick = true;
+      readMembers();
+      return true;
+    };
+    if (pgid !== undefined) trackGroup(pgid, { graceMs: grace, onTickStop, endGroup });
     else unhookIfIdleLater();
     const out: Buffer[] = [];
     let err: Buffer = Buffer.alloc(0);
@@ -345,14 +370,6 @@ export function runShell(input: RunShellInput): Promise<RunShellResult> {
     /** The finish of a stopped run, deferred until its stop ends. */
     let afterKill: (() => void) | undefined;
 
-    const killGroup = (signal: NodeJS.Signals) => {
-      if (pgid === undefined || signalGroup(pgid, signal) === "sent") return;
-      try {
-        child.kill(signal);
-      } catch {
-        /* already gone */
-      }
-    };
     /**
      * True while the group has a member. While the shell is unreaped its pid,
      * and so the group id, is ours: a `"denied"` answer then means a member
@@ -361,7 +378,7 @@ export function runShell(input: RunShellInput): Promise<RunShellResult> {
      */
     const groupLive = (): boolean => {
       const probe = signalGroup(pgid, 0);
-      return probe === "sent" || (probe === "denied" && child.exitCode === null && child.signalCode === null);
+      return probe === "sent" || (probe === "denied" && unreaped());
     };
     /** The stop is over: no more signals, and a finish that waited goes on. */
     const endStop = (): void => {
@@ -374,19 +391,20 @@ export function runShell(input: RunShellInput): Promise<RunShellResult> {
     /**
      * SIGTERM to the group, then a probe every {@link STOP_PROBE_MS}: once the
      * group is empty the stop ends with no further signal. A member still
-     * there at the end of the grace gets SIGKILL. False when the shell already
+     * there at the end of the grace gets the SIGKILL of `endGroup`. False when the shell already
      * exited or a stop is under way.
      */
     const stopGroup = (): boolean => {
       // The shell exited just before: the run is not stopped.
-      if (settled || stopSent || child.exitCode !== null || child.signalCode !== null) return false;
+      if (settled || stopSent || !unreaped()) return false;
       stopSent = true;
+      readMembers();
       killGroup("SIGTERM");
       // Not cleared at the exit, and the run waits for the stop to end: a
       // group member that ignores SIGTERM still gets SIGKILL before the tick
       // can exit.
       killTimer = setTimeout(() => {
-        if (groupLive()) killGroup("SIGKILL");
+        if (groupLive()) endGroup();
         endStop();
       }, grace);
       probeTimer = setInterval(() => {
@@ -474,7 +492,7 @@ export function runShell(input: RunShellInput): Promise<RunShellResult> {
     } else {
       // A shell stopped meanwhile closed its end: the exit says what happened.
       gate!.on("error", () => {});
-      input.beforeRun(pgid, () => child.exitCode === null && child.signalCode === null).then(
+      input.beforeRun(pgid, unreaped).then(
         () => {
           if (settled || stopSent || stoppedByTick) return;
           startClock();

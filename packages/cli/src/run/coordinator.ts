@@ -24,7 +24,7 @@ import {
 
 import type { TickCommandOptions } from "../commands/tick.js";
 import { clockLabel } from "../usage/index.js";
-import { FinishQueue, LEFT_STEPS_MS } from "./finish.js";
+import { errText, FinishQueue, LEFT_STEPS_MS } from "./finish.js";
 import { endLeftovers, hostChildReads } from "./leftovers.js";
 import type { PassSetup } from "./setup.js";
 
@@ -417,5 +417,3 @@ export class Coordinator {
 }
 
 const lostLine = (lost: string[]) => (lost.length > 0 ? [`not sent: ${stripControlChars(lost.join(", "))}`] : []);
-
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
