@@ -1235,7 +1235,7 @@ export class Scheduler {
       if (entry.status === "completed" || entry.status === "failed") opts.onEnded?.(entry);
     };
 
-    const unreadable = this.store && this.registerUnreadable(this.store);
+    const unreadable = this.store && this.liveRuns(this.store).unreadable;
     if (unreadable !== undefined) {
       // eslint-disable-next-line no-console
       console.warn(`[tidegap/scheduler] tick: ${unreadable}`);
@@ -1450,10 +1450,11 @@ export class Scheduler {
     // ---- (1) What dead owners left, and the jobs ----
     this.probe = undefined;
     this.writeOutcomes();
-    let unreadable: string | undefined;
+    let live: { count?: number; unreadable?: string } = {};
     await step("could not read the running tasks", () => {
-      unreadable = this.registerUnreadable(store);
+      live = this.liveRuns(store);
     });
+    const { unreadable } = live;
     if (unreadable !== undefined) {
       if (!this.toldUnreadable) out.messages.push(unreadable);
       this.toldUnreadable = true;
@@ -1462,7 +1463,7 @@ export class Scheduler {
     this.toldUnreadable = false;
     await step("could not settle dead runs", async () => {
       out.entries.push(...this.freeDeadTickRuns());
-      this.endDeadRuns();
+      if (live.count !== 0) this.endDeadRuns();
       this.freeStrandedPolls(Date.now());
       out.messages.push(...(await sweepJobs(this, new Date(), { sleepNow: this.sleepDetails().sleep, plan: false })).messages);
     });
@@ -1546,15 +1547,14 @@ export class Scheduler {
     return (claim.mayWork ??= this.takeWork());
   }
 
-  /** The sentence of {@link RunRegisterError} when the register cannot be read. Nothing starts then, and no earlier run is judged. */
-  private registerUnreadable(store: TaskStore): string | undefined {
+  /** How many runs the register holds, or the sentence of {@link RunRegisterError} when it cannot be read: nothing starts then, and no earlier run is judged. */
+  private liveRuns(store: TaskStore): { count?: number; unreadable?: string } {
     try {
-      store.runRegister();
+      return { count: store.runRegister().size };
     } catch (err) {
-      if (err instanceof RunRegisterError) return err.message;
+      if (err instanceof RunRegisterError) return { unreadable: err.message };
       throw err;
     }
-    return undefined;
   }
 
   /** The live runs, for a caller that starts nothing and frees nothing by what is missing: none when the register cannot be read, which each pass says. */
