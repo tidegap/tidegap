@@ -198,6 +198,14 @@ export interface TickOptions {
    * it did so far. Rows it did not reach stay as they were.
    */
   signal?: AbortSignal;
+  /**
+   * Told of each run or batch call that completed or failed, in the order
+   * they end, once its outcome is in the ledger and before the next row
+   * starts. The tick does not wait for what the host does with it. A host
+   * that passes it checks the carbon budget itself
+   * ({@link Scheduler.checkCarbonBudget}); `tick` then does not.
+   */
+  onEnded?: (entry: TickResultEntry) => void;
 }
 
 /** A run or batch call that a pass started. */
@@ -619,18 +627,20 @@ export class Scheduler {
   }
 
   /**
-   * After a `tick()` sweep, check whether this tick's completions pushed the
-   * configured rolling window over its threshold, and fire the alert hook
-   * exactly once per (window, threshold). Called only from `tick` (the sync
-   * due-sweep and the batch-poll sweep both funnel their completed entries
-   * here), so expedite / retry / closure dispatch do NOT fire alerts — they
+   * Check whether the completions of a tick pushed the configured rolling
+   * window over its threshold, and fire the alert hook exactly once per
+   * (window, threshold). `completedTaskIds` are the completed runs not
+   * checked yet, in the order they ended, so the alert names the run that
+   * crossed it. Called from `tick`, or by the host that reports each run as
+   * it ends ({@link TickOptions.onEnded}), so expedite / retry / closure
+   * dispatch do NOT fire alerts — they
    * still count toward consumption, but the alert is a tick-time signal.
    *
    * Idempotency + the multi-process double-fire guard live in the DB marker
    * (`recordBudgetAlert`): only the caller that inserts the row invokes the
    * hook. A restart re-runs this harmlessly — the marker is already there.
    */
-  private async checkCarbonBudget(completedTaskIds: string[]): Promise<void> {
+  async checkCarbonBudget(completedTaskIds: readonly string[]): Promise<void> {
     const budget = this.carbonBudget;
     if (!budget || !this.store || completedTaskIds.length === 0) return;
     const at = new Date();
@@ -1158,12 +1168,16 @@ export class Scheduler {
       else if (entry.status === "retrying") retrying++;
       else failed++;
     };
+    const add = (entry: TickResultEntry) => {
+      results.push(entry);
+      if (entry.status !== "submitted") count(entry);
+      if (entry.status === "completed" || entry.status === "failed") opts.onEnded?.(entry);
+    };
 
     // ---- (0) Rows a dead tick left running, under the tick lock only ----
     this.probe = undefined;
     for (const entry of this.freeDeadTickRuns()) {
-      results.push(await this.planRetryWindow(entry));
-      count(entry);
+      add(await this.planRetryWindow(entry));
     }
 
     // ---- (1) Batch-submit sweep, BEFORE the due sweep ----
@@ -1219,16 +1233,15 @@ export class Scheduler {
       // Back in the queue for a direct run, or about to be: the due sweep below takes it.
       if (!entry) continue;
       inspected++;
-      results.push(entry);
+      add(entry);
       if (entry.status === "submitted") {
         batchSubmitted++;
         submittedThisTick.add(record.taskId);
-      } else count(entry);
+      }
     }
     for (const entry of queueAgain(unqueued)) {
       inspected++;
-      results.push(entry);
-      count(entry);
+      add(entry);
     }
 
     // ---- (2) Due sweep (sync provider calls) ----
@@ -1258,8 +1271,7 @@ export class Scheduler {
         dispatchId: claim?.dispatchId,
         entryId: claim?.dispatchId,
       });
-      results.push(entry);
-      count(entry);
+      add(entry);
     }
 
     // ---- (3) Batch-poll sweep, AFTER the due sweep ----
@@ -1290,23 +1302,20 @@ export class Scheduler {
       }
       inspected++;
       const entry = await this.holding(record, "batch_poll", () => this.pollBatch(record, adapters), { entryId });
-      results.push(entry);
+      add(entry);
       if (entry.status === "submitted") batchPolled++;
-      else count(entry);
     }
 
     // The direct runs still not queued, once more: the next tick then makes their calls.
     for (const entry of queueAgain(unqueued)) {
       inspected++;
-      results.push(entry);
-      count(entry);
+      add(entry);
     }
     for (const { refused } of unqueued) {
       inspected++;
       // eslint-disable-next-line no-console
       console.warn(`[tidegap/scheduler] task ${refused.taskId}: ${refused.error}`);
-      results.push(refused);
-      count(refused);
+      add(refused);
     }
 
     // ---- (4) Aggregate carbon-budget alert (ROADMAP item 4) ----
@@ -1314,7 +1323,7 @@ export class Scheduler {
     // check the rolling window against the configured threshold and fire
     // the alert hook once per (window, threshold). No-op unless a budget is
     // configured. Fail-soft: never let the budget check disturb the tick.
-    if (this.carbonBudget) {
+    if (this.carbonBudget && !opts.onEnded) {
       const completedIds = results
         .filter((e) => e.status === "completed")
         .map((e) => e.taskId);

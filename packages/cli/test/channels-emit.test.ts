@@ -35,12 +35,14 @@ import {
   jobDigestLines,
   MAX_PAYLOAD_TEXT,
   MAX_PAYLOAD_TITLE,
+  newEmitRound,
   NOT_READY_META_KEY,
   notReadyEvent,
   RUNNER_CODES,
   sendJobs,
   tickResultEvents,
   TICKER_CODES,
+  writeLast,
 } from "../src/channels/emit.js";
 import { startFakeTelegram, type FakeTelegram } from "../../core-ts/test/fixtures/fake-telegram.js";
 import { startFakeSink, type FakeSink } from "./fixtures/fake-sink.js";
@@ -279,6 +281,46 @@ describe("emitEvents", () => {
     expect(texts).toHaveLength(1);
     expect(texts[0]).toContain("Disk monitor");
     expect(store.getJob("job-7")!.pauseNotifiedAt).toBeDefined();
+  });
+
+  it("a pause notice that waits for a channel in backoff holds the plain failure of the run it names, on the OS toast too", async () => {
+    const at = now();
+    store.upsert({ taskId: "job-5~3", status: "failed", enqueuedAt: at, completedAt: at, region: "DE", jobId: "job-5", error: "exit 1" });
+    store.insertJob({
+      jobId: "job-5",
+      title: "Disk monitor",
+      status: "paused",
+      cadence: { kind: "daily" },
+      timeZone: "UTC",
+      template: { runner: "command", command: "/bin/false", cwd: dir, secrets: [] },
+      caps: { ...DEFAULT_JOB_CAPS },
+      notify: "every_run",
+      createdAt: at,
+      updatedAt: at,
+      revision: 3,
+      nextSeq: 4,
+      consecutiveFailures: 3,
+      retryUsed: 0,
+      pauseReason: "auto: exit 1",
+      pausedAt: at,
+      lastTaskId: "job-5~3",
+      lastOutcome: "failed",
+    } as JobRecord);
+    store.setMeta(`${CHANNEL_LAST_META_PREFIX}telegram-77`, JSON.stringify({ at, ok: false, code: "network", fails: 1, retry_at: new Date(Date.now() + 600_000).toISOString() }));
+    const got: string[] = [];
+    const round = (when: Date) =>
+      emitEvents({
+        store,
+        send: async (channel, _message, event) => void got.push(`${channel.kind} ${"jobPaused" in event && event.jobPaused ? "paused" : "plain"}`),
+        results: [{ taskId: "job-5~3", status: "failed", error: "exit 1" }],
+        extraChannels: [osChannel(true)],
+        now: when,
+      });
+    await round(new Date());
+    expect(got).toEqual([]);
+    await round(new Date(Date.now() + 86_400_000));
+    await round(new Date(Date.now() + 86_400_000));
+    expect(got.sort()).toEqual(["os paused", "telegram paused"]);
   });
 
   it("a removed job is read only within a week of its last write: an older one sends nothing", async () => {
@@ -532,6 +574,40 @@ describe("registry kinds through the drivers (integrations plan U2)", () => {
     expect(await emit({ readiness: notReady(["openai"]) })).toEqual({ sent: 0, failed: 1 });
     expect(logs).toEqual(["tidegap: webhook: not_ready not sent: delivery failed: http_404"]);
     expect(last()).toMatchObject({ ok: false, code: "http_404" });
+  });
+
+  it("a send that started earlier and ends later does not replace the newer channel_last", () => {
+    const t0 = Date.now() - 10_000;
+    const write = (ms: number, ok: boolean) => writeLast(store, "webhook", new Date(t0 + ms), ok ? { ok } : { ok, code: "timeout" });
+    write(1_000, false);
+    const backoff = last();
+    write(0, true);
+    expect(last()).toEqual(backoff);
+    write(2_000, true);
+    const healthy = last();
+    write(0, false);
+    expect(last()).toEqual(healthy);
+    // The same instant is not older.
+    write(2_000, false);
+    expect(last()).toMatchObject({ ok: false, fails: 1 });
+  });
+
+  it("a failed send whose record is dropped does not hide the next failure of the tick from the backoff", async () => {
+    webhookRow();
+    sink.script(SECRET_PATH, [{ status: 404 }, { status: 404 }]);
+    const round = newEmitRound();
+    writeLast(store, "webhook", new Date(Date.now() - 1_000), { ok: true });
+    await emit({ readiness: notReady(["openai"]), now: new Date(Date.now() - 5_000), round });
+    expect([last().ok, round.failed.size]).toEqual([true, 0]);
+    await emit({ results: [{ taskId: "t-drop", status: "failed", error: "x" }], readiness: notReady(["anthropic"]), round });
+    expect(last()).toMatchObject({ ok: false, fails: 1, retry_at: expect.any(String) });
+  });
+
+  it.each([[true], [false]])("a channel_last from the future, left by a clock that was set back, gives way to the next send (ok: %s)", (ok) => {
+    const now = Date.now();
+    store.setMeta(`${CHANNEL_LAST_META_PREFIX}webhook`, JSON.stringify({ at: new Date(now + 3_600_000).toISOString(), ok: !ok, code: "x" }));
+    expect(writeLast(store, "webhook", new Date(now), ok ? { ok } : { ok, code: "timeout" })).toBe(true);
+    expect(last()).toMatchObject({ ok, at: new Date(now).toISOString() });
   });
 
   it("a missing secret fails invalid_config: a Pushover row with no keys, a webhook with no URL", async () => {

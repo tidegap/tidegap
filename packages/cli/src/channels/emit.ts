@@ -109,7 +109,7 @@ export interface EmitStore extends EmitJobStore {
 }
 
 /** The ledger calls the daily summary needs (`TaskStore` has them). */
-export interface DigestStore extends Pick<EmitStore, "get" | "getMeta" | "setMeta" | "deleteMeta" | "getJob"> {
+export interface DigestStore extends Pick<EmitStore, "get" | "getMeta" | "setMetaIf" | "getJob"> {
   listFinishedSince(since: string, until: string): TaskRecord<unknown>[];
   listEventsSince(since: string, until: string, kinds?: readonly TaskEventKind[]): TaskEvent[];
   list(filter?: { status?: TaskStatus }): TaskRecord<unknown>[];
@@ -165,11 +165,43 @@ export function backingOff(store: Pick<EmitStore, "getMeta">, channel: Channel, 
   return retryAt !== undefined && Date.parse(retryAt) > now.getTime();
 }
 
+/**
+ * What the emits of one tick share, so that reporting each run by itself
+ * tries and counts as one report of all of them did: a channel found ready
+ * stays ready for the tick (a failed send of one run does not hold back the
+ * next run's message), its failed sends extend the backoff once, and a final
+ * job notice that reached no channel waits for the next tick.
+ */
+export interface EmitRound {
+  /** Ids of the channels found ready. */
+  ready: Set<string>;
+  /** Ids of the channels whose last send failed. */
+  failed: Set<string>;
+  /** Task ids of the final job notices that reached no channel. */
+  unsent: Set<string>;
+}
+
+export function newEmitRound(): EmitRound {
+  return { ready: new Set(), failed: new Set(), unsent: new Set() };
+}
+
 /** The channels split by {@link backingOff}: `ready` get this run's events, `waiting` get none. */
-export function splitBackoff(store: Pick<EmitStore, "getMeta">, channels: readonly Channel[], now: Date): { ready: Channel[]; waiting: Channel[] } {
+export function splitBackoff(
+  store: Pick<EmitStore, "getMeta">,
+  channels: readonly Channel[],
+  now: Date,
+  round: EmitRound = newEmitRound(),
+): { ready: Channel[]; waiting: Channel[] } {
   const ready: Channel[] = [];
   const waiting: Channel[] = [];
-  for (const c of channels) (backingOff(store, c, now) ? waiting : ready).push(c);
+  for (const c of channels) {
+    if (!round.ready.has(c.id) && backingOff(store, c, now)) {
+      waiting.push(c);
+      continue;
+    }
+    round.ready.add(c.id);
+    ready.push(c);
+  }
   return { ready, waiting };
 }
 
@@ -347,9 +379,10 @@ export async function deliverPayload(
  * job run whose retry is planned sends nothing: the retry's final outcome
  * notifies. A done event of a job carries its next run: the tick sweeps the
  * jobs first, so the job's pending occurrence (or the retry) is already
- * the next one.
+ * the next one. A run that its job's pause or end notice names has no event
+ * of its own: {@link jobFinalEvents} sends that notice, now or on a later tick.
  */
-export function tickResultEvents(store: Pick<EmitStore, "get" | "getJob">, results: readonly TickResultEntry[], now: Date): ChannelEvent[] {
+export function tickResultEvents(store: Pick<EmitStore, "get"> & EmitJobStore, results: readonly TickResultEntry[], now: Date): ChannelEvent[] {
   const out: ChannelEvent[] = [];
   for (const r of results) {
     if (r.status !== "completed" && r.status !== "failed") continue;
@@ -357,6 +390,7 @@ export function tickResultEvents(store: Pick<EmitStore, "get" | "getJob">, resul
     if (!task || (task.status !== "completed" && task.status !== "failed")) continue;
     const job = task.jobId ? store.getJob?.(task.jobId) : undefined;
     if (job?.notify === "summary" || (job?.notify === "failures" && task.status === "completed")) continue;
+    if (job && namedByFinalNotice(store, job, task)) continue;
     const jobTitle = job ? { jobTitle: job.title } : {};
     if (task.status === "failed") {
       if (job && (isRetryOf(job.pendingTaskId, task.taskId) || isRetryOf(job.extraTaskId, task.taskId))) continue;
@@ -384,6 +418,23 @@ const retryBase = (id: string) => id.replace(/r\d*$/, "");
 function retryOrdinal(id: string): number {
   const m = /r(\d*)$/.exec(id);
   return m ? Number(m[1] || 1) : 0;
+}
+
+/**
+ * True when the pause or end notice of `job` names `run`: it is still to
+ * send, or its mark is not older than the run's finish. An older mark
+ * belongs to a notice that named an earlier run.
+ */
+function namedByFinalNotice(store: Pick<EmitStore, "get"> & EmitJobStore, job: JobRecord, run: TaskRecord<unknown>): boolean {
+  if (!store.listJobs || !store.updateJobIf) return false;
+  const older = (mark: string | undefined) => (mark !== undefined && run.completedAt !== undefined && Date.parse(mark) < Date.parse(run.completedAt) ? mark : undefined);
+  const notice = finalNotice(store, { ...job, pauseNotifiedAt: older(job.pauseNotifiedAt), endNotifiedAt: older(job.endNotifiedAt) });
+  return notice?.event !== undefined && taskIdOf(notice.event) === run.taskId;
+}
+
+/** The task a done or failed event names. */
+function taskIdOf(event: ChannelEvent): string | undefined {
+  return event.kind === "task_done" || event.kind === "task_failed" ? event.task.taskId : undefined;
 }
 
 /** A job paused by its third failed slot (and maybe removed since) whose notice has not gone out (`pause_notified_at` unset). */
@@ -435,7 +486,8 @@ function finalNotice(
  * whether a notice can reach a channel in this run: `later` (every
  * subscribed channel is in quiet hours or backing off) leaves the job
  * untouched for a later run, `never` (no channel subscribes) marks it
- * notified with no event. Each claim carries its own `undo`, which puts the
+ * notified with no event. `only`: the jobs to read, when one run is
+ * reported; default every job. Each claim carries its own `undo`, which puts the
  * mark back for a notice that reached no channel; `undo` puts every claimed
  * mark back.
  */
@@ -443,15 +495,21 @@ export function jobFinalEvents(
   store: Pick<EmitStore, "get" | "getJob" | "list" | "listJobs" | "updateJobIf" | "getMeta" | "setMetaIf">,
   now: Date,
   when: (event: ChannelEvent) => "now" | "later" | "never" = () => "now",
+  only?: ReadonlySet<string>,
 ): { events: ChannelEvent[]; claims: Array<{ event: ChannelEvent; undo: () => void }>; undo: () => void } {
   const claims: Array<{ event: ChannelEvent; undo: () => void }> = [];
   const all = () => {
     for (const c of claims) c.undo();
   };
-  if (!store.listJobs || !store.updateJobIf) return { events: [], claims, undo: all };
+  if (!store.listJobs || !store.updateJobIf || only?.size === 0) return { events: [], claims, undo: all };
   try {
-    const removed = store.listJobs({ status: "removed", updatedSince: new Date(now.getTime() - REMOVED_JOB_NOTICE_MS).toISOString() });
-    for (const job of [...store.listJobs({ status: ["paused", "ended"] }), ...removed]) {
+    const jobs = only
+      ? [...only].flatMap((id) => store.getJob?.(id) ?? [])
+      : [
+          ...store.listJobs({ status: ["paused", "ended"] }),
+          ...store.listJobs({ status: "removed", updatedSince: new Date(now.getTime() - REMOVED_JOB_NOTICE_MS).toISOString() }),
+        ];
+    for (const job of jobs) {
       const notice = finalNotice(store, job);
       if (!notice) continue;
       const reach = notice.event ? when(notice.event) : "never";
@@ -462,8 +520,8 @@ export function jobFinalEvents(
       claims.push({ event: notice.event, undo: () => void store.updateJobIf!(unmarked, marked.revision) });
     }
     // The end notice of a job names its last run: a queued failure of that run goes with it, not beside it.
-    const named = new Set(claims.map((c) => (c.event.kind === "task_done" || c.event.kind === "task_failed" ? c.event.task.taskId : "")));
-    claims.push(...finalFailureClaims(store, when, named));
+    const named = new Set(claims.map((c) => taskIdOf(c.event)));
+    claims.push(...finalFailureClaims(store, when, named, only));
   } catch (err) {
     // A ledger error midway: the notices already claimed go out on a later run.
     all();
@@ -478,12 +536,14 @@ export function jobFinalEvents(
  * whose row is gone or not failed, whose job's notify level is `summary`,
  * that a job notice of this run already names (`named`), or that no channel
  * subscribes to, is taken off with no event; one every subscribed channel
- * holds (quiet hours, backoff) stays for a later run.
+ * holds (quiet hours, backoff), or whose job is not in `only`, stays for a
+ * later run.
  */
 function finalFailureClaims(
   store: Pick<EmitStore, "get" | "getJob" | "getMeta" | "setMetaIf">,
   when: (event: ChannelEvent) => "now" | "later" | "never",
-  named: ReadonlySet<string>,
+  named: ReadonlySet<string | undefined>,
+  only?: ReadonlySet<string>,
 ): Array<{ event: ChannelEvent; undo: () => void }> {
   const raw = store.getMeta(JOB_FINAL_FAILURES_META_KEY);
   const queued = jobFinalFailureIds(raw);
@@ -491,6 +551,10 @@ function finalFailureClaims(
   const out: Array<{ event: ChannelEvent; undo: () => void }> = [];
   for (const id of queued) {
     const task = store.get(id);
+    if (only && !(task?.jobId && only.has(task.jobId))) {
+      kept.push(id);
+      continue;
+    }
     const job = task?.jobId ? store.getJob?.(task.jobId) : undefined;
     if (!task || task.status !== "failed" || job?.notify === "summary" || named.has(id)) continue;
     const event: ChannelEvent = { kind: "task_failed", task, ...(job ? { jobTitle: job.title } : {}) };
@@ -605,9 +669,9 @@ function notReadyAttempt(
   return event(problems);
 }
 
-/** The clean-window event once per window start; null when the window has not started or was sent. */
+/** The clean-window event once per window start, claimed by compare-and-set; null when the window has not started or was sent. */
 export function cleanWindowEvent(
-  store: Pick<EmitStore, "getMeta" | "setMeta">,
+  store: Pick<EmitStore, "getMeta" | "setMetaIf">,
   window: CleanWindowEvent | null | undefined,
   now: Date,
 ): ChannelEvent | null {
@@ -616,9 +680,25 @@ export function cleanWindowEvent(
   const end = Date.parse(window.end);
   if (!(start <= now.getTime() && now.getTime() < end)) return null;
   const key = `${CLEAN_WINDOW_META_PREFIX}${window.start}`;
-  if (store.getMeta(key)) return null;
-  store.setMeta(key, now.toISOString());
+  // The read first: most ticks in a window find the mark and take no write lock.
+  if (store.getMeta(key) || !store.setMetaIf(key, undefined, now.toISOString())) return null;
   return { kind: "clean_window", window };
+}
+
+/** The window of the summary that is due now, with the mark it starts from; null when none is, or no enabled channel subscribes to `digest`. */
+function dueDigest(store: Pick<EmitStore, "getMeta">, channels: readonly Channel[], now: Date): { since: Date; before: string | undefined } | null {
+  if (!channels.some((c) => c.enabled && c.events.includes("digest"))) return null;
+  const before = store.getMeta(DIGEST_LAST_META_KEY);
+  const { due, since } = digestDue(now, before, digestAt(store.getMeta(DIGEST_AT_META_KEY)));
+  return due ? { since, before } : null;
+}
+
+/**
+ * True when this tick sends a daily summary. The summary lists a run in
+ * place of the run's own message, so the run is then reported with it.
+ */
+export function digestWaits(store: Pick<EmitStore, "getMeta" | "listChannels">, now: Date, round: EmitRound): boolean {
+  return dueDigest(store, splitBackoff(store, store.listChannels(), now, round).ready, now) !== null;
 }
 
 /**
@@ -626,18 +706,18 @@ export function cleanWindowEvent(
  * subscribes to `digest` (and then the ledger is not touched), before the
  * send time, after today's summary, or on an empty day. An empty day still
  * moves `notified:digest`, so tomorrow's window starts here. A built summary
- * sets `notified:digest` too; `undo` puts the old value back.
+ * sets `notified:digest` too; `undo` puts the old value back. The mark is
+ * written by compare-and-set: null when another process took this summary.
  */
 export async function digestEvent(
   store: DigestStore,
   channels: readonly Channel[],
   opts: { now: Date; problems?: readonly ReadinessProblem[]; nextWindow?: () => Promise<CleanWindowEvent | null> },
 ): Promise<{ event: ChannelEvent; undo: () => void } | null> {
-  if (!channels.some((c) => c.enabled && c.events.includes("digest"))) return null;
   const { now } = opts;
-  const before = store.getMeta(DIGEST_LAST_META_KEY);
-  const { due, since } = digestDue(now, before, digestAt(store.getMeta(DIGEST_AT_META_KEY)));
+  const due = dueDigest(store, channels, now);
   if (!due) return null;
+  const { since, before } = due;
   const [from, until] = [since.toISOString(), now.toISOString()];
   const all = store.listFinishedSince(from, until);
   const jobs = jobDigestLines(store, all, now);
@@ -656,8 +736,8 @@ export async function digestEvent(
     queued,
     window: queued > 0 && opts.nextWindow ? await opts.nextWindow().catch(() => null) : null,
   });
-  store.setMeta(DIGEST_LAST_META_KEY, until);
-  return event ? { event, undo: restoreMeta(store, DIGEST_LAST_META_KEY, before) } : null;
+  if (!store.setMetaIf(DIGEST_LAST_META_KEY, before, until)) return null;
+  return event ? { event, undo: () => void store.setMetaIf(DIGEST_LAST_META_KEY, until, before) } : null;
 }
 
 /**
@@ -710,6 +790,10 @@ export interface EmitInput {
   send: ChannelSender;
   /** Entries of the tick that just ran. */
   results?: readonly TickResultEntry[];
+  /** The jobs whose final notices may go out, when one run is reported; default every job. */
+  jobs?: ReadonlySet<string>;
+  /** Shared by the emits of one tick; default a tick with this one emit. */
+  round?: EmitRound;
   /** The tick's readiness; only problems in `readinessScope` are reported. */
   readiness?: Readiness;
   /** Default {@link RUNNER_CODES}; the CLI tick passes these plus {@link TICKER_CODES}. */
@@ -731,6 +815,7 @@ export interface EmitInput {
 export async function emitEvents(input: EmitInput): Promise<{ sent: number; failed: number }> {
   const now = input.now ?? new Date();
   const log = input.log ?? (() => {});
+  const round = input.round ?? newEmitRound();
   let jobs: SendJob[];
   let dropped: SendJob[];
   let held: Set<EventKind>;
@@ -754,20 +839,23 @@ export async function emitEvents(input: EmitInput): Promise<{ sent: number; fail
       }
     }
     // A channel in backoff gets nothing this run, and its summary is not built (no forecast fetch).
-    const { ready: channels, waiting } = splitBackoff(input.store, [...(input.extraChannels ?? []), ...input.store.listChannels()], now);
+    const { ready: channels, waiting } = splitBackoff(input.store, [...(input.extraChannels ?? []), ...input.store.listChannels()], now, round);
     // A final notice is claimed only when a channel can get it in this run (not held by quiet hours or backoff).
     // The OS toast is always ready and never quiet, so it settles the notice only when no other channel subscribes to its kind.
     const subscribers = (e: ChannelEvent) => [...channels, ...waiting].filter((c) => c.enabled && c.events.includes(e.kind));
     noticeTarget = (c, e) => c.kind !== "os" || !subscribers(e).some((s) => s.kind !== "os");
-    notices = jobFinalEvents(input.store, now, (e) =>
-      planNotifications([e], channels.filter((c) => noticeTarget(c, e)), now).length > 0 ? "now" : subscribers(e).length > 0 ? "later" : "never",
-    );
+    const reach = (e: ChannelEvent) => {
+      if (round.unsent.has(taskIdOf(e) ?? "")) return "later";
+      if (planNotifications([e], channels.filter((c) => noticeTarget(c, e)), now).length > 0) return "now";
+      return subscribers(e).length > 0 ? "later" : "never";
+    };
+    notices = jobFinalEvents(input.store, now, reach, input.jobs);
     if (notices.events.length > 0) {
       // The notice replaces the plain done or failed event of the run it names.
-      const noticed = new Set(notices.events.map((e) => (e.kind === "task_done" || e.kind === "task_failed" ? e.task.taskId : "")));
+      const noticed = new Set(notices.events.map(taskIdOf));
       for (let i = events.length - 1; i >= 0; i--) {
-        const e = events[i]!;
-        if ((e.kind === "task_done" || e.kind === "task_failed") && noticed.has(e.task.taskId)) events.splice(i, 1);
+        const id = taskIdOf(events[i]!);
+        if (id !== undefined && noticed.has(id)) events.splice(i, 1);
       }
       events.push(...notices.events);
     }
@@ -801,7 +889,7 @@ export async function emitEvents(input: EmitInput): Promise<{ sent: number; fail
     undoNoticeClaims(notices?.claims ?? [], () => false, log);
     return { sent: 0, failed: 0 };
   }
-  const res = await sendJobs(jobs, input.send, log, now, input.store);
+  const res = await sendJobs(jobs, input.send, log, now, input.store, round);
   if (!res.sentKinds.has("digest")) {
     // The summary reached no channel: it and the alerts folded into it are sent again next run.
     for (const k of folded) held.add(k);
@@ -812,12 +900,14 @@ export async function emitEvents(input: EmitInput): Promise<{ sent: number; fail
     const resend = dropped.filter((j) => missed.has(j.channel.id));
     // An alert a delivered summary carried reached that channel: it is sent, so a waiting channel's hold cannot resend it to it.
     for (const j of dropped) if (!missed.has(j.channel.id)) res.sentKinds.add(j.event.kind);
-    if (resend.length > 0) addResult(res, await sendJobs(resend, input.send, log, now, input.store));
+    if (resend.length > 0) addResult(res, await sendJobs(resend, input.send, log, now, input.store, round));
   }
   undoUnsent(res, undo, log, held);
   // Per notice, not per kind: another task_failed that got through says nothing about this notice.
   const failedJob = new Set(res.failedJobs);
-  undoNoticeClaims(notices?.claims ?? [], (event) => jobs.some((j) => j.event === event && noticeTarget(j.channel, event) && !failedJob.has(j)), log);
+  const delivered = (event: ChannelEvent) => jobs.some((j) => j.event === event && noticeTarget(j.channel, event) && !failedJob.has(j));
+  for (const event of notices?.events ?? []) if (!delivered(event)) round.unsent.add(taskIdOf(event) ?? "");
+  undoNoticeClaims(notices?.claims ?? [], delivered, log);
   return { sent: res.sent, failed: res.failed };
 }
 
@@ -867,11 +957,6 @@ function awakeFold(events: readonly ChannelEvent[], channels: readonly Channel[]
 export function quietHeldKinds(events: readonly ChannelEvent[], channels: readonly Channel[], jobs: readonly SendJob[], now: Date): Set<EventKind> {
   const planned = new Set(jobs.map((j) => j.event.kind));
   return new Set(awakeFold(events, channels, now).jobs.map((j) => j.event.kind).filter((k) => !planned.has(k)));
-}
-
-/** A function that puts meta `key` back to `before` (deleted when it was absent). */
-export function restoreMeta(store: Pick<EmitStore, "setMeta" | "deleteMeta">, key: string, before: string | undefined): () => void {
-  return () => (before === undefined ? store.deleteMeta(key) : store.setMeta(key, before));
 }
 
 /**
@@ -925,7 +1010,8 @@ function maybeDelivered(err: unknown): boolean {
  * a failure starts or extends the channel's backoff, a success ends it.
  * A ticker alert or "running again" that a channel may have taken counts as
  * sent for the marks, and still starts the backoff
- * ({@link countsAsSentWhenMaybeDelivered}).
+ * ({@link countsAsSentWhenMaybeDelivered}). With `round`, a channel's
+ * failures in one tick extend its backoff once.
  */
 export async function sendJobs(
   jobs: readonly SendJob[],
@@ -933,6 +1019,7 @@ export async function sendJobs(
   log: (line: string) => void,
   now: Date = new Date(),
   store?: Pick<EmitStore, "getMeta" | "setMeta">,
+  round: EmitRound = newEmitRound(),
 ): Promise<SendResult> {
   let sent = 0;
   let failed = 0;
@@ -944,7 +1031,7 @@ export async function sendJobs(
       await send(job.channel, eventMessage(job.event, now), job.event);
       sent++;
       sentKinds.add(job.event.kind);
-      recordLast(store, job.channel, now, { ok: true }, log);
+      recordLast(store, job.channel, now, { ok: true }, log, round);
     } catch (err) {
       failed++;
       const why = err instanceof Error ? err.message : String(err);
@@ -956,42 +1043,51 @@ export async function sendJobs(
         failedJobs.push(job);
         log(`tidegap: ${job.channel.id}: ${job.event.kind} not sent: ${why}`);
       }
-      recordLast(store, job.channel, now, { ok: false, code: err instanceof DeliveryError ? err.code : "error" }, log);
+      recordLast(store, job.channel, now, { ok: false, code: err instanceof DeliveryError ? err.code : "error" }, log, round);
     }
   }
   return { sent, failed, sentKinds, failedKinds, failedJobs };
 }
 
 /** {@link writeLast} for an event send; the implicit `os` has no record, and a ledger error is one log line. */
-function recordLast(store: Pick<EmitStore, "getMeta" | "setMeta"> | undefined, channel: Channel, at: Date, result: Pick<LastDelivery, "ok" | "code">, log: (line: string) => void): void {
+function recordLast(store: Pick<EmitStore, "getMeta" | "setMeta"> | undefined, channel: Channel, at: Date, result: Pick<LastDelivery, "ok" | "code">, log: (line: string) => void, round: EmitRound): void {
   if (!store || channel.kind === "os") return;
   try {
-    writeLast(store, channel.id, at, result);
+    // A dropped record is no news of the channel for this tick either.
+    if (!writeLast(store, channel.id, at, result, round.failed.has(channel.id) ? "keep" : "extend")) return;
   } catch (err) {
     log(`tidegap: ${channel.id}: last delivery not recorded: ${err instanceof Error ? err.message : String(err)}`);
   }
+  if (result.ok) round.failed.delete(channel.id);
+  else round.failed.add(channel.id);
 }
 
 /**
  * Write `channel_last:<id>`, the one writer of that record, so every path
  * follows one backoff rule: a success ends the backoff. A failed event send
- * (`failure: "extend"`) counts one more failed run (two failed jobs of one
- * run count once) and sets `retry_at` by {@link backoffMs}. A failed manual
- * test (`"keep"`) records its code and keeps the current `fails`/`retry_at`.
+ * (`failure: "extend"`) counts one more failed run and sets `retry_at` by
+ * {@link backoffMs}. A failed manual test, or one more failed send of the
+ * same tick (`"keep"`), records its code and keeps the current
+ * `fails`/`retry_at`. A record of a later `at` stays, and false is returned:
+ * a send that ran long must not replace the state that a newer one left. An
+ * `at` in the future is not newer: the clock was set back since.
  * Throws on a ledger error.
  */
-export function writeLast(store: Pick<EmitStore, "getMeta" | "setMeta">, id: string, at: Date, result: Pick<LastDelivery, "ok" | "code">, failure: "extend" | "keep" = "extend"): void {
+export function writeLast(store: Pick<EmitStore, "getMeta" | "setMeta">, id: string, at: Date, result: Pick<LastDelivery, "ok" | "code">, failure: "extend" | "keep" = "extend"): boolean {
+  const prev = readLast(store, id);
+  const prevAt = prev ? Date.parse(prev.at) : NaN;
+  if (prevAt > at.getTime() && prevAt <= Date.now()) return false;
   const record: LastDelivery = { at: at.toISOString(), ...result };
   if (!result.ok) {
-    const prev = readLast(store, id);
     if (failure === "keep") {
       if (prev?.fails !== undefined) record.fails = prev.fails;
       if (prev?.retry_at !== undefined) record.retry_at = prev.retry_at;
     } else {
       const prevFails = prev && !prev.ok ? (prev.fails ?? 1) : 0;
-      record.fails = prev && !prev.ok && prev.at === record.at && prev.fails ? prev.fails : prevFails + 1;
+      record.fails = prevFails + 1;
       record.retry_at = new Date(at.getTime() + backoffMs(record.fails)).toISOString();
     }
   }
   store.setMeta(`${CHANNEL_LAST_META_PREFIX}${id}`, JSON.stringify(record));
+  return true;
 }

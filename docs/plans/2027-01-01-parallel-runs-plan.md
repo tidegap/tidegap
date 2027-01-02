@@ -124,6 +124,11 @@ Each line is final for this program. It says why the limit stays and where the u
 - Accepted limit: **a usage limit is forgotten when the process exits.** The next process asks the provider again with as many runs as fit, and none of them uses an attempt. Read in: `09-config.md`.
 - Accepted limit: **a manual `tidegap tick --once` that finds no other tick process becomes the coordinator** and returns only when no run is live. Read in: `03-cli.md`.
 - Accepted limit: **a `running` row without an owner, left by an earlier version,** stays until the user ends it. Nothing proves what it did, and for a batch submit a retry could pay twice. Read in: `tidegap status`, with the command.
+- Accepted limit: **a job's retry delay counts from the end of its run, not from the end of the tick** (KTD8), so a retry near the deadline can run where 0.37.2 made none. Read in: `CHANGELOG.md`.
+- Accepted limit: **backoff and quiet hours are read when a run ends, not when the tick ends** (KTD8). Read in: `CHANGELOG.md`.
+- Accepted limit: **a pause notice is settled by the first channel that takes it, and a resume cancels one that still waits** (KTD8). Read in: here only.
+- Accepted limit: **when two runs end within the same file write, the carbon alert can name the earlier one** (KTD8); it is still sent once and its total is right. Read in: here only.
+- Accepted limit: **after a download that failed, the retry, its status read included, shares the 5 minutes of the first download** (KTD7). Read in: `CHANGELOG.md`.
 
 ---
 
@@ -191,10 +196,10 @@ Each line is final for this program. It says why the limit stays and where the u
   - The claim of a batch row, for a submit or a poll, writes a register entry with the owner and the phase in the same transaction. It uses no slot, but its job stays active.
   - When the owner is dead, a row with a batch id goes back to `submitted`, and a row in the submit phase without one fails for good with `BATCH_SUBMIT_INTERRUPTED_ERROR`. It is never sent again by itself. Today a tick that dies there leaves a row that nothing settles.
   - A batch submit claim writes no normal `dispatched` owner. An older runtime's job sweep would take such a row through the retry path and could send a paid batch twice.
-  - A status read gets a time limit of 60 seconds and a result download one of 5 minutes. When such a limit ends a call, the row goes back to `submitted`; it is never counted as a lost batch. A submit keeps the time limit it has today.
+  - A status read gets a time limit of 60 seconds and a result download one of 5 minutes, or of 30 minutes when the row is past its deadline, so that a slow download of a paid result can end. When such a limit ends a call, the row goes back to `submitted`; it is never counted as a lost batch. A submit keeps the time limit it has today.
   - After a failed submit, a row with a routing decision goes back to `scheduled`, due now, with `preferBatch: false` in its stored body. It then takes a normal slot. Every runtime already obeys that field, older ones too. Today the same row goes to the direct path at once; the rule when this happens does not change (KTD10).
 
-- **KTD8. One finish queue in the process.** Each ended run passes through it in the order of completion: its job's sweep, result files, notices and wake, then the carbon budget check, then the channel events of the run and its job. No pass and no start waits for it. Each step has a time limit of 60 seconds; a step over it is logged and left, and a later pass does the result file, the notice and the wake from the ledger. In the serial tick of PR 2 the caller holds the tick lock already; the queue takes no lock of its own.
+- **KTD8. One finish queue in the process.** Each ended run passes through it in the order of completion: its job's sweep, result files, notices and wake, then the carbon budget check, then the channel events of the run and its job. No pass and no start waits for it. Each step has a time limit of 60 seconds; a step over it is logged and left, and a later pass does the result file, the notice and the wake from the ledger. A run that its job's sweep could not record yet sends its message at the end of the tick, so one pause is one message. In the serial tick of PR 2 the caller holds the tick lock already; the queue takes no lock of its own.
   - The digest and clean-window marks become compare-and-set claims, so one message goes out.
   - The event `session_notice` is written in the same transaction as the job update that causes it. Today a death between the two loses the notice and the wake.
   - When a job's pause or end notice names a run, the plain failure message of that run is not sent.

@@ -9,98 +9,41 @@
  */
 
 import {
-  AnthropicAdapter,
-  assessReadiness,
-  buildDefaultGridFeed,
-  carbonBudgetConfigPath,
   defaultDbPath,
   defaultLedgerShown,
-  GeminiAdapter,
   isDefaultLedger,
-  eventTitle,
-  jobEndedBody,
-  jobPausedTitle,
   LAST_TICK_META_KEY,
-  NOTICE_EMOJI,
-  noticeStatus,
-  runVerdict,
-  TICKER_CODES,
-  loadCarbonBudgetConfig,
-  loadNoticeLanguage,
-  loadQuotaResetConfig,
   loadRunLimitSettings,
-  OllamaAdapter,
-  OpenAIAdapter,
-  osChannel,
-  osNotifyCommand,
   ownProcess,
-  parseKeyValues,
   prepareTick,
-  regionDataSource,
-  sweepJobs,
-  runnersFromSnapshot,
   Scheduler,
   tickGone,
-  stripControlChars,
-  taskNotificationContent,
   TaskStore,
-  TelegramClient,
-  writeTickRunners,
-  TICK_BY_META_KEY,
   writeTickSleep,
   type CarbonAlert,
-  type ChannelEvent,
   type SleepReading,
-  type CleanWindowEvent,
-  type GridFeed,
-  type GridFeedCredentials,
   type LockedTick,
   type OwnerProbe,
-  type TickAdapters,
   type TickDetails,
-  type TaskRecord,
-  type TickResultEntry,
-  type TickRunnersSnapshot,
 } from "@tidegap/core";
-import { EIA_NO_KEY_WARNING } from "@tidegap/core/grid";
-import { spawn, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { constants as osConstants, platform as osPlatform } from "node:os";
+import { mkdirSync, statSync } from "node:fs";
+import { constants as osConstants } from "node:os";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  claudeChildEnv,
-  claudeMaxBudget,
-  claudeResumeMaxBudget,
-  claudeTools,
-  findClaudeBinary,
-  type ClaudeLookup,
-} from "../claude-code.js";
+import type { ClaudeLookup } from "../claude-code.js";
 import { macos } from "../platform/index.js";
-import { defaultExec, type ProbeExec } from "../platform/probe.js";
+import type { ProbeExec } from "../platform/probe.js";
 import { readSleep } from "../platform/sleep.js";
-import { resumeSettings } from "../session/plan.js";
-import { channelSender, emitEvents, registryDeps, RUNNER_CODES, splitBackoff, type ChannelSender } from "../channels/emit.js";
-import { channelScrubValues, channelSecretsPath } from "../channels/secrets.js";
-import { readEnvCredentials, readTelegramEnv, readUsageEnv, underTest, type ProviderCredentials } from "../env.js";
-import { ClaudeCodeAdapter, type LimitReset } from "../providers/claude-code.js";
-import { CommandAdapter } from "../providers/command.js";
-import { ATTACHMENTS_SWEPT_META_KEY, attachmentSweepDue, attachmentsRoot, sweepAttachments } from "../jobs/attachments.js";
+import type { ChannelSender } from "../channels/emit.js";
 import { FORCED_STOP_GAP_MS } from "../jobs/run-shell.js";
-import { jobSecretsPath, readJobSecrets } from "../jobs/secrets.js";
-import { nextCleanWindow } from "../ui/summary.js";
-import { clockLabel, hostResetTarget, type HostLimitsOptions } from "../usage/index.js";
-import { envFileTelegramToken, loadEnvFileIntoProcess, TELEGRAM_TOKEN_KEYS } from "./env-file.js";
-import { currentRegion } from "../region.js";
+import { clockLabel, type HostLimitsOptions } from "../usage/index.js";
 import { tryFileLock, type FileLock } from "../atomic-file.js";
 import { installLogStamps, removeLogStamps } from "../log-stamp.js";
 import { processStartedAt } from "../run/child-identity.js";
 import { childState, endLeftovers, hostChildReads } from "../run/leftovers.js";
-import { sweepDeliveryLocks } from "../handoff/delivery-lock.js";
-import { refreshDeliveryScripts } from "../delivery/scripts.js";
-import { noticeSweep, wakeSweep } from "../handoff/notices.js";
-import { resultFileSweep } from "../handoff/results.js";
+import { endsWithin, FinishQueue, LEFT_STEPS_MS, type NotifySpawner } from "../run/finish.js";
+import { setUpPass } from "../run/setup.js";
 import { rotateOwnLog } from "../logs/rotate.js";
 import { checkForUpdateWhenStale, type UpdateCheckOptions } from "../update/cache.js";
 
@@ -172,469 +115,16 @@ export function stampsOnceLog(env: NodeJS.ProcessEnv, isTTY: boolean | undefined
   return !isTTY && tickStartedBy(env) === "unit";
 }
 
-/**
- * The claude-code adapter's limit resolver (KTD13): a forced usage read
- * (skips the TTL, honors a 429 back-off, reuses an entry under 60 s).
- */
-function limitResolver(opts: TickCommandOptions): (model: string) => Promise<LimitReset | undefined> {
-  return async (model) => {
-    const res = await hostResetTarget({ env: readUsageEnv(), ...opts.usage, force: true, model });
-    return res.ok ? { at: res.target.at, exhausted: res.target.exhausted } : undefined;
-  };
-}
-
-/** Starts a notification process; the tick never waits on it. */
-export type NotifySpawner = (cmd: string, args: string[], opts: SpawnOptions) => void;
-
-const NOTIFY_TIMEOUT_MS = 5_000;
-
-const defaultSpawnNotify: NotifySpawner = (cmd, args, opts) => {
-  // A test that reaches the default spawner must not post a real notification.
-  if (underTest()) return;
-  const child = spawn(cmd, args, opts);
-  // A missing binary (no notify-send) or a failed toast is not a tick error.
-  child.on("error", () => {});
-  child.unref();
-};
-
-/** `TIDEGAP_NOTIFY=0` (or false/off/no) in ~/.tidegap/config turns notifications off. */
-export function notifyDisabledInConfig(path: string = carbonBudgetConfigPath()): boolean {
-  try {
-    if (!existsSync(path)) return false;
-    const v = parseKeyValues(readFileSync(path, "utf8")).TIDEGAP_NOTIFY;
-    return v !== undefined && /^(0|false|off|no)$/i.test(v.trim());
-  } catch {
-    return false;
-  }
-}
-
-/**
- * A job run's toast: `<status emoji> <job title>`, then its verdict and the
- * last line of the one-off task toast (the grams and the show command).
- */
-function jobRunToast(task: TaskRecord<unknown>, jobTitle: string): { title: string; body: string } {
-  const plain = taskNotificationContent(task);
-  const verdict = runVerdict(task) ?? (task.status === "failed" ? "failed" : "done");
-  return { title: `${NOTICE_EMOJI[noticeStatus(task)]} ${eventTitle(task, jobTitle)}`, body: `${verdict}\n${plain.body.split("\n").pop()}` };
-}
-
-/**
- * The OS toast for a done or failed event, the `os` channel's sender.
- * Best-effort: an unknown platform or a spawner that throws posts nothing.
- */
-function osToast(event: ChannelEvent, opts: TickCommandOptions): void {
-  if (event.kind !== "task_done" && event.kind !== "task_failed") return;
-  const { title, body } = event.jobEnded
-    ? { title: `${NOTICE_EMOJI.ended} Tidegap: job ended`, body: jobEndedBody(event.jobEnded, event.task) }
-    : event.kind === "task_failed" && event.jobPaused
-      ? { title: `${NOTICE_EMOJI.failed} Tidegap: job paused`, body: `${jobPausedTitle(event.jobPaused)}\ntidegap jobs resume ${event.jobPaused.jobId}` }
-      : event.jobTitle !== undefined
-        ? jobRunToast(event.task, event.jobTitle)
-        : taskNotificationContent(event.task);
-  const command = osNotifyCommand(opts.platform ?? osPlatform(), title, body);
-  if (!command) return;
-  try {
-    (opts.spawnNotify ?? defaultSpawnNotify)(command.cmd, command.args, {
-      stdio: "ignore",
-      timeout: NOTIFY_TIMEOUT_MS,
-      ...(command.env ? { env: { ...process.env, ...command.env } } : {}),
-    });
-  } catch {
-    // ignore: a notification never changes the tick outcome
-  }
-}
-
-/** Meta: `<UTC date>|<region>` of the tick's last "no EIA API key" line. */
-export const EIA_NOTICE_META_KEY = "eia_notice_day";
-
-interface TickFeed {
-  feed: GridFeed;
-  /** The day to record; null: an EIA forecast had the key, so forget the day (a key removed later the same day prints the line again). */
-  eiaNoticeDay: () => string | null | undefined;
-}
-
-/**
- * The tick's grid feed (R11). The core prints the "no EIA API key" line
- * once per process; the tick prints it itself, at the first keyless EIA
- * forecast of the tick, unless meta {@link EIA_NOTICE_META_KEY} already
- * names today's UTC date and the tick's region. So a tick prints it at least
- * once per UTC day and region, a `--daemon` too, and again on the next tick
- * when the key was not recorded.
- */
-function tickFeed(credentials: GridFeedCredentials, dbPath: string, region: string): TickFeed {
-  const inner = buildDefaultGridFeed(credentials, { quiet: true });
-  let checked = false;
-  let keyed = false;
-  let printed: string | undefined;
-  const feed: GridFeed = {
-    source: inner.source,
-    async fetchForecast(zone, hours) {
-      const forecast = await inner.fetchForecast(zone, hours);
-      const eiaZone = regionDataSource(zone).id === "watttime-eia";
-      if (eiaZone && credentials.eiaApiKey) keyed = true;
-      // The same case in which the core prints the line.
-      if (!checked && forecast.source === "mock" && !credentials.eiaApiKey && eiaZone) {
-        checked = true;
-        const day = `${new Date().toISOString().slice(0, 10)}|${region}`;
-        if (readMeta(dbPath, EIA_NOTICE_META_KEY) !== day) {
-          // eslint-disable-next-line no-console
-          console.warn(EIA_NO_KEY_WARNING);
-          printed = day;
-        }
-      }
-      return forecast;
-    },
-  };
-  return { feed, eiaNoticeDay: () => printed ?? (keyed ? null : undefined) };
-}
-
-/** A meta value, or undefined when the ledger cannot be read. */
-function readMeta(dbPath: string, key: string): string | undefined {
-  let store: TaskStore | undefined;
-  try {
-    store = new TaskStore({ dbPath });
-    return store.getMeta(key);
-  } catch {
-    return undefined;
-  } finally {
-    store?.close();
-  }
-}
-
-/** The next clean window from a live forecast (never the mock, never the fallback hour), with whether it is running now. */
-async function forecastCleanWindow(feed: GridFeed, region: string, now: Date): Promise<(CleanWindowEvent & { now: boolean }) | null> {
-  try {
-    const f = await feed.fetchForecast(region, 24);
-    if (f.source === "mock") return null;
-    const w = nextCleanWindow(
-      f.entries.map((e) => ({ t: e.datetime, g: e.carbonIntensityGCo2PerKwh, band: e.band })),
-      now,
-    );
-    return w && !w.fallback ? { start: w.start, end: w.end, g: w.g, now: w.now } : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The clean window that is running now. */
-async function currentCleanWindow(feed: GridFeed, region: string, now: Date): Promise<CleanWindowEvent | null> {
-  const w = await forecastCleanWindow(feed, region, now);
-  return w?.now ? { start: w.start, end: w.end, g: w.g } : null;
-}
-
-/** The next clean window, running or not, for the daily summary. */
-async function upcomingCleanWindow(feed: GridFeed, region: string, now: Date): Promise<CleanWindowEvent | null> {
-  const w = await forecastCleanWindow(feed, region, now);
-  return w ? { start: w.start, end: w.end, g: w.g } : null;
-}
-
-interface TickEmitInput {
-  dbPath: string;
-  opts: TickCommandOptions;
-  /** The providers this tick can serve (the `tick_runners` snapshot). */
-  runners: TickRunnersSnapshot;
-  results: readonly TickResultEntry[];
-  /** OS toasts on (`--no-notify`, `TIDEGAP_NO_NOTIFY`, `TIDEGAP_NOTIFY=0` turn them off). */
-  osEnabled: boolean;
-  feed: GridFeed;
-  region: string;
-}
-
-/**
- * Channel events of this tick (coherence U15): done and failed tasks, a
- * clean window that started, the `no_runner` problems, "running again"
- * after a sent daemon alert and, once a day, the
- * daily summary (integrations U15). The OS toast is
- * the implicit `os` channel. Returns the warning lines; never throws.
- */
-async function emitTickEvents(input: TickEmitInput): Promise<string[]> {
-  const logs: string[] = [];
-  let store: TaskStore | undefined;
-  try {
-    store = new TaskStore({ dbPath: input.dbPath });
-    const now = new Date();
-    // A channel in backoff does not count: no forecast fetch for it (emit skips it too).
-    const channels = splitBackoff(store, store.listChannels(), now).ready;
-    const wantsWindow = channels.some((c) => c.enabled && c.events.includes("clean_window"));
-    const readiness = assessReadiness({
-      daemon: "unknown",
-      lastTickAt: now,
-      runners: runnersFromSnapshot(input.runners),
-      pendingByProvider: store.pendingProviderCounts(),
-      now,
-    });
-    let send = input.opts.channelSend;
-    if (!send) {
-      // The env file first, read on every tick: a `tick --daemon` started by
-      // the page inherits a process env that keeps an old token (KTD4).
-      const tg = readTelegramEnv();
-      const token = envFileTelegramToken(input.opts.envFile) ?? tg.token;
-      send = channelSender({
-        telegram: token ? new TelegramClient({ token, baseUrl: tg.apiBase }) : undefined,
-        attachmentsRoot: attachmentsRoot(input.dbPath),
-        log: (line) => logs.push(line),
-        os: (_message, event) => osToast(event, input.opts),
-        // Secrets are read on every send and never enter `process.env` (KTD4, AE6).
-        ...registryDeps({ dbPath: input.dbPath, secretsFile: input.opts.secretsFile ?? channelSecretsPath(), log: (line) => logs.push(line) }),
-        now: () => now,
-      });
-    }
-    await emitEvents({
-      store,
-      send,
-      results: input.results,
-      readiness,
-      readinessScope: [...RUNNER_CODES, ...TICKER_CODES],
-      cleanWindow: wantsWindow ? await currentCleanWindow(input.feed, input.region, now) : null,
-      digest: { store, nextWindow: () => upcomingCleanWindow(input.feed, input.region, now) },
-      extraChannels: [osChannel(input.osEnabled)],
-      log: (line) => logs.push(line),
-      now,
-    });
-  } catch (err) {
-    logs.push(`tidegap: channel events skipped: ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    store?.close();
-  }
-  return logs;
-}
-
 export interface TickRunResult {
   exitCode: number;
   message: string;
+  /** Settles when the finish steps that the tick went on without have ended; absent when there are none. */
+  left?: Promise<unknown>;
 }
 
 // The default ledger and its rule live in the core, so the MCP server applies the same one.
 export { defaultDbPath, defaultLedgerShown, isDefaultLedger };
-
-/**
- * Build the tick adapters from host-supplied credentials.
- *
- * `@tidegap/core` no longer reads the environment, so the CLI (the host)
- * reads it once via `readEnvCredentials()` and injects the values here. An
- * API adapter appears exactly when its credential is present, Gemini
- * prefers GEMINI_API_KEY over GOOGLE_API_KEY, and Ollama is an explicit
- * OLLAMA_HOST opt-in.
- *
- * `claudeCode` is the claude-code adapter when the `claude` binary was
- * found. It registers as `claude-code`, and also serves `anthropic` tasks
- * when ANTHROPIC_API_KEY is not set. The receipt still records
- * `claude-code`, the provider that actually ran.
- */
-export function buildAdapters(
-  creds: ProviderCredentials = readEnvCredentials(),
-  claudeCode: ClaudeCodeAdapter | null = null,
-): TickAdapters {
-  const out: TickAdapters = {};
-  if (creds.anthropicApiKey) {
-    out.anthropic = new AnthropicAdapter({ apiKey: creds.anthropicApiKey });
-  }
-  if (creds.openaiApiKey) {
-    out.openai = new OpenAIAdapter({ apiKey: creds.openaiApiKey });
-  }
-  // Gemini reads GEMINI_API_KEY, falling back to GOOGLE_API_KEY (resolved in
-  // readEnvCredentials, so `geminiApiKey` here is already the winner).
-  if (creds.geminiApiKey) {
-    out.gemini = new GeminiAdapter({ apiKey: creds.geminiApiKey });
-  }
-  // Ollama is local + keyless: register it only when OLLAMA_HOST is set
-  // (explicit opt-in). The adapter defaults to http://localhost:11434.
-  if (creds.ollamaHost) {
-    out.ollama = new OllamaAdapter({ host: creds.ollamaHost });
-  }
-  if (claudeCode) {
-    out["claude-code"] = claudeCode;
-    if (!out.anthropic) out.anthropic = claudeCode;
-  }
-  return out;
-}
-
-/**
- * Provider key expected in the env for a given provider name. Ollama has no
- * key (it is local + keyless), so it is intentionally absent — a pending
- * Ollama task is never reported as "missing a key". `claude-code` needs no
- * key; when the tick did not find `claude`, TIDEGAP_CLAUDE_BIN is the fix.
- */
-const PROVIDER_KEY: Record<string, string> = {
-  anthropic: "ANTHROPIC_API_KEY",
-  openai: "OPENAI_API_KEY",
-  gemini: "GEMINI_API_KEY",
-  "claude-code": "TIDEGAP_CLAUDE_BIN",
-};
-
-/**
- * The distinct providers of pending provider-call tasks in the ledger.
- * Best-effort — never throws (a broken/absent DB just yields none).
- */
-function pendingProviders(dbPath: string): Set<string> {
-  let store: TaskStore | undefined;
-  try {
-    store = new TaskStore({ dbPath });
-    // A command job's summarize provider counts too: it needs its runner.
-    return new Set(Object.keys(store.pendingProviderCounts()));
-  } catch {
-    // absent / unreadable DB — nothing to warn about.
-    return new Set();
-  } finally {
-    store?.close();
-  }
-}
-
-/**
- * True when the ledger has a `running` row, or a closure row (no body) that
- * is `queued` or `scheduled`, or a run that has not stopped: a dead tick may
- * have left the first and the last, the second's owner process may be gone,
- * and only a locked tick ends any of them, even on a machine with no LLM
- * adapter. Never throws.
- */
-function hasUnfinishedRuns(dbPath: string): boolean {
-  let store: TaskStore | undefined;
-  try {
-    store = new TaskStore({ dbPath });
-    return store.list({ runningOrClosure: true, limit: 1 }).length > 0 || store.runRegister().size > 0;
-  } catch {
-    return false;
-  } finally {
-    store?.close();
-  }
-}
-
-/**
- * True when the ledger has an active or paused command job. Its sweep
- * must run even on a machine with no LLM adapter: a run left `running` by
- * a tick that died is failed and followed only there. Never throws.
- */
-function hasCommandJobs(dbPath: string): boolean {
-  let store: TaskStore | undefined;
-  try {
-    store = new TaskStore({ dbPath });
-    return store.listJobs({ status: ["active", "paused"] }).some((job) => job.template.runner === "command");
-  } catch {
-    return false;
-  } finally {
-    store?.close();
-  }
-}
-
-/**
- * Inspect the ledger for pending provider-call tasks whose provider key
- * is missing from the environment. Returns the distinct missing keys. A
- * provider that already has an adapter (`anthropic` served by Claude Code)
- * needs no key. Best-effort — never throws.
- */
-export function missingProviderKeysForPending(
-  dbPath: string,
-  adapters: TickAdapters = {},
-  pending: ReadonlySet<string> = pendingProviders(dbPath),
-): string[] {
-  const missing = new Set<string>();
-  for (const provider of pending) {
-    const key = PROVIDER_KEY[provider];
-    if (key && !process.env[key] && !(provider in adapters)) missing.add(key);
-  }
-  return [...missing];
-}
-
-/**
- * Ledger evidence for readiness (coherence KTD2): `last_tick_at`, the
- * `tick_runners` snapshot of the providers this tick can serve, the
- * machine's sleep counter at this tick (`last_tick_sleep`, with the tick
- * time; removed when it cannot be read) and who started the tick
- * (`last_tick_by`). Written before the no-adapter return, so a machine
- * without runners reads as `no_runner`, not `no_daemon`. Best-effort: an
- * unwritable ledger skips it.
- */
-function recordTickEvidence(dbPath: string, snapshot: TickRunnersSnapshot, by: TickSource, sleepNow: SleepReading | null): void {
-  let store: TaskStore | undefined;
-  try {
-    store = new TaskStore({ dbPath });
-    store.setMeta(LAST_TICK_META_KEY, snapshot.at);
-    writeTickRunners(store, snapshot);
-    writeTickSleep(store, sleepNow, new Date(snapshot.at));
-    store.setMeta(TICK_BY_META_KEY, by);
-  } catch {
-    // unreadable ledger: the tick itself reports the problem
-  } finally {
-    store?.close();
-  }
-}
-
-/**
- * The tick's housekeeping after a pass, also on the no-adapter return (it
- * covers tasks another writer, the Python core, finished), on one ledger
- * handle, best-effort, in this order:
- * - result files (`handoff/results.ts`), before the notice markers, so a
- *   notice can name a written file; skipped while no task or event changed
- *   since a sweep that left nothing to retry;
- * - the session notice markers: one per session with a finished task it was
- *   not told about yet (`handoff/notices.ts`), and the wake markers with
- *   nothing left to wait for; only for the default ledger, whose markers
- *   they are;
- * - the delivery scripts `tidegap delivery on` copied (`delivery/scripts.ts`),
- *   replaced when they came from another CLI version; also only for the
- *   default ledger, so a tick on a test ledger never writes the home;
- * - the attachment store: a run's files go 30 days after their folder was
- *   last written; at most once an hour, so a folder goes up to an hour late.
- *
- * First it records the day of an EIA line this tick printed
- * ({@link EIA_NOTICE_META_KEY}); unwritten, the next tick prints it again.
- * A tick whose EIA forecast had the key forgets the day.
- */
-function sweepHousekeeping(dbPath: string, eiaNoticeDay?: string | null): void {
-  if (dbPath === ":memory:") return;
-  let store: TaskStore | undefined;
-  try {
-    store = new TaskStore({ dbPath });
-  } catch {
-    // unreadable ledger: the tick reports it; the file sweeps below still run
-  }
-  try {
-    if (store && eiaNoticeDay !== undefined) {
-      try {
-        if (eiaNoticeDay !== null) store.setMeta(EIA_NOTICE_META_KEY, eiaNoticeDay);
-        else if (store.getMeta(EIA_NOTICE_META_KEY) !== undefined) store.deleteMeta(EIA_NOTICE_META_KEY);
-      } catch {
-        // the next tick prints the line again
-      }
-    }
-    if (store) resultFileSweep(store);
-    if (isDefaultLedger(dbPath)) {
-      try {
-        if (store) noticeSweep(store);
-        wakeSweep(store);
-      } catch {
-        // old wake markers still go
-        wakeSweep(undefined);
-      }
-      sweepDeliveryLocks();
-      // The copies `tidegap delivery on` made follow this CLI's version.
-      refreshDeliveryScripts();
-    }
-    sweepAttachmentStore(dbPath, store);
-  } finally {
-    store?.close();
-  }
-}
-
-/** The attachment store's sweep, when {@link attachmentSweepDue}; every time without a ledger to record it in. */
-function sweepAttachmentStore(dbPath: string, store: TaskStore | undefined): void {
-  const root = attachmentsRoot(dbPath);
-  if (!root) return;
-  const now = new Date();
-  let last: string | undefined;
-  try {
-    last = store?.getMeta(ATTACHMENTS_SWEPT_META_KEY);
-  } catch {
-    last = undefined;
-  }
-  if (!attachmentSweepDue(last, now)) return;
-  sweepAttachments(root, now);
-  try {
-    store?.setMeta(ATTACHMENTS_SWEPT_META_KEY, now.toISOString());
-  } catch {
-    // unwritable meta: the next tick sweeps again
-  }
-}
+export { buildAdapters, EIA_NOTICE_META_KEY, missingProviderKeysForPending } from "../run/setup.js";
 
 /**
  * A tick that found another one running still records `last_tick_at`: a
@@ -763,148 +253,61 @@ interface TickRun {
 }
 
 async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickRun = {}): Promise<TickRunResult> {
-  // Sync the standardized secrets file into the environment on every tick,
-  // so a `--daemon` drops a removed key and picks up a changed one — covers
-  // launchd (bare env), systemd, and manual cron uniformly. Explicit env
-  // always wins.
-  loadEnvFileIntoProcess(opts.envFile);
-
-  // The CLI is the HOST: it reads its environment here, once (after the
-  // secrets file has been folded in), and injects the values into the
-  // environment-pure core library.
-  const env = readEnvCredentials();
-  // The pending providers before this tick dispatches anything, read once on first use.
-  let pendingBefore: Set<string> | undefined;
-  const pendingNow = () => (pendingBefore ??= pendingProviders(dbPath));
-  let needsClaude = false;
-  const claudeBin = await findClaudeBinary(
-    env,
-    () => {
-      const pending = pendingNow();
-      needsClaude = pending.has("claude-code") || (!env.anthropicApiKey && pending.has("anthropic"));
-      return needsClaude;
-    },
-    opts.claudeLookup,
-  );
-  // The macOS login-shell lookup runs only when a pending task needs
-  // Claude Code; when it did not run, "no claude" is unknown, not missing.
-  const lookupPlatform = opts.claudeLookup?.platform ?? osPlatform();
-  const claudeLookup =
-    !claudeBin && !env.claudeCodeDisabled && lookupPlatform === "darwin" && !needsClaude ? "skipped" : "done";
-  const budget = claudeMaxBudget(env.claudeCodeMaxBudgetUsd);
-  const toolSet = claudeTools(env.claudeTools);
-  const resumeBudget = claudeResumeMaxBudget(env.claudeCodeResumeMaxBudgetUsd);
-  const resume = resumeSettings({
-    resume: env.resume,
-    maxTokens: env.resumeMaxTokens,
-    claudeConfigDir: env.claudeConfigDir,
-  });
-  const claudeCode = claudeBin
-    ? new ClaudeCodeAdapter({
-        binaryPath: claudeBin,
-        env: claudeChildEnv(),
-        maxBudgetUsd: budget.usd,
-        resumeMaxBudgetUsd: resumeBudget.usd,
-        resume,
-        defaultTools: toolSet.tools,
-        resetTarget: limitResolver(opts),
-      })
-    : null;
-  const adapters = buildAdapters(env, claudeCode);
-  const llmAdapterCount = Object.keys(adapters).length;
-  // The scheduler is built below; the command adapter reads job rows through it.
-  let ledgerOf: () => TaskStore | undefined = () => undefined;
-  adapters.command = new CommandAdapter({
-    adapters,
-    jobRunner: (jobId) => ledgerOf()?.getJob(jobId)?.template.runner,
-    jobTitle: (jobId) => {
-      const title = ledgerOf()?.getJob(jobId)?.title;
-      return title === undefined ? undefined : stripControlChars(title).trim() || undefined;
-    },
-    noticeLanguage: () => loadNoticeLanguage(opts.budgetConfig).language,
-    attachmentsRoot: attachmentsRoot(dbPath),
-    readSecrets: (names) => readJobSecrets(names, opts.jobSecretsFile ?? jobSecretsPath()),
-    // The bot token as the env file holds it now, and as the process env holds it (it can be older).
-    channelSecrets: () =>
-      channelScrubValues(opts.secretsFile ?? channelSecretsPath(), [
-        envFileTelegramToken(opts.envFile),
-        ...TELEGRAM_TOKEN_KEYS.map((key) => process.env[key]),
-      ]),
-  });
-  const runners: TickRunnersSnapshot = { at: new Date().toISOString(), providers: Object.keys(adapters).sort(), claude_lookup: claudeLookup };
-  const tickStart = Date.now();
-  const sleepNow = opts.sleepNow !== undefined ? opts.sleepNow : readSleep();
-  recordTickEvidence(dbPath, runners, opts.startedBy ?? tickStartedBy(process.env, opts.daemon), sleepNow);
-  const region = currentRegion({ flag: opts.region, env: env.defaultRegion, configPath: opts.budgetConfig }).region;
-  const { feed, eiaNoticeDay } = tickFeed(env.grid, dbPath, region);
-  const emit = (results: readonly TickResultEntry[]) =>
-    emitTickEvents({
-      dbPath,
-      opts,
-      runners,
-      results,
-      osEnabled: opts.notify !== false && !env.noNotify && !notifyDisabledInConfig(opts.budgetConfig),
-      feed,
-      region,
-    });
-  if (llmAdapterCount === 0 && !pendingNow().has("command") && !hasCommandJobs(dbPath) && !hasUnfinishedRuns(dbPath)) {
+  const setup = await setUpPass(opts, dbPath, opts.startedBy ?? tickStartedBy(process.env, opts.daemon));
+  const { runners, quotaConfig, missingKeys } = setup;
+  if (setup.idle) {
+    const finish = new FinishQueue(opts, dbPath, setup);
+    await finish.endTick();
     // Loud warning when pending provider tasks exist but no adapter is
     // configured (no ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY /
     // OLLAMA_HOST).
-    const missing = missingProviderKeysForPending(dbPath, {}, pendingNow());
     const detail =
-      missing.length > 0
-        ? `; pending tasks need ${missing.join(" / ")} — set them in ~/.config/tidegap/env`
+      missingKeys.length > 0
+        ? `; pending tasks need ${missingKeys.join(" / ")} — set them in ~/.config/tidegap/env`
         : "";
-    const warnings = await emit([]);
-    sweepHousekeeping(dbPath, eiaNoticeDay());
     return {
       exitCode: 0,
       message:
         `tick: no adapters configured (set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY, or OLLAMA_HOST for local, ` +
         `or install Claude Code (\`claude\` on PATH, or TIDEGAP_CLAUDE_BIN)); nothing to dispatch${detail}` +
-        warnings.map((w) => `\n${w}`).join(""),
+        finish.warnings.map((w) => `\n${w}`).join(""),
+      left: finish.left(),
     };
   }
-  // Even with some keys present, warn about pending tasks needing a key
-  // we do not have (e.g. OpenAI tasks queued but only ANTHROPIC set).
-  const missingForPending = missingProviderKeysForPending(dbPath, adapters, pendingNow());
-  // Aggregate carbon-budget alerts (ROADMAP item 4): read the local budget
-  // config (env wins over ~/.tidegap/config) and log any crossing prominently.
-  // Core no longer reads the environment, so the two TIDEGAP_CARBON_BUDGET_*
-  // variables are read here and passed in — same precedence as before.
-  const carbonBudget = loadCarbonBudgetConfig({
-    path: opts.budgetConfig,
-    env: env.carbonBudget,
-  });
-  const firedAlerts: CarbonAlert[] = [];
-  const quotaConfig = loadQuotaResetConfig(
-    opts.budgetConfig !== undefined ? { path: opts.budgetConfig } : {},
-  );
+  const sleepNow = setup.sleepNow();
   const scheduler = new Scheduler({
     dbPath,
     actor: "tick",
     // A quota_reset series rolls to the label's next reset (ui v2).
     quotaConfig: () => quotaConfig,
-    defaultRegion: region,
+    defaultRegion: setup.region,
     // Same feed the MCP server uses, so the receipt's dispatch-time
     // intensity comes from the region's live feed (mock only as fallback).
-    feed,
+    feed: setup.feed,
     // Stored on each `dispatched` event: the job sweep counts a run's age on awake time.
     sleepCounter: () => sleepNow,
     runLimits: () => loadRunLimitSettings(opts.budgetConfig !== undefined ? { path: opts.budgetConfig } : {}),
     ...(running.lockedTick ? { lockedTick: running.lockedTick } : {}),
-    ...(carbonBudget
+    ...(setup.carbonBudget
       ? {
-          carbonBudget,
+          carbonBudget: setup.carbonBudget,
+          // At once, not with the tick's message: the ledger marks the alert as
+          // fired here, so a tick that throws or is stopped would lose it.
           onCarbonAlert: (a: CarbonAlert) => {
-            firedAlerts.push(a);
+            // eslint-disable-next-line no-console
+            console.log(
+              `!! CARBON BUDGET ALERT: ${a.windowKind} carbon budget crossed — ` +
+                `${a.actualG} gCO2e used this window vs ${a.thresholdG} g threshold ` +
+                `(crossed by task ${a.taskIdThatCrossed}). ` +
+                `Window started ${a.windowStart}.`,
+            );
           },
         }
       : {}),
   });
-  ledgerOf = () => scheduler.ledger();
+  runners.ledger.of = () => scheduler.ledger();
   running.scheduler = scheduler;
+  const finish = new FinishQueue(opts, dbPath, setup, scheduler);
   try {
     // First: a run that a dead tick left behind is ended before any sweep settles or claims its row.
     await endLeftovers(scheduler, hostChildReads(opts.exec), { signal: opts.signal });
@@ -916,14 +319,15 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
     // With no LLM adapter at all (a machine kept for command jobs), a due
     // prompt row waits for a host that can run it instead of failing. With
     // some keys, a row for a missing provider still fails loudly.
-    const result = await scheduler.tick(adapters, { holdUnserved: llmAdapterCount === 0, signal: opts.signal });
-    // KTD2: a job whose occurrence finished in this tick gets its successor
-    // now. A long tick reads the sleep counter again, so sleep during this
-    // tick does not age another process's run.
-    const sleepAfter = opts.sleepNow !== undefined || Date.now() - tickStart < 60_000 ? sleepNow : readSleep();
-    const postTick = (await sweepJobs(scheduler, new Date(), { sleepNow: sleepAfter })).messages;
-    const channelWarnings = await emit(result.results);
-    sweepHousekeeping(dbPath, eiaNoticeDay());
+    //
+    // Each run is reported as it ends, beside the runs that follow it.
+    const result = await scheduler.tick(runners.adapters, {
+      holdUnserved: runners.llmCount === 0,
+      signal: opts.signal,
+      onEnded: (entry) => finish.add(entry),
+    });
+    // Then the jobs whose occurrence did not end here, and the tick itself.
+    await finish.endTick();
     let msg = `tick: ${result.inspected} inspected, ${result.dispatched} dispatched, ${result.failed} failed`;
     if (result.deferred > 0) {
       const first = Math.min(
@@ -935,27 +339,19 @@ async function tickBody(opts: TickCommandOptions, dbPath: string, running: TickR
       const next = Math.min(...result.results.filter((e) => e.status === "retrying" && e.retryAt).map((e) => Date.parse(e.retryAt!)));
       msg += `, ${result.retrying} to retry from ${clockLabel(new Date(next), new Date())}`;
     }
-    for (const line of [...preTick, ...postTick]) msg += `\n${line}`;
-    if (claudeCode && budget.warning) msg += `\n${budget.warning}`;
-    if (claudeCode && toolSet.warning) msg += `\n${toolSet.warning}`;
-    if (claudeCode && resumeBudget.warning) msg += `\n${resumeBudget.warning}`;
-    if (claudeCode && resume.warning) msg += `\n${resume.warning}`;
-    for (const a of firedAlerts) {
+    for (const line of [...preTick, ...finish.jobLines]) msg += `\n${line}`;
+    for (const line of setup.claudeWarnings) msg += `\n${line}`;
+    for (const w of finish.warnings) msg += `\n${w}`;
+    if (missingKeys.length > 0) {
       msg +=
-        `\n!! CARBON BUDGET ALERT: ${a.windowKind} carbon budget crossed — ` +
-        `${a.actualG} gCO2e used this window vs ${a.thresholdG} g threshold ` +
-        `(crossed by task ${a.taskIdThatCrossed}). ` +
-        `Window started ${a.windowStart}.`;
-    }
-    for (const w of channelWarnings) msg += `\n${w}`;
-    if (missingForPending.length > 0) {
-      msg +=
-        `\n!! WARNING: pending tasks need ${missingForPending.join(" / ")} ` +
+        `\n!! WARNING: pending tasks need ${missingKeys.join(" / ")} ` +
         `but that key is not set — those tasks cannot dispatch. ` +
         `Add it to ~/.config/tidegap/env.`;
     }
-    return { exitCode: result.failed > 0 ? 1 : 0, message: msg };
+    return { exitCode: result.failed > 0 ? 1 : 0, message: msg, left: finish.left() };
   } finally {
+    // After an error too: a run that ended is still reported.
+    await finish.drained();
     scheduler.shutdown();
   }
 }
@@ -1007,16 +403,19 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
     // After the listeners: a stop that follows this line at once ends the daemon with exit 0.
     // eslint-disable-next-line no-console
     console.log(`[tidegap] tick daemon: every ${interval}s, db=${opts.db ?? defaultDbPath()}`);
+    let left: Promise<unknown> | undefined;
     try {
       while (!stop.signal.aborted) {
         rotateOwnLog(TICK_LOGS);
         const result = await runTickOnce({ ...opts, signal: stop.signal });
         // eslint-disable-next-line no-console
         console.log(result.message);
+        if (result.left) left = Promise.all([left, result.left]);
         // Not awaited: the next tick never waits on the registry; the lock keeps two checks apart.
         void updateCheckAfterTick(opts);
         await delay(interval * 1000, undefined, { signal: stop.signal }).catch(() => undefined);
       }
+      if (left) await endsWithin(left, LEFT_STEPS_MS);
     } finally {
       process.removeListener("SIGINT", onSignal);
       process.removeListener("SIGTERM", onSignal);
@@ -1032,5 +431,7 @@ export async function runTick(opts: TickCommandOptions = {}): Promise<number> {
   console.log(result.message);
   // Awaited, so the process does not exit under the request; it ends within the check's timeout.
   await updateCheckAfterTick(opts);
+  // The CLI exits the process next, which would cut a message that is still on its way.
+  if (result.left) await endsWithin(result.left, LEFT_STEPS_MS);
   return result.exitCode;
 }

@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A command or `claude` process that a dead tick left behind is ended before its task runs again.** Before, the next tick could start a second copy beside it. Tidegap signals the process only when its pid and its start time are the recorded ones. A cancelled or timed-out run that does not stop holds back the next run in the same way: `tidegap queue retry` and `tidegap queue run` say that the task waits for it.
 - **A run whose tick died right after it took the task is settled by the next tick.** Before, the row could stay `running`.
 - **A command that had finished is not run again when the tick died during its summary.**
+- **A batch submit that a dead tick left is settled by the next tick.** The task fails and says that the provider may have taken the batch; nothing is sent a second time.
+- **The session notice of a job that paused or ended is not lost when the tick dies.** It is now stored together with the job's new state.
+- **A job that pauses after its third failure sends one message.** When the pause message had to wait for a channel, the run's own failure message could go out before it. The desktop notification now waits with the pause message too.
+- **A channel that does not answer no longer holds back the next task.** Each run is reported when it ends, while the next one starts. When the daily summary is due, the runs of that tick are reported at its end, with the summary. The tick goes on after 60 seconds.
+- **A batch status check that hangs no longer holds the tick.** Tidegap stops it after 60 seconds, and a result download after 5 minutes, or after 30 minutes when the task is past its deadline. A second try after a failed download shares the time of the first. The batch stays at the provider, and the next tick asks again.
+- **The wait before a job's retry counts from the end of the failed run.** Before, it counted from the end of the tick, so a retry near the deadline can now run where there was none.
+- **Quiet hours and the pause after a failed send are read when a run ends.** Before, they were read at the end of the tick.
 
 ## [0.37.2] — 2026-12-28
 

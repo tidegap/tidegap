@@ -83,6 +83,26 @@ describe("daily summary in emitEvents", () => {
     expect(digests()).toHaveLength(1);
   });
 
+  it("two ticks that find the same summary due at once send one", async () => {
+    row("w", ["digest"]);
+    store.setMeta(DIGEST_LAST_META_KEY, day(19, 9).toISOString());
+    finished("a", "completed", day(19, 20));
+    store.upsert({ taskId: "q", status: "queued", enqueuedAt: day(19, 20).toISOString(), region: "DE" } as TaskRecord<unknown>);
+    // Both have read the last summary's time before either writes it.
+    let waiting = 0;
+    let go!: () => void;
+    const both = new Promise<void>((resolve) => (go = resolve));
+    const nextWindow = async () => {
+      if (++waiting === 2) go();
+      await both;
+      return null;
+    };
+    const tick = () => emit(day(20, 9, 1), { digest: { store, nextWindow } });
+    await Promise.all([tick(), tick()]);
+    expect(waiting).toBe(2);
+    expect(digests()).toHaveLength(1);
+  });
+
   it("lists only tasks finished since the previous summary, including rows the Python core wrote (no TS tick)", async () => {
     row("w", ["digest"]);
     store.setMeta(DIGEST_LAST_META_KEY, day(19, 9).toISOString());
