@@ -93,8 +93,8 @@ export interface FileLock {
 export interface LockStaleness {
   /** The text the holder writes into the lock when it takes it and at each touch. */
   stamp(): string;
-  /** Stale or not from the lock's text; undefined (text not ours, unreadable) falls back to the mtime rule. */
-  isStale(text: string): boolean | undefined;
+  /** Stale or not from the lock's text and the age of its mtime; undefined (text not ours, unreadable) falls back to the mtime rule. */
+  isStale(text: string, ageMs: number): boolean | undefined;
 }
 
 /** The system's monotonic clock in ms: the same for every process, still while the machine sleeps. */
@@ -188,24 +188,25 @@ export function tryFileLock(target: string, staleMs: number = STALE_LOCK_MS, sta
 }
 
 /** The stale rule of {@link tryFileLock} for the lock file at `path`: its text first (with `staleness`), else its mtime. Throws when it is missing. */
-function lockFileStale(path: string, staleMs: number, staleness?: LockStaleness): boolean {
+function lockFileStale(path: string, staleMs: number, staleness?: LockStaleness, now = Date.now()): boolean {
   const st = lstatSync(path);
+  const ageMs = now - st.mtimeMs;
   if (staleness && st.isFile()) {
     let verdict: boolean | undefined;
     try {
-      verdict = staleness.isStale(readFileSync(path, "utf8"));
+      verdict = staleness.isStale(readFileSync(path, "utf8"), ageMs);
     } catch {
       // unreadable: the mtime decides
     }
     if (verdict !== undefined) return verdict;
   }
-  return Date.now() - st.mtimeMs > staleMs;
+  return ageMs > staleMs;
 }
 
-/** True while a live holder has `<target>.lock` by the rules of {@link tryFileLock}; takes nothing. */
-export function fileLockHeld(target: string, staleMs: number = STALE_LOCK_MS, staleness?: LockStaleness): boolean {
+/** True while a live holder has `<target>.lock` at `now` by the rules of {@link tryFileLock}; takes nothing. */
+export function fileLockHeld(target: string, staleMs: number = STALE_LOCK_MS, staleness?: LockStaleness, now?: number): boolean {
   try {
-    return !lockFileStale(`${target}.lock`, staleMs, staleness);
+    return !lockFileStale(`${target}.lock`, staleMs, staleness, now);
   } catch {
     return false;
   }

@@ -10,6 +10,7 @@ export const pageWords = {
   updateBusy: "Another Tidegap update is running (in a terminal or the page). Wait for it to end, then try again.",
   pageStarting: "Starting the update.",
   pageBusy: "Tidegap is running a task or a tick now, so nothing was updated. Try Update again after it ends.",
+  pageLedger: "Tidegap cannot read its ledger, so it cannot tell whether a task runs. Nothing was updated.",
   pageInternal: "Tidegap could not start the update. Run tidegap update in a terminal to see why.",
   pageRestartNeeded: "Tidegap was updated while this page server ran. Restart it (quit and reopen tidegap ui or the Mac app), then try again.",
 } as const;

@@ -41,6 +41,7 @@ import {
   splitBackoff,
   type EmitInput,
   type EmitRound,
+  type SendQueue,
 } from "../channels/emit.js";
 import { channelSecretsPath } from "../channels/secrets.js";
 import { envFileTelegramToken } from "../commands/env-file.js";
@@ -57,66 +58,128 @@ import { EIA_NOTICE_META_KEY, type PassSetup } from "./setup.js";
 /** How long the queue waits for one step; then it logs the step and goes on without it. */
 export const FINISH_STEP_MS = 60_000;
 
-/** How long a `tick --once` waits, after its work, for the steps its queue went on without. */
+/** How long the next message to a channel waits for the one before it; then it goes out beside that one. */
+export const CHANNEL_SEND_MS = 60_000;
+
+/** How long a tick with nothing else to do waits for its queue before it ends without it; a tick that is not stopped, from the last piece that ended. */
 export const LEFT_STEPS_MS = 5 * 60_000;
 
 /**
  * Reports each ended run by itself, once, in the order the runs end: its
  * job's sweep; its result file, session notice and wake; the carbon budget
- * check; the channel events of the run and its job. {@link endTick} then
- * does what belongs to the tick. Nothing that starts work waits for the
- * queue. It takes no lock: the caller holds the tick lock.
+ * check; the channel events of the run and its job. {@link endTick} does
+ * what belongs to the tick. The messages of one channel go out one after the
+ * other, in the order they were queued; no other channel, and no other step,
+ * waits for them. Nothing that starts work waits for the queue. It
+ * takes no lock: the caller holds the tick lock, and keeps it and the
+ * scheduler until {@link busy} is false.
  *
  * Each step has {@link FINISH_STEP_MS}. A step over it goes on beside the
  * queue and settles its own marks. What it has not done when the process
- * ends, a later tick does from the ledger, except the messages of a done or
- * failed task and of a summary or notice it had already claimed.
+ * ends, a later tick does from the ledger, except what {@link lost} names.
  */
 export class FinishQueue {
   private tail: Promise<void> = Promise.resolve();
   /** Completed runs the carbon budget was not checked for, in the order they ended. */
   private unchecked: string[] = [];
   /** Runs that {@link endTick} reports: with the daily summary, or after one more sweep of a job that had not recorded them. */
-  private readonly withSummary: TickResultEntry[] = [];
-  private readonly round = newEmitRound();
-  private readonly leftSteps = new Set<Promise<void>>();
-  private open = true;
-  /** What the job sweeps did, one line each, for the tick's message. */
-  readonly jobLines: string[] = [];
-  /** What went wrong, one line each, for the tick's message. */
-  readonly warnings: string[] = [];
+  private withSummary: TickResultEntry[] = [];
+  private round = newEmitRound();
+  /** Pieces of work that are queued or under way, the steps over their time too. */
+  private open = 0;
+  private onIdle: Array<() => void> = [];
+  private tickQueued = false;
+  /** What cannot be sent by a later tick, from its run's end until it is sent. */
+  private readonly unsent: string[] = [];
+  /** The turn of each channel: settles when its last queued message has ended or is given up. */
+  private readonly channels = new Map<string, Promise<void>>();
 
-  /** `scheduler` is absent when the tick has nothing to run. */
+  /**
+   * `setup` gives the setup of the last pass, `log` takes what the job sweeps
+   * did and what went wrong, one line each. `scheduler` is absent when the
+   * tick has nothing to run.
+   */
   constructor(
     private readonly opts: TickCommandOptions,
     private readonly dbPath: string,
-    private readonly setup: PassSetup,
+    private readonly setup: () => PassSetup,
+    private readonly log: (line: string) => void,
     private readonly scheduler?: Scheduler,
   ) {}
 
   /** Queue the report of a run that completed or failed. */
   add(entry: TickResultEntry): void {
     if (entry.status === "completed") this.unchecked.push(entry.taskId);
-    this.tail = this.tail.then(() => this.finish(entry));
+    this.unsent.push(messageOf(entry));
+    void this.queue(() => this.finish(entry));
   }
 
-  /** Report what is queued, then sweep every job, send the events of the tick itself and do the housekeeping. */
-  async endTick(): Promise<void> {
-    await this.tail;
+  /**
+   * Queue the part of the tick itself: sweep every job, send the events of the
+   * tick and do the housekeeping. A process that stays does it again and again;
+   * one that is still queued stands for the next. Settles with {@link settled}.
+   */
+  endTick(): Promise<void> {
+    if (!this.tickQueued) {
+      this.tickQueued = true;
+      void this.queue(() => this.tickPart());
+    }
+    return this.settled();
+  }
+
+  private async tickPart(): Promise<void> {
+    this.tickQueued = false;
     await this.step("the job sweep", () => this.sweepJobs());
-    await this.step("the channel events", () => this.emit(this.withSummary));
-    sweepHousekeeping(this.dbPath, this.setup.eiaNoticeDay());
-    this.open = false;
+    await this.step("the channel events", () => {
+      const event = "the events of the tick";
+      this.unsent.push(event);
+      return new Promise<void>((queued) => {
+        void this.emit(this.withSummary.splice(0), undefined, queued).finally(() => {
+          this.sent(event);
+          queued();
+        });
+      });
+    });
+    await this.step("the housekeeping", async () => sweepHousekeeping(this.dbPath, this.setup().eiaNoticeDay()));
+    this.round = newEmitRound();
   }
 
-  /** Settles when every queued run is reported. */
-  drained(): Promise<void> {
-    return this.tail;
+  /** How many pieces of work are queued or under way, a step that the queue went on without too. */
+  get left(): number {
+    return this.open;
   }
 
-  /** Settles when the steps the queue went on without have ended; undefined when there are none. */
-  left(): Promise<unknown> | undefined {
-    return this.leftSteps.size > 0 ? Promise.all(this.leftSteps) : undefined;
+  /** Whether something is {@link left}. */
+  get busy(): boolean {
+    return this.open > 0;
+  }
+
+  /** Settles when the queue is not {@link busy}. */
+  settled(): Promise<void> {
+    return this.busy ? new Promise((resolve) => this.onIdle.push(resolve)) : Promise.resolve();
+  }
+
+  /** The messages that nobody sends when the process ends now. */
+  lost(): string[] {
+    return [...new Set(this.unsent)];
+  }
+
+  private sent(what: string): void {
+    const at = this.unsent.indexOf(what);
+    if (at >= 0) this.unsent.splice(at, 1);
+  }
+
+  private queue(work: () => Promise<void>): Promise<void> {
+    this.tail = this.tail.then(work);
+    return this.during(this.tail);
+  }
+
+  /** Count `work`, which never rejects, as {@link busy} until it settles. */
+  private during(work: Promise<void>): Promise<void> {
+    this.open++;
+    return work.finally(() => {
+      if (--this.open === 0) for (const idle of this.onIdle.splice(0)) idle();
+    });
   }
 
   private async finish(entry: TickResultEntry): Promise<void> {
@@ -132,7 +195,7 @@ export class FinishQueue {
       this.withSummary.push(entry);
       return;
     }
-    await this.step(of("the channel events"), () => this.emit([entry], new Set(jobId !== undefined ? [jobId] : [])));
+    void this.emit([entry], new Set(jobId !== undefined ? [jobId] : []));
   }
 
   /**
@@ -154,34 +217,46 @@ export class FinishQueue {
 
   private async sweepJobs(jobId?: string): Promise<void> {
     if (!this.scheduler) return;
-    const swept = await sweepJobs(this.scheduler, new Date(), { sleepNow: this.setup.sleepNow(), jobId });
-    for (const line of swept.messages) this.say(this.jobLines, line);
+    const swept = await sweepJobs(this.scheduler, new Date(), { sleepNow: this.setup().sleepNow(), jobId });
+    for (const line of swept.messages) this.log(line);
   }
 
-  private async emit(results: readonly TickResultEntry[], jobs?: ReadonlySet<string>): Promise<void> {
-    const log = (line: string) => this.say(this.warnings, line);
-    const sent = await emitTickEvents(this.opts, this.dbPath, this.setup, { results, jobs, round: this.round, log });
-    if (!sent) this.withSummary.push(...results);
+  /** Send the events of ended runs, or of the tick; a run's are in the queues of their channels when this returns. Never rejects. */
+  private emit(results: readonly TickResultEntry[], jobs?: ReadonlySet<string>, onQueued?: () => void): Promise<void> {
+    const ended = async (): Promise<void> => {
+      const sent = await emitTickEvents(this.opts, this.dbPath, this.setup(), { results, jobs, round: this.round, log: this.log, queue: this.inTurn, onQueued });
+      if (sent) for (const entry of results) this.sent(messageOf(entry));
+      else this.withSummary.push(...results);
+    };
+    return this.during(ended().catch((err: unknown) => this.log(`tidegap: the channel events failed: ${errText(err)}`)));
   }
+
+  /** One message to a channel at a time. One over {@link CHANNEL_SEND_MS} is given up: it goes on and settles its own marks. */
+  private readonly inTurn: SendQueue = (job, send) => {
+    const { id } = job.channel;
+    const before = this.channels.get(id);
+    const ended = before ? before.then(send) : send();
+    const turn = (before ?? Promise.resolve()).then(async () => {
+      if (await endsWithin(ended, CHANNEL_SEND_MS)) return;
+      this.log(`tidegap: ${id}: ${job.event.kind} took more than ${CHANNEL_SEND_MS / 1000} s; the next message to it does not wait for it`);
+    });
+    this.channels.set(id, turn);
+    return ended;
+  };
 
   /** Run `work` for at most {@link FINISH_STEP_MS}; its error is one line, never a throw. */
   private async step(what: string, work: () => Promise<void>): Promise<void> {
     const ended = (async () => work())().catch((err: unknown) => {
-      this.say(this.warnings, `tidegap: ${what} failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.log(`tidegap: ${what} failed: ${errText(err)}`);
     });
     if (await endsWithin(ended, FINISH_STEP_MS)) return;
-    this.say(this.warnings, `tidegap: ${what} took more than ${FINISH_STEP_MS / 1000} s; the tick went on without waiting for it`);
-    this.leftSteps.add(ended);
-    void ended.then(() => this.leftSteps.delete(ended));
-  }
-
-  /** A line for the tick's message; for the log when that message is out. */
-  private say(lines: string[], line: string): void {
-    if (this.open) lines.push(line);
-    // eslint-disable-next-line no-console
-    else console.warn(line);
+    this.log(`tidegap: ${what} took more than ${FINISH_STEP_MS / 1000} s; the tick went on without waiting for it`);
+    void this.during(ended);
   }
 }
+
+export const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const messageOf = (entry: TickResultEntry) => `the message of ${entry.taskId}`;
 
 /** Whether `work` settles within `ms`. */
 export async function endsWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
@@ -279,6 +354,8 @@ interface EmitScope {
   jobs?: ReadonlySet<string>;
   round: EmitRound;
   log: (line: string) => void;
+  queue: SendQueue;
+  onQueued?: () => void;
 }
 
 /**
@@ -320,6 +397,8 @@ async function emitTickEvents(opts: TickCommandOptions, dbPath: string, setup: P
       results: scope.results,
       jobs: scope.jobs,
       round,
+      queue: scope.queue,
+      onQueued: scope.onQueued,
       ...(scope.jobs ? {} : await tickOnlyEvents(store, setup, round, now)),
       extraChannels: [osChannel(setup.osEnabled)],
       log,

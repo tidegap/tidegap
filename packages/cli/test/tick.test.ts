@@ -322,7 +322,7 @@ describe("the tick lock rule: rows a dead tick left running", () => {
     const r = await runTickOnce({ db: dbPath, envFile: join(dir, "no-env"), notify: false, exec: ps({ [live]: "Thu Nov  5 09:00:00 2026" }) });
     // A later ps start time proves a reused pid only where ps reads a stored start time (darwin).
     const freed = process.platform === "darwin" ? ["dead", "reused"] : ["dead"];
-    expect(r.message).toMatch(new RegExp(`^tick: 0 inspected, 0 dispatched, 0 failed, ${freed.length} to retry from `));
+    expect(r.message).toMatch(new RegExp(`^tick: ${freed.length} inspected, 0 dispatched, 0 failed, ${freed.length} to retry from `));
     const after = new TaskStore({ dbPath });
     try {
       // One retry by default: each freed row is queued again with an interrupted attempt.
@@ -482,11 +482,11 @@ describe("missing-provider-key warning", () => {
       expect(r.message).toMatch(/^tick: 0 inspected, 0 dispatched, 0 failed/);
       expect(r.message).toContain("!! WARNING: pending tasks need ANTHROPIC_API_KEY");
       expect(counts).toHaveBeenCalledTimes(2);
-      // No full-row read of the pending statuses for the count: `scheduled` is read by the due sweep, and the
+      // No full-row read of the pending statuses for the count: `scheduled` is read by the due sweep and once more before the exit, and the
       // re-plan sweep reads `queued` and `scheduled` narrowed to the rows it plans.
       const statuses = list.mock.calls.map(([f]) => f?.status).filter((s) => typeof s === "string");
       expect(statuses.filter((s) => s === "queued")).toEqual([]);
-      expect(statuses.filter((s) => s === "scheduled")).toHaveLength(1);
+      expect(statuses.filter((s) => s === "scheduled")).toHaveLength(2);
       expect(list.mock.calls.filter(([f]) => f?.unplanned).map(([f]) => f)).toEqual([{ status: ["queued", "scheduled"], unplanned: true }]);
     } finally {
       counts.mockRestore();

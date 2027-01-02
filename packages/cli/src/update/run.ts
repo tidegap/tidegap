@@ -1,7 +1,7 @@
 /**
  * `tidegap update` and `tidegap update --check` (KTD5, KTD6, KTD9). The
  * update targets the copy the services run. npm and pnpm global copies
- * install under the update lock, the tick lock and the busy test, with a
+ * install under the update lock and a hold on the ticks, with a
  * packed backup, a staging install checked by `npm audit signatures`, a
  * self-test with the service's `node` and a rollback from the backup with
  * no network. Every other kind prints its step and spawns nothing.
@@ -12,9 +12,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync 
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 
-import { holderStaleness, tryFileLock, type FileLock } from "../atomic-file.js";
+import { holderStaleness, tryFileLock } from "../atomic-file.js";
 import { underTest } from "../env.js";
 import type { ExecResult } from "../platform/index.js";
+import type { LiveWork } from "../run/live-work.js";
+import type { WorkHold } from "../run/work-hold.js";
 import { checkForUpdateWhenStale, isNewerVersion, readUpdateCache, updateCachePath, type UpdateRun } from "./cache.js";
 import type { AssetFetch } from "./archive.js";
 import type { RegistryFetch } from "./check.js";
@@ -30,8 +32,6 @@ import { stepFor, words } from "./words.js";
 /** The progress of the update, in the Tidegap home; the page reads it (KTD4). */
 export { UPDATE_LOCK_FILE, UPDATE_RUN_FILE } from "./run-file.js";
 const UPDATE_LOCK_TOUCH_MS = 5_000;
-/** As the tick touches its own lock (`commands/tick.ts`). */
-const TICK_LOCK_TOUCH_MS = 10_000;
 
 const CLI = "@tidegap/cli";
 const CORE = "@tidegap/core";
@@ -364,9 +364,9 @@ async function toolFor(c: Resolved, copy: Copy, pkgRoot: string): Promise<Tool |
   return { npm, env, install: (specs, offline) => ["pnpm", ["add", "-g", ...(offline ? ["--offline"] : []), ...specs]], root, prefixArgs: [] };
 }
 
-/** The update lock, the run file and the tick lock of one installing update. */
+/** The update lock, the run file and the hold on the ticks of one installing update. */
 export interface UpdateSession {
-  /** A task row runs or a tick holds its lock. */
+  /** A run lives, a tick works, or the ledger cannot be read. */
   busy: () => boolean;
   /** Start the run file for the target version. */
   begin: (target: string, step: string) => void;
@@ -374,44 +374,38 @@ export interface UpdateSession {
   step: (s: string, line?: string) => void;
   /** The run file's end state; prints the line; returns the code. */
   end: (state: UpdateRun["state"], line: string, code: number) => number;
-  /** The refusal of a busy test or a lock not taken: a running task, else a tick at work. */
+  /** The refusal of the last {@link busy} or {@link holdTicks}: it names the live runs. */
   busyLine: () => string;
-  /** Take the tick lock (touched while held), then the busy test; false = a tick holds it or a task runs. */
-  takeTickLock: () => boolean;
-  /** Release the tick lock (before the listener restarts). */
-  releaseTickLock: () => void;
+  /** Keep every tick away until {@link releaseTicks}; false = a run lives, a tick works, or the ledger cannot be read. */
+  holdTicks: () => boolean;
+  /** Let ticks start again (after the services restarted). */
+  releaseTicks: () => void;
 }
 
 /**
- * Run `body` under the update lock. Every lock it takes is touched while
- * held and released at the end (LIFO), also when `body` throws.
+ * Run `body` under the update lock. What it holds is kept fresh and is
+ * released at the end, also when `body` throws.
  */
 export async function withUpdateSession(c: Resolved, db: string, body: (s: UpdateSession) => Promise<number>): Promise<number> {
   mkdirSync(c.tidegapHome, { recursive: true, mode: 0o700 });
   const updateLock = tryFileLock(join(c.tidegapHome, UPDATE_LOCK_FILE), UPDATE_LOCK_STALE_MS, holderStaleness(UPDATE_LOCK_STALE_MS));
   if (!updateLock) return c.err(words.updateBusy), 1;
-  const held: { lock: FileLock; timer: NodeJS.Timeout }[] = [];
-  const hold = (lock: FileLock, every: number) => {
-    const timer = setInterval(() => lock.touch(), every);
-    timer.unref();
-    held.push({ lock, timer });
+  const touch = setInterval(() => updateLock.touch(), UPDATE_LOCK_TOUCH_MS);
+  touch.unref();
+  let ticks: WorkHold | undefined;
+  let work: LiveWork | undefined;
+  const releaseTicks = () => {
+    ticks?.release();
+    ticks = undefined;
   };
-  const releaseLast = () => {
-    const h = held.pop();
-    if (h) {
-      clearInterval(h.timer);
-      h.lock.release();
-    }
-  };
-  hold(updateLock, UPDATE_LOCK_TOUCH_MS);
   let run: UpdateRun | undefined;
   const write = (next: UpdateRun) => {
     run = next;
     writeUpdateRunFile(c.tidegapHome, run);
   };
   const session: UpdateSession = {
-    busy: () => c.host.taskRunning(db) || c.host.tickRunning(db),
-    busyLine: () => (c.host.taskRunning(db) ? words.taskRunning : words.tickBusy),
+    busy: () => (work = c.host.liveWork(db)) !== undefined,
+    busyLine: () => words.liveWork(work),
     begin: (target, step) => write({ state: "running", target, step, line: "", started_at: c.now().toISOString(), ended_at: null }),
     step: (s, line = "") => {
       if (run) write({ ...run, step: s, line });
@@ -421,16 +415,16 @@ export async function withUpdateSession(c: Resolved, db: string, body: (s: Updat
       (code === 0 ? c.out : c.err)(line);
       return code;
     },
-    takeTickLock: () => {
-      mkdirSync(dirname(db), { recursive: true, mode: 0o700 });
-      const tickLock = tryFileLock(`${db}.tick`, c.host.tickLockStaleMs);
-      if (!tickLock) return false;
-      hold(tickLock, TICK_LOCK_TOUCH_MS);
-      return !c.host.taskRunning(db);
+    holdTicks: () => {
+      const got = c.host.holdWork(db);
+      if ("why" in got) {
+        work = got;
+        return false;
+      }
+      ticks = got;
+      return true;
     },
-    releaseTickLock: () => {
-      if (held.length > 1) releaseLast();
-    },
+    releaseTicks,
   };
   try {
     return await body(session);
@@ -439,7 +433,9 @@ export async function withUpdateSession(c: Resolved, db: string, body: (s: Updat
     if (run?.state === "running") write({ ...run, state: "failed", line: words.stopped(run.step, (e as Error)?.message ?? String(e)), ended_at: c.now().toISOString() });
     throw e;
   } finally {
-    while (held.length) releaseLast();
+    releaseTicks();
+    clearInterval(touch);
+    updateLock.release();
   }
 }
 
@@ -463,15 +459,15 @@ export async function targetVersion(c: Resolved, installed: string, npm: (args: 
 }
 
 /**
- * KTD9, called while the tick lock is held: the dispatcher is stopped (it is
- * between ticks), the tick lock released, the listener restarted. Returns the
+ * KTD9, called while the ticks are held: the dispatcher is stopped (it is
+ * between ticks), the listener restarted, and only then ticks start again. Returns the
  * lines about the services; the reload marker is read, never cleared.
  */
 export async function restartServices(c: Resolved, s: UpdateSession, db: string, withMcp: boolean): Promise<string[]> {
   const lines = [words.tickNext];
   const dispatcherLine = stopDispatcher(c.host.dispatcher(db), db, probe(c), c.kill);
-  s.releaseTickLock();
   const listener = await restartListener({ platform: c.platform, home: c.home, uid: c.uid, exec: (cm, a) => c.exec(cm, a, { env: c.env, timeoutMs: QUICK_MS }), exists: c.exists });
+  s.releaseTicks();
   for (const line of [listener, dispatcherLine]) if (line) lines.push(line);
   if (c.exists(join(c.tidegapHome, "ui.json"))) lines.push(words.uiRestart);
   if (withMcp) lines.push(words.mcpRestart);
@@ -524,7 +520,7 @@ async function installGlobal(c: Resolved, copy: Copy, db: string, hasService: bo
       const audit = auditFailure(await npm(["audit", "signatures", "--prefix", stage]));
       if (audit) return s.end("failed", words.auditFailed(audit), 1);
 
-      if (!s.takeTickLock()) return s.end("failed", s.busyLine(), 1);
+      if (!s.holdTicks()) return s.end("failed", s.busyLine(), 1);
 
       s.step("install");
       // A global install stopped halfway can leave no working copy; the line names the way back first.

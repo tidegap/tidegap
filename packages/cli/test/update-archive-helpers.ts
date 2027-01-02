@@ -91,9 +91,8 @@ export function tempWorld(prefix: string, assets: Record<string, Buffer>): { roo
 /** An update host with no task, no tick and the given process table. */
 export function quietHost(tidegapHome: string, procs: Map<number, { startedAt: string; args: string }>): UpdateHost {
   return {
-    taskRunning: () => false,
-    tickRunning: () => false,
-    tickLockStaleMs: 60_000,
+    liveWork: () => undefined,
+    holdWork: () => ({ release: () => {} }),
     defaultDbPath: () => join(tidegapHome, "tasks.db"),
     reloadPendingFile: join(tidegapHome, "reload-pending"),
     dispatcher: () => undefined,

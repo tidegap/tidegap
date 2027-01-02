@@ -131,8 +131,8 @@ export interface DispatchOptions {
 export interface RunDetails {
   /** Steps of the run, in order: `command`, `prompt`. */
   steps?: string[];
-  /** The cap that stopped the run: `command_timeout`, `llm_timeout`, `budget`. */
-  stopped_by?: "command_timeout" | "llm_timeout" | "budget";
+  /** The cap that stopped the run: `command_timeout`, `llm_timeout`, `budget`, `output_limit`. */
+  stopped_by?: "command_timeout" | "llm_timeout" | "budget" | "output_limit";
   /** True when the command output went over `outputCapBytes` and the rest was dropped. */
   truncated?: boolean;
 }

@@ -368,6 +368,18 @@ describe("ClaudeCodeAdapter", () => {
     expect(err.message).toContain("boom");
   });
 
+  it("an answer over 32 MiB: the run is stopped and fails for good with the limit; the run beside it goes on", async () => {
+    const [flood, other] = await Promise.all([
+      failure(adapter("flood", { env: { PATH: "/usr/bin:/bin", FAKE_CLAUDE_MODE: "flood", FAKE_CLAUDE_BYTES: String(64 * 1024 * 1024) } }).dispatch("haiku", "x")),
+      adapter("success").dispatch("haiku", "y"),
+    ]);
+    expect(flood).toBeInstanceOf(NonRetryableError);
+    expect(flood.message).toContain("claude-code: stopped: it printed more than 32 MiB");
+    // The scheduler keeps the run's entry for what is left of it only when the error names the stop.
+    expect((flood as NonRetryableError).details).toMatchObject({ stopped_by: "output_limit" });
+    expect(other.text).toBe("OK");
+  });
+
   it("fails a missing binary with the install hint", async () => {
     const err = await failure(
       adapter("success", { binaryPath: join(root, "no-such-claude") }).dispatch("default", "hi"),
@@ -531,6 +543,29 @@ describe("ClaudeCodeAdapter", () => {
       ])("gets no SIGKILL when %s; the run settles", async (_name, table, pipes) => {
         await stopWithHelper(table, pipes);
         expect(isAlive(helper)).toBe(true);
+      }, 30_000);
+
+      it.each(["the time limit", "a cancel"])("gets no signal when claude ended before the stop (%s) and its helper holds the pipes; the run ends", async (kind) => {
+        const binaryPath = join(root, "early");
+        writeFileSync(
+          binaryPath,
+          `#!/bin/sh\n(i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done) </dev/null &\nmkdir -p "${log}"; echo $! > "${join(log, "grandchild")}"; echo $$ > "${join(log, "leader")}"\n`,
+        );
+        chmodSync(binaryPath, 0o755);
+        const stop = new AbortController();
+        const kill = vi.spyOn(process, "kill");
+        try {
+          const run = failure(adapter("success", { binaryPath, timeoutMs: kind === "a cancel" ? 60_000 : 2_000, processTable: () => processTable(realExec) }).dispatch("default", "hi", { signal: stop.signal }));
+          helper = await pidLine(join(log, "grandchild"));
+          const leader = await pidLine(join(log, "leader"));
+          expect(await goneWithin5s(leader)).toBe(true);
+          if (kind === "a cancel") stop.abort();
+          expect((await run).message).toContain(kind === "a cancel" ? "the task was cancelled" : "timed out");
+          expect(kill.mock.calls.filter(([pid, signal]) => pid === -leader && signal !== 0)).toEqual([]);
+          expect(isAlive(helper)).toBe(true);
+        } finally {
+          kill.mockRestore();
+        }
       }, 30_000);
     });
 

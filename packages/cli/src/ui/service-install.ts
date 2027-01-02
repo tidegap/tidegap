@@ -80,7 +80,7 @@ function outcomeOf(result: InstallArtifacts): Answer {
     case "unchanged":
       return { ok: true, line: `It was already set to start with the ${where}.` };
     case "deferred":
-      return { ok: true, line: `Saved. A task is running; the background service takes the change when it ends.` };
+      return { ok: true, line: "Saved. Tidegap is at work now, so the background service keeps its earlier settings. Do this again when no task runs." };
     default:
       return { ok: true, line: `The background service now starts with the ${where}.` };
   }

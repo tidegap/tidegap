@@ -64,10 +64,10 @@ describe("atomic-file: the holder's stamp", () => {
     const fresh = stamp();
     const old = `${"9".repeat(12)} ${"9".repeat(15)}\n`;
     // Between the write and the cut: the new stamp, then the old text's tail.
-    expect(isStale(fresh + old.slice(fresh.length))).toBeUndefined();
+    expect(isStale(fresh + old.slice(fresh.length), 0)).toBeUndefined();
     // A first stamp cut inside the pid or before the clock.
-    expect(isStale(fresh.slice(0, 3))).toBeUndefined();
-    expect(isStale(`${process.pid} `)).toBeUndefined();
+    expect(isStale(fresh.slice(0, 3), 0)).toBeUndefined();
+    expect(isStale(`${process.pid} `, 0)).toBeUndefined();
     // One holder's stamps never get shorter, so its own touch never leaves a tail.
     expect(stamp().length).toBeGreaterThanOrEqual(fresh.length);
   });

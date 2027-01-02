@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { setLockWaitMs, sweepStaleTemps, tryFileLock, withFileLock, writeFileAtomic } from "../src/atomic-file.js";
+import { fileLockHeld, setLockWaitMs, sweepStaleTemps, tryFileLock, withFileLock, writeFileAtomic, type LockStaleness } from "../src/atomic-file.js";
 import { readSecrets, writeSecrets } from "../src/channels/secrets.js";
 import { setEnvFileKey } from "../src/commands/env-file.js";
 
@@ -84,6 +84,20 @@ describe("atomic-file", () => {
       writeFileSync(`${target}.lock`, "");
     });
     expect(existsSync(`${target}.lock`)).toBe(true);
+  });
+
+  it("the rule of the holder's text gets the age of the lock, and decides before the mtime", () => {
+    const target = join(dir, "env");
+    writeFileSync(`${target}.lock`, "me");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${target}.lock`, old, old);
+    const rule = (isStale: LockStaleness["isStale"]): LockStaleness => ({ stamp: () => "x", isStale });
+    const ages: number[] = [];
+    expect(fileLockHeld(target, 1_000, rule((text, age) => (ages.push(age), text !== "me")))).toBe(true);
+    expect(tryFileLock(target, 1_000, rule(() => false))).toBeUndefined();
+    expect(fileLockHeld(target, 1_000, rule(() => undefined))).toBe(false);
+    expect(ages[0]).toBeGreaterThanOrEqual(60_000);
+    expect(ages[0]).toBeLessThan(120_000);
   });
 
   it("a stale takeover leaves no moved lock behind; a throwing write releases the lock", () => {

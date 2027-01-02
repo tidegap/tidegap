@@ -4,6 +4,7 @@
  */
 
 import type { InstallKind } from "./install-kind.js";
+import { liveRunsLine, type LiveWork } from "../run/live-work.js";
 import { pageWords } from "./page-words.js";
 
 export { stepFor } from "./page-words.js";
@@ -42,8 +43,11 @@ export const words = {
   noTarget: (error: string) => `npm could not tell the newest version (${error}). Check the network and npm's registry setting, then try again.`,
   notNewer: (installed: string, latest: string) => `Tidegap ${installed} is installed; the newest version is ${latest}. Nothing to install.`,
   notVisible: (version: string) => `npm cannot see ${CLI}@${version} with your npm settings (registry or mirror). Nothing was installed.`,
-  taskRunning: "A task is running. Run tidegap update again after it ends.",
-  tickBusy: "A tick is at work now. Nothing changed. Run tidegap update again in a minute.",
+  liveWork: (work: LiveWork | undefined) => {
+    if (work?.why === "runs") return `${liveRunsLine(work.ids)} Nothing changed. Run tidegap update again when no task runs; tidegap status shows the live runs, and tidegap jobs pause holds a job back.`;
+    if (work?.why === "ledger") return `Tidegap cannot read its ledger (${work.error}), so it cannot tell whether a task runs. Nothing changed. Run tidegap update again when tidegap status reads it.`;
+    return "A tick is at work now. Nothing changed. Run tidegap update again in a minute.";
+  },
   packFailed: (version: string, error: string) => `Could not keep a backup of ${version} (npm pack: ${error}). Nothing was installed.`,
   stageFailed: (error: string) => `The new version did not install in a staging folder (${error}). Nothing was installed.`,
   auditFailed: (error: string) => `npm audit signatures failed for the new version (${error}). Nothing was installed.`,
@@ -85,7 +89,8 @@ export const words = {
   listenerRestarted: "Restarted the channels listener.",
   listenerFailed: (error: string) => `The channels listener did not restart (${error}); it runs the old version until it restarts.`,
   dispatcherStopped: (pid: number) => `Stopped the page's dispatcher (pid ${pid}); start it again on the page.`,
-  dispatcherOld: (pid: number) => `The dispatcher with pid ${pid} runs the old version; stop it and start it again on the page.`,
+  dispatcherOld: (pid: number) =>
+    `Process ${pid} is recorded as the page's dispatcher, but Tidegap cannot prove that it is, so it did not stop it. Look at it with ps -p ${pid}. If it is tidegap tick --daemon, it may run the old version: stop it with kill ${pid}, then start it again on the page.`,
   uiRestart: "A running tidegap ui serves the old version until it restarts; the Mac app replaces it by itself.",
   mcpRestart: "Restart each MCP host (Claude Code, Cursor, Claude Desktop) to load the new @tidegap/mcp.",
   reloadPending: "launchd still runs an older tick agent: run tidegap install after the running task ends.",

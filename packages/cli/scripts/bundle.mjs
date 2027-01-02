@@ -1,7 +1,7 @@
 /**
  * Bundles `dist/program.js` (tsc output) with `@tidegap/core` and `commander`
- * into one file, and each resident entry (`dist/entries/*.js`, the processes
- * that stay up) into its own file with only the code it runs; `dist/index.js`
+ * into one file, and each entry (`dist/entries/*.js`: the processes that stay
+ * up, and the thread that guards a tick) into its own file with only the code it runs; `dist/index.js`
  * and the subpath files stay as tsc wrote them.
  */
 import { createHash } from "node:crypto";
@@ -63,17 +63,20 @@ const keepModuleUrls = (outDir) => ({
  * The program imports a resident entry's bundle at run time (only its command needs that code), so the entries stay out of the program's file;
  * the page server imports the program at run time for "Start it with the Mac" (`ui/service-install.js`), so the install code stays out of the page server's file;
  * `tidegap update` imports it for the ledger and tick code (`commands/update.js`), so that code is not carried twice;
- * the page server's Update route imports the update entry's bundle at run time (`ui/update-route.js`), so the update code stays out of the page server's file.
+ * the page server's Update route imports the update entry's bundle at run time (`ui/update-route.js`), so the update code stays out of the page server's file;
+ * the tick imports the watchdog's bundle at run time (`commands/tick.js`), so no other command loads it.
  */
 /** The files that import the program's bundle at run time: the page server's install, and `tidegap update` (its ledger and tick code, `updateHost`). */
 const PROGRAM_AT_RUN_TIME = [join(cliDist, "ui", "service-install.js"), join(cliDist, "commands", "update.js")];
+/** The one file that imports each of these entries' bundles at run time. */
+const ENTRY_AT_RUN_TIME = { "../entries/update.js": join(cliDist, "ui", "update-route.js"), "../entries/watchdog.js": join(cliDist, "commands", "tick.js") };
 const entriesAtRunTime = (outDir) => ({
   name: "entries-at-run-time",
   setup(b) {
     b.onResolve({ filter: /^\.\/entries\/[\w-]+\.js$/ }, (args) => (args.importer === join(cliDist, "program.js") ? { path: args.path, external: true } : undefined));
-    b.onResolve({ filter: /^\.\.\/entries\/update\.js$/ }, (args) => {
-      if (args.importer !== join(cliDist, "ui", "update-route.js")) return undefined;
-      const rel = posix(relative(outDir, join(cliDist, "entries", "update.js")));
+    b.onResolve({ filter: /^\.\.\/entries\/(update|watchdog)\.js$/ }, (args) => {
+      if (args.importer !== ENTRY_AT_RUN_TIME[args.path]) return undefined;
+      const rel = posix(relative(outDir, join(dirname(args.importer), args.path)));
       return { path: rel.startsWith(".") ? rel : `./${rel}`, external: true };
     });
     b.onResolve({ filter: /^\.\.\/program\.js$/ }, (args) => {
@@ -85,13 +88,13 @@ const entriesAtRunTime = (outDir) => ({
 });
 
 /**
- * The program, then one bundle per resident entry; each replaces its tsc file,
- * whose map no longer describes it. Nothing is written until all four are
- * built, and each carries the same stamp: a hash of every file the four read,
+ * The program, then one bundle per entry; each replaces its tsc file,
+ * whose map no longer describes it. Nothing is written until all are
+ * built, and each carries the same stamp: a hash of every file they read,
  * so the same sources give the same bundles and a bundle left from another
  * build has another stamp (`test/package-files.test.ts`).
  */
-const BUNDLES = ["program.js", "entries/channels-serve.js", "entries/ui-server.js", "entries/update.js"];
+const BUNDLES = ["program.js", "entries/channels-serve.js", "entries/ui-server.js", "entries/update.js", "entries/watchdog.js"];
 const inlined = new Map();
 const outputs = [];
 const inputs = new Set();

@@ -238,7 +238,7 @@ export function updateView(i: UpdateViewInputs): UpdateView {
 }
 
 /** The version in the running copy's package.json on disk, or undefined when it cannot be read. */
-function packageVersion(): string | undefined {
+export function packageVersion(): string | undefined {
   try {
     const v = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: unknown }).version;
     return typeof v === "string" ? v : undefined;

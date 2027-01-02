@@ -14,6 +14,7 @@ import {
   runQueueLater,
   runQueueCancel,
   runQueueCancelAll,
+  runQueueClearRuns,
   runQueueList,
   runQueueReply,
   runQueueReschedule,
@@ -25,6 +26,7 @@ import {
   renderHookLine,
   renderSessionHookBlock,
 } from "../src/commands/queue.js";
+import { takeTickLock } from "../src/run/tick-lock.js";
 import { runJobsAdd } from "../src/commands/jobs.js";
 import { runQueueAdd } from "../src/commands/queue-add.js";
 import { defaultDbPath } from "../src/commands/tick.js";
@@ -1487,6 +1489,48 @@ describe("queue cancel --release", () => {
     expect(look((s) => [s.get(id)!.status, s.runRegister().has(id)])).toEqual(["running", true]);
   });
 
+  it("of a cancelled task is refused while its tick still stops the run, and works once the stop is over", async () => {
+    const id = await running(process.ppid);
+    // A child that proves nothing: that alone does not keep the run from a release.
+    look((s) => s.setMeta("run_register", JSON.stringify({ [id]: { ...s.runRegister().get(id)!, child: { pid: "cut" } } })));
+    const exec = () => ({ status: 0, stdout: "Thu Nov  5 09:00:00 2026\n" });
+    await runQueueCancel(id, { db, feed, exec });
+    await expect(runQueueCancel(id, { db, feed, release: true, exec })).rejects.toThrow("a tick still stops it, so it cannot be released yet");
+    expect(look((s) => s.runRegister().has(id))).toBe(true);
+    look((s) => s.annotateEvent(id, "cancelled", { stopped_run: true }));
+    expect(await runQueueCancel(id, { db, feed, release: true, exec })).toContain("released");
+    expect(look((s) => s.runRegister().has(id))).toBe(false);
+  });
+
+  it("of a task cancelled after its run had ended works while the tick lives", async () => {
+    const id = await running(process.ppid);
+    // A time limit ended the run, its child proves nothing, and the task was queued again: no tick stops anything for the cancel.
+    look((s) => {
+      s.setMeta("run_register", JSON.stringify({ [id]: { ...s.runRegister().get(id)!, child: { pid: "cut" } } }));
+      s.upsert({ ...s.get(id)!, status: "scheduled" }, { kind: "attempt_failed", actor: "tick" });
+    });
+    const exec = () => ({ status: 0, stdout: "Thu Nov  5 09:00:00 2026\n" });
+    await runQueueCancel(id, { db, feed, exec });
+    expect(await runQueueCancel(id, { db, feed, release: true, exec })).toContain("released");
+    expect(look((s) => s.runRegister().has(id))).toBe(false);
+  });
+
+  it("a cancel without it works when the list of running tasks cannot be read, with --series too", async () => {
+    const s = new Scheduler({ dbPath: db, feed, signing: false });
+    const due = async (repeat?: "daily") =>
+      (await s.enqueueProviderCall({ type: "provider_call", provider: "anthropic", model: "m", prompt: "p" }, { deadline: new Date(Date.now() + 6 * 3_600_000), region: "DE", repeat })).taskId;
+    let ids: string[];
+    try {
+      ids = [await due(), await due("daily")];
+    } finally {
+      s.shutdown();
+    }
+    look((store) => store.setMeta("run_register", "{ cut"));
+    expect(await runQueueCancel(ids[0]!, { db, feed })).toContain("cancelled");
+    expect(await runQueueCancel(ids[1]!, { db, feed, series: true })).toContain("cancelled");
+    expect(look((store) => store.list({ status: "scheduled" }))).toEqual([]);
+  });
+
   it.each(["another run", "no run"])("is refused when the task has %s after the check, and changes nothing", async (now) => {
     const id = await running(process.ppid);
     const exec = () => {
@@ -1517,6 +1561,52 @@ describe("queue cancel --release", () => {
     const id = await running(NO_PID);
     look((s) => s.upsert({ ...s.get(id)!, status: "scheduled" }));
     expect(await runQueueRunNow(id, { db, feed })).toContain("waits for the earlier run of this task to stop");
+  });
+
+  describe("without a task id", () => {
+    it("clears a list of running tasks that cannot be read, and the task runs again", async () => {
+      const id = await running(NO_PID);
+      look((s) => {
+        s.setMeta("run_register", "{ cut");
+        s.upsert({ ...s.get(id)!, status: "scheduled" });
+      });
+      expect(await runQueueRunNow(id, { db, feed })).toContain("waits: the list of running tasks in the ledger cannot be read");
+      expect(runQueueClearRuns({ db })).toBe("released: the list of running tasks is cleared, and due tasks start at the next tick");
+      expect(look((s) => s.runRegister().size)).toBe(0);
+      expect(await runQueueRunNow(id, { db, feed })).toContain("runs on the next tick");
+    });
+
+    it("is refused when the list can be read, and keeps its runs", async () => {
+      const id = await running(NO_PID);
+      expect(() => runQueueClearRuns({ db })).toThrow("the list of running tasks can be read, so --release needs the id of one task");
+      expect(look((s) => s.runRegister().has(id))).toBe(true);
+      expect(() => runQueueClearRuns({ db: join(dir, "none.db") })).toThrow("can be read");
+      expect(existsSync(join(dir, "none.db"))).toBe(false);
+    });
+
+    it("is refused while a tick runs", async () => {
+      await running(NO_PID);
+      look((s) => s.setMeta("run_register", "{ cut"));
+      const lock = takeTickLock(db, () => ({ status: 1 }));
+      try {
+        expect(() => runQueueClearRuns({ db })).toThrow("a tick runs now");
+        expect(look((s) => s.getMeta("run_register"))).toBe("{ cut");
+      } finally {
+        lock!.release();
+      }
+    });
+
+    it("is a command: --release alone", async () => {
+      await running(NO_PID);
+      look((s) => s.setMeta("run_register", "[]"));
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await buildProgram().parseAsync(["node", "tidegap", "queue", "cancel", "--release", "--db", db]);
+        expect(log.mock.calls.flat().join("\n")).toContain("the list of running tasks is cleared");
+      } finally {
+        log.mockRestore();
+      }
+    });
   });
 
   it("cancels the row of a dead owner and removes its entry; a second time there is nothing to release", async () => {

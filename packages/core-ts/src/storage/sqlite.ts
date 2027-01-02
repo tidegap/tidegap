@@ -59,6 +59,7 @@
  * trails survive odd values without crashing the store.
  */
 
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
@@ -85,7 +86,22 @@ import {
 import { isChannelKind } from "../channels/kinds/index.js";
 import { snakeToCamelKey } from "../sign.js";
 import { EVENT_KINDS, type Channel, type EventKind } from "../channels/types.js";
-import { isBatchEntry, parseRunRegister, RUN_REGISTER_META_KEY, type ClaimBatchOptions, type ClaimResult, type ClaimRunOptions, type RunEntry, type RunStep } from "../run-register.js";
+import {
+  isBatchEntry,
+  parseRunRegister,
+  parseWorkOwner,
+  RUN_REGISTER_META_KEY,
+  runKey,
+  RunRegisterError,
+  WORK_OWNER_META_KEY,
+  writtenRunRegister,
+  type ClaimBatchOptions,
+  type ClaimResult,
+  type ClaimRunOptions,
+  type RunEntry,
+  type RunKey,
+  type RunStep,
+} from "../run-register.js";
 import { earlierRunWait, isDue, slotLimits, slotWait, type SlotRun, type SlotWait } from "../run-slots.js";
 import { isTaskEventKind, normalizeActor, type TaskEvent, type TaskEventActor, type TaskEventInput, type TaskEventKind } from "../task-events.js";
 
@@ -843,9 +859,11 @@ export class TaskStore {
    * instead of overwriting the newer timing.
    *
    * `event`, when given, is written to `task_events` in the same
-   * transaction, and only when the update hit. `dispatchId`, when given,
-   * also requires that event to be the row's newest dispatch, so the late
-   * writer of an earlier attempt misses. A write that settles a `running` row
+   * transaction, and only when the update hit. `run`, when given, names the
+   * attempt, so the late writer of an earlier one misses: a number is an
+   * event id and must be the row's newest dispatch, a text is the token of a
+   * batch claim and must be in the row's register entry, which for a number
+   * must have none. A write that settles a `running` row
    * removes its entry from the run register. A cancel leaves it, and so does
    * `keepRun`: the run may still be stopping.
    */
@@ -854,7 +872,7 @@ export class TaskStore {
     expectedStatuses: readonly TaskStatus[],
     unchangedSince?: TaskRecord<unknown>,
     event?: TaskEventInput,
-    dispatchId?: number,
+    run?: RunKey,
     keepRun = false,
   ): boolean {
     if (expectedStatuses.length === 0) return false;
@@ -876,8 +894,8 @@ export class TaskStore {
       for (const col of TIMING_GUARD_COLUMNS) params[`was_${col}`] = prev[col];
       guard = TIMING_GUARD_COLUMNS.map((col) => ` AND ${col} IS @was_${col}`).join("");
     }
-    if (dispatchId !== undefined) {
-      params.dispatch_id = dispatchId;
+    if (typeof run === "number") {
+      params.dispatch_id = run;
       guard += ` AND (${NEWEST_DISPATCH_SQL}) = @dispatch_id`;
     }
     const settles = !keepRun && expectedStatuses.includes("running") && record.status !== "running" && record.status !== "cancelled";
@@ -909,9 +927,13 @@ export class TaskStore {
          WHERE task_id = @task_id AND status IN (${placeholders})${guard}`,
       );
     return this.tx(() => {
+      // Unreadable: no later claim can have been made, and the answer of a paid batch must not get lost.
+      const register = settles || typeof run === "string" ? this.readableRuns() : undefined;
+      const token = register?.get(record.taskId)?.token;
+      if (register && run !== undefined && token !== (typeof run === "string" ? run : undefined)) return false;
       const hit = Number(update.run(params).changes) === 1;
       if (hit && event) this.insertEvent(record.taskId, event);
-      if (hit && settles) this.removeRun(record.taskId);
+      if (hit && settles && register?.delete(record.taskId)) this.writeRunRegister(register);
       return hit;
     });
   }
@@ -1595,12 +1617,18 @@ export class TaskStore {
 
   /** Write one ledger-wide meta value. */
   setMeta(key: string, value: string): void {
+    this.setMetas({ [key]: value });
+  }
+
+  /** Write several ledger-wide meta values in one statement. */
+  setMetas(values: Record<string, string>): void {
+    const entries = Object.entries(values);
     this.db
       .prepare(
-        `INSERT INTO meta (key, value) VALUES (?, ?)
+        `INSERT INTO meta (key, value) VALUES ${entries.map(() => "(?, ?)").join(", ")}
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
-      .run(key, value);
+      .run(...entries.flat());
   }
 
   /** Remove one meta value; a missing key is a no-op. */
@@ -1743,6 +1771,7 @@ export class TaskStore {
    */
   claimRun(taskId: string, opts: ClaimRunOptions): ClaimResult {
     return this.tx((): ClaimResult => {
+      if (!this.hasWorkRight(opts)) return { claimed: false, why: "other_owner" };
       const row = this.get(taskId);
       if (row?.status !== "scheduled") return { claimed: false, why: "moved_on" };
       if (!isDue(row, opts.now)) return { claimed: false, why: "not_due" };
@@ -1753,7 +1782,7 @@ export class TaskStore {
       if (typeof start === "string") return { claimed: false, why: start };
       const slot: SlotRun = { ...slotIdentity(row), ...(start.project !== undefined ? { project: start.project } : {}), long: start.long };
       if (opts.maxRuns !== undefined) {
-        const wait = slotWait(slotLimits(opts.maxRuns), [...register.values()].filter((entry) => !isBatchEntry(entry)), slot);
+        const wait = slotWait(slotLimits(opts.maxRuns), [...register.values()].filter((entry) => !isBatchEntry(entry) && !entry.unread), slot);
         if (wait) return { claimed: false, why: "slot_full", wait };
       }
       const routing = start.routingDecision ?? row.routingDecision;
@@ -1776,6 +1805,7 @@ export class TaskStore {
    */
   claimBatch(taskId: string, opts: ClaimBatchOptions): ClaimResult {
     return this.tx((): ClaimResult => {
+      if (!this.hasWorkRight(opts)) return { claimed: false, why: "other_owner" };
       const row = this.get(taskId);
       const submit = opts.phase === "batch_submit";
       if (row?.status !== (submit ? "scheduled" : "submitted")) return { claimed: false, why: "moved_on" };
@@ -1787,10 +1817,16 @@ export class TaskStore {
       }
       this.db.prepare(`UPDATE tasks SET status = 'running' WHERE task_id = ?`).run(taskId);
       const dispatchId = Number(this.db.prepare(`SELECT (${NEWEST_DISPATCH_SQL}) AS id FROM tasks WHERE task_id = ?`).get(taskId)?.id ?? 0);
-      register.set(taskId, { ...slotIdentity(row), long: false, dispatchId, owner: opts.owner, phase: opts.phase });
+      const token = randomUUID();
+      register.set(taskId, { ...slotIdentity(row), long: false, dispatchId, token, owner: opts.owner, phase: opts.phase });
       this.writeRunRegister(register);
-      return { claimed: true, record: { ...row, status: "running" }, dispatchId };
+      return { claimed: true, record: { ...row, status: "running" }, dispatchId, token };
     });
+  }
+
+  /** Whether the claimer has the right to start work now, when its claim asks for it. */
+  private hasWorkRight({ owner, checkRight }: Pick<ClaimRunOptions, "owner" | "checkRight">): boolean {
+    return !checkRight || parseWorkOwner(this.getMeta(WORK_OWNER_META_KEY))?.id === owner.id;
   }
 
   /** What holds back any claim of a `scheduled` row: a passed usage window, or an earlier run of it or of its job. */
@@ -1806,9 +1842,37 @@ export class TaskStore {
     return earlier && { claimed: false, why: "earlier_run", wait: earlier };
   }
 
-  /** The live runs and batch calls by task id ({@link RunEntry}). */
+  /**
+   * The live runs and batch calls by task id ({@link RunEntry}). An entry of a
+   * wrong shape takes its job from its row. Throws {@link RunRegisterError}
+   * when the register cannot be read.
+   */
   runRegister(): Map<string, RunEntry> {
-    return parseRunRegister(this.getMeta(RUN_REGISTER_META_KEY));
+    const register = parseRunRegister(this.getMeta(RUN_REGISTER_META_KEY));
+    for (const entry of register.values()) {
+      const jobId = entry.unread && entry.jobId === undefined ? this.get(entry.taskId)?.jobId : undefined;
+      if (jobId !== undefined) entry.jobId = jobId;
+    }
+    return register;
+  }
+
+  /** {@link runRegister}; undefined when it cannot be read: for a caller that starts nothing. */
+  private readableRuns(): Map<string, RunEntry> | undefined {
+    try {
+      return this.runRegister();
+    } catch (err) {
+      if (err instanceof RunRegisterError) return undefined;
+      throw err;
+    }
+  }
+
+  /** Remove a register that cannot be read; false, with nothing written, when it can. The user says that no earlier run is left. */
+  clearUnreadableRuns(): boolean {
+    return this.tx(() => {
+      if (this.readableRuns()) return false;
+      this.deleteMeta(RUN_REGISTER_META_KEY);
+      return true;
+    });
   }
 
   /** What the task waits for while an earlier run of it or of its job has not stopped; else undefined. */
@@ -1821,23 +1885,23 @@ export class TaskStore {
 
   private writeRunRegister(register: ReadonlyMap<string, RunEntry>): void {
     if (register.size === 0) this.deleteMeta(RUN_REGISTER_META_KEY);
-    else this.setMeta(RUN_REGISTER_META_KEY, JSON.stringify(Object.fromEntries(register)));
+    else this.setMeta(RUN_REGISTER_META_KEY, writtenRunRegister(register));
   }
 
-  /** Remove the task's entry; with `dispatchId`, only the entry of that run. Call inside a transaction. */
-  private removeRun(taskId: string, dispatchId?: number): boolean {
-    const register = this.runRegister();
-    const entry = register.get(taskId);
-    if (!entry || (dispatchId !== undefined && entry.dispatchId !== dispatchId)) return false;
+  /** Remove the task's entry; with `run`, only the entry of that run. An unreadable register stays as it is. Call inside a transaction. */
+  private removeRun(taskId: string, run?: RunKey): boolean {
+    const register = this.readableRuns();
+    const entry = register?.get(taskId);
+    if (!register || !entry || (run !== undefined && runKey(entry) !== run)) return false;
     register.delete(taskId);
     this.writeRunRegister(register);
     return true;
   }
 
-  /** The run `dispatchId` of a task has stopped: remove its register entry, if it still has one. */
-  endRun(taskId: string, dispatchId: number): boolean {
-    if (!this.runRegister().has(taskId)) return false;
-    return this.tx(() => this.removeRun(taskId, dispatchId));
+  /** The run `run` of a task has stopped: remove its register entry, if it still has one. */
+  endRun(taskId: string, run: RunKey): boolean {
+    if (!this.readableRuns()?.has(taskId)) return false;
+    return this.tx(() => this.removeRun(taskId, run));
   }
 
   /**
@@ -1853,7 +1917,7 @@ export class TaskStore {
       const register = this.runRegister();
       const entry = register.get(taskId);
       if (entry?.dispatchId !== dispatchId) throw new Error(`task ${taskId} has no entry in the run register`);
-      const { child: _ended, ...rest } = entry;
+      const { child: _ended, unread: _repaired, ...rest } = entry;
       register.set(taskId, { ...rest, ...step });
       this.writeRunRegister(register);
       return true;
@@ -1868,14 +1932,15 @@ export class TaskStore {
   /**
    * The run of this row's job that holds its claim back: one that is running
    * or submitted, else one that left `running` and has not stopped yet (the
-   * run register). Its task id, or undefined.
+   * run register). Its task id, or undefined. A register that cannot be read
+   * names none: this is what a reply says, and the claim decides.
    */
   activeJobRun(taskId: string): string | undefined {
     const active = this.activeJobRow(taskId);
     if (active) return active;
-    const register = this.runRegister();
-    const jobId = register.size > 0 ? this.get(taskId)?.jobId : undefined;
-    return jobId === undefined ? undefined : [...register.values()].find((run) => run.jobId === jobId && run.taskId !== taskId)?.taskId;
+    const register = this.readableRuns();
+    const jobId = register?.size ? this.get(taskId)?.jobId : undefined;
+    return !register || jobId === undefined ? undefined : [...register.values()].find((run) => run.jobId === jobId && run.taskId !== taskId)?.taskId;
   }
 
   /** Another run of this row's job that is running or submitted. */

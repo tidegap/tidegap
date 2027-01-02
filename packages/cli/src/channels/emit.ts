@@ -385,7 +385,8 @@ export async function deliverPayload(
 export function tickResultEvents(store: Pick<EmitStore, "get"> & EmitJobStore, results: readonly TickResultEntry[], now: Date): ChannelEvent[] {
   const out: ChannelEvent[] = [];
   for (const r of results) {
-    if (r.status !== "completed" && r.status !== "failed") continue;
+    // The row of a dropped outcome tells of another run, or of a cancel.
+    if (r.dropped || (r.status !== "completed" && r.status !== "failed")) continue;
     const task = store.get(r.taskId);
     if (!task || (task.status !== "completed" && task.status !== "failed")) continue;
     const job = task.jobId ? store.getJob?.(task.jobId) : undefined;
@@ -794,6 +795,10 @@ export interface EmitInput {
   jobs?: ReadonlySet<string>;
   /** Shared by the emits of one tick; default a tick with this one emit. */
   round?: EmitRound;
+  /** As in {@link sendJobs}. */
+  queue?: SendQueue;
+  /** Called once the sends are in `queue`, or there is none to make: an emit after this one is behind it at each channel. */
+  onQueued?: () => void;
   /** The tick's readiness; only problems in `readinessScope` are reported. */
   readiness?: Readiness;
   /** Default {@link RUNNER_CODES}; the CLI tick passes these plus {@link TICKER_CODES}. */
@@ -889,7 +894,9 @@ export async function emitEvents(input: EmitInput): Promise<{ sent: number; fail
     undoNoticeClaims(notices?.claims ?? [], () => false, log);
     return { sent: 0, failed: 0 };
   }
-  const res = await sendJobs(jobs, input.send, log, now, input.store, round);
+  const sending = sendJobs(jobs, input.send, log, now, input.store, round, input.queue);
+  input.onQueued?.();
+  const res = await sending;
   if (!res.sentKinds.has("digest")) {
     // The summary reached no channel: it and the alerts folded into it are sent again next run.
     for (const k of folded) held.add(k);
@@ -900,7 +907,7 @@ export async function emitEvents(input: EmitInput): Promise<{ sent: number; fail
     const resend = dropped.filter((j) => missed.has(j.channel.id));
     // An alert a delivered summary carried reached that channel: it is sent, so a waiting channel's hold cannot resend it to it.
     for (const j of dropped) if (!missed.has(j.channel.id)) res.sentKinds.add(j.event.kind);
-    if (resend.length > 0) addResult(res, await sendJobs(resend, input.send, log, now, input.store, round));
+    if (resend.length > 0) addResult(res, await sendJobs(resend, input.send, log, now, input.store, round, input.queue));
   }
   undoUnsent(res, undo, log, held);
   // Per notice, not per kind: another task_failed that got through says nothing about this notice.
@@ -1011,7 +1018,8 @@ function maybeDelivered(err: unknown): boolean {
  * A ticker alert or "running again" that a channel may have taken counts as
  * sent for the marks, and still starts the backoff
  * ({@link countsAsSentWhenMaybeDelivered}). With `round`, a channel's
- * failures in one tick extend its backoff once.
+ * failures in one tick extend its backoff once. `queue` gives each send, with
+ * its record, its turn; without one they go one after the other.
  */
 export async function sendJobs(
   jobs: readonly SendJob[],
@@ -1020,13 +1028,14 @@ export async function sendJobs(
   now: Date = new Date(),
   store?: Pick<EmitStore, "getMeta" | "setMeta">,
   round: EmitRound = newEmitRound(),
+  queue: SendQueue = oneByOne(),
 ): Promise<SendResult> {
   let sent = 0;
   let failed = 0;
   const sentKinds = new Set<EventKind>();
   const failedKinds = new Set<EventKind>();
-  const failedJobs: SendJob[] = [];
-  for (const job of jobs) {
+  const notSent = new Set<SendJob>();
+  const sendOne = async (job: SendJob): Promise<void> => {
     try {
       await send(job.channel, eventMessage(job.event, now), job.event);
       sent++;
@@ -1040,13 +1049,22 @@ export async function sendJobs(
         log(`tidegap: ${job.channel.id}: ${job.event.kind} may have arrived, not sent again: ${why}`);
       } else {
         failedKinds.add(job.event.kind);
-        failedJobs.push(job);
+        notSent.add(job);
         log(`tidegap: ${job.channel.id}: ${job.event.kind} not sent: ${why}`);
       }
       recordLast(store, job.channel, now, { ok: false, code: err instanceof DeliveryError ? err.code : "error" }, log, round);
     }
-  }
-  return { sent, failed, sentKinds, failedKinds, failedJobs };
+  };
+  await Promise.all(jobs.map((job) => queue(job, () => sendOne(job))));
+  return { sent, failed, sentKinds, failedKinds, failedJobs: jobs.filter((job) => notSent.has(job)) };
+}
+
+/** Runs `send`, which never rejects, when it is the turn of `job`; settles with it. */
+export type SendQueue = (job: SendJob, send: () => Promise<void>) => Promise<void>;
+
+function oneByOne(): SendQueue {
+  let tail = Promise.resolve();
+  return (_job, send) => (tail = tail.then(send));
 }
 
 /** {@link writeLast} for an event send; the implicit `os` has no record, and a ledger error is one log line. */

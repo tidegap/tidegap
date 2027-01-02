@@ -41,6 +41,14 @@ In Claude Code, run `/tidegap:plan --by 24h`: it shows the chosen window and que
 
 Run `tidegap update`. It updates the copy the tick daemon runs and names the next step for the Mac app and the browser extension when they are installed. `tidegap update --app` (macOS) replaces the Mac app with the release archive of the same version, and `tidegap update --extension` replaces the unpacked extension files in `~/.tidegap/extension/chrome`. Both download from GitHub Releases and check the archive against the SHA-256 the CLI package records. After an app update, macOS may ask again for the app's permissions (notifications, launch at login). After an extension update, open the popup and press Reload. Until a release attaches the archives and their hashes, both commands say that this version carries no archive hashes, and replace nothing.
 
+`tidegap update` needs a moment when no task runs. While one runs it changes nothing and names the task; `tidegap status` shows the live runs. It does not wait, so on a queue that is never idle make the moment yourself: `tidegap jobs pause <job-id>` holds a job back, and `tidegap queue later <task-id>` moves a waiting task. It also changes nothing when it cannot read the ledger. From the install until the services are restarted, no tick can start a task. `tidegap install` writes its files at any time, but on macOS it reloads the tick service only when no task runs; else it says so, and you run it again later.
+
+What to know about a mix of versions:
+
+- When a package manager replaced the copy while a task ran, the old tick process starts nothing more. The live task ends normally, and only then does the new version start the next one.
+- A `tidegap tick --daemon` that you started by hand ends after its current run when another version is installed, and exits 1. No task runs until you start it again. One of version 0.37.2 or earlier goes on with the old code. `tidegap update` names the recorded process when it cannot prove what it is, with the command that stops it.
+- A tick of an older version does not know the rule that one process works on a ledger. Do not run one beside a newer tick.
+
 ### Libraries {#libraries}
 
 Call the scheduler from your own code instead of an agent host:

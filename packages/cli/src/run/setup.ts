@@ -10,6 +10,7 @@ import {
   buildDefaultGridFeed,
   carbonBudgetConfigPath,
   GeminiAdapter,
+  LAST_PASS_META_KEY,
   LAST_TICK_META_KEY,
   loadCarbonBudgetConfig,
   loadNoticeLanguage,
@@ -18,6 +19,7 @@ import {
   OpenAIAdapter,
   parseKeyValues,
   regionDataSource,
+  RunRegisterError,
   stripControlChars,
   TaskStore,
   TICK_BY_META_KEY,
@@ -79,6 +81,8 @@ export interface PassSetup {
   claudeWarnings: string[];
   region: string;
   feed: GridFeed;
+  /** What the feed was built from, compared only: it holds keys. */
+  feedFrom: string;
   /** See {@link TickFeed}. */
   eiaNoticeDay: TickFeed["eiaNoticeDay"];
   /** OS toasts on (`--no-notify`, `TIDEGAP_NO_NOTIFY`, `TIDEGAP_NOTIFY=0` turn them off). */
@@ -92,9 +96,15 @@ export interface PassSetup {
 /**
  * Read everything a pass needs. `before` is the setup of the process's last
  * pass: its adapters are kept while the settings they were built from are
- * the same.
+ * the same, and its feed for the same UTC day too. `evidence` false leaves
+ * the evidence of the tick as it is.
  */
-export async function setUpPass(opts: TickCommandOptions, dbPath: string, startedBy: TickSource, before?: PassSetup): Promise<PassSetup> {
+export async function setUpPass(
+  opts: TickCommandOptions,
+  dbPath: string,
+  startedBy: TickSource,
+  { before, evidence = true }: { before?: PassSetup; evidence?: boolean } = {},
+): Promise<PassSetup> {
   // Sync the standardized secrets file into the environment on every tick,
   // so a `--daemon` drops a removed key and picks up a changed one — covers
   // launchd (bare env), systemd, and manual cron uniformly. Explicit env
@@ -152,10 +162,12 @@ export async function setUpPass(opts: TickCommandOptions, dbPath: string, starte
   const snapshot: TickRunnersSnapshot = { at: new Date().toISOString(), providers: Object.keys(adapters).sort(), claude_lookup: claudeLookup };
   const start = Date.now();
   const sleepNow = opts.sleepNow !== undefined ? opts.sleepNow : readSleep();
-  recordTickEvidence(dbPath, snapshot, startedBy, sleepNow);
-  const region = currentRegion({ flag: opts.region, env: env.defaultRegion, configPath: opts.budgetConfig }).region;
-  const { feed, eiaNoticeDay } = tickFeed(env.grid, dbPath, region);
   const idle = llmCount === 0 && !pendingNow().has("command") && !hasCommandJobs(dbPath) && !hasUnfinishedRuns(dbPath);
+  if (evidence) recordTickEvidence(dbPath, snapshot, startedBy, sleepNow, idle);
+  const region = currentRegion({ flag: opts.region, env: env.defaultRegion, configPath: opts.budgetConfig }).region;
+  // A new feed each UTC day: it says once a day that a key is missing.
+  const feedFrom = JSON.stringify([env.grid, region, snapshot.at.slice(0, 10)]);
+  const { feed, eiaNoticeDay } = before?.feedFrom === feedFrom ? before : tickFeed(env.grid, dbPath, region);
   return {
     runners,
     snapshot,
@@ -165,6 +177,7 @@ export async function setUpPass(opts: TickCommandOptions, dbPath: string, starte
     claudeWarnings: claudeBin ? [budget, toolSet, resumeBudget, resume].flatMap((s) => s.warning ?? []) : [],
     region,
     feed,
+    feedFrom,
     eiaNoticeDay,
     osEnabled: opts.notify !== false && !env.noNotify && !notifyDisabledInConfig(opts.budgetConfig),
     // The environment wins over ~/.tidegap/config. Core does not read the
@@ -370,8 +383,9 @@ function hasUnfinishedRuns(dbPath: string): boolean {
   try {
     store = new TaskStore({ dbPath });
     return store.list({ runningOrClosure: true, limit: 1 }).length > 0 || store.runRegister().size > 0;
-  } catch {
-    return false;
+  } catch (err) {
+    // A tick says that the register cannot be read.
+    return err instanceof RunRegisterError;
   } finally {
     store?.close();
   }
@@ -419,17 +433,17 @@ export function missingProviderKeysForPending(
  * machine's sleep counter at this tick (`last_tick_sleep`, with the tick
  * time; removed when it cannot be read) and who started the tick
  * (`last_tick_by`). Written before the no-adapter return, so a machine
- * without runners reads as `no_runner`, not `no_daemon`. Best-effort: an
- * unwritable ledger skips it.
+ * without runners reads as `no_runner`, not `no_daemon`. An `idle` tick has
+ * nothing to start and makes no pass, so it writes `last_pass_at` here.
+ * Best-effort: an unwritable ledger skips it.
  */
-function recordTickEvidence(dbPath: string, snapshot: TickRunnersSnapshot, by: TickSource, sleepNow: SleepReading | null): void {
+function recordTickEvidence(dbPath: string, snapshot: TickRunnersSnapshot, by: TickSource, sleepNow: SleepReading | null, idle: boolean): void {
   let store: TaskStore | undefined;
   try {
     store = new TaskStore({ dbPath });
-    store.setMeta(LAST_TICK_META_KEY, snapshot.at);
+    store.setMetas({ [LAST_TICK_META_KEY]: snapshot.at, [TICK_BY_META_KEY]: by, ...(idle ? { [LAST_PASS_META_KEY]: snapshot.at } : {}) });
     writeTickRunners(store, snapshot);
     writeTickSleep(store, sleepNow, new Date(snapshot.at));
-    store.setMeta(TICK_BY_META_KEY, by);
   } catch {
     // unreadable ledger: the tick itself reports the problem
   } finally {

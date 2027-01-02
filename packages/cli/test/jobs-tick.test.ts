@@ -477,6 +477,13 @@ describe("tidegap tick with jobs", () => {
     expect(readiness.ticker.recent).toBe(true);
   });
 
+  it("with no LLM adapter and no job, a tick still says that the list of running tasks cannot be read", async () => {
+    ledger((s) => s.setMeta("run_register", "{ cut"));
+    const base = tickOpts();
+    const { message } = await runTickOnce({ ...base, claudeLookup: { ...base.claudeLookup!, isExecutable: () => false } });
+    expect(message).toContain("`tidegap queue cancel --release` clears the list");
+  });
+
   it("with no LLM adapter, the sweep still frees a command run left running by a dead tick", async () => {
     const { taskId } = await dueJob({ template: { runner: "command", command: "echo ok", cwd: root, secrets: [] } });
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -508,7 +515,8 @@ describe("tidegap tick with jobs", () => {
 
   it("with an Anthropic key, a due openai row still fails with the no-adapter message", async () => {
     process.env.ANTHROPIC_API_KEY = "test-key";
-    const prompt = await dueJob({ title: "Mail", template: { runner: "prompt", prompt: "check my mail", provider: "openai", tools: "none" } });
+    // The window puts the next occurrence on tomorrow. Without one, an occurrence that never ran can be followed by one that is due now.
+    const prompt = await dueJob({ title: "Mail", window: { start: "00:00", end: "23:59" }, template: { runner: "prompt", prompt: "check my mail", provider: "openai", tools: "none" } });
     const base = tickOpts();
     const r = await runTickOnce({ ...base, claudeLookup: { ...base.claudeLookup!, isExecutable: () => false } });
     expect(r.message).toContain("0 dispatched, 1 failed");

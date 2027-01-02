@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLI_AGENTS_BLOCK, TaskStore } from "@tidegap/core";
+import { CLI_AGENTS_BLOCK, mockGridFeed, Scheduler, TaskStore, WORK_OWNER_META_KEY } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tryFileLock } from "../src/atomic-file.js";
 import { INSTALL_LOCK_STALENESS, InstallBusyError, runInstall, type InstallOptions } from "../src/commands/install.js";
@@ -472,6 +472,46 @@ describe("tidegap install: default mode and load", () => {
     const r = await runInstall(base({ mode: "server", exec }));
     expect(calls.some((c) => c.includes("bootout"))).toBe(false);
     expect(r.load?.action).toBe("deferred");
+  });
+
+  it("no tick can start a run between the service manager's answer and the reload, and one can after it", async () => {
+    mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+    writeFileSync(plist(), "<old/>");
+    mkdirSync(join(home, ".tidegap"), { recursive: true });
+    const dbPath = join(home, ".tidegap", "queue.db");
+    new TaskStore({ dbPath }).close();
+    // A tick that took a stale lock file: only the ledger can stop it.
+    const tick = new Scheduler({ dbPath, feed: mockGridFeed(), signing: false, lockedTick: { tick: { id: "tick-b", pid: 4242, started_at: new Date().toISOString() }, isRunning: () => true } });
+    try {
+      const { exec: answer, calls } = launchd({ loaded: true });
+      const may: [string, boolean][] = [];
+      const exec: typeof answer = (cmd, args) => {
+        if (cmd === "launchctl") may.push([args[0]!, tick.takeWork()]);
+        return answer(cmd, args);
+      };
+      expect((await runInstall(base({ mode: "server", exec }))).load?.action).toBe("loaded");
+      expect(calls.some((c) => c.startsWith("launchctl bootout"))).toBe(true);
+      expect(may.slice(0, 3)).toEqual([["print", false], ["bootout", false], ["bootstrap", false]]);
+      expect(tick.takeWork()).toBe(true);
+    } finally {
+      tick.shutdown();
+    }
+  });
+
+  it.each([
+    ["the ledger cannot be read", (store: TaskStore) => store.setMeta("run_register", "{ cut"), "Tidegap cannot read its ledger"],
+    ["another process has the right to start work", (store: TaskStore) => store.setMeta(WORK_OWNER_META_KEY, JSON.stringify({ id: "tick-b", pid: process.ppid, kind: "tick", beat: Date.now() })), "A tick is at work now."],
+  ])("postpones the reload when %s", async (_name, set, why) => {
+    mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+    writeFileSync(plist(), "<old/>");
+    mkdirSync(join(home, ".tidegap"), { recursive: true });
+    const store = new TaskStore({ dbPath: join(home, ".tidegap", "queue.db") });
+    set(store);
+    store.close();
+    const { exec, calls } = launchd({ loaded: true });
+    const r = await runInstall(base({ mode: "server", exec }));
+    expect(calls.some((c) => c.includes("bootout"))).toBe(false);
+    expect(r.load).toMatchObject({ action: "deferred", message: expect.stringContaining(why) });
   });
 
   it("one install at a time: a second one while the first waits on launchctl throws busy, writes nothing and calls nothing", async () => {

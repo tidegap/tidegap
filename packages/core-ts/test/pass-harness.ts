@@ -23,6 +23,7 @@ export const never = () => new Promise<never>(() => undefined);
 export interface PassHarness {
   s: Scheduler;
   store: TaskStore;
+  dbPath: string;
   /** Forecasts hang while true. */
   feed: { hangs: boolean; asked: number };
   put(taskId: string, extra?: Partial<TaskRecord<unknown>>): void;
@@ -51,6 +52,7 @@ export function passHarness(opts: Partial<SchedulerOptions> = {}): PassHarness {
   return {
     s,
     store,
+    dbPath,
     feed,
     put(taskId, extra = {}) {
       store.upsert({

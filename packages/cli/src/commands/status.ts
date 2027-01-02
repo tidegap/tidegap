@@ -2,14 +2,16 @@
  * `tidegap status` (coherence U4, R4): will queued tasks run? One line per
  * fact (daemon, last tick, runners, pending tasks), then the readiness
  * line, then the release check's line when a newer release is out (updates
- * plan KTD14). Exit 0 when ready, 1 when not. Works with no `~/.tidegap` and
- * no ledger, and never creates either. Never asks the network: the release
- * check comes from its cache.
+ * plan KTD14). The live runs, the last complete pass and a tick process that
+ * gives no sign of life are facts too: a hang must show here. Exit 0 when
+ * ready, 1 when not. Works with no `~/.tidegap` and no ledger, and never
+ * creates either. Never asks the network: the release check comes from its
+ * cache.
  */
 
 import { existsSync } from "node:fs";
 
-import { pendingProvidersFromStore, problemLine, stripControlChars, TaskStore, type DaemonFact, type Readiness } from "@tidegap/core";
+import { LAST_PASS_META_KEY, pendingProvidersFromStore, problemLine, RunRegisterError, stripControlChars, TaskStore, type DaemonFact, type Readiness } from "@tidegap/core";
 
 import { deliveryReport, statusDeliveryLine, type DeliveryOptions, type DeliveryReport } from "./delivery.js";
 import { gatherReadiness, type GatherReadinessOptions } from "../readiness.js";
@@ -17,6 +19,7 @@ import { listenerUnitStatus, type DaemonStatus } from "../platform/index.js";
 import { updateFieldOnce, type UpdateSourceOptions } from "../update/cache.js";
 import { updateLine } from "../update/sentence.js";
 import { heldBackLine, heldBackRuns, type HeldBackRun } from "../run/leftovers.js";
+import { silentTick } from "../run/tick-lock.js";
 import { defaultDbPath, tickRunning } from "./tick.js";
 
 export interface StatusCommandOptions extends GatherReadinessOptions {
@@ -57,18 +60,67 @@ function pendingByProvider(dbPath: string): Record<string, number> {
   }
 }
 
-/** The runs that hold back another one and that no process owns; none when the ledger does not exist. */
-function heldBack(dbPath: string, now: Date, exec: StatusCommandOptions["exec"]): HeldBackRun[] {
-  if (!existsSync(dbPath)) return [];
+/** A live run, for `tidegap status`. */
+export interface LiveRun {
+  task_id: string;
+  /** When it was sent, when the ledger has it. */
+  started_at: string | null;
+}
+
+/** What the ledger says about the work of the ticks. */
+interface TickWork {
+  /** When a pass last reached its end. */
+  lastPassAt?: string;
+  live: LiveRun[];
+  /** The runs that hold back another one and that no process owns. */
+  held: HeldBackRun[];
+  /** The sentence when the list of runs cannot be read. */
+  unreadable?: string;
+  /** The tick process that gives no sign of life. */
+  silent?: { pid: number; since: Date };
+}
+
+/** {@link TickWork}; empty when the ledger does not exist. */
+function tickWork(dbPath: string, now: Date, exec: StatusCommandOptions["exec"]): TickWork {
+  const out: TickWork = { live: [], held: [] };
+  if (!existsSync(dbPath)) return out;
+  out.silent = silentTick(dbPath, now, exec);
   let store: TaskStore | undefined;
   try {
     store = new TaskStore({ dbPath });
-    return heldBackRuns(store, { tickRuns: tickRunning(dbPath), now, exec });
-  } catch {
-    return [];
+    out.lastPassAt = store.getMeta(LAST_PASS_META_KEY);
+    out.live = store.list({ status: "running" }).map(({ taskId }) => ({ task_id: taskId, started_at: store!.listTaskEvents(taskId).filter((e) => e.kind === "dispatched").at(-1)?.at ?? null }));
+    out.held = heldBackRuns(store, { tickRuns: tickRunning(dbPath), now, exec });
+    // A run that waits for its end has its own line.
+    const named = new Set(out.held.map((run) => run.task_id));
+    out.live = out.live.filter((run) => !named.has(run.task_id));
+  } catch (err) {
+    if (err instanceof RunRegisterError) out.unreadable = `Tasks will not run: ${err.message}.`;
   } finally {
     store?.close();
   }
+  return out;
+}
+
+/** Ticks that go on this long after the last complete pass did not reach the end of theirs. */
+const NO_PASS_MS = 10 * 60_000;
+
+/** The lines about the work of the ticks that go after `Last tick:`. */
+function tickWorkLines(work: TickWork, lastTickAt: string | null, sleptS: number, now: Date): string[] {
+  const lines: string[] = [];
+  const { lastPassAt, silent } = work;
+  if (lastPassAt !== undefined && Number.isFinite(Date.parse(lastPassAt))) {
+    const late = lastTickAt !== null && Date.parse(lastTickAt) - Date.parse(lastPassAt) > NO_PASS_MS;
+    lines.push(`Last pass:  ${tickAge(lastPassAt, late ? 0 : sleptS, now)} (${lastPassAt})${late ? "; no tidegap tick has reached the end of a pass since then; its log says why if it still runs" : ""}`);
+  }
+  if (silent) {
+    lines.push(
+      `Tick:       process ${silent.pid} works on the queue, but has given no sign of life for ${Math.floor((now.getTime() - silent.since.getTime()) / 60_000)} min. ` +
+        "After a sleep of the computer that ends within seconds. If it stays, the process hangs: end it, and the next tick goes on.",
+    );
+  }
+  for (const run of work.live) lines.push(`Running:    ${stripControlChars(run.task_id)}${run.started_at ? `, started ${tickAge(run.started_at, 0, now)}` : ""}`);
+  return lines;
 }
 
 /**
@@ -104,11 +156,13 @@ export function channelsLine(paired: number, unit: DaemonStatus): string | null 
   return `Channels:   telegram ${paired} paired; ${listener}`;
 }
 
-/** The status lines for a readiness result; `update` (the summary's `lines.update`) goes last. */
-export function renderStatus(r: Readiness, pending: Record<string, number>, now: Date, channels: string | null = null, delivery: string | null = null, update: string | null = null, held: readonly HeldBackRun[] = []): string {
+/** The status lines for a readiness result; `work.unreadable` says why no task starts although it is ready, and `update` (the summary's `lines.update`) goes last. */
+export function renderStatus(r: Readiness, pending: Record<string, number>, now: Date, channels: string | null = null, delivery: string | null = null, update: string | null = null, work: TickWork = { live: [], held: [] }): string {
+  const { held, unreadable } = work;
   const lines: string[] = [];
   lines.push(`Daemon:     ${DAEMON_TEXT[r.ticker.daemon]}`);
   lines.push(`Last tick:  ${r.ticker.last_tick_at ? `${tickAge(r.ticker.last_tick_at, r.ticker.slept_s, now)} (${r.ticker.last_tick_at})` : "never"}`);
+  lines.push(...tickWorkLines(work, r.ticker.last_tick_at, r.ticker.slept_s, now));
   const source = r.runners.source === "snapshot" ? " (from the last tick)" : r.runners.source === "probe" ? " (checked now)" : "";
   const known = r.runners.providers.length > 0 ? r.runners.providers.join(", ") : "none";
   const unknown = r.runners.unknown.length > 0 ? `; unknown: ${r.runners.unknown.join(", ")}` : "";
@@ -120,8 +174,9 @@ export function renderStatus(r: Readiness, pending: Record<string, number>, now:
   for (const run of held) lines.push(`Held run:   ${heldBackLine(run, stripControlChars(run.task_id))}`);
   for (const note of r.notes) lines.push(`Note:       ${note}`);
   lines.push("");
+  if (unreadable) lines.push(unreadable);
   if (r.ready) {
-    lines.push("Tasks will run.");
+    if (!unreadable) lines.push("Tasks will run.");
   } else {
     lines.push(r.line ?? "Tasks will not run.");
     for (const p of r.problems.slice(1)) {
@@ -147,9 +202,11 @@ export async function runStatus(opts: StatusCommandOptions = {}): Promise<Status
   const readiness = await gatherReadiness({ ...opts, dbPath, now });
   const delivery = deliveryOf({ home: opts.home, ...opts.delivery });
   const update = updateFieldOnce(opts.home, opts.update);
-  const held = heldBack(dbPath, now, opts.exec);
+  const work = tickWork(dbPath, now, opts.exec);
+  const { held, unreadable } = work;
+  const ready = readiness.ready && unreadable === undefined;
   const rendered = opts.json
-    ? JSON.stringify({ ...readiness, held_runs: held, delivery: delivery ?? null, update: update ?? null }, null, 2)
+    ? JSON.stringify({ ...readiness, ready, line: readiness.line ?? unreadable ?? null, last_pass_at: work.lastPassAt ?? null, silent_tick: work.silent ? { pid: work.silent.pid, since: work.silent.since.toISOString() } : null, live_runs: work.live, held_runs: held, run_register_error: unreadable ?? null, delivery: delivery ?? null, update: update ?? null }, null, 2)
     : renderStatus(
         readiness,
         pendingByProvider(dbPath),
@@ -157,7 +214,7 @@ export async function runStatus(opts: StatusCommandOptions = {}): Promise<Status
         channelsLine(telegramChannels(dbPath), listenerUnitStatus(opts.platform, opts.home)),
         delivery ? statusDeliveryLine(delivery) : null,
         updateLine(update),
-        held,
+        work,
       );
-  return { exitCode: readiness.ready ? 0 : 1, rendered, readiness };
+  return { exitCode: ready ? 0 : 1, rendered, readiness };
 }

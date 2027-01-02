@@ -279,14 +279,14 @@ async function undoSwap(c: Resolved, node: string, runtime: string, failed: stri
 }
 
 /**
- * KTD7's first step: finish or undo a recorded swap (under the tick lock,
+ * KTD7's first step: finish or undo a recorded swap (while the ticks are held,
  * then the services step), and remove a leftover `cli.new` or staging folder.
  * Returns the exit code of a refusal or a failure, else whether it repaired.
  */
 async function recover(c: Resolved, s: UpdateSession, runtime: string, node: string, db: string): Promise<number | boolean> {
   let repaired = false;
   if (readJournal(runtime)) {
-    if (!s.takeTickLock()) return c.err(s.busyLine()), 1;
+    if (!s.holdTicks()) return c.err(s.busyLine()), 1;
     const j = repairSwap(runtime);
     // A swap that reached `cli` but not its post-check gets the post-check now.
     const cur = join(runtime, CUR);
@@ -384,8 +384,8 @@ export async function runtimeUpdate(copy: Copy, c: Resolved, db: string, onPoint
         return version === installed ? s.end("rolled_back", words.runtimeKept(installed), 1) : s.end("failed", words.runtimeBroken(cur), 1);
       }
 
-      // KTD7 steps 4-6, under the tick lock: busy test, journal, two renames, post-check.
-      if (!s.takeTickLock()) {
+      // KTD7 steps 4-6, while the ticks are held: journal, two renames, post-check.
+      if (!s.holdTicks()) {
         remove(runtime, NEW);
         return s.end("failed", s.busyLine(), 1);
       }
@@ -435,7 +435,7 @@ export async function runtimeRollback(copy: Copy, c: Resolved, db: string, onPoi
     if (!whole(cur)) return c.err(words.runtimeBroken(cur)), 1;
     const current = versionIn(c, cur) ?? "";
     const previous = versionIn(c, join(runtime, PREV)) ?? "";
-    if (!s.takeTickLock()) return c.err(s.busyLine()), 1;
+    if (!s.holdTicks()) return c.err(s.busyLine()), 1;
     s.begin(previous, "swap");
     const journal: SwapJournal = { from: current, to: previous, step: "rollback", started_at: c.now().toISOString() };
     const swapError = guardedSwap(runtime, (hook) => swapBack(runtime, journal, hook), onPoint);

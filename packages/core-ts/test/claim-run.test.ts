@@ -598,7 +598,7 @@ describe("nothing is released while the work may live", () => {
     expect([...store.runRegister().keys()].sort()).toEqual(["again", "failed", "running"]);
   });
 
-  it("a time limit whose child does not end: the outcome is stored, the next attempt waits with its text", async () => {
+  it.each(["command_timeout", "output_limit"])("a stop (%s) whose child does not end: the outcome is stored, the next attempt waits with its text", async (stopped_by) => {
     const store = openStore();
     const s = judge(A);
     let calls = 0;
@@ -612,7 +612,7 @@ describe("nothing is released while the work may live", () => {
           return { text: "ok", model, provider: "command", raw: null };
         }
         await options!.recordStep!({ child: KID });
-        throw Object.assign(new Error("timed out after 1 s"), { details: { stopped_by: "command_timeout" } });
+        throw Object.assign(new Error("stopped"), { details: { stopped_by } });
       },
     };
     const { taskId } = await s.enqueueCommandTask({ run: "slow", cwd: "/" }, { deadline: new Date(NOW + 6 * H), region: "DE" });
@@ -629,6 +629,29 @@ describe("nothing is released while the work may live", () => {
     await s.tick({ command });
     expect(calls).toBe(2);
     expect(store.get(taskId)!.status).toBe("completed");
+  });
+
+  it("a cancel that meets the stop of its run: once the stop is over, the cancelled event says so, and the entry stays for the child", async () => {
+    const store = openStore();
+    const s = judge(A);
+    const noted = () => store.listTaskEvents(taskId).find((e) => e.kind === "cancelled")!.details?.stopped_run;
+    const { taskId } = await s.enqueueCommandTask({ run: "slow", cwd: "/" }, { deadline: new Date(NOW + 6 * H), region: "DE" });
+    s.runNow(taskId);
+    const command: ProviderAdapter = {
+      provider: "command",
+      ready: true,
+      async dispatch(_model, _prompt, options) {
+        await options!.recordStep!({ child: KID });
+        s.cancelTask(taskId);
+        expect(noted()).toBeUndefined();
+        // Its own time limit ended it, before the next look at the row.
+        throw Object.assign(new Error("timed out after 1 s"), { details: { stopped_by: "command_timeout" } });
+      },
+    };
+    await s.tick({ command });
+    expect(store.get(taskId)!.status).toBe("cancelled");
+    expect(store.runRegister().get(taskId)).toMatchObject({ child: KID });
+    expect(noted()).toBe(true);
   });
 
   it.each(["one-off", "one-off past its deadline", "batch", "job", "job batch"])("a run that another tick started while the dead one was judged is not settled (%s row)", async (kind) => {
