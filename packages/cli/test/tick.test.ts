@@ -18,13 +18,13 @@ import { EIA_NO_KEY_WARNING } from "@tidegap/core/grid";
 import {
   EIA_NOTICE_META_KEY,
   missingProviderKeysForPending,
-  processStartedAt,
   runTickOnce,
   TICK_BUSY_MESSAGE,
   TICK_LOCK_STALE_MS,
   tickProcessRunning,
 } from "../src/commands/tick.js";
 import type { ProbeExec } from "../src/platform/probe.js";
+import { processStartedAt } from "../src/run/child-identity.js";
 
 // Every child_process entry point is a pass-through spy, so the suite can
 // prove that no tick path spawns a real process (a real notifier would post

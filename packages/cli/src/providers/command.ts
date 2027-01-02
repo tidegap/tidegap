@@ -77,7 +77,8 @@ const COMMAND_TIMEOUT_DEFAULT_MS = RUN_LIMITS.find((d) => d.name === "command_ti
 import { attachmentsLine, intakeAttachments, makeIncomingDir, removeDir, taskAttachmentDir, type IntakeResult } from "../jobs/attachments.js";
 import { childEnv, runShell, type RunShellResult } from "../jobs/run-shell.js";
 import type { JobSecretsRead } from "../jobs/secrets.js";
-import { expandHome, isDirectory } from "./claude-code.js";
+import { registerChild } from "../run/child-identity.js";
+import { expandHome, isDirectory, LateStartError } from "./claude-code.js";
 import { commandHintApplies, formatQuiet, MACOS_PRIVACY_HINT, privacyNextStep, quietBeforeStop } from "./macos-privacy.js";
 
 export interface CommandAdapterOptions {
@@ -207,6 +208,7 @@ export class CommandAdapter implements ProviderAdapter {
         outputCapBytes: caps.outputCapBytes,
         ...(this.opts.killGraceMs !== undefined ? { killGraceMs: this.opts.killGraceMs } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.recordStep ? { beforeRun: (pid: number, held: () => boolean) => registerChild(options.recordStep!, pid, held) } : {}),
         // The core caps which lines become progress events. Each leaves here
         // cleaned, then scrubbed: a removed character cannot join a secret.
         ...(options.onProgress ? { onLine: (line: string) => options.onProgress!(scrub(cleanProgressText(line))) } : {}),
@@ -312,6 +314,8 @@ export class CommandAdapter implements ProviderAdapter {
     const input = summarizeInput(effectiveSummarizePrompt(prompt), output, caps.summarizeInputCapBytes, title, this.opts.noticeLanguage?.(), attachments);
     let result: DispatchResult;
     try {
+      // From here a dead tick must not run the command again; unwritten, it would.
+      if (options.recordStep && !(await options.recordStep({ phase: "summary" }))) return { summaryError: "summarize: not started: the task left this run" };
       result = await retryWithBackoff(
         () =>
           adapter.dispatch(step.model ?? model, input, {
@@ -319,10 +323,12 @@ export class CommandAdapter implements ProviderAdapter {
             ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
             maxBudgetUsd: caps.maxBudgetUsd,
             ...(signal ? { signal } : {}),
+            ...(options.recordStep ? { recordStep: options.recordStep } : {}),
           }),
         signal,
       );
     } catch (err) {
+      if (err instanceof LateStartError) return { summaryError: `summarize: ${err.message}` };
       if (err instanceof ProviderDeferError) return { summaryError: "the model's usage limit was reached" };
       const stoppedBy = err instanceof NonRetryableError ? err.details?.stopped_by : undefined;
       return { summaryError: scrub(`summarize: ${errText(err)}`), ...(stoppedBy ? { stoppedBy } : {}) };

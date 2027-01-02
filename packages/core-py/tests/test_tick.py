@@ -387,6 +387,29 @@ async def test_tick_concurrent_dispatches_exactly_once(tmp_path: Path) -> None:
         await s_b.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_tick_leaves_a_running_direct_row_alone(tmp_path: Path) -> None:
+    """A direct run another process claimed is not this tick's to run or settle."""
+    s = Scheduler(feed=mock_grid_feed(), db_path=str(tmp_path / "running.sqlite"))
+    await s.connect()
+    try:
+        rec = await s.enqueue_provider_call(
+            ProviderCallSpec(provider="anthropic", model="m", prompt="p"),
+            DeferOptions(deadline=_soon(), task_id="running:1"),
+        )
+        rec.scheduled_for = (datetime.now(UTC) - timedelta(hours=5)).isoformat()
+        rec.status = "running"
+        await s._store.upsert(rec)  # type: ignore[union-attr]
+        before = await s._store.load("running:1")  # type: ignore[union-attr]
+        adapter = FakeAdapter()
+        result = await s.tick({"anthropic": adapter})
+        assert adapter.dispatch_calls == []
+        assert result.inspected == 0
+        assert await s._store.load("running:1") == before  # type: ignore[union-attr]
+    finally:
+        await s.shutdown()
+
+
 # --------------------------------------------------------------------- #
 # cancel_task
 

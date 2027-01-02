@@ -22,6 +22,7 @@
 
 import type { SkippedAttachment, StoredAttachment } from "../history.js";
 import { isPermanentStatus } from "../run-limits.js";
+import type { RunStep } from "../run-register.js";
 import type { RunSession } from "../run-session.js";
 import type { JobCaps, ProviderCallSpec, TaskMessage } from "../types.js";
 
@@ -110,6 +111,16 @@ export interface DispatchOptions {
    * line still waiting for its slot is dropped.
    */
   onProgressEnd?: () => void;
+  /**
+   * Writes a step of the run to the ledger's run register. An adapter that
+   * starts a child calls it with the child before that child may act, and
+   * waits: only `true` lets the child go on. `false` means the task left
+   * this run (a cancel), a rejection that the step was not written; the
+   * child then ends without having done anything. The `command` adapter
+   * also calls it between its command and its summarize step. Absent when
+   * no locked tick holds the run.
+   */
+  recordStep?: (step: RunStep) => Promise<boolean>;
 }
 
 /**

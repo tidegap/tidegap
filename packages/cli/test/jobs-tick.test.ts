@@ -7,6 +7,7 @@
  * Hermetic HOME (test setup), temp ledger, no network.
  */
 
+import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -30,6 +31,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { tryFileLock } from "../src/atomic-file.js";
 import { runJobsAction, runJobsEdit, runJobsHistory, runJobsShow } from "../src/commands/jobs.js";
+import { runQueueCancel } from "../src/commands/queue.js";
+import { runStatus } from "../src/commands/status.js";
 import { runTick, runTickOnce, TICK_BUSY_MESSAGE, type TickCommandOptions } from "../src/commands/tick.js";
 import { writeSecrets } from "../src/channels/secrets.js";
 import { setJobSecret } from "../src/jobs/secrets.js";
@@ -120,6 +123,52 @@ function ledger<T>(fn: (store: TaskStore) => T): T {
     store.close();
   }
 }
+
+describe("a run that a dead tick left behind", () => {
+  it("cancelled and not proved to have ended: the next occurrence waits, status names it, and --release frees the job", async () => {
+    const { jobId, taskId } = await dueJob({ template: { runner: "command", command: "echo ran >> runs", cwd: root, secrets: [] } });
+    // A process of the user that has the recorded pid: nothing may signal it.
+    const other = spawn("/bin/sleep", ["300"], { detached: true, stdio: "ignore" });
+    const pid = other.pid!;
+    expect(pid).toBeGreaterThan(1);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // No process has a pid that high.
+      const owner = { id: "tick-a", pid: 99_999_999, started_at: new Date(Date.now() - 60_000).toISOString() };
+      ledger((s) => {
+        const res = s.claimRun(taskId, { owner, now: Date.now(), describe: () => ({ long: false, event: { kind: "dispatched", details: { tick: owner } } }) });
+        if (!res.claimed) throw new Error(res.why);
+        expect(s.recordRunStep(taskId, res.dispatchId, { child: { pid, start: null } })).toBe(true);
+      });
+      await runQueueCancel(taskId, { db: dbPath, feed: mockGridFeed() });
+      await runTickOnce(tickOpts());
+      const next = ledger((s) => s.getJob(jobId)!.pendingTaskId!);
+      expect(next).not.toBe(taskId);
+      const due = new Scheduler({ dbPath, feed: mockGridFeed(), signing: false });
+      due.runNow(next);
+      due.shutdown();
+
+      await runTickOnce(tickOpts());
+      expect(existsSync(join(root, "runs"))).toBe(false);
+      expect(ledger((s) => s.get(next)!.status)).toBe("scheduled");
+      expect([...log.mock.calls, ...warn.mock.calls].flat().join("\n")).toContain("waits for the earlier run of this job to stop");
+      const statusOpts = { home: root, db: dbPath, platform: "darwin" as const, exec: () => ({ status: null }), creds: { claudeCodeDisabled: false }, claudeLookup: { path: "", isExecutable: () => false, loginShell: async () => undefined } };
+      expect((await runStatus(statusOpts)).rendered).toContain(`process ${pid} of an earlier run of ${taskId} has ended`);
+
+      expect(await runQueueCancel(taskId, { db: dbPath, feed: mockGridFeed(), release: true })).toContain("released");
+      await runTickOnce(tickOpts());
+      expect(readFileSync(join(root, "runs"), "utf8")).toBe("ran\n");
+      expect(ledger((s) => s.get(next)!.status)).toBe("completed");
+      expect(ledger((s) => s.runRegister().size)).toBe(0);
+      expect([other.exitCode, other.signalCode]).toEqual([null, null]);
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+      other.kill("SIGKILL");
+    }
+  }, 60_000);
+});
 
 const argv = (): string[] => readFileSync(join(log, "argv"), "utf8").split("\n").slice(0, -1);
 

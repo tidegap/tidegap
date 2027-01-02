@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`tidegap queue cancel <id> --release`.** It frees a run whose end cannot be proved, so that it no longer holds back its job or a retry of its task. It also cancels the task when that is still open. `tidegap status` names such a run, its process and this command (`held_runs` in `--json`). It signals no process, and it is refused while a tick still runs the work.
+
+### Fixed
+
+- **A command or `claude` process that a dead tick left behind is ended before its task runs again.** Before, the next tick could start a second copy beside it. Tidegap signals the process only when its pid and its start time are the recorded ones. A cancelled or timed-out run that does not stop holds back the next run in the same way: `tidegap queue retry` and `tidegap queue run` say that the task waits for it.
+- **A run whose tick died right after it took the task is settled by the next tick.** Before, the row could stay `running`.
+- **A command that had finished is not run again when the tick died during its summary.**
+
 ## [0.37.2] — 2026-12-28
 
 ### Fixed

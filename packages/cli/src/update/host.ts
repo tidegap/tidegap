@@ -11,8 +11,9 @@ import { existsSync } from "node:fs";
 import { defaultDbPath, TaskStore } from "@tidegap/core";
 
 import { RELOAD_PENDING_FILE, taskRunning } from "../commands/install.js";
-import { processStartedAt, TICK_LOCK_STALE_MS, tickRunning } from "../commands/tick.js";
+import { TICK_LOCK_STALE_MS, tickRunning } from "../commands/tick.js";
 import { defaultExec } from "../platform/probe.js";
+import { processStartedAt } from "../run/child-identity.js";
 import type { DispatcherRecord } from "./services.js";
 
 /** The ledger meta key the page writes for a dispatcher it started (`ui/dispatcher.ts`). */

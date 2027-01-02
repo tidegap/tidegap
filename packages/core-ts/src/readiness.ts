@@ -8,7 +8,7 @@
 import type { MetaStore } from "./postpone.js";
 import { formatDuration, runLimitsFromDetails, versionedCaps, type DurationValue } from "./run-limits.js";
 import type { TickDetails } from "./scheduler.js";
-import type { TaskEvent } from "./task-events.js";
+import { newestEvent, type TaskEvent } from "./task-events.js";
 import type { ProviderCallSpec, TaskRecord, TaskStatus } from "./types.js";
 
 /**
@@ -397,8 +397,7 @@ export function pendingProvidersFromStore(store: {
 
 /** A row's newest event, progress lines aside, when it is a dispatch by a locked tick: its tick and time. */
 export function tickDispatch(events: readonly TaskEvent[]): { tick: TickDetails; at: string } | undefined {
-  let last: TaskEvent | undefined;
-  for (let i = events.length - 1; i >= 0 && !last; i--) if (events[i]!.kind !== "progress") last = events[i];
+  const last = newestEvent(events, (e) => e.kind !== "progress");
   if (last?.kind !== "dispatched") return undefined;
   const t = last.details.tick as Partial<TickDetails> | undefined;
   if (!t || typeof t.id !== "string" || !Number.isInteger(t.pid)) return undefined;
@@ -445,7 +444,7 @@ export function oldestTickRun(store: {
     const dispatch = tickDispatch(events);
     if (!dispatch || (oldest && Date.parse(oldest.startedAt) <= Date.parse(dispatch.at))) continue;
     // tickDispatch found it: the newest event apart from progress lines.
-    const dispatched = [...events].reverse().find((e) => e.kind !== "progress");
+    const dispatched = newestEvent(events, (e) => e.kind !== "progress");
     const timeLimit = runTimeLimit(row.bodyJson, dispatched?.details);
     oldest = { taskId: row.taskId, startedAt: dispatch.at, ...(timeLimit !== undefined ? { timeLimit } : {}) };
   }

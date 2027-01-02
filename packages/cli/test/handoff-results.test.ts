@@ -285,7 +285,7 @@ describe("the result-file sweep runs only after a task or event changed", () => 
     expect(reads()).toBe(1);
   });
 
-  it("the skip reads two meta rows by key, and no task row", () => {
+  it("the skip reads two meta rows by key in one statement, and no task row", () => {
     const raw = rawDb(db) as ReturnType<typeof rawDb> & { prepare(sql: string): { get(...a: unknown[]): unknown } };
     const seen: string[] = [];
     const prepare = raw.prepare.bind(raw);
@@ -299,7 +299,7 @@ describe("the result-file sweep runs only after a task or event changed", () => 
     resultFileSweep(s);
     seen.length = 0;
     expect(resultFileSweep(s)).toEqual([]);
-    expect(seen).toHaveLength(2);
+    expect(seen).toHaveLength(1);
     for (const sql of seen) {
       expect(sql).not.toMatch(/\btasks\b|\btask_events\b/);
       const plan = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array<null>((sql.match(/\?/g) ?? []).length).fill(null)).map((r) => String(r.detail));

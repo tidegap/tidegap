@@ -41,7 +41,7 @@ tidegap queue unread   — mark a task unread again
 tidegap queue events   — print one task's events with their ids (--json, --after <event-id>)
 tidegap queue wait     — block until a task ends (and its result file is written) and print its result; exit 0 completed, 1 failed, cancelled or result file not written, 2 usage, unknown id, unreadable ledger or outcome not written to stdout, 3 timeout (--timeout, --json, --events)
 tidegap queue notices  — print and record the notice of this session's finished tasks (--hook for the plugin's prompt hook, --peek to only print, --wait --rewake for the plugin's Stop hook: wait for a --wake task, exit 2 with the notice)
-tidegap queue cancel   — cancel a pending task (--series ends a repeating series)
+tidegap queue cancel   — cancel a pending task (--series ends a repeating series; --release frees a run whose end cannot be proved)
 tidegap queue retry    — retry a failed task, a command task included: due now, the next tick runs it as attempt 1 of a new count
 tidegap jobs          — recurring jobs that float to the cleanest hour of each period: list | show | add | edit | pause | resume | run | remove | history | secrets | snippet; run adds one extra run on the next tick and the planned run keeps its time; add and edit take --until <day|instant> and --count <N> to end a job by itself, and --summarize [prompt] for an LLM step that writes the notice's summary (edit --no-summarize removes it); a command job's files written into $TIDEGAP_ATTACH_DIR go with its notice (Telegram sends them; other channels name them)
 tidegap limits        — run limits and retries in ~/.tidegap/config: show | set <command-timeout|llm-timeout|retries|retry-delay> <value> [--runner <r>] | reset; a change applies to the next run

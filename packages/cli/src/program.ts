@@ -523,14 +523,15 @@ export function buildProgram(): Command {
     .description("Cancel a pending task (a repeating task skips this occurrence), or with --all every queued and scheduled task")
     .option("--db <path>", "SQLite queue path", undefined)
     .option("--series", "Also end the task's repeating series; on a run of a job, end the job")
+    .option("--release", "Also free the run slot, the task and its job when `tidegap status` cannot prove that an earlier run ended; only after you saw that its process ended")
     .option("--all", "Cancel every queued and scheduled task; prints how many, and one line per task it could not cancel (exit 1)")
     .option("--status <status>", "With --all: only queued or only scheduled tasks")
-    .action((taskId: string | undefined, opts: { db?: string; series?: boolean; all?: boolean; status?: string }) => {
+    .action((taskId: string | undefined, opts: { db?: string; series?: boolean; release?: boolean; all?: boolean; status?: string }) => {
       const usage = (message: string) => write(() => Promise.reject(new UsageError(`queue cancel: ${message}`)));
       if ((taskId === undefined) === (opts.all !== true)) return usage(`pass a task id or --all${taskId !== undefined ? ", not both" : ""}`);
       if (opts.status !== undefined && !opts.all) return usage("--status goes with --all");
       if (opts.all) {
-        if (opts.series) return usage("--series goes with a task id");
+        if (opts.series || opts.release) return usage(`${opts.series ? "--series" : "--release"} goes with a task id`);
         return write(async () => {
           const res = await runQueueCancelAll({ db: opts.db, status: opts.status });
           for (const line of [...res.alreadyCancelled, ...res.refusals]) {
@@ -541,7 +542,7 @@ export function buildProgram(): Command {
           return res.rendered;
         });
       }
-      return write(() => runQueueCancel(taskId!, { db: opts.db, series: opts.series === true }));
+      return write(() => runQueueCancel(taskId!, { db: opts.db, series: opts.series === true, release: opts.release === true }));
     });
   queue
     .command("reschedule <task-id>")

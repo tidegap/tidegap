@@ -27,6 +27,10 @@
  * The fork persists, so `claude --resume <fork id>` opens it; the origin
  * session's transcript is never written.
  *
+ * The prompt is the go signal: a run the tick registers sends it only when
+ * the child is in the register. Refused, the child is stopped without one; a
+ * `claude` whose input ends without a prompt does nothing.
+ *
  * Batch: UNSUPPORTED. There is no batch path, so `dispatchBatch` is omitted
  * and the scheduler keeps these tasks on the sync path. `maxTokens` and
  * `temperature` are ignored: the CLI has no flags for them.
@@ -67,9 +71,11 @@ import {
   type FreshReason,
   type ModelUsage,
   type ProviderAdapter,
+  type RunChild,
   type RunSession,
 } from "@tidegap/core";
 import { signalGroup } from "../process-group.js";
+import { membersOf, processTable, provenGroup, registerChild, type ProcessTable } from "../run/child-identity.js";
 import { nodeSessionFs, type SessionFs } from "../session/estimate.js";
 import { MACOS_PRIVACY_HINT, privacyNextStep } from "./macos-privacy.js";
 import { effectiveTools, originDirCheck, planRun, resumeSettings, type ResumeSettings, type RunOrigin } from "../session/plan.js";
@@ -103,12 +109,29 @@ export interface ClaudeCodeAdapterOptions {
   resumeMaxBudgetUsd?: number;
   /** File access of the fork-or-fresh check (tests). */
   sessionFs?: SessionFs;
+  /** The process table that proves a group before its SIGKILL (tests). */
+  processTable?: () => ProcessTable | null;
 }
 
 /** The limit reset the host resolved: when, and whether a window is spent. */
 export interface LimitReset {
   at: Date;
   exhausted: boolean;
+}
+
+/**
+ * `claude` waits 3 s for its prompt, then goes on without one. A prompt that
+ * is not ready this long after the start is not sent: the run starts again
+ * after {@link LATE_START_RETRY_MS} and uses no attempt.
+ */
+const PROMPT_LIMIT_MS = 2_500;
+const LATE_START_RETRY_MS = 60_000;
+
+/** The registration of the child took longer than {@link PROMPT_LIMIT_MS}. */
+export class LateStartError extends ProviderDeferError {
+  constructor() {
+    super("claude-code: not started: the computer was too slow to record the process", new Date(Date.now() + LATE_START_RETRY_MS));
+  }
 }
 
 /** A limit result with no usable time waits this long. */
@@ -128,6 +151,8 @@ const RULE_SPECIAL = /[*?[\]\\!#()\s,]/;
 /** Claude Code's stdin cap. */
 const MAX_STDIN_BYTES = 10 * 1024 * 1024;
 const KILL_GRACE_MS = 5_000;
+/** How often a stopped group is asked for a member after `claude` itself has ended. */
+const STOP_PROBE_MS = 100;
 const STDERR_TAIL = 500;
 /** stderr lines a timeout error quotes, and their character cap. */
 const TIMEOUT_STDERR_LINES = 20;
@@ -174,10 +199,9 @@ interface RunOutcome {
   timeoutMs: number | "none";
 }
 
-/** When a run stops: its time limit (`"none"`: no timer) and the dispatch signal. */
-interface RunStop {
+/** When a run stops: its time limit (`"none"`: no timer) and the dispatch signal; and where its child is registered. */
+interface RunStop extends Pick<DispatchOptions, "signal" | "recordStep"> {
   timeoutMs: number | "none";
-  signal?: AbortSignal;
 }
 
 /** Per-call limits: the time limit the scheduler resolved and the job budget when given, else the adapter's own. */
@@ -471,6 +495,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
   private readonly resume: ResumeSettings;
   private readonly resumeMaxBudgetUsd: number;
   private readonly sessionFs: SessionFs;
+  private readonly processTable: () => ProcessTable | null;
 
   constructor(opts: ClaudeCodeAdapterOptions = {}) {
     this.resetTarget = opts.resetTarget;
@@ -483,6 +508,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
     this.resume = opts.resume ?? resumeSettings({});
     this.resumeMaxBudgetUsd = opts.resumeMaxBudgetUsd ?? DEFAULT_RESUME_MAX_BUDGET_USD;
     this.sessionFs = opts.sessionFs ?? nodeSessionFs;
+    this.processTable = opts.processTable ?? (() => processTable());
   }
 
   get ready(): boolean {
@@ -513,6 +539,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
       timeoutMs: options.timeoutMs ?? this.timeoutMs,
       budgetUsd: options.maxBudgetUsd ?? this.maxBudgetUsd,
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.recordStep ? { recordStep: options.recordStep } : {}),
     };
     if (!origin && options.cwd !== undefined) {
       // A job occurrence (KTD8), or a handed-off folder of a task with no
@@ -721,7 +748,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
   }
 
   private run(binary: string, args: string[], cwd: string, input: string, stop: RunStop): Promise<Omit<RunOutcome, "scratch">> {
-    const { timeoutMs, signal } = stop;
+    const { timeoutMs, signal, recordStep } = stop;
     if (signal?.aborted) return Promise.resolve({ cwd, code: null, stdout: "", stderr: "", timedOut: false, cancelled: true, timeoutMs });
     return new Promise((resolve, reject) => {
       const child = spawn(binary, args, {
@@ -731,6 +758,12 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
         // Own process group: the timeout signals the group, not just `claude`.
         detached: true,
       });
+      const spawnedAt = performance.now();
+      const late = () => performance.now() - spawnedAt > PROMPT_LIMIT_MS;
+      /** Node has not reaped the child: its pid and its group id are still its own. */
+      const unreaped = () => child.exitCode === null && child.signalCode === null;
+      /** The processes of the group right before its SIGTERM: what proves later that the group is still this run's. */
+      let members: RunChild[] = [];
       const killGroup = (signal: NodeJS.Signals) => {
         if (signalGroup(child.pid, signal) !== "sent") child.kill(signal);
       };
@@ -738,12 +771,38 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
       let stderr = "";
       let timedOut = false;
       let cancelled = false;
+      /** The child waits for its registration, and then for its prompt. */
+      let waiting = recordStep !== undefined;
+      /** Why the child got no prompt. */
+      let refusal: { error: unknown } | undefined;
       let killTimer: NodeJS.Timeout | undefined;
+      let graceOver = false;
+      /**
+       * SIGKILL to the group; false when it is not sent. Once `claude` has
+       * been reaped, its group id may name another group: the signal then
+       * needs the proof of {@link provenGroup}.
+       */
+      const endGroup = (): boolean => {
+        if (unreaped()) {
+          killGroup("SIGKILL");
+          return true;
+        }
+        // No stop was under way: there is nothing to prove it with, and no need to read.
+        if (members.length === 0) return false;
+        return provenGroup(child.pid!, members, this.processTable()) && signalGroup(child.pid, "SIGKILL") === "sent";
+      };
       /** SIGTERM to the group, SIGKILL after the grace; false when a stop is already under way. */
       const stopGroup = (): boolean => {
         if (killTimer) return false;
+        if (child.pid !== undefined) members = membersOf(this.processTable(), child.pid);
         killGroup("SIGTERM");
-        killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
+        killTimer = setTimeout(() => {
+          graceOver = true;
+          if (endGroup()) return;
+          // What is left may hold the pipes: the run ends without it, and the register keeps its entry.
+          child.stdout.destroy();
+          child.stderr.destroy();
+        }, KILL_GRACE_MS);
         return true;
       };
       const timer =
@@ -758,7 +817,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
       signal?.addEventListener("abort", onAbort, { once: true });
       // The time limit lives in this process: when it exits (a forced daemon
       // stop), the group gets SIGKILL at once, or it would run with no limit.
-      const onExit = () => killGroup("SIGKILL");
+      const onExit = () => void endGroup();
       process.on("exit", onExit);
       const settle = () => {
         clearTimeout(timer);
@@ -775,13 +834,38 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
         reject(permanentError(`claude-code: cannot run ${binary} (${err.code ?? err.message}); ${INSTALL_HINT}`));
       });
       child.on("close", (code) => {
-        settle();
-        resolve({ cwd, code, stdout, stderr, timedOut, cancelled, timeoutMs });
+        const finish = () => {
+          // A process that `claude` started may ignore the stop: the run has ended when its group is empty or its grace is over.
+          if (killTimer && !graceOver && signalGroup(child.pid, 0) === "sent") return void setTimeout(finish, STOP_PROBE_MS);
+          settle();
+          // `claude` gave up waiting before this process saw the registration end.
+          if (waiting && !killTimer && late()) refusal = { error: new LateStartError() };
+          if (refusal) return reject(refusal.error);
+          resolve({ cwd, code, stdout, stderr, timedOut, cancelled, timeoutMs });
+        };
+        finish();
       });
       // A binary that exits before reading stdin closes the pipe (EPIPE);
       // the exit status reports what went wrong.
       child.stdin.on("error", () => {});
-      child.stdin.end(input);
+      if (!recordStep || child.pid === undefined) {
+        child.stdin.end(input);
+        return;
+      }
+      registerChild(recordStep, child.pid, unreaped)
+        .then(() => {
+          waiting = false;
+          // A stop that came meanwhile wins: no prompt.
+          if (killTimer) return;
+          if (late()) throw new LateStartError();
+          child.stdin.end(input);
+        })
+        .catch((error: unknown) => {
+          waiting = false;
+          refusal = { error };
+          // Once the child has exited, its group id may name another group.
+          if (unreaped()) killGroup("SIGKILL");
+        });
     });
   }
 

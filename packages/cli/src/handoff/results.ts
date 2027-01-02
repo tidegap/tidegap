@@ -124,8 +124,9 @@ export function resultFileSweep(store: TaskStore, ctx: Omit<HandoffPathContext, 
   let count: number;
   try {
     // Read before the rows: a write after it moves the count past what this sweep can account for.
-    count = store.ledgerChangeCount();
-    if (store.getMeta(RESULT_FILES_SWEPT_META_KEY) === String(count)) return out;
+    const swept = store.changeCountAndMeta([RESULT_FILES_SWEPT_META_KEY]);
+    count = swept.count;
+    if (swept.meta.get(RESULT_FILES_SWEPT_META_KEY) === String(count)) return out;
     due = store.listResultFilesDue();
   } catch {
     return out;

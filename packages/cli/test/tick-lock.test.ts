@@ -18,7 +18,8 @@ import { fileURLToPath } from "node:url";
 import { mockGridFeed, ownStartedAt, Scheduler, START_TIME_TOLERANCE_MS, TaskStore } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { processStartedAt, runTickOnce, TICK_BUSY_MESSAGE } from "../src/commands/tick.js";
+import { runTickOnce, TICK_BUSY_MESSAGE } from "../src/commands/tick.js";
+import { processStartedAt } from "../src/run/child-identity.js";
 import type { ProbeExec } from "../src/platform/probe.js";
 
 const entry = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");

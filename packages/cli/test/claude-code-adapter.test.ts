@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,10 +15,17 @@ import {
 } from "@tidegap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeCodeAdapter, resetFromText, type ClaudeCodeAdapterOptions } from "../src/providers/claude-code.js";
+import { processTable, type ProcessTable } from "../src/run/child-identity.js";
 import { resumeSettings } from "../src/session/index.js";
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-claude", "claude");
 const FIXTURES = dirname(FAKE);
+
+/** A real `ps`; the default one answers nothing in tests. */
+const realExec = (cmd: string, args: string[]) => {
+  const r = spawnSync(cmd, args, { encoding: "utf8" });
+  return { status: r.status, stdout: r.stdout };
+};
 
 let root: string;
 let log: string;
@@ -477,6 +485,54 @@ describe("ClaudeCodeAdapter", () => {
       expect(await goneWithin5s(shell)).toBe(true);
       expect(scratchDirs()).toEqual([]);
     }, 15_000);
+
+    describe("a process of claude that ignores the stop, once claude has ended", () => {
+      /** The process of `claude` that is left; it ends by itself after 60 s at most. */
+      let helper = 0;
+      beforeEach(() => {
+        helper = 0;
+      });
+      afterEach(() => {
+        if (helper > 1 && isAlive(helper)) process.kill(helper, "SIGKILL");
+      });
+      /** Stops a run whose `claude` ends on SIGTERM and whose helper does not; `pipes`: the helper holds its output open. */
+      async function stopWithHelper(table: (real: ProcessTable | null, read: number) => ProcessTable | null, pipes = false): Promise<number> {
+        const binaryPath = join(root, "stubborn");
+        writeFileSync(
+          binaryPath,
+          `#!/bin/sh\n(trap '' TERM; i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done) </dev/null ${pipes ? "" : ">/dev/null 2>&1 "}&\nmkdir -p "${log}"; echo $! > "${join(log, "grandchild")}"\nwait\n`,
+        );
+        chmodSync(binaryPath, 0o755);
+        const stop = new AbortController();
+        let reads = 0;
+        const run = failure(
+          adapter("success", { binaryPath, timeoutMs: 60_000, processTable: () => table(processTable(realExec), ++reads) }).dispatch("default", "hi", { signal: stop.signal }),
+        );
+        helper = await pidLine(join(log, "grandchild"));
+        expect(helper).toBeGreaterThan(1);
+        const from = Date.now();
+        stop.abort();
+        expect((await run).message).toBe("claude-code: stopped: the task was cancelled");
+        expect(Date.now() - from).toBeGreaterThan(4_000);
+        return reads;
+      }
+      /** The same table after every id was given to a later process. */
+      const reused = (table: ProcessTable | null) => new Map([...table!].map(([pid, row]) => [pid, { ...row, start: "darwin:2100-01-01T00:00:00.000Z" }]));
+
+      it("gets SIGKILL before the run settles", async () => {
+        expect(await stopWithHelper((real) => real)).toBe(2);
+        expect(await goneWithin5s(helper)).toBe(true);
+      }, 30_000);
+
+      it.each([
+        ["its group id belongs to other processes", (real: ProcessTable | null, read: number) => (read === 1 ? real : reused(real)), false],
+        ["its group id belongs to other processes, and something holds the pipes", (real: ProcessTable | null, read: number) => (read === 1 ? real : reused(real)), true],
+        ["the processes cannot be read", () => null, false],
+      ])("gets no SIGKILL when %s; the run settles", async (_name, table, pipes) => {
+        await stopWithHelper(table, pipes);
+        expect(isAlive(helper)).toBe(true);
+      }, 30_000);
+    });
 
     it("a run whose signal is already aborted does not start claude", async () => {
       const stop = new AbortController();

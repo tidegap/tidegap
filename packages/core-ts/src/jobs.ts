@@ -56,8 +56,10 @@ import {
   type FailureClass,
   type ResolvedRunLimits,
 } from "./run-limits.js";
+import { interruptedSteps } from "./run-register.js";
 import { canonicalize } from "./sign.js";
 import { isLedgerBusy, type TaskStore } from "./storage/sqlite.js";
+import { newestEvent, type TaskEvent } from "./task-events.js";
 import { systemTimeZone, zoneTimeLabel } from "./zone-time.js";
 import {
   DEFAULT_JOB_CAPS,
@@ -618,10 +620,8 @@ function firstLine(text: string | undefined, max = 200): string {
 }
 
 /** The occurrence's last `dispatched` event. */
-function dispatchedEvent(scheduler: Scheduler, taskId: string): { at: string; details: Record<string, unknown> } | undefined {
-  const events = scheduler.listTaskEvents(taskId);
-  for (let i = events.length - 1; i >= 0; i--) if (events[i]!.kind === "dispatched") return events[i]!;
-  return undefined;
+function dispatchedEvent(scheduler: Scheduler, taskId: string): TaskEvent | undefined {
+  return newestEvent(scheduler.listTaskEvents(taskId), (e) => e.kind === "dispatched");
 }
 
 /**
@@ -1326,7 +1326,8 @@ function olderThanLimits(
  *
  * Under the tick lock, a run whose dispatch carries tick details follows the
  * tick lock rule ({@link Scheduler.deadTickRun}): it is freed as soon as the
- * tick that ran it is gone, and never while that tick's process runs. Any
+ * tick that ran it is gone, never while that tick's process runs, and for a
+ * run of this process as soon as it holds the run no longer. Any
  * other run, a run whose tick the host cannot judge included, is freed when
  * it is older than its time limits plus a grace period ({@link olderThanLimits}).
  */
@@ -1338,18 +1339,27 @@ function interrupted(
   nowMs: number,
   sleepNow: SleepReading | null | undefined,
 ): "failed" | "submitted" | undefined {
+  // Read before the evidence, and compared in the write: a run that another tick starts meanwhile is not the one judged here.
+  const dispatchId = dispatchedEvent(scheduler, row.taskId)?.id;
   const deadTick = scheduler.deadTickRun(row);
   if (deadTick === false) return undefined;
   if (deadTick === undefined && !olderThanLimits(scheduler, row, nowMs, sleepNow, false)) return undefined;
   if (row.batchId) {
-    return store.transitionIf({ ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"]) ? "submitted" : undefined;
+    const polls = store.transitionIf({ ...row, status: "submitted", completedAt: undefined, error: undefined }, ["running"], undefined, undefined, dispatchId);
+    return polls ? "submitted" : undefined;
   }
+  const steps = interruptedSteps(store.runRegister().get(row.taskId));
   const failed = store.transitionIf(
     { ...row, status: "failed", completedAt: new Date(nowMs).toISOString(), error: JOB_INTERRUPTED_ERROR },
     ["running"],
     undefined,
     // A job run fails for good here; the sweep's next pass makes its slot's retry row by the retry policy.
-    { kind: "failed", actor: "system", details: { job_id: job.jobId, reason: "interrupted", attempts: 1, failure_class: "interrupted" } },
+    {
+      kind: "failed",
+      actor: "system",
+      details: { job_id: job.jobId, reason: "interrupted", ...steps, attempts: 1, failure_class: classifyFailure({ interrupted: "run", ...steps }) },
+    },
+    dispatchId,
   );
   return failed ? "failed" : undefined;
 }

@@ -65,6 +65,7 @@ import type {
   PostponeTarget,
   QuotaResetConfig,
   RescheduleTarget,
+  RunEntry,
   TaskListFilter,
   BoundedTaskList,
   TaskRecord,
@@ -81,7 +82,9 @@ import { usageLimitResetSource } from "../usage/reset-source.js";
 import { openable, type GuardOptions } from "../providers/macos-privacy.js";
 import { envFilePath, loadEnvFileIntoProcess } from "./env-file.js";
 import { attachmentExists, attachmentPath, attachmentsRoot } from "../jobs/attachments.js";
-import { defaultDbPath } from "./tick.js";
+import { releaseRefusal } from "../run/leftovers.js";
+import type { ProbeExec } from "../platform/probe.js";
+import { defaultDbPath, tickRunning } from "./tick.js";
 import { updateFieldOnce, type UpdateSourceOptions } from "../update/cache.js";
 import { updateLine } from "../update/sentence.js";
 import { tokenCountsText } from "./verify.js";
@@ -783,14 +786,19 @@ export function localDayBounds(day: string): { dayStart: Date; dayEnd: Date } {
 
 /**
  * The one line after every write: when it runs and whether a ticker is alive.
- * A due run of a job waits while another run of the job is active.
+ * A due run waits while an earlier run of its task has not stopped, or
+ * another run of its job is active.
  */
 function nextTickLine(store: TaskStore, record: TaskRecord<unknown>): string {
   const last = store.getMeta(LAST_TICK_META_KEY);
   const now = Date.now();
   const due = record.status === "scheduled" && Date.parse(record.scheduledFor ?? "") <= now && !(Date.parse(record.notBefore ?? "") > now);
   const active = due && record.jobId ? store.activeJobRun(record.taskId) : undefined;
-  const when = active ? `waits for ${active}, another run of job ${record.jobId} that is active, and runs at a tick after it ends` : "runs on the next tick";
+  const when = active
+    ? `waits for ${active}, another run of job ${record.jobId} that is active, and runs at a tick after it ends`
+    : due && store.earlierRun(record.taskId)
+      ? "waits for the earlier run of this task to stop, and runs at a tick after that (`tidegap status` names a run that needs you)"
+      : "runs on the next tick";
   return `${when} (last tick: ${last ?? "never recorded"})`;
 }
 
@@ -824,21 +832,39 @@ export function writeResult(
 }
 
 /**
- * `tidegap queue cancel <id> [--series]`. `--series` on a run of a job ends
- * the job first, so no further run is planned, then cancels the run. Throws
- * (exit 1) on an unknown id.
+ * `tidegap queue cancel <id> [--series] [--release]`. `--series` on a run of
+ * a job ends the job first, so no further run is planned, then cancels the
+ * run. `--release` also frees the slot, the task and the job of a run whose
+ * end cannot be proved ({@link releaseRefusal}): the user says that it has
+ * ended, and nothing is signalled. Throws (exit 1) on an unknown id, and
+ * when there is nothing it may release; then nothing is written.
  */
 export async function runQueueCancel(
   taskId: string,
-  opts: QueueWriteOptions & { series?: boolean } = {},
+  opts: QueueWriteOptions & { series?: boolean; release?: boolean; exec?: ProbeExec } = {},
 ): Promise<string> {
   const dbPath = opts.db ?? defaultDbPath();
   const scheduler = actionScheduler({ ...opts, dbPath });
   let rec: TaskRecord<unknown>;
   let job: Awaited<ReturnType<typeof endJobOfTask>>;
+  let run: RunEntry | undefined;
+  let released = false;
+  const entryNow = () => scheduler.ledger()?.runRegister().get(taskId);
+  /** The checks judged `run` alone: a run that took its place meanwhile is not the one the user releases. */
+  const sameRun = () => {
+    if (run && entryNow()?.dispatchId !== run.dispatchId) throw new Error(`queue cancel: ${taskId}: ${job ? "its job is ended, but its" : "its"} run changed during the check, so nothing is released; read \`tidegap status\` again`);
+  };
   try {
+    if (opts.release) {
+      run = entryNow();
+      const refusal = run ? releaseRefusal(run, { tickRuns: tickRunning(dbPath), exec: opts.exec }) : "no run of it waits for a release";
+      if (refusal) throw new Error(`queue cancel: ${taskId}: ${refusal}`);
+      sameRun();
+    }
     job = opts.series ? await endJobOfTask(scheduler, taskId, { actor: opts.actor ?? "cli" }) : undefined;
+    sameRun();
     rec = scheduler.cancelTask(taskId, { series: opts.series === true && !job });
+    if (run) released = scheduler.ledger()!.endRun(taskId, run.dispatchId);
   } catch (err) {
     scheduler.shutdown();
     throw err;
@@ -847,7 +873,8 @@ export async function runQueueCancel(
     releaseWakeMarker(scheduler.ledger(), dbPath, session);
   }
   const ended = opts.series && rec.seriesId && !job ? ` (series ${rec.seriesId} ended)` : "";
-  return writeResult(scheduler, dbPath, rec, `${taskId}: ${rec.status}${ended}`, job ? [`job ${safe(job.jobId)}: ended`] : []);
+  const extra = [...(job ? [`job ${safe(job.jobId)}: ended`] : []), ...(run ? [released ? "released: its earlier run no longer holds back another run" : "not released: the run has already ended"] : [])];
+  return writeResult(scheduler, dbPath, rec, `${taskId}: ${rec.status}${ended}`, extra);
 }
 
 /** The statuses `queue cancel --all --status` takes. */
