@@ -91,6 +91,12 @@ describe("popup model", () => {
     assert.equal(doneLine("runNow", { task_id: "job-a~5", status: "scheduled", waits_for: "job-a~4x" }, NOW), "Waits for another run of its job (job-a~4x) and runs after that run ends.");
   });
 
+  it("Run now while no run slot is free says what the task waits for, in the server's words", () => {
+    const waits = "waits for a run slot: 1 of 1 in use";
+    assert.equal(doneLine("runNow", { task_id: "t", status: "scheduled", waits }, NOW), "Waits for a run slot: 1 of 1 in use.");
+    assert.equal(doneLine("runJobNow", { job_id: "job-a", next_run: { task_id: "job-a~2", waits } }, NOW), "Waits for a run slot: 1 of 1 in use.");
+  });
+
   it("readiness not ready gives the line; ready or absent gives nothing", () => {
     assert.equal(readinessLine({ readiness: NOT_READY }), NOT_READY.line);
     assert.equal(readinessLine({ readiness: { ready: true, line: null, problems: [] } }), null);

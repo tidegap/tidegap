@@ -65,7 +65,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-import { ATTACHMENT_TYPES, LAST_TICK_META_KEY, resolveTidegapHome, taskAttachments, TaskStore, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, type Readiness } from "@tidegap/core";
+import { ATTACHMENT_TYPES, LAST_TICK_META_KEY, resolveTidegapHome, RUN_REGISTER_META_KEY, taskAttachments, TaskStore, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, type Readiness } from "@tidegap/core";
 
 import { resolveLauncher } from "../commands/install.js";
 import { claudeSettingsPath } from "../claude-settings.js";
@@ -196,8 +196,8 @@ export interface UiServer {
 /** How long one readiness answer is reused while neither the ledger nor the last check moved. */
 export const READINESS_CACHE_MS = 30_000;
 
-/** The meta values a tick writes that readiness reads: the last check, the runners it saw, the sleep reading. */
-const READINESS_META_KEYS = [LAST_TICK_META_KEY, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY] as const;
+/** The meta values a tick writes that readiness reads: the last check, the runners it saw, the sleep reading, the live runs. */
+const READINESS_META_KEYS = [LAST_TICK_META_KEY, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, RUN_REGISTER_META_KEY] as const;
 
 /** The shared readiness read; {@link CachedReadiness.forget} drops the kept answer. */
 export interface CachedReadiness {
@@ -212,7 +212,7 @@ export interface CachedReadiness {
  * the waiting tasks: about 20 ms and 1,100 rows at 20,000 tasks. One answer
  * is reused for {@link READINESS_CACHE_MS}, keyed in one statement by the
  * ledger's change count and the meta a tick writes (the last check, its
- * runners, its sleep reading), so a task, a job or a check written by any
+ * runners, its sleep reading, the live runs), so a task, a job or a check written by any
  * process is read again at once; the server forgets it after its own
  * "Start it with the Mac" or Start it. What the key does not see
  * shows up to 30 s later, on top of the 30 s the service and runner probes

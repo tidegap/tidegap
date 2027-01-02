@@ -12,11 +12,13 @@ import {
   assessReadiness,
   loadQuotaResetConfig,
   mockGridFeed,
+  noRunWaits,
   pendingProvidersFromStore,
   type Readiness,
   readTickRunners,
   resolveQuotaDeadline,
   runnersFromSnapshot,
+  runWaits,
   Scheduler,
   snapshotIsFresh,
   TaskStore,
@@ -383,7 +385,7 @@ describe("check_queue_status summary: open tasks and the 20 newest finished", ()
 });
 
 describe("readiness line and cancel_all read only pending rows, answers unchanged", () => {
-  /** The 0.31.0 readiness: every known task read, then filtered per pending status. */
+  /** The 0.31.0 readiness: every known task read, then filtered per pending status. The run slots are newer. */
   function readinessBefore(scheduler: Scheduler, store: Pick<TaskStore, "getMeta"> | undefined, now: Date): Readiness {
     const snapshot = store ? readTickRunners(store) : null;
     const persisted = scheduler.listPersistedTasks();
@@ -395,6 +397,7 @@ describe("readiness line and cancel_all read only pending rows, answers unchange
       tickIntervalS: 300,
       runners: snapshot && snapshotIsFresh(snapshot, now, 300) ? runnersFromSnapshot(snapshot) : null,
       pendingByProvider: pendingProvidersFromStore({ list: ({ status }) => tasks.filter((t) => t.status === status) }),
+      waits: scheduler.ledger() ? runWaits(scheduler.ledger()!, { now }) : noRunWaits(),
       now,
     });
   }
@@ -646,16 +649,19 @@ describe("readiness line and cancel_all read only pending rows, answers unchange
     });
   }
 
-  it("the readiness line reads counts, no task row; cancel_all reads only the pending rows", async () => {
+  it("the readiness line reads counts and only the due rows; cancel_all reads only the pending rows", async () => {
     const { dbPath, configPath } = tmp();
     seedMixed(dbPath, 700);
     const { call, scheduler } = await connect(dbPath, configPath);
     const store = scheduler.ledger()!;
     const list = vi.spyOn(store, "list");
     const get = vi.spyOn(store, "get");
-    ledgerReadiness(scheduler, store, new Date());
-    expect(list).not.toHaveBeenCalled();
+    const now = new Date();
+    ledgerReadiness(scheduler, store, now);
+    // Each due row may wait for a run slot.
+    expect(list.mock.calls).toEqual([[{ status: "scheduled", scheduledBy: now.toISOString() }]]);
     expect(get).not.toHaveBeenCalled();
+    list.mockClear();
     const pending = store.countByStatus({ status: ["queued", "scheduled"] });
     await call("cancel_all", {});
     expect(list.mock.calls).toEqual([[{ status: ["queued", "scheduled"] }]]);

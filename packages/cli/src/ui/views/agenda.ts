@@ -19,7 +19,7 @@
  * (both cores' form), and every other row is placed in memory by its key.
  */
 
-import { countWaitingAfter, getMany, JOB_AUTO_PAUSE_FAILURES, type JobRecord, listUnreadCompleted, listWaitingAfter, listWaitingOddAfter, REGION_CATALOG, taskActions, taskProvider, type TaskRecord, type TaskStore, unreadCompletedIds } from "@tidegap/core";
+import { countWaitingAfter, getMany, JOB_AUTO_PAUSE_FAILURES, type JobRecord, listUnreadCompleted, listWaitingAfter, listWaitingOddAfter, newestDispatch, REGION_CATALOG, taskActions, taskProvider, type TaskRecord, type TaskStore, unreadCompletedIds } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
 import { cachedForecast, regionNow, type ApiContext, type ApiResponse, type ForecastBody } from "../api.js";
@@ -27,6 +27,7 @@ import { nextCleanWindow, type ForecastPoint } from "../summary.js";
 import type { ActionState } from "./actions.js";
 import {
   dueAt,
+  dueTasksWait,
   failedGroups,
   failedMoreLine,
   lateGroups,
@@ -39,7 +40,7 @@ import {
 } from "./needs-you.js";
 import { plainText } from "./failures.js";
 import { jobsHealth, LISTED_JOB_STATUSES, type JobsHealth } from "./job-rules.js";
-import { clipEnd, presentRow, projectedNext, runnerName, shortWhen, type Band, type ProjectedRow, type Row, type RowAct, type RowContext, type RowPlace, type Tag } from "./rows.js";
+import { blockingTask, clipEnd, presentRow, projectedNext, runnerName, shortWhen, type Band, type ProjectedRow, type Row, type RowAct, type RowContext, type RowPlace, type Tag } from "./rows.js";
 import { bandOf, countText, formatterFor, WORDS, type Formatter } from "./words.js";
 
 /** The sizes the Agenda folds at. The layout rules the mockups imply cite their mockup ids. */
@@ -202,7 +203,7 @@ export function decodeCursor(raw: string | null): Cursor | null | undefined {
 }
 
 const GROUP_RE =
-  /^(?:needs_you|failed|results|late|running|later|day:\d{4}-\d{2}-\d{2}|hour:\d{4}-\d{2}-\d{2}T(?:\d{2}|soon|unplanned)|failed:[0-9a-f]{8}|late:(?:cannot_run|waits_for|asleep|not_started))$/;
+  /^(?:needs_you|failed|results|late|running|later|day:\d{4}-\d{2}-\d{2}|hour:\d{4}-\d{2}-\d{2}T(?:\d{2}|soon|unplanned)|failed:[0-9a-f]{8}|late:(?:cannot_run|waits_for|no_slot|earlier_run|asleep|not_started))$/;
 
 // ── Time ───────────────────────────────────────────────────────────────
 
@@ -529,13 +530,8 @@ function runningSince(store: TaskStore, running: readonly TaskRecord<unknown>[])
   const out = new Map<string, string>();
   for (const r of running) {
     if (r.status !== "running") continue;
-    const events = store.listTaskEvents(r.taskId);
-    for (let i = events.length - 1; i >= 0; i--) {
-      if (events[i]!.kind === "dispatched") {
-        out.set(r.taskId, events[i]!.at);
-        break;
-      }
-    }
+    const began = newestDispatch(store.listTaskEvents(r.taskId));
+    if (began) out.set(r.taskId, began.at);
   }
   return out;
 }
@@ -582,8 +578,8 @@ function lateItem(cause: LateCause, rows: readonly TaskRecord<unknown>[], line: 
   if (rows.length === 1) return presentRow(rows[0]!, "late", b.rows, cause);
   const group = `late:${cause}`;
   const acts: (RowAct | ShowAct)[] = [];
-  const holding = b.needs.holding;
-  if (cause === "waits_for" && holding) acts.push({ key: "open_task", label: WORDS.acts.openRunningTask, state: allowed, task_id: holding.task_id });
+  const blocker = blockingTask(cause, b.needs);
+  if (blocker) acts.push({ key: "open_task", label: WORDS.acts.openRunningTask, state: allowed, task_id: blocker });
   acts.push(show(`Show ${countText(rows.length)}`, group));
   return { kind: "bucket", group, time: plural(rows.length, "task", "tasks"), title: line, line: null, tags: [], band: null, count: rows.length, acts };
 }
@@ -771,7 +767,7 @@ function bucketItem(b: Build, h: HourIndex, rows: readonly Keyed[]): Bucket {
   const rest = h.count - names.length;
   const n = countText(h.count);
   const title = soon
-    ? `${n} tasks start within 5 minutes`
+    ? `${n} tasks ${dueTasksWait(b.needs) ? "due now" : "start within 5 minutes"}`
     : unplanned
       ? `${n} tasks not planned yet`
       : h.startK === h.endK
@@ -969,6 +965,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     jobs,
     bandAt: bandLookup(points ?? []),
     holding: needs.holding,
+    waits: needs.waits,
     runningSince: runningSince(ctx.store, running),
     jobNext: new Map([...jobRuns].map(([id, p]) => [id, new Date(p.at).toISOString()])),
     subheads: dense,

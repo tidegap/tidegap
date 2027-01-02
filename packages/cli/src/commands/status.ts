@@ -11,7 +11,7 @@
 
 import { existsSync } from "node:fs";
 
-import { LAST_PASS_META_KEY, pendingProvidersFromStore, problemLine, RunRegisterError, stripControlChars, TaskStore, type DaemonFact, type Readiness } from "@tidegap/core";
+import { LAST_PASS_META_KEY, newestDispatch, pendingProvidersFromStore, problemLine, RunRegisterError, stripControlChars, TaskStore, type DaemonFact, type Readiness } from "@tidegap/core";
 
 import { deliveryReport, statusDeliveryLine, type DeliveryOptions, type DeliveryReport } from "./delivery.js";
 import { gatherReadiness, type GatherReadinessOptions } from "../readiness.js";
@@ -89,7 +89,7 @@ function tickWork(dbPath: string, now: Date, exec: StatusCommandOptions["exec"])
   try {
     store = new TaskStore({ dbPath });
     out.lastPassAt = store.getMeta(LAST_PASS_META_KEY);
-    out.live = store.list({ status: "running" }).map(({ taskId }) => ({ task_id: taskId, started_at: store!.listTaskEvents(taskId).filter((e) => e.kind === "dispatched").at(-1)?.at ?? null }));
+    out.live = store.list({ status: "running" }).map(({ taskId }) => ({ task_id: taskId, started_at: newestDispatch(store!.listTaskEvents(taskId))?.at ?? null }));
     out.held = heldBackRuns(store, { tickRuns: tickRunning(dbPath), now, exec });
     // A run that waits for its end has its own line.
     const named = new Set(out.held.map((run) => run.task_id));
@@ -163,6 +163,7 @@ export function renderStatus(r: Readiness, pending: Record<string, number>, now:
   lines.push(`Daemon:     ${DAEMON_TEXT[r.ticker.daemon]}`);
   lines.push(`Last tick:  ${r.ticker.last_tick_at ? `${tickAge(r.ticker.last_tick_at, r.ticker.slept_s, now)} (${r.ticker.last_tick_at})` : "never"}`);
   lines.push(...tickWorkLines(work, r.ticker.last_tick_at, r.ticker.slept_s, now));
+  if (r.slots && r.slots.in_use >= r.slots.total) lines.push(`Run slots:  ${r.slots.in_use} of ${r.slots.total} in use; nothing new starts until a run ends`);
   const source = r.runners.source === "snapshot" ? " (from the last tick)" : r.runners.source === "probe" ? " (checked now)" : "";
   const known = r.runners.providers.length > 0 ? r.runners.providers.join(", ") : "none";
   const unknown = r.runners.unknown.length > 0 ? `; unknown: ${r.runners.unknown.join(", ")}` : "";

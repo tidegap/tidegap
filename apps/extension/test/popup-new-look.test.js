@@ -85,6 +85,19 @@ describe("new look: the model draws the server's fields", () => {
     assert.equal("undo" in cancel, false);
   });
 
+  it("two running tasks and one that waits for a run slot: the reason stands on the waiting row only", () => {
+    const line = "Waits for a run slot: 2 of 2 in use.";
+    const body = {
+      tasks: [
+        task("r1", { status: "running", action_states: {}, when_short: "running", action_line: null }),
+        task("r2", { status: "running", action_states: {}, when_short: "running", action_line: null }),
+        task("w", { action_states: waitingStates("w"), when_short: "due now", action_line: line, waits: "waits for a run slot: 2 of 2 in use" }),
+      ],
+    };
+    const { rows } = queueFrom(body, LABELS, NOW);
+    assert.deepEqual(rows.map((r) => [r.id, r.reasons]), [["r1", []], ["r2", []], ["w", [line]]]);
+  });
+
   it("the words' extension group replaces the popup's own texts; 0.32 keeps them", () => {
     const w = wordsFrom(ok({ words: { ...WORDS, extension: { ...EXT_WORDS, more: "{n} more in the app" } } }));
     assert.equal(w.own.runJobNow, "Run now…");

@@ -374,6 +374,16 @@ describe("the owner of a run", () => {
     expect(store.runRegister().size).toBe(0);
   });
 
+  it("a finished row leaves the scheduler's memory when its run ends; the ledger has it", async () => {
+    const store = openStore();
+    const s = locked(A);
+    const id = await dueTask(s);
+    await s.tick({ anthropic: adapter() });
+    expect((s as unknown as { tasks: Map<string, unknown> }).tasks.has(id)).toBe(false);
+    expect(s.getTask(id)).toMatchObject({ status: "completed" });
+    expect(store.get(id)!.status).toBe("completed");
+  });
+
   it("a row without an adapter fails with no dispatched event and no entry", async () => {
     const store = openStore();
     const s = locked(A);

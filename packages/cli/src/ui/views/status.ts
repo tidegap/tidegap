@@ -98,6 +98,8 @@ function everyText(intervalS: number): string {
 interface Facts {
   readiness: Readiness;
   holding: HoldingTask | null;
+  /** The task a `slots_full` problem names: its run has the oldest slot in the way. */
+  blocker: HoldingTask | null;
   fmt: Formatter;
   nowMs: number;
   start: Fix | null;
@@ -105,6 +107,22 @@ interface Facts {
 }
 
 const installChip: Fix = { kind: "copy", label: "Copy", lead: `To start it with the ${machine()}, run this once in a terminal:`, value: INSTALL_COMMAND };
+
+/** Open and Cancel of the running task a problem names. */
+function runFixes(p: ReadinessProblem, run: HoldingTask | null): Fix[] {
+  if (!p.task_id) return [];
+  return [
+    { kind: "open_task", label: "Open task", task_id: p.task_id },
+    { kind: "cancel_task", label: "Cancel it…", task_id: p.task_id, confirm: cancelConfirm(run?.title ?? null, { status: "running", jobId: run?.row.jobId, repeat: run?.row.repeat }) },
+  ];
+}
+
+/** The oldest run that has a slot an overdue task needs; no waiting time, which nobody knows. */
+function blockerLine(f: Facts): string {
+  if (!f.blocker) return "They start when a run ends.";
+  const ran = heldFor(f.blocker, f.nowMs, true);
+  return `The oldest run in the way is “${f.blocker.title}”${ran ? `, which has run for ${ran}` : ""}.`;
+}
 
 /** The dialog's sentence, tone, hint and fixes for one problem. */
 function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
@@ -140,12 +158,15 @@ function problemOf(p: ReadinessProblem, f: Facts): StatusProblem {
         tone: problemTone(p.code),
         text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
         hint: null,
-        fixes: p.task_id
-          ? [
-              { kind: "open_task", label: "Open task", task_id: p.task_id },
-              { kind: "cancel_task", label: "Cancel it…", task_id: p.task_id, confirm: cancelConfirm(f.holding?.title ?? null, { status: "running", jobId: f.holding?.row.jobId, repeat: f.holding?.row.repeat }) },
-            ]
-          : [],
+        fixes: runFixes(p, f.holding),
+      };
+    case "slots_full":
+      return {
+        code: p.code,
+        tone: problemTone(p.code),
+        text: problemText(p, f.readiness, f.holding, f.fmt, f.nowMs, true),
+        hint: blockerLine(f),
+        fixes: runFixes(p, f.blocker),
       };
     case "no_runner": {
       const provider = p.provider ?? "";
@@ -194,6 +215,8 @@ function statusLine(state: StatusState, f: Facts | null): string {
       if (!f.holding) return "A running task holds the due tasks";
       return `Waits for “${f.holding.title}”`;
     }
+    case "slots_full":
+      return plural(first.tasks ?? 0, "late task waits for a run slot", "late tasks wait for a run slot");
     default: {
       const name = RUNNER_NAMES[first?.provider ?? ""] ?? first?.provider ?? "Some";
       return plural(first?.tasks ?? 0, `${name} task cannot start`, `${name} tasks cannot start`);
@@ -247,8 +270,8 @@ function notesOf(readiness: ServerReadiness): string[] {
   if (readiness.checking && readiness.problems.length > 0) out.push(readiness.checking);
   if (readiness.service_check?.line && readiness.service_check.line !== readiness.checking) out.push(readiness.service_check.line);
   if (readiness.ticker.recent && readiness.ticker.slept_s >= 60) out.push(`Checks paused while the ${machine()} slept.`);
-  const namesASetting = (note: string) => note.startsWith("TIDEGAP_");
-  out.push(...readiness.notes.filter(namesASetting));
+  const shown = (note: string) => note.startsWith("TIDEGAP_") || /^\d+ due tasks? waits? for /.test(note);
+  out.push(...readiness.notes.filter(shown));
   return out;
 }
 
@@ -287,7 +310,7 @@ export async function statusView(ctx: ApiContext, params: URLSearchParams): Prom
     ? { kind: "install", label: `Start it with the ${machine()}`, state: installer.running ? { allowed: false, reason: "Tidegap is setting it up now." } : { allowed: true } }
     : null;
   const state = stateOf(readiness);
-  const facts: Facts | null = readiness ? { readiness, holding: holdingTask(ctx.store, readiness), fmt, nowMs, start, install } : null;
+  const facts: Facts | null = readiness ? { readiness, holding: holdingTask(ctx.store, readiness), blocker: holdingTask(ctx.store, readiness, "slots_full"), fmt, nowMs, start, install } : null;
   const problems = facts ? facts.readiness.problems.map((p) => problemOf(p, facts)) : [];
   let banner: { title: string; body: string | null; fixes: Fix[]; why: string } | null = null;
   let dialogLine: string;

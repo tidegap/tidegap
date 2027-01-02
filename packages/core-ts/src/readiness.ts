@@ -6,6 +6,8 @@
  */
 
 import type { MetaStore } from "./postpone.js";
+import { runWaitLines, waitsForSlot, type RunWaits } from "./run-waits.js";
+import { RunRegisterError, type RunEntry } from "./run-register.js";
 import { formatDuration, runLimitsFromDetails, versionedCaps, type DurationValue } from "./run-limits.js";
 import type { TickDetails } from "./scheduler.js";
 import { newestEvent, type TaskEvent } from "./task-events.js";
@@ -133,11 +135,13 @@ export interface ReadinessFacts {
   /** Pending provider-call tasks by provider. */
   pendingByProvider: Record<string, number>;
   /**
-   * The oldest `running` row a locked Node tick dispatched ({@link oldestTickRun}).
-   * The tick runs due rows one at a time, so this run holds every other due
-   * task while it lasts.
+   * The oldest `running` row that the tick of an older version dispatched
+   * ({@link oldestTickRun}). That tick runs due rows one at a time, so this
+   * run holds every other due task while it lasts.
    */
   oldestRun?: OldestRun | null;
+  /** The run slots and what waits for one (`runWaits`); absent when the host did not read them. */
+  waits?: RunWaits;
   now?: Date;
 }
 
@@ -149,7 +153,7 @@ export interface OldestRun {
   timeLimit?: DurationValue;
 }
 
-export type ReadinessCode = "no_daemon" | "daemon_not_loaded" | "daemon_stale" | "long_run" | "no_runner";
+export type ReadinessCode = "no_daemon" | "daemon_not_loaded" | "daemon_stale" | "long_run" | "slots_full" | "no_runner";
 
 /** Problems of the ticker, not of the runners: only a process outside the tick can see them (KTD11). */
 export const TICKER_CODES: readonly ReadinessCode[] = ["no_daemon", "daemon_not_loaded", "daemon_stale"];
@@ -162,16 +166,16 @@ export interface ReadinessProblem {
   fix: string;
   /** `no_runner` only. */
   provider?: string;
-  /** `no_runner` only: pending tasks of that provider. */
+  /** `no_runner`: pending tasks of that provider. `slots_full`: the due tasks past their deadline. */
   tasks?: number;
-  /** `long_run` only: the task that holds the tick. */
+  /** `long_run`: the task that holds the tick. `slots_full`: the task with the oldest run in the way, which the fix cancels. */
   task_id?: string;
 }
 
 /** The readiness result every surface shows; JSON as-is in the API and MCP. */
 export interface Readiness {
   ready: boolean;
-  /** Ordered `no_daemon`, `daemon_not_loaded`, `daemon_stale`, `long_run`, `no_runner`. */
+  /** Ordered `no_daemon`, `daemon_not_loaded`, `daemon_stale`, `long_run`, `slots_full`, `no_runner`. */
   problems: ReadinessProblem[];
   /** The first problem's sentence plus its fix; null when ready. */
   line: string | null;
@@ -183,6 +187,8 @@ export interface Readiness {
    */
   ticker: { daemon: DaemonFact; last_tick_at: string | null; interval_s: number; recent: boolean; slept_s: number; last_exit: number | null };
   runners: { source: "snapshot" | "probe" | "unknown"; providers: string[]; unknown: string[] };
+  /** The run slots: how many there are, how many live runs use one, and how many due tasks wait for one. Absent when the host did not read them. */
+  slots?: { total: number; in_use: number; waiting: number };
 }
 
 /** Ledger meta key of the {@link TickRunnersSnapshot}. */
@@ -193,7 +199,9 @@ const NO_DAEMON_INTERVAL_S = 60;
 const ENV_FILE = "~/.config/tidegap/env";
 const INSTALL = "tidegap install";
 const TICK_ONCE = "tidegap tick --once";
-const ORDER: readonly ReadinessCode[] = ["no_daemon", "daemon_not_loaded", "daemon_stale", "long_run", "no_runner"];
+const ORDER: readonly ReadinessCode[] = ["no_daemon", "daemon_not_loaded", "daemon_stale", "long_run", "slots_full", "no_runner"];
+/** A problem names at most this many runs. */
+const NAMED_RUNS = 5;
 const PENDING: readonly TaskStatus[] = ["queued", "scheduled", "submitted"];
 
 /** The fix for a provider with no runner. */
@@ -301,6 +309,23 @@ export function assessReadiness(facts: ReadinessFacts): Readiness {
     });
   }
 
+  const waits = facts.waits;
+  if (waits) {
+    const { tasks, runs } = waits.overdue;
+    if (tasks.length > 0) {
+      const named = runs.slice(0, NAMED_RUNS).join(", ");
+      const more = runs.length > NAMED_RUNS ? ` and ${runs.length - NAMED_RUNS} more` : "";
+      problems.push({
+        code: "slots_full",
+        message: `${tasks.length === 1 ? `Task ${tasks[0]} is past its deadline` : `${tasks.length} tasks are past their deadline`}, and no run slot is free: ${named}${more} ${runs.length === 1 ? "runs" : "run"} now.`,
+        fix: `tidegap queue cancel ${runs[0]}`,
+        tasks: tasks.length,
+        task_id: runs[0]!,
+      });
+    }
+    notes.push(...runWaitLines(waits));
+  }
+
   const runners = facts.runners;
   if (runners?.notes) notes.push(...runners.notes);
   if (runners) {
@@ -329,6 +354,7 @@ export function assessReadiness(facts: ReadinessFacts): Readiness {
     runners: runners
       ? { source: runners.source, providers: [...runners.providers], unknown: [...runners.unknown] }
       : { source: "unknown", providers: [], unknown: [] },
+    ...(waits ? { slots: { total: waits.total, in_use: waits.live.length, waiting: [...waits.waiting.values()].filter(waitsForSlot).length } } : {}),
   };
 }
 
@@ -427,8 +453,10 @@ function runTimeLimit(bodyJson: string | undefined, details: unknown): DurationV
 }
 
 /**
- * The oldest `running` row a locked Node tick dispatched (the readiness
- * `long_run` fact), or null. A row another writer runs (the Python tick, the
+ * The oldest `running` row that the Node tick of an older version dispatched
+ * (the readiness `long_run` fact), or null. That tick writes no entry to the
+ * run register; a row with one is a run of this version, beside which other
+ * tasks start. A register that cannot be read decides nothing: null. A row another writer runs (the Python tick, the
  * MCP server) holds no Node tick and is left out. So is a Batch row: it is
  * `running` only while a poll checks its batch, and its dispatch is the
  * submit, hours before.
@@ -436,10 +464,20 @@ function runTimeLimit(bodyJson: string | undefined, details: unknown): DurationV
 export function oldestTickRun(store: {
   list(filter: { status: TaskStatus }): Array<Pick<TaskRecord<unknown>, "taskId" | "bodyJson" | "batchId">>;
   listTaskEvents(taskId: string): TaskEvent[];
+  runRegister(): ReadonlyMap<string, RunEntry>;
 }): OldestRun | null {
   let oldest: OldestRun | null = null;
-  for (const row of store.list({ status: "running" })) {
-    if (row.batchId) continue;
+  const running = store.list({ status: "running" }).filter((row) => !row.batchId);
+  if (running.length === 0) return null;
+  let register: ReadonlyMap<string, RunEntry>;
+  try {
+    register = store.runRegister();
+  } catch (err) {
+    if (err instanceof RunRegisterError) return null;
+    throw err;
+  }
+  for (const row of running) {
+    if (register.has(row.taskId)) continue;
     const events = store.listTaskEvents(row.taskId);
     const dispatch = tickDispatch(events);
     if (!dispatch || (oldest && Date.parse(oldest.startedAt) <= Date.parse(dispatch.at))) continue;

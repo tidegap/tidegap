@@ -973,6 +973,7 @@ describe("tidegap ui internals", () => {
         return prints;
       },
       listJobs: () => [],
+      runRegister: () => new Map(),
     } as unknown as TaskStore;
     const events = new TaskEvents(store, 10_000);
     const seen: string[][] = [];

@@ -11,7 +11,7 @@
  * may edit jobs gets it, cut to {@link JOB_PANE.textMax} characters.
  */
 
-import { getMany, type JobRecord, jobRunTotals, listJobRuns, MAX_RETRIES, runOutcome, runPreview, taskProvider, type TaskRecord } from "@tidegap/core";
+import { dueRunWaits, getMany, type JobRecord, jobRunTotals, listJobRuns, MAX_RETRIES, runOutcome, runPreview, taskProvider, type TaskRecord } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams } from "../jobs-api.js";
@@ -19,7 +19,7 @@ import { failureSentence, plainText } from "./failures.js";
 import { readinessOrNone, serviceOff } from "./needs-you.js";
 import { clipEnd, shortWhen } from "./rows.js";
 import { groupOf, guaranteeSentence, jobFacts, jobState, scheduleText, secretNamesOf } from "./job-rules.js";
-import { actionStatesOf, bandLookup, nextCell, pastWhen, problemLine, runNowToast, runsText, startFixOf, stderrTail, type WordsInput } from "./jobs.js";
+import { actionStatesOf, bandLookup, nextCell, nextRuns, nextRunWait, pastWhen, problemLine, runNowToast, runsText, startFixOf, stderrTail, type WordsInput } from "./jobs.js";
 import { countText, formatterFor, gramsText, machine, WORDS, type Formatter } from "./words.js";
 
 export const JOB_PANE = {
@@ -178,6 +178,7 @@ export async function jobPaneView(ctx: ApiContext, jobId: string, params: URLSea
     runs: totals.count,
     secretsGuarded: secrets.guarded,
     startFix: off ? startFixOf(ctx, readiness) : null,
+    ...nextRunWait(dueRunWaits(ctx.store, nextRuns([f!]), now), f!),
   };
   const author = ctx.canAuthorJobs !== false;
   const states = job.status === "removed" ? {} : actionStatesOf(f!, ctx.store, author, w);

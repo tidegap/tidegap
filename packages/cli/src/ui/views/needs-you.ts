@@ -8,8 +8,10 @@
  *   started. While the service is off, every due task is late at once
  *   ("tasks cannot run"). Otherwise a task is late once two checks passed
  *   after its due time without a start, so a task due "now" (Run now, Retry,
- *   a reply) is never late at once. The cause: a running task holds it, the
- *   computer was asleep, or it did not start. While the background service's
+ *   a reply) is never late at once. The cause: a running task holds it, an
+ *   earlier run of it has not stopped, the computer was asleep, or it did
+ *   not start. A task that waits for a run slot is late only past its
+ *   deadline. While the background service's
  *   line waits for a check (`checking`), time passed makes no task late.
  * - New results: unread completed tasks.
  *
@@ -17,7 +19,7 @@
  * in the tooltip.
  */
 
-import { firstErrorLine, listUnreadFailures, type Readiness, type ReadinessProblem, type TaskRecord, type TaskStore, type TaskTimes, TICKER_CODES } from "@tidegap/core";
+import { firstErrorLine, listUnreadFailures, newestDispatch, runWaits, waitsForSlot, type Readiness, type ReadinessCode, type ReadinessProblem, type RunWaits, type TaskRecord, type TaskStore, type TaskTimes, TICKER_CODES } from "@tidegap/core";
 
 import { taskSummary } from "../../commands/queue.js";
 import { checkingLine } from "../../readiness.js";
@@ -37,7 +39,7 @@ const LATE_AFTER_CHECKS = 2;
 /** Problems that mean the background service does not run at all. */
 const SERVICE_OFF: ReadonlySet<string> = new Set(TICKER_CODES.filter((c) => c !== "daemon_stale"));
 
-export type LateCause = "cannot_run" | "waits_for" | "asleep" | "not_started";
+export type LateCause = "cannot_run" | "waits_for" | "no_slot" | "earlier_run" | "asleep" | "not_started";
 
 export interface NeedsYouCounts {
   /** Failed plus late: the badge number. */
@@ -47,7 +49,7 @@ export interface NeedsYouCounts {
   new_results: number;
 }
 
-/** The running task that holds every due task (the readiness `long_run` problem). */
+/** The running task a readiness problem names: it holds every due task (`long_run`), or has the oldest run slot in the way (`slots_full`). */
 export interface HoldingTask {
   task_id: string;
   title: string;
@@ -65,21 +67,26 @@ export function serviceOff(readiness: Readiness | undefined): boolean {
 /**
  * The late cause of each late row among `pending` (queued and scheduled
  * rows), keyed by task id. `readiness` absent: the background service's
- * interval and no cause beyond "did not start".
+ * interval and no cause beyond "did not start". `waits`: why due tasks wait
+ * for a run slot or an earlier run.
  */
-export function lateCauses(pending: readonly TaskTimes[], now: Date, readiness: Readiness | undefined): Map<string, LateCause> {
+export function lateCauses(pending: readonly TaskTimes[], now: Date, readiness: Readiness | undefined, waits?: RunWaits): Map<string, LateCause> {
   const out = new Map<string, LateCause>();
   const off = serviceOff(readiness);
   const graceMs = LATE_AFTER_CHECKS * (readiness?.ticker.interval_s ?? DEFAULT_CHECK_S) * 1000;
   const held = readiness?.problems.some((p) => p.code === "long_run") === true;
   const slept = (readiness?.ticker.slept_s ?? 0) > 0;
   const checking = checkingLine(readiness) !== undefined;
+  const overdue = new Set(waits?.overdue.tasks);
   for (const row of pending) {
     if (row.status !== "queued" && row.status !== "scheduled") continue;
     const due = dueAt(row);
     if (!Number.isFinite(due) || due > now.getTime()) continue;
+    const wait = waits?.waiting.get(row.taskId);
     if (off) out.set(row.taskId, "cannot_run");
-    else if (!checking && now.getTime() - due >= graceMs) out.set(row.taskId, held ? "waits_for" : slept ? "asleep" : "not_started");
+    else if (waitsForSlot(wait)) {
+      if (overdue.has(row.taskId)) out.set(row.taskId, "no_slot");
+    } else if (!checking && now.getTime() - due >= graceMs) out.set(row.taskId, held ? "waits_for" : wait ? "earlier_run" : slept ? "asleep" : "not_started");
   }
   return out;
 }
@@ -88,20 +95,17 @@ export function lateCauses(pending: readonly TaskTimes[], now: Date, readiness: 
  * The counts. `unread` is the store's unread count (completed and failed),
  * `failed` its unread failures; `pending` the queued and scheduled rows.
  */
-export function needsYouCounts(input: { unread: number; failed: number; pending: readonly TaskTimes[]; now: Date; readiness?: Readiness }): NeedsYouCounts {
-  const late = lateCauses(input.pending, input.now, input.readiness).size;
+export function needsYouCounts(input: { unread: number; failed: number; pending: readonly TaskTimes[]; now: Date; readiness?: Readiness; waits?: RunWaits }): NeedsYouCounts {
+  const late = lateCauses(input.pending, input.now, input.readiness, input.waits).size;
   return { count: input.failed + late, failed: input.failed, late, new_results: Math.max(0, input.unread - input.failed) };
 }
 
-/** The task a `long_run` problem names, with its title and the start of its run; null without one. */
-export function holdingTask(store: TaskStore, readiness: Readiness | undefined): HoldingTask | null {
-  const id = readiness?.problems.find((p) => p.code === "long_run")?.task_id;
+/** The task a `code` problem names, with its title and the start of its run; null without one. */
+export function holdingTask(store: TaskStore, readiness: Readiness | undefined, code: Extract<ReadinessCode, "long_run" | "slots_full"> = "long_run"): HoldingTask | null {
+  const id = readiness?.problems.find((p) => p.code === code)?.task_id;
   const row = id ? store.get(id) : undefined;
   if (!id || !row) return null;
-  const events = store.listTaskEvents(id);
-  let since: string | null = null;
-  for (let i = events.length - 1; i >= 0 && since === null; i--) if (events[i]!.kind === "dispatched") since = events[i]!.at;
-  return { task_id: id, title: String(taskSummary(row).display_title), since, row };
+  return { task_id: id, title: String(taskSummary(row).display_title), since: newestDispatch(store.listTaskEvents(id))?.at ?? null, row };
 }
 
 /** The server's `update` field, or undefined without one or when its read fails (a failure never fails the answer). */
@@ -162,6 +166,8 @@ export function problemText(p: ReadinessProblem, readiness: Readiness, holding: 
       const ran = heldFor(holding, nowMs, long);
       return `“${holding.title}” ${ran ? `has run for ${ran}` : "is running"}; due tasks wait until it ends.`;
     }
+    case "slots_full":
+      return `${plural(p.tasks ?? 0, "task is past its deadline and waits", "tasks are past their deadline and wait")} for a run slot.`;
     case "no_runner": {
       const name = RUNNER_NAMES[p.provider ?? ""] ?? p.provider ?? "Some";
       const why = RUNNER_MISSING[p.provider ?? ""] ?? NO_RUNNER;
@@ -357,7 +363,7 @@ export function failedGroups(failures: readonly TaskRecord<unknown>[]): FailedGr
   }));
 }
 
-/** Late tasks grouped by cause, in the order cannot run, waits for, asleep, did not start. */
+/** Late tasks grouped by cause, in the order cannot run, waits for, no run slot, earlier run, asleep, did not start. */
 export function lateGroups(
   pending: readonly TaskRecord<unknown>[],
   causes: ReadonlyMap<string, LateCause>,
@@ -365,7 +371,7 @@ export function lateGroups(
   fmt: Formatter,
   now: Date,
 ): LateGroup[] {
-  const order: LateCause[] = ["cannot_run", "waits_for", "asleep", "not_started"];
+  const order: LateCause[] = ["cannot_run", "waits_for", "no_slot", "earlier_run", "asleep", "not_started"];
   const late = pending.filter((r) => causes.has(r.taskId)).sort((a, b) => dueAt(a) - dueAt(b));
   return order.flatMap((cause) => {
     const rows = late.filter((r) => causes.get(r.taskId) === cause);
@@ -374,6 +380,8 @@ export function lateGroups(
     const line = {
       cannot_run: `Late because tasks cannot run · oldest due ${oldest}`,
       waits_for: `${waitsForText(holding, now.getTime())} Due tasks start when it ends.`,
+      no_slot: `Late: past the deadline, and no run slot is free · oldest due ${oldest}`,
+      earlier_run: `Late: an earlier run has not stopped · oldest due ${oldest}`,
       asleep: `Late because the ${machine()} was off or asleep · oldest due ${oldest}`,
       not_started: `Late: not started at its time · oldest due ${oldest}`,
     }[cause];
@@ -402,6 +410,8 @@ export interface NeedsYouRead {
   failures: TaskRecord<unknown>[];
   causes: Map<string, LateCause>;
   holding: HoldingTask | null;
+  /** The run slots, and why each due task that may not start now waits. */
+  waits: RunWaits;
   counts: NeedsYouCounts;
 }
 
@@ -417,10 +427,16 @@ export async function readNeedsYou(ctx: ApiContext, now: Date): Promise<NeedsYou
   const due = [...ctx.store.list({ status: "scheduled", scheduledBy: dueBy }), ...ctx.store.list({ status: "queued", scheduledBy: dueBy })];
   const failures = listUnreadFailures(ctx.store, NEEDS_YOU_FAILED_MAX);
   const failed = ctx.store.countUnread({ status: "failed" });
-  const causes = lateCauses(due, now, readiness);
+  const waits = runWaits(ctx.store, { now, rows: due });
+  const causes = lateCauses(due, now, readiness, waits);
   const holding = holdingTask(ctx.store, readiness);
-  const counts = needsYouCounts({ unread: ctx.store.countUnread(), failed, pending: due, now, readiness });
-  return { readiness, due, failures, causes, holding, counts };
+  const counts = needsYouCounts({ unread: ctx.store.countUnread(), failed, pending: due, now, readiness, waits });
+  return { readiness, due, failures, causes, holding, waits, counts };
+}
+
+/** True when a due task that is not late waits for a run slot or an earlier run: "start within 5 minutes" would be false of them all. */
+export function dueTasksWait(needs: Pick<NeedsYouRead, "waits" | "causes">): boolean {
+  return [...needs.waits.waiting.keys()].some((id) => !needs.causes.has(id));
 }
 
 /** "30 older failures are not listed here.", or null. */

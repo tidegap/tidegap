@@ -14,7 +14,7 @@
  * carries it.
  */
 
-import { firstErrorLine, getMany, JOB_AUTO_PAUSE_FAILURES, jobAutoPauseReason, type JobRecord, jobRunTotals, jobWakeSession, listTaskEventsOf, type Readiness, runOutcome, runPreview, type TaskRecord, type TaskStore } from "@tidegap/core";
+import { dueRunWaits, firstErrorLine, getMany, JOB_AUTO_PAUSE_FAILURES, jobAutoPauseReason, type JobRecord, jobRunTotals, jobWakeSession, listTaskEventsOf, newestDispatch, type Readiness, runOutcome, runPreview, type RunWaits, type TaskRecord, type TaskStore } from "@tidegap/core";
 
 import type { ApiContext, ApiResponse } from "../api.js";
 import { isLate, runGrams, type JobsContext, type JobView } from "../jobs-api.js";
@@ -180,6 +180,19 @@ export interface WordsInput {
   secretsGuarded?: string | null;
   /** The status's Start it, when this server can start the background service. */
   startFix?: StartFix | null;
+  /** What its due next run waits for: a run slot, or an earlier run. */
+  wait?: string;
+}
+
+/** The next run of each job that has one. */
+export function nextRuns(facts: Iterable<JobFacts>): TaskRecord<unknown>[] {
+  return [...facts].flatMap((f) => (f.next ? [f.next] : []));
+}
+
+/** What the job's next run waits for, when it is due and may not start. */
+export function nextRunWait(waits: RunWaits, f: JobFacts): { wait?: string } {
+  const wait = f.next && waits.waiting.get(f.next.taskId);
+  return wait ? { wait: wait.text } : {};
 }
 
 /** The row's problem or state line with its fix (design "Jobs" lines), or null when the job is fine. */
@@ -239,6 +252,7 @@ export function problemLine(f: JobFacts, state: JobState, w: WordsInput): Line |
       const late = deadlineMs < w.nowMs && Number.isFinite(lateFor) ? `${WORDS.tags.late} ${durationText(lateFor)}. ` : "";
       const by = !late && deadline ? `, before ${deadline}` : "";
       if (w.serviceOff) return line("Waiting to run: tasks cannot run now.", "warn", `${late}It runs once they can${by}.`);
+      if (w.wait) return line(`${w.wait[0]!.toUpperCase()}${w.wait.slice(1)}.`, "warn", late.trim() || undefined);
       const at = next?.scheduledFor ? ` at ${fmt.when(next.scheduledFor)}` : "";
       return line(`Waiting to run: the ${machine()} was off or asleep${at}.`, "warn", `${late}It runs at the next chance${by}.`);
     }
@@ -286,9 +300,7 @@ function shortState(state: JobState, job: JobRecord): string | null {
 
 /** When the run that runs began: its newest `dispatched` event, or null. */
 function startedAt(store: TaskStore, run: TaskRecord<unknown>): string | null {
-  const events = store.listTaskEvents(run.taskId, { limit: 20 });
-  for (let i = events.length - 1; i >= 0; i--) if (events[i]!.kind === "dispatched") return events[i]!.at;
-  return null;
+  return newestDispatch(store.listTaskEvents(run.taskId, { limit: 20 }))?.at ?? null;
 }
 
 export interface NextCell {
@@ -317,7 +329,7 @@ export function nextCell(f: JobFacts, state: JobState, w: WordsInput & { store: 
     case "held_by_limit":
       return cell("held", `after ${fmt.when(f.deferredUntil!)}`);
     case "late":
-      return cell("waiting", "next chance");
+      return cell("waiting", w.wait ?? "next chance");
     case "running": {
       if (next!.status === "submitted") return cell("in a batch", "in a provider batch", next!.deadline ? `by ${shortWhen(fmt, Date.parse(next!.deadline))}` : null);
       const since = startedAt(w.store, next!);
@@ -329,6 +341,7 @@ export function nextCell(f: JobFacts, state: JobState, w: WordsInput & { store: 
     }
     default: {
       if (!next) return cell("none", "not planned yet");
+      if (w.wait) return cell("waiting", w.wait);
       const up = upcoming(f, fmt, w.nowMs);
       if (!up) return cell("none", "not planned yet", PICKED);
       return cell(up.short, up.text, up.planned === null ? PICKED : null, up.planned === null ? null : w.band(up.planned));
@@ -457,10 +470,10 @@ export function statusLine(f: JobFacts, state: JobState, w: WordsInput & { start
       return [`${countText(n)} ${n === 1 ? "run" : "runs"} failed`, nextPart].filter(Boolean).join(" · ");
     }
     case "late":
-      return "waits for the next chance";
+      return w.wait ?? "waits for the next chance";
     default: {
       const last = w.last && runOutcome(w.last) && w.last.completedAt ? `last ${runOutcome(w.last)} ${lastWhen(fmt, Date.parse(w.last.completedAt))}` : null;
-      return [nextPart ?? "not planned yet", last].filter(Boolean).join(" · ");
+      return [w.wait ?? nextPart ?? "not planned yet", last].filter(Boolean).join(" · ");
     }
   }
 }
@@ -603,6 +616,7 @@ interface Build {
   startFix: StartFix | null;
   secrets: SecretNames;
   band: (ms: number) => Band | null;
+  waits: RunWaits;
   canAuthor: boolean;
 }
 
@@ -637,6 +651,7 @@ async function build(ctx: ApiContext, params: URLSearchParams): Promise<Build> {
     startFix: serviceOff(readiness) ? startFixOf(ctx, readiness) : null,
     secrets,
     band: await bandLookup(ctx),
+    waits: dueRunWaits(ctx.store, nextRuns(facts), now),
     canAuthor: ctx.canAuthorJobs !== false,
   };
 }
@@ -660,6 +675,7 @@ function rowsOf(b: Build, items: readonly Classified[]): Record<string, unknown>
       runs,
       secretsGuarded: b.secrets.guarded,
       startFix: b.startFix,
+      ...nextRunWait(b.waits, f),
     };
     const states = actionStatesOf(f, store, b.canAuthor, w, state === "ended" || state === "corrupt");
     return {
@@ -838,6 +854,7 @@ export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: 
   const lasts = new Map(getMany(store, jobs.flatMap((j) => (j.lastTaskId ? [j.lastTaskId] : []))).map((r) => [r.taskId, r]));
   const running = [...facts.values()].flatMap((f) => (f.next?.status === "running" ? [f.next.taskId] : []));
   const dispatched = listTaskEventsOf(store, running, ["dispatched"]);
+  const waits = dueRunWaits(store, nextRuns(facts.values()), now);
   return (job, view) => {
     const next = view.next_run as { deferred_until?: string | null } | null;
     const known = facts.get(job.jobId) ?? jobFacts(store, [job], noSecrets, now)[0]!;
@@ -846,7 +863,7 @@ export function jobRouteStates(ctx: JobsContext, params: URLSearchParams, jobs: 
     const state = jobState(f, now.getTime());
     const lastRun = job.lastTaskId ? lasts.get(job.lastTaskId) : undefined;
     const started = f.next ? (dispatched.get(f.next.taskId)?.at(-1)?.at ?? null) : null;
-    const line = statusLine(f, state, { fmt, nowMs: now.getTime(), serviceOff: false, last: lastRun && runOutcome(lastRun) ? lastRun : undefined, started });
+    const line = statusLine(f, state, { fmt, nowMs: now.getTime(), serviceOff: false, last: lastRun && runOutcome(lastRun) ? lastRun : undefined, started, ...nextRunWait(waits, f) });
     const states = jobStatesOfFacts(f, store, ctx.canAuthorJobs !== false, now, fmt);
     // The extension's line names no secret.
     const shown = asks && state === "secret_missing" ? "a secret is not set" : line;
@@ -890,7 +907,7 @@ export async function menuJobs(ctx: ApiContext, params: URLSearchParams, max: nu
     const lastRun = job.lastTaskId ? lasts.get(job.lastTaskId) : undefined;
     const last = lastRun && runOutcome(lastRun) ? lastRun : undefined;
     const started = f.next ? (dispatched.get(f.next.taskId)?.at(-1)?.at ?? null) : null;
-    const w: WordsInput = { fmt: b.fmt, nowMs, serviceOff: b.serviceOff, last, secretsGuarded: b.secrets.guarded, startFix: b.startFix };
+    const w: WordsInput = { fmt: b.fmt, nowMs, serviceOff: b.serviceOff, last, secretsGuarded: b.secrets.guarded, startFix: b.startFix, ...nextRunWait(b.waits, f) };
     const states = askedJobStates(job, actionStatesOf(f, store, b.canAuthor, w, false));
     return { job_id: job.jobId, title: plainText(job.title), group, line: statusLine(f, state, { ...w, started }), states, last: lastCell(last, b.fmt).text };
   });

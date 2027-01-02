@@ -17,6 +17,7 @@ import {
   type PostponePreset,
   type PostponeTarget,
 } from "../postpone.js";
+import { runWaits, type RunWaits } from "../run-waits.js";
 import type { Scheduler } from "../scheduler.js";
 import type { TaskStore } from "../storage/sqlite.js";
 import type { JobRecord, TaskRecord, TaskStatus } from "../types.js";
@@ -206,6 +207,8 @@ export interface CommandContext {
   runNow(id: string): unknown;
   /** Another run of this task's job that is running or submitted, so a due run of the job waits for it. */
   activeJobRun(id: string): string | undefined;
+  /** Why each due task that may not start now waits. */
+  runWaits(): RunWaits;
   laterOptions(record: TaskRecord<unknown>, now: Date): Promise<PostponeOption[]>;
   /** Active and paused jobs, oldest first. */
   listJobs(): JobRecord[];
@@ -236,6 +239,7 @@ export function commandContextFor(scheduler: Scheduler, store: TaskStore): Comma
     cancel: (id) => scheduler.cancelTask(id, { actor: "telegram" }),
     runNow: (id) => scheduler.runNow(id, { actor: "telegram" }),
     activeJobRun: (id) => store.activeJobRun(id),
+    runWaits: () => runWaits(store),
     laterOptions: (record, now) => scheduler.postponeOptionsFor(record, now),
     listJobs: () => listJobs(scheduler),
     getJob: (id) => {
@@ -249,10 +253,14 @@ export function commandContextFor(scheduler: Scheduler, store: TaskStore): Comma
   };
 }
 
-/** The reply to a task's run now: a run of a job waits while another run of the job is active. */
+/** The reply to a task's run now: a run of a job waits while another run of the job is active, any run while no slot is free for it. */
 function runNowReply(ctx: CommandContext, record: TaskRecord<unknown>, title: string): { answer: string; text: string } {
   const active = record.jobId ? ctx.activeJobRun(record.taskId) : undefined;
-  if (!active) return { answer: "Runs at the next tick", text: `Runs at the next tick: ${title}.` };
+  if (!active) {
+    const wait = ctx.runWaits().waiting.get(record.taskId)?.text;
+    if (wait) return { answer: `${wait[0]!.toUpperCase()}${wait.slice(1)}`, text: `${title} ${wait}.` };
+    return { answer: "Runs at the next tick", text: `Runs at the next tick: ${title}.` };
+  }
   return { answer: "Waits for another run", text: `Waits for another run of its job (${active}): ${title}. It runs at a tick after that run ends.` };
 }
 
@@ -316,7 +324,11 @@ async function runJobAction(action: JobAction, ref: TaskRef, ctx: CommandContext
   const after = ctx.getJob(job.jobId);
   const next = after?.pendingTaskId ? jobNextLabel(after, ctx.getTask(after.pendingTaskId), ctx.now()) : undefined;
   // An extra run: the planned run keeps its time.
-  if (action === "run") return next && next !== JOB_RUNNING_NOW ? `Runs at the next tick: ${title}. The planned run stays: next ${next}.` : `Runs at the next tick: ${title}.`;
+  if (action === "run") {
+    const wait = after?.extraTaskId ? ctx.runWaits().waiting.get(after.extraTaskId)?.text : undefined;
+    const when = wait ? `${title} ${wait}.` : `Runs at the next tick: ${title}.`;
+    return next && next !== JOB_RUNNING_NOW ? `${when} The planned run stays: next ${next}.` : when;
+  }
   if (next === JOB_RUNNING_NOW) return `Resumed: ${title}. A run is in progress.`;
   return next ? `Resumed: ${title}. Next ${next}.` : `Resumed: ${title}.`;
 }
@@ -346,12 +358,12 @@ export async function runCommand(cmd: ChannelCommand, ctx: CommandContext, listi
     case "invalid":
       return [{ text: cmd.reply }];
     case "queue": {
-      const msg = queueMessage(ctx.pendingTasks(), now);
+      const msg = queueMessage(ctx.pendingTasks(), now, ctx.runWaits());
       listing.set(msg.ids, now);
       return [{ text: msg.text, buttons: msg.buttons }];
     }
     case "jobs": {
-      const msg = jobsMessage(ctx.listJobs(), (id) => ctx.getTask(id), now);
+      const msg = jobsMessage(ctx.listJobs(), (id) => ctx.getTask(id), now, ctx.runWaits());
       listing.set(msg.ids, now, "jobs");
       return [{ text: msg.text }];
     }

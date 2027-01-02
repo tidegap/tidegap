@@ -74,6 +74,19 @@ let jobFixture = """
         #expect(s.forecastOk == false)
     }
 
+    @Test func decodesTwoRunningTasksAndOneThatWaitsForARunSlot() throws {
+        let json = #"""
+        {"tasks":[
+          {"task_id":"r1","title":"One","display_title":"One","status":"running","deadline":null,"scheduled_for":"2026-10-17T14:00:00Z","completed_at":null},
+          {"task_id":"r2","title":"Two","display_title":"Two","status":"running","deadline":null,"scheduled_for":"2026-10-17T14:00:00Z","completed_at":null},
+          {"task_id":"w","title":"Three","display_title":"Three","status":"scheduled","deadline":null,"scheduled_for":"2026-10-17T14:00:00Z","completed_at":null,"waits":"waits for a run slot: 2 of 2 in use"},
+          {"task_id":"c","title":"Four","display_title":"Four","status":"cancelled","deadline":null,"scheduled_for":null,"completed_at":"2026-10-17T14:05:00Z","stopping":true}
+        ]}
+        """#
+        let list = try Wire.decoder().decode(TaskList.self, from: Data(json.utf8))
+        #expect(list.tasks.map(\.status) == [.running, .running, .scheduled, .cancelled])
+    }
+
     @Test func decodesTaskListWithUnknownStatus() throws {
         let json = """
         {"last_tick_at":null,"tasks":[

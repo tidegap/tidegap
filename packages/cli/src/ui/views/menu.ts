@@ -123,7 +123,7 @@ async function needsYouItem(ctx: ApiContext, read: NeedsYouRead, fmt: Formatter,
     const job = ctx.store.getJob(id);
     return job ? [[id, job] as const] : [];
   }));
-  const rowCtx: RowContext = { fmt, now, canReply: ctx.canReply !== false, serviceOff: off, jobs, bandAt: () => null, holding: read.holding, runningSince: new Map() };
+  const rowCtx: RowContext = { fmt, now, canReply: ctx.canReply !== false, serviceOff: off, jobs, bandAt: () => null, holding: read.holding, waits: read.waits, runningSince: new Map() };
   const finish = (r: TaskRecord<unknown>) => Date.parse(r.completedAt ?? r.enqueuedAt) || 0;
   // The failure list is slim (no body when a title is set); the shown rows are read whole, for their acts.
   const slim = [...read.failures].sort((a, b) => finish(b) - finish(a)).slice(0, MENU.tasks);

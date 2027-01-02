@@ -393,9 +393,10 @@ export function doneLine(action, item, now = Date.now()) {
   if (action === "cancel") return "Cancelled.";
   if (action === "runNow" || action === "runJobNow") {
     // A run of a job waits while another run of the job is running or submitted (the page says the same).
-    return item?.waits_for
-      ? `Waits for another run of its job (${item.waits_for}) and runs after that run ends.`
-      : "Runs within 5 minutes.";
+    if (item?.waits_for) return `Waits for another run of its job (${item.waits_for}) and runs after that run ends.`;
+    // A due task no run slot is free for, in the server's words; a job's answer has them on its next run.
+    const waits = item?.waits ?? item?.next_run?.waits;
+    return typeof waits === "string" && waits ? `${waits[0].toUpperCase()}${waits.slice(1)}.` : "Runs within 5 minutes.";
   }
   if (action === "pause") return "Paused.";
   if (action === "resume") return "Resumed.";

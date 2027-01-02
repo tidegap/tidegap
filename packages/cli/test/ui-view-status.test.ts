@@ -8,13 +8,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { assessReadiness, DEFAULT_JOB_CAPS, LAST_TICK_META_KEY, mockGridFeed, TaskStore, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, type Readiness, type ReadinessFacts, type TaskRecord } from "@tidegap/core";
+import { assessReadiness, DEFAULT_JOB_CAPS, LAST_TICK_META_KEY, mockGridFeed, runWaits, TaskStore, TICK_RUNNERS_META_KEY, TICK_SLEEP_META_KEY, type Readiness, type ReadinessFacts, type TaskRecord } from "@tidegap/core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { handleApi, type ApiContext, type ReadinessRead } from "../src/ui/api.js";
 import { DispatcherControl } from "../src/ui/dispatcher.js";
 import { QA_TEST_MODE_LINE } from "../src/ui/qa-service-manager.js";
 import { cachedReadiness, READINESS_CACHE_MS, startUiServer, type CachedReadiness, type UiServer } from "../src/ui/server.js";
+import { startRun } from "./live-run.js";
 import { ServiceInstaller } from "../src/ui/service-install.js";
 
 const MIN = 60_000;
@@ -254,6 +255,30 @@ describe("the status view", () => {
       ],
     });
     expect(v.banner).toMatchObject({ title: "Tasks may not run: “Refactor the date helpers” has run for 95 minutes.", body: "Due tasks start when it ends." });
+  });
+
+  it("no run slot for a task past its deadline: the run in the way by its title, Open task and Cancel it, and no waiting time", async () => {
+    store.upsert(row("old", { title: "Refactor the date helpers", scheduledFor: iso(T0 - 95 * MIN) }));
+    store.upsert(row("due", { scheduledFor: iso(T0 - 20 * MIN), deadline: iso(T0 - MIN) }));
+    startRun(store, "old", { now: T0 });
+    readiness = assess({ waits: runWaits(store, { now: new Date(T0) }) });
+    const v = await view();
+    expect(v.line).toBe("1 late task waits for a run slot");
+    expect(v.dialog.problems).toHaveLength(1);
+    expect(v.dialog.problems[0]).toMatchObject({ code: "slots_full", fixes: [{ kind: "open_task", task_id: "old" }, { kind: "cancel_task", task_id: "old" }] });
+    expect(v.dialog.problems[0].hint).toContain("“Refactor the date helpers”");
+    expect(visible(v)).not.toMatch(/start(s)? (in|within) \d/);
+  });
+
+  it("a due task that waits before its deadline is a note, not a problem", async () => {
+    store.upsert(row("old", { scheduledFor: iso(T0 - 95 * MIN) }));
+    store.upsert(row("due", { scheduledFor: iso(T0 - 20 * MIN), deadline: iso(T0 + 60 * MIN) }));
+    startRun(store, "old", { now: T0 });
+    readiness = assess({ waits: runWaits(store, { now: new Date(T0) }) });
+    const v = await view();
+    expect(v.state).toBe("run");
+    expect(v.dialog.problems).toEqual([]);
+    expect(v.dialog.notes.join(" ")).toContain("1 due task waits for a run slot: 1 of 1 in use");
   });
 
   it("several problems: in order, and the dialog says to fix them in this order", async () => {

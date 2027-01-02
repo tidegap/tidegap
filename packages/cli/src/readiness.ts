@@ -13,8 +13,9 @@
  * - Runners: a fresh `tick_runners` snapshot wins, because it reflects the
  *   daemon's own environment; only without one, the `claude` lookup and
  *   the provider keys (process env, then the env file).
- * - Long run: the oldest `running` row a locked tick dispatched
+ * - Long run: the oldest run of a tick of an older version
  *   (`oldestTickRun`), which holds every other due task while it runs.
+ * - Run slots: the live runs and why each due task waits (`runWaits`).
  *
  * A missing ledger file reads as "no pending tasks, never ticked" and is
  * never created.
@@ -28,12 +29,14 @@ import {
   assessReadiness,
   LAST_TICK_META_KEY,
   oldestTickRun,
+  noRunWaits,
   pendingProvidersFromStore,
   problemLine,
   readTickRunners,
   readTickSleep,
   sleepReadNeeded,
   runnersFromSnapshot,
+  runWaits,
   snapshotIsFresh,
   TaskStore,
   TICKER_CODES,
@@ -42,6 +45,7 @@ import {
   type OldestRun,
   type Readiness,
   type RunnerFact,
+  type RunWaits,
   type SleepReading,
 } from "@tidegap/core";
 
@@ -175,14 +179,15 @@ export function probeDaemon(
 }
 
 /** Ledger facts; nothing when the file does not exist or cannot be read. */
-function ledgerFacts(dbPath: string, onError?: () => void): {
+function ledgerFacts(dbPath: string, now: Date, onError?: () => void): {
   lastTickAt: string | null;
   lastTickSleep: SleepReading | null;
   snapshot: ReturnType<typeof readTickRunners>;
   pending: Record<string, number>;
   oldestRun: OldestRun | null;
+  waits: RunWaits;
 } {
-  const none = { lastTickAt: null, lastTickSleep: null, snapshot: null, pending: {}, oldestRun: null };
+  const none = { lastTickAt: null, lastTickSleep: null, snapshot: null, pending: {}, oldestRun: null, waits: noRunWaits() };
   if (!existsSync(dbPath)) return none;
   let store: TaskStore | undefined;
   try {
@@ -193,6 +198,7 @@ function ledgerFacts(dbPath: string, onError?: () => void): {
       snapshot: readTickRunners(store),
       pending: pendingProvidersFromStore(store),
       oldestRun: oldestTickRun(store),
+      waits: runWaits(store, { now }),
     };
   } catch {
     onError?.();
@@ -278,7 +284,7 @@ export async function gatherReadiness(opts: GatherReadinessOptions = {}): Promis
     : probeDaemon(opts, platform, home, nowMs);
   const { fact: daemon, lastExit } = probed;
   const intervalS = tickIntervalFor(daemon);
-  const ledger = ledgerFacts(opts.dbPath ?? defaultDbPath(), opts.onLedgerError);
+  const ledger = ledgerFacts(opts.dbPath ?? defaultDbPath(), now, opts.onLedgerError);
   // `sysctl` runs only for a gap that could raise a problem.
   let sleepCheck: ServiceCheck | undefined;
   let sleepNow: SleepReading | null;
@@ -301,6 +307,7 @@ export async function gatherReadiness(opts: GatherReadinessOptions = {}): Promis
     runners,
     pendingByProvider: ledger.pending,
     oldestRun: ledger.oldestRun,
+    waits: ledger.waits,
     now,
   });
   const answer: ServerReadiness = probed.check ? { ...readiness, service_check: probed.check } : readiness;

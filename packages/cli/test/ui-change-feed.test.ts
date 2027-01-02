@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleApi, type ApiContext } from "../src/ui/api.js";
 import { READ_WINDOW_MS, TaskEvents } from "../src/ui/events.js";
 import { startUiServer } from "../src/ui/server.js";
+import { freeSlot, startRun } from "./live-run.js";
 
 /** The 0.30.0 change feed, verbatim apart from its name: the reference the new feed must match. */
 class LegacyTaskEvents {
@@ -618,6 +619,65 @@ describe("the client lifecycle", () => {
     feed.poll();
     expect(seen).toEqual([[], ["a"]]);
     feed.stop();
+  });
+});
+
+describe("a run that starts or ends", () => {
+  const due = (id: string) => task(id, { scheduledFor: new Date(Date.now() - 60_000).toISOString() });
+
+  it("names the due tasks too, whose rows do not change; also when only the slot became free", () => {
+    const writer = open();
+    for (const id of ["run", "wait"]) writer.upsert(due(id));
+    writer.upsert(task("planned", { scheduledFor: new Date(Date.now() + H).toISOString() }));
+    const feed = new TaskEvents(open(), 60_000);
+    const heard: string[][] = [];
+    // The seed rows are due or not by the clock of the day.
+    feed.subscribe((ids) => heard.push(ids.filter((id) => !["a", "b"].includes(id)).sort()));
+    startRun(writer, "run");
+    feed.poll();
+    // The row ends first, its slot after that: each is a change of the live state.
+    writer.upsert({ ...writer.get("run")!, status: "completed", completedAt: new Date().toISOString() });
+    feed.poll();
+    freeSlot(writer, "run");
+    feed.poll();
+    feed.poll();
+    feed.stop();
+    expect(heard).toEqual([["run", "wait"], ["run"], ["run", "wait"]]);
+  });
+
+  it("a run ends: the waiting row gets its changed text without a reload", async () => {
+    const writer = open();
+    for (const id of ["run", "wait"]) writer.upsert(due(id));
+    startRun(writer, "run");
+    const ui = await startUiServer({
+      token: "change-feed-token-0123456789",
+      dbPath,
+      stateDir: dir,
+      assetDir: dir,
+      feed: mockGridFeed(),
+      defaultRegion: "FR",
+      quota: () => ({}),
+      daemonStatus: () => "not_installed",
+      pollMs: 20,
+    });
+    const headers = { authorization: "Bearer change-feed-token-0123456789" };
+    const text = async () => ((await (await fetch(`${ui.url}api/tasks?status=scheduled`, { headers })).json()) as { tasks: Array<{ task_id: string; waits?: string }> }).tasks.find((t) => t.task_id === "wait")!.waits;
+    const reader = (await fetch(`${ui.url}api/events`, { headers })).body!.getReader();
+    try {
+      const dec = new TextDecoder();
+      let heard = "";
+      const until = async (needle: RegExp) => {
+        while (!needle.test(heard)) heard += dec.decode((await reader.read()).value, { stream: true });
+      };
+      await until(/event: hello/);
+      expect(await text()).toBe("waits for a run slot: 1 of 1 in use");
+      freeSlot(writer, "run");
+      await until(/"ids":\[[^\]]*"wait"/);
+      expect(await text()).toBeUndefined();
+    } finally {
+      await reader.cancel();
+      await ui.close();
+    }
   });
 });
 

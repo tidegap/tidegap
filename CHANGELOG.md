@@ -12,8 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`tidegap status` shows the work of the tick.** It shows the last complete pass (`Last pass:`), each live run with its start (`Running:`), and a tick process that gave no sign of life for 2 minutes, with its pid (`Tick:`). `--json` has them as `last_pass_at`, `live_runs` and `silent_tick`.
 - **`tidegap queue cancel <id> --release`.** It frees a run whose end cannot be proved, so that it no longer holds back its job or a retry of its task. It also cancels the task when that is still open. `tidegap status` names such a run, its process and this command (`held_runs` in `--json`). It signals no process, and it is refused while a tick still runs or stops the work.
 
+- **A due task that waits says what it waits for.** `tidegap queue list`, `queue show`, `jobs list`, `jobs show`, `tidegap status`, the page, the browser extension, the chat commands and the MCP tools show it: `waits for a run slot: 1 of 1 in use`, or `waits for the earlier run of this task to stop`. Before, the page and the extension said that it starts within 5 minutes. The page shows the new text when a run starts or ends, without a reload.
+- **A cancelled task whose run has not ended yet shows `stopping`.** Before, it looked ended.
+
 ### Changed
 
+- **A long run is no longer a problem by itself.** `tidegap status` and the page warn only when a due task is past its deadline and no run slot is free. The warning names the oldest run in the way and the command that cancels it.
 - **Schedules, planning and batch work go on while a long task runs.** Before, one long run held all of them until it ended. Due tasks still run one at a time.
 - **One tick process stays while work is left.** It ends when no run, no message and no newly due task is left. A `tidegap tick` beside it says that another tick process is running, and starts nothing.
 - **`tidegap tick` prints each start and each result when it happens.** Before, it printed them at the end. A carbon budget alert is also printed at once.

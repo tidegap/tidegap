@@ -55,6 +55,8 @@ import {
   taskAttachments,
   taskAttachmentsSkipped,
   runKey,
+  runWaitFields,
+  runWaits,
   RunRegisterError,
 } from "@tidegap/core";
 import type {
@@ -68,6 +70,7 @@ import type {
   QuotaResetConfig,
   RescheduleTarget,
   RunEntry,
+  RunWaits,
   TaskListFilter,
   BoundedTaskList,
   TaskRecord,
@@ -162,10 +165,22 @@ function kindCell(r: TaskRecord<unknown>): string {
   return r.deadlineKind === "quota_reset" ? `quota:${r.quotaProvider ?? "?"}` : "abs";
 }
 
+/** The short words of a cancelled task whose run has not stopped yet. */
+const STOPPING = "stopping";
+
+/** What a listed task says beside its status: why it waits, or that its run is still stopping. */
+function waitNote(waits: RunWaits, taskId: string): string {
+  const { waits: text, stopping } = runWaitFields(waits, taskId);
+  return text ?? (stopping ? STOPPING : "");
+}
+
 export function renderQueue(
   rows: TaskRecord<unknown>[],
-  opts: { lastTickAt?: string; footer?: readonly string[] } = {},
+  opts: { lastTickAt?: string; footer?: readonly string[]; waits?: RunWaits } = {},
 ): string {
+  // The last column only when a row has something to say in it.
+  const notes = new Map(rows.map((r) => [r.taskId, opts.waits ? waitNote(opts.waits, r.taskId) : ""]));
+  const noted = [...notes.values()].some(Boolean);
   const header =
     fmtCol("task_id", 38) +
     fmtCol("status", 12) +
@@ -173,7 +188,8 @@ export function renderQueue(
     fmtCol("deadline", 26) +
     fmtCol("kind", 14) +
     fmtCol("scheduled_for", 26) +
-    fmtCol("region", 16);
+    fmtCol("region", 16) +
+    (noted ? "note" : "");
   const sep = "-".repeat(header.length);
   const lines = rows.map(
     (r) =>
@@ -183,7 +199,8 @@ export function renderQueue(
       fmtCol(r.deadline, 26) +
       fmtCol(kindCell(r), 14) +
       fmtCol(r.scheduledFor, 26) +
-      fmtCol(r.region, 16),
+      fmtCol(r.region, 16) +
+      notes.get(r.taskId),
   );
   // When a ticker (`tidegap tick` or the OpenClaw loop) last ran: tells the user
   // whether scheduled tasks are actually being dispatched.
@@ -404,10 +421,11 @@ export async function runQueueList(
     const lastTickAt = store.getMeta(LAST_TICK_META_KEY);
     const session = filter.originSessionId !== undefined ? { session_id: filter.originSessionId } : {};
     // The text table lists the newest task first; `--json` and `rows` keep the store's order.
+    const waits = runWaits(store, { rows });
     const footer = bounded && bounded.omitted > 0 ? boundedFooter(opts, bounded) : [];
     const rendered = opts.json
-      ? JSON.stringify({ ...session, last_tick_at: lastTickAt ?? null, tasks: rows.map(taskSummary) }, null, 2)
-      : renderQueue(opts.series ? rows : [...rows].reverse(), { lastTickAt, footer });
+      ? JSON.stringify({ ...session, last_tick_at: lastTickAt ?? null, tasks: rows.map((r) => ({ ...taskSummary(r), ...runWaitFields(waits, r.taskId) })) }, null, 2)
+      : renderQueue(opts.series ? rows : [...rows].reverse(), { lastTickAt, footer, waits });
     return { rows, rendered };
   } finally {
     store.close();
@@ -449,6 +467,8 @@ export function renderTask(
     attachmentsRoot?: string;
     /** The task's work shape; default {@link taskWorkShape} of the record. */
     shape?: TaskWorkShape;
+    /** Why the task waits, or that its run is still stopping. */
+    wait?: ReturnType<typeof runWaitFields>;
   } = {},
 ): string {
   const lines: string[] = [];
@@ -457,7 +477,8 @@ export function renderTask(
   };
   kv("task_id", record.taskId);
   kv("title", record.title);
-  kv("status", record.status);
+  kv("status", opts.wait?.stopping ? `${record.status} (${STOPPING}: its run has not ended yet)` : record.status);
+  if (opts.wait?.waits) lines.push(opts.wait.waits.replace(/^waits /, "waits: "));
   const origin = taskOrigin(record);
   if (origin && record.originSessionId) {
     kv(
@@ -621,11 +642,13 @@ export async function runQueueShow(
       loadRunLimitSettings(opts.config !== undefined ? { path: opts.config } : {}),
     );
     const shape = shownWorkShape(store, record);
+    const wait = runWaitFields(runWaits(store, { rows: [record] }), record.taskId);
     if (opts.json) {
       // titleSource stays inside the ledger: the --json shape is the one main printed.
       const { result, titleSource: _titleSource, ...rest } = record;
       const payload = {
         ...rest,
+        ...wait,
         result: opts.raw ? result : withoutRaw(result),
         deadline_label: deadlineKindLabel(record, quota),
         history: taskHistory(record),
@@ -645,7 +668,7 @@ export async function runQueueShow(
       return { record, rendered: JSON.stringify(payload, null, 2) };
     }
     const children = store.list({ parentTaskId: record.taskId }).map((t) => t.taskId);
-    return { record, rendered: renderTask(record, { raw: opts.raw, quota, children, events, limits, attachmentsRoot: attachmentsRoot(dbPath), shape }) };
+    return { record, rendered: renderTask(record, { raw: opts.raw, quota, children, events, limits, attachmentsRoot: attachmentsRoot(dbPath), shape, wait }) };
   } finally {
     store.close();
   }
@@ -786,10 +809,10 @@ export function localDayBounds(day: string): { dayStart: Date; dayEnd: Date } {
   return { dayStart, dayEnd };
 }
 
-/** When a due run starts that no other run of its job holds back. */
-function dueText(store: TaskStore, taskId: string): string {
+/** When a due run starts that no other run of its job holds back: on the next tick, unless every slot it may use is taken. */
+function dueText(store: TaskStore, record: TaskRecord<unknown>): string {
   try {
-    if (!store.earlierRun(taskId)) return "runs on the next tick";
+    if (!store.earlierRun(record.taskId)) return runWaits(store, { rows: [record] }).waiting.get(record.taskId)?.text ?? "runs on the next tick";
     return "waits for the earlier run of this task to stop, and runs at a tick after that (`tidegap status` names a run that needs you)";
   } catch (err) {
     if (err instanceof RunRegisterError) return `waits: ${err.message}`;
@@ -810,7 +833,7 @@ function nextTickLine(store: TaskStore, record: TaskRecord<unknown>): string {
   const when = active
     ? `waits for ${active}, another run of job ${record.jobId} that is active, and runs at a tick after it ends`
     : due
-      ? dueText(store, record.taskId)
+      ? dueText(store, record)
       : "runs on the next tick";
   return `${when} (last tick: ${last ?? "never recorded"})`;
 }

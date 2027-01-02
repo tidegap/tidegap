@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { parseDarwinSleep, readSleep } from "../src/platform/sleep.js";
 import { runStatus } from "../src/commands/status.js";
+import { startRun } from "./live-run.js";
 import { gatherReadiness, parseLastExit, type ProbeExec, type ReadinessCreds } from "../src/readiness.js";
 
 const NOW = new Date("2026-10-20T12:00:00.000Z");
@@ -117,6 +118,49 @@ describe("gatherReadiness", () => {
     const status = await runStatus({ home, db: dbPath, now, platform: "darwin", exec: exec(0), creds: NO_KEYS, claudeLookup: NO_CLAUDE });
     expect(status.exitCode).toBe(1);
     expect(status.rendered).toContain(line);
+  });
+
+  describe("a live run of this version beside a due task", () => {
+    const ran = 95;
+    const now = new Date(Date.now() + ran * 60_000);
+    const seed = (deadlineMin: number) => {
+      plist();
+      meta((store) => {
+        store.setMeta(LAST_TICK_META_KEY, new Date(now.getTime() - 30_000).toISOString());
+        writeTickRunners(store, { at: new Date(now.getTime() - 30_000).toISOString(), providers: ["command"], claude_lookup: "done" });
+        for (const id of ["live-1", "due-1"]) {
+          store.upsert({
+            taskId: id,
+            status: "scheduled",
+            enqueuedAt: new Date().toISOString(),
+            scheduledFor: new Date(Date.now() - 60_000).toISOString(),
+            deadline: new Date(now.getTime() + deadlineMin * 60_000).toISOString(),
+            region: "DE",
+            bodyJson: JSON.stringify({ type: "provider_call", provider: "command", model: "none", prompt: "" }),
+          });
+        }
+        startRun(store, "live-1");
+      });
+    };
+    const gather = () => gatherReadiness(opts({ platform: "darwin", exec: exec(0), now }));
+
+    it("is no long_run: the tick works beside it, and the wait is a note", async () => {
+      seed(60);
+      const r = await gather();
+      expect(r.problems).toEqual([]);
+      expect(r.ready).toBe(true);
+      expect(r.slots).toEqual({ total: 1, in_use: 1, waiting: 1 });
+      expect(r.notes).toContain("1 due task waits for a run slot: 1 of 1 in use");
+      const status = await runStatus({ home, db: dbPath, now, platform: "darwin", exec: exec(0), creds: NO_KEYS, claudeLookup: NO_CLAUDE });
+      expect(status.exitCode).toBe(0);
+      expect(status.rendered).toContain("Run slots:  1 of 1 in use; nothing new starts until a run ends");
+    });
+
+    it("is slots_full once the due task is past its deadline, with the run to cancel", async () => {
+      seed(-1);
+      const r = await gather();
+      expect(r.problems).toMatchObject([{ code: "slots_full", tasks: 1, task_id: "live-1", fix: "tidegap queue cancel live-1" }]);
+    });
   });
 
   it("macOS, loaded, 21 minutes since the last tick, 19 of them asleep → ready with the sleep note", async () => {

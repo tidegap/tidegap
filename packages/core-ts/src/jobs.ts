@@ -59,7 +59,7 @@ import {
 import { interruptedSteps } from "./run-register.js";
 import { canonicalize } from "./sign.js";
 import { isLedgerBusy, type JobNotice, type TaskStore } from "./storage/sqlite.js";
-import { newestEvent, type TaskEvent } from "./task-events.js";
+import { newestDispatch, type TaskEvent } from "./task-events.js";
 import { systemTimeZone, zoneTimeLabel } from "./zone-time.js";
 import {
   DEFAULT_JOB_CAPS,
@@ -621,7 +621,7 @@ function firstLine(text: string | undefined, max = 200): string {
 
 /** The occurrence's last `dispatched` event. */
 function dispatchedEvent(scheduler: Scheduler, taskId: string): TaskEvent | undefined {
-  return newestEvent(scheduler.listTaskEvents(taskId), (e) => e.kind === "dispatched");
+  return newestDispatch(scheduler.listTaskEvents(taskId));
 }
 
 /**

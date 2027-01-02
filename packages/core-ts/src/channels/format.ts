@@ -40,6 +40,7 @@ import { problemLine, TICKER_CODES, type ReadinessProblem } from "../readiness.j
 import { zoneTimeLabel } from "../zone-time.js";
 import { redactPrompt } from "../redact.js";
 import { freshReasonText, shortSessionId } from "../run-session.js";
+import type { RunWaits } from "../run-waits.js";
 import type { JobCadence, JobRecord, ProviderCallSpec, TaskRecord } from "../types.js";
 import { TELEGRAM_CALLBACK_MAX_BYTES, TELEGRAM_MESSAGE_MAX, type InlineKeyboard } from "./telegram.js";
 import { cutPreview, headWithin, NOTICE_EMOJI, NOTICE_VERDICT_CHARS, stripBidiControls, structureSummary, type NoticeStatus, type StructuredSummary } from "./notice.js";
@@ -386,23 +387,24 @@ export function eventMessage(event: ChannelEvent, now: Date = new Date()): Outgo
   }
 }
 
-/** The planned start a listing shows: `running`, else the future plan, else "next tick". */
-function plannedLabel(record: TaskRecord<unknown>, now: Date): string {
+/** The planned start a listing shows: `running`, what a due task waits for, else the future plan, else "next tick". */
+function plannedLabel(record: TaskRecord<unknown>, now: Date, wait: string | undefined): string {
   if (record.status === "running") return "running";
   if (record.status === "submitted") return "at the provider";
+  if (wait) return wait;
   const iso = [record.scheduledFor, record.notBefore].find((v) => v && Date.parse(v) > now.getTime());
   return iso ? when(iso, now)! : "next tick";
 }
 
 /** `/queue` (R27): numbered tasks and one button row per task. `ids[n-1]` is task n. */
-export function queueMessage(records: readonly TaskRecord<unknown>[], now: Date = new Date()): OutgoingMessage & { ids: string[] } {
+export function queueMessage(records: readonly TaskRecord<unknown>[], now: Date = new Date(), waits?: RunWaits): OutgoingMessage & { ids: string[] } {
   const listed = records.slice(0, QUEUE_LIST_MAX);
   if (listed.length === 0) return { text: "The queue is empty.", ids: [] };
   const lines = [`Queue, next ${listed.length}:`];
   const buttons: InlineKeyboard = [];
   listed.forEach((r, i) => {
     const n = i + 1;
-    lines.push(`${n}. ${messageTitle(r)} · ${plannedLabel(r, now)}`);
+    lines.push(`${n}. ${messageTitle(r)} · ${plannedLabel(r, now, waits?.waiting.get(r.taskId)?.text)}`);
     const a = callbackFits(r.taskId) ? taskActions(r) : { later: false, runNow: false, cancel: false };
     const row = [];
     if (a.later) row.push({ text: `${n} Later ▾`, data: encodeCallback("later", r.taskId) });
@@ -463,12 +465,15 @@ function pausedText(job: JobRecord): string {
 }
 
 /** One `/jobs` line without its number. */
-function jobLine(job: JobRecord, taskOf: (id: string) => TaskRecord<unknown> | undefined, now: Date): string {
+function jobLine(job: JobRecord, taskOf: (id: string) => TaskRecord<unknown> | undefined, now: Date, waits: RunWaits | undefined): string {
   if (job.status === "paused") return `${jobTitle(job)} - ${pausedText(job)}`;
   const parts = [jobTitle(job)];
   parts.push(job.window ? `${cadenceText(job.cadence)} ${job.window.start}-${job.window.end}` : cadenceText(job.cadence));
-  const next = jobNextLabel(job, jobNextRun({ get: taskOf }, job), now);
-  if (next) parts.push(next === JOB_RUNNING_NOW ? next : `next ${next}`);
+  const run = jobNextRun({ get: taskOf }, job);
+  const wait = run && waits?.waiting.get(run.taskId)?.text;
+  const next = jobNextLabel(job, run, now);
+  if (wait) parts.push(wait);
+  else if (next) parts.push(next === JOB_RUNNING_NOW ? next : `next ${next}`);
   // The last run is an occurrence that ran, never a cancelled one.
   const last = jobLastRun({ get: taskOf }, job);
   const outcome = last && runOutcome(last);
@@ -489,6 +494,7 @@ export function jobsMessage(
   jobs: readonly JobRecord[],
   taskOf: (id: string) => TaskRecord<unknown> | undefined,
   now: Date = new Date(),
+  waits?: RunWaits,
 ): OutgoingMessage & { ids: string[] } {
   if (jobs.length === 0) return { text: "No jobs. Create one on the page: tidegap ui", ids: [] };
   const active = jobs.filter((j) => j.status === "active").length;
@@ -496,7 +502,7 @@ export function jobsMessage(
   // Active first, then paused; each group keeps the ledger's order (oldest first).
   const listed = [...jobs].sort((x, y) => Number(x.status === "paused") - Number(y.status === "paused")).slice(0, JOBS_LIST_MAX);
   const lines = [`Jobs (${[active ? `${active} active` : "", paused ? `${paused} paused` : ""].filter(Boolean).join(", ")})`];
-  listed.forEach((j, i) => lines.push(`${i + 1}. ${jobLine(j, taskOf, now)}`));
+  listed.forEach((j, i) => lines.push(`${i + 1}. ${jobLine(j, taskOf, now, waits)}`));
   if (jobs.length > listed.length) lines.push(`and ${jobs.length - listed.length} more`);
   lines.push("", "Numbers stay valid for 10 minutes. Example: /jobs pause 1", "Edit jobs on the page: tidegap ui");
   return { text: lines.join("\n"), ids: listed.map((j) => j.jobId) };

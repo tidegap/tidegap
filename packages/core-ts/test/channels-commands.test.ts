@@ -249,6 +249,20 @@ describe("/jobs (U11)", () => {
     expect(msg!.text).toBe("No jobs. Create one on the page: tidegap ui");
   });
 
+  it("/queue, /jobs and run now say that a due run waits while every run slot is in use", async () => {
+    const { mail } = await threeJobs();
+    const now = T0;
+    h.store.upsert({ taskId: "busy", status: "scheduled", enqueuedAt: new Date(now).toISOString(), scheduledFor: new Date(now - MIN).toISOString(), region: "DE" });
+    const tick = { id: "tick-a", pid: 4242 };
+    expect(h.store.claimRun("busy", { owner: tick, now, describe: () => ({ long: false, event: { kind: "dispatched", actor: "tick", details: { tick } } }) }).claimed).toBe(true);
+    await runCommand(parseCommand("/jobs"), ctx, listing);
+    const [run] = await runCommand(parseCommand("/jobs run 1"), ctx, listing);
+    expect(run!.text).toMatch(/^Mail triage waits for a run slot: 1 of 1 in use\. The planned run stays: next /);
+    expect(h.store.getJob(mail.jobId)!.extraTaskId).toBeDefined();
+    const [queue] = await runCommand(parseCommand("/queue"), ctx, listing);
+    expect(queue!.text).toContain("Mail triage · waits for a run slot: 1 of 1 in use");
+  });
+
   it("pause, resume and run by number act on the job from the last /jobs", async () => {
     const { mail } = await threeJobs();
     await runCommand(parseCommand("/jobs"), ctx, listing);

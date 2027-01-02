@@ -21,6 +21,7 @@ import {
   runLimitValueError,
   type DurationValue,
 } from "./run-limits.js";
+import type { RunWaits } from "./run-waits.js";
 import type { Scheduler } from "./scheduler.js";
 import type { JobCadence, JobRecord, JobTools, ProviderName, Weekday } from "./types.js";
 import { systemTimeZone } from "./zone-time.js";
@@ -284,23 +285,27 @@ export interface JobToolView {
   nextRun?: string;
   /** Id of that run. */
   nextTaskId?: string;
+  /** What that run waits for, when it is due and may not start. */
+  waits?: string;
   /** Outcome of the last occurrence that ran; a cancelled one never counts. */
   lastOutcome?: "ok" | "failed";
   pauseReason?: string;
 }
 
-/** One job's list view: guarantee, next run, last result. */
-export function jobToolView(scheduler: Scheduler, job: JobRecord): JobToolView {
+/** One job's list view: guarantee, next run and what it waits for, last result. */
+export function jobToolView(scheduler: Scheduler, job: JobRecord, waits?: RunWaits): JobToolView {
   const store = scheduler.ledger();
   const live = store ? jobNextRun(store, job) : undefined;
   const last = store ? jobLastRun(store, job) : undefined;
   const lastOutcome = last ? runOutcome(last) : undefined;
+  const wait = live && waits?.waiting.get(live.taskId)?.text;
   return {
     jobId: job.jobId,
     title: job.title,
     status: job.status,
     guarantee: guaranteeText({ cadence: job.cadence, window: job.window, timeZone: job.timeZone }),
     ...(live ? { nextTaskId: live.taskId, nextRun: live.scheduledFor ?? live.notBefore } : {}),
+    ...(wait ? { waits: wait } : {}),
     ...(lastOutcome ? { lastOutcome } : {}),
     ...(job.pauseReason ? { pauseReason: job.pauseReason } : {}),
   };
