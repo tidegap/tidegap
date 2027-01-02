@@ -477,10 +477,13 @@ export function ledgerReadiness(
 ): Readiness {
   const ledger = scheduler.ledger();
   const runs = ledger && runRead(ledger);
-  // The server's own store: the facts of the tick and the live runs in one statement.
-  const meta = ledger && ledger === store ? ledger.changeCountAndMeta([TICK_RUNNERS_META_KEY, LAST_TICK_META_KEY, RUN_REGISTER_META_KEY]).meta : undefined;
-  if (meta) runs?.adopt(meta.get(RUN_REGISTER_META_KEY));
-  const facts = meta ? { getMeta: (key: string) => meta.get(key) } : store;
+  let facts = store;
+  if (ledger && ledger === store) {
+    // One statement for the tick's facts and the live runs.
+    const { meta } = ledger.changeCountAndMeta([TICK_RUNNERS_META_KEY, LAST_TICK_META_KEY, RUN_REGISTER_META_KEY]);
+    runs!.adopt(meta.get(RUN_REGISTER_META_KEY));
+    facts = { getMeta: (key) => meta.get(key) };
+  }
   const snapshot = facts ? readTickRunners(facts) : null;
   const pendingByProvider = ledger?.pendingProviderCounts() ?? {};
   // Core picks the pending statuses; only tasks of the status it asks for are looked up in the ledger.
@@ -488,7 +491,7 @@ export function ledgerReadiness(
   for (const [provider, n] of Object.entries(extra)) pendingByProvider[provider] = (pendingByProvider[provider] ?? 0) + n;
   return assessReadiness({
     daemon: "unknown",
-    lastTickAt: (meta ? meta.get(LAST_TICK_META_KEY) : scheduler.lastTickAt()) ?? null,
+    lastTickAt: (facts === store ? scheduler.lastTickAt() : facts?.getMeta(LAST_TICK_META_KEY)) ?? null,
     tickIntervalS: LEDGER_TICK_INTERVAL_S,
     runners:
       snapshot && snapshotIsFresh(snapshot, now, LEDGER_TICK_INTERVAL_S) ? runnersFromSnapshot(snapshot) : null,

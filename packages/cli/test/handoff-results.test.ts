@@ -303,7 +303,8 @@ describe("the result-file sweep runs only after a task or event changed", () => 
     for (const sql of seen) {
       expect(sql).not.toMatch(/\btasks\b|\btask_events\b/);
       const plan = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array<null>((sql.match(/\?/g) ?? []).length).fill(null)).map((r) => String(r.detail));
-      expect(plan, sql).toEqual([expect.stringMatching(/^SEARCH meta USING INDEX /)]);
+      const byKey = expect.stringMatching(/^SEARCH meta USING INDEX /);
+      expect(plan.filter((step) => !/^(SCAN CONSTANT ROW|SCALAR SUBQUERY \d+)$/.test(step)), sql).toEqual([byKey, byKey]);
     }
   });
 });

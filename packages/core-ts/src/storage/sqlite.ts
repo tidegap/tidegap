@@ -1603,13 +1603,12 @@ export class TaskStore {
    * from one snapshot of the file: a key without a row is absent.
    */
   changeCountAndMeta(keys: readonly string[]): { count: number; meta: Map<string, string> } {
-    const rows = this.db
-      .prepare(`SELECT key, value FROM meta WHERE key IN (${[LEDGER_CHANGE_COUNT_META_KEY, ...keys].map(() => "?").join(", ")})`)
-      .all(LEDGER_CHANGE_COUNT_META_KEY, ...keys) as { key: string; value: string }[];
-    const meta = new Map(rows.map((r) => [r.key, r.value] as const));
-    const count = Number.parseInt(meta.get(LEDGER_CHANGE_COUNT_META_KEY) ?? "0", 10);
-    if (!keys.includes(LEDGER_CHANGE_COUNT_META_KEY)) meta.delete(LEDGER_CHANGE_COUNT_META_KEY);
-    return { count: Number.isFinite(count) ? count : 0, meta };
+    // One row with a column for each key: no key text comes back.
+    const row = this.db
+      .prepare(`SELECT (SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?) AS n${keys.map((_, i) => `, (SELECT value FROM meta WHERE key = ?) AS k${i}`).join("")}`)
+      .get(LEDGER_CHANGE_COUNT_META_KEY, ...keys) as Record<string, unknown>;
+    const meta = new Map(keys.flatMap((key, i) => (row[`k${i}`] === null ? [] : [[key, row[`k${i}`] as string] as const])));
+    return { count: Number(row.n ?? 0), meta };
   }
 
   /** Read one ledger-wide meta value (e.g. `last_tick_at`). */
